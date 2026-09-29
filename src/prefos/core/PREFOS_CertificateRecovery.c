@@ -691,6 +691,10 @@ static PreFOSStatus postsolve_infeasibility_certificate_internal(
             reduced_affine_z,
             presolver->reduced.affine_cone_matrix.rows))
         return PREFOS_STATUS_INVALID_ARGUMENT;
+    if (presolver->local_delegate)
+        return prefos_local_pipeline_recover(
+            presolver, NULL, reduced_y, reduced_z, reduced_affine_z, tolerance, 2,
+            extended, NULL, original_y, original_z, original_affine_z);
     if (!extended &&
         (presolver->n_facial_reductions > 0 ||
          presolver->n_affine_face_substitutions > 0))

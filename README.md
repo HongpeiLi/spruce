@@ -68,6 +68,11 @@ event-driven propagation and all exact reduction decisions remain on CPU. CUDA
 while `prefos_gpu_release_cache()` trims cached device allocations when no
 presolve call is active.
 
+Optional general equality elimination and auxiliary-variable projection are
+configured through `include/PreFOS/LocalElimination.h`. See
+[local elimination](docs/local-elimination.md) for eligibility, budgets, recovery,
+and CPU/CUDA behavior.
+
 The public C API is defined in `include/PreFOS/PreFOS.h`. Installed CMake
 packages expose the `PreFOS::PreFOS` target:
 

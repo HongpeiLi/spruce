@@ -6,8 +6,9 @@
 #ifndef PREFOS_INTERNAL_H
 #define PREFOS_INTERNAL_H
 
-#include <PreFOS/PreFOS.h>
 #include "TransformationLog.h"
+#include <PreFOS/LocalElimination.h>
+#include <PreFOS/PreFOS.h>
 
 #include <float.h>
 #include <limits.h>
@@ -59,6 +60,12 @@ typedef struct PreFOSLinearPropagationCache PreFOSLinearPropagationCache;
 
 struct PreFOSPresolver
 {
+    /* Optional local-stage adapter owns its child; reduced is a borrowed view. */
+    int local_enabled, local_config_locked;
+    PreFOSLocalEliminationSettings local_settings;
+    PreFOSLocalEliminationStats local_stats;
+    struct PreFOSLocalStage *local_stage;
+    PreFOSPresolver *local_delegate;
     PreFOSProblemData original;
     PreFOSSettings settings;
     PreFOSPresolvedProblem reduced;
@@ -168,6 +175,32 @@ struct PreFOSPresolver
     PreFOSCudaWorkspace *cuda_workspace;
     int has_run;
 };
+
+PREFOS_INTERNAL void prefos_internal_free_problem_data(PreFOSProblemData *problem);
+PREFOS_INTERNAL void prefos_local_pipeline_clear(PreFOSPresolver *presolver);
+PREFOS_INTERNAL PreFOSStatus prefos_local_pipeline_run(PreFOSPresolver *presolver);
+typedef enum
+{
+    PREFOS_LOCAL_RECOVER_PRIMAL,
+    PREFOS_LOCAL_RECOVER_PRIMAL_DUAL,
+    PREFOS_LOCAL_RECOVER_CERTIFICATE,
+    PREFOS_LOCAL_RECOVER_RAY
+} PreFOSLocalRecoveryMode;
+PREFOS_INTERNAL PreFOSStatus prefos_local_pipeline_recover(
+    const PreFOSPresolver *presolver, const double *x, const double *y,
+    const double *z, const double *affine_z, double tolerance,
+    PreFOSLocalRecoveryMode mode, int extended, double *original_x,
+    double *original_y, double *original_z, double *original_affine_z);
+
+/* Face certificates use the child's original coordinates only when no local
+ * transformation was committed. Otherwise the adapter guarantees no faces. */
+static inline const PreFOSPresolver *
+prefos_internal_face_context(const PreFOSPresolver *presolver, int extended)
+{
+    if (!extended) return NULL;
+    if (!presolver->local_delegate) return presolver;
+    return presolver->local_stage ? NULL : presolver->local_delegate;
+}
 
 static inline void prefos_internal_note_constraint_bound_change(
     PreFOSPresolver *presolver)

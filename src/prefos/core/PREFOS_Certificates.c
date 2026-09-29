@@ -765,9 +765,8 @@ static PreFOSStatus verify_infeasibility_certificate_internal(
         NULL, &verification->reduced);
     if (status != PREFOS_STATUS_OK) goto cleanup;
     status = prefos_internal_evaluate_infeasibility_certificate(
-        &original, original_y, original_z, original_affine_z,
-        tolerance, extended ? presolver : NULL,
-        &verification->original);
+        &original, original_y, original_z, original_affine_z, tolerance,
+        prefos_internal_face_context(presolver, extended), &verification->original);
     if (status != PREFOS_STATUS_OK) goto cleanup;
     verification->certificate_value_absolute_error =
         fabs(verification->original.certificate_value -

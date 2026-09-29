@@ -213,6 +213,10 @@ PreFOSStatus prefos_postsolve_unbounded_ray(
         !prefos_internal_certificate_vector_is_finite(
             reduced_ray, presolver->reduced.n))
         return PREFOS_STATUS_INVALID_ARGUMENT;
+    if (presolver->local_delegate)
+        return prefos_local_pipeline_recover(
+            presolver, reduced_ray, NULL, NULL, NULL, tolerance,
+            PREFOS_LOCAL_RECOVER_RAY, 0, original_ray, NULL, NULL, NULL);
     for (column = 0; column < presolver->original.n; ++column)
     {
         int mapped = presolver->original_to_reduced[column];

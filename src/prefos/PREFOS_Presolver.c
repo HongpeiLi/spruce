@@ -2220,6 +2220,8 @@ PreFOSStatus prefos_run_presolve(PreFOSPresolver *presolver)
     PreFOSTimestamp presolve_start, phase_start, phase_stop;
 
     if (!presolver) return PREFOS_STATUS_INVALID_ARGUMENT;
+    presolver->local_config_locked = 1;
+    if (presolver->local_enabled) return prefos_local_pipeline_run(presolver);
     memset(&shared_column_workspace, 0, sizeof(shared_column_workspace));
     prefos_internal_free_linear_propagation_cache(presolver);
     prefos_internal_cuda_workspace_release(presolver);
@@ -3603,6 +3605,8 @@ prefos_get_psd_structure_analyses(const PreFOSPresolver *presolver, size_t *coun
     if (!count) return NULL;
     *count = 0;
     if (!presolver || !presolver->has_run) return NULL;
+    if (presolver->local_delegate)
+        return prefos_get_psd_structure_analyses(presolver->local_delegate, count);
     *count = presolver->n_psd_structure_analyses;
     return presolver->n_psd_structure_analyses > 0
                ? presolver->psd_structure_analyses
@@ -3615,6 +3619,8 @@ prefos_get_facial_reductions(const PreFOSPresolver *presolver, size_t *count)
     if (!count) return NULL;
     *count = 0;
     if (!presolver || !presolver->has_run) return NULL;
+    if (presolver->local_delegate)
+        return prefos_get_facial_reductions(presolver->local_delegate, count);
     *count = presolver->n_facial_reductions;
     return presolver->n_facial_reductions > 0 ? presolver->facial_reductions : NULL;
 }

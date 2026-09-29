@@ -56,6 +56,12 @@ set(PREFOS_SOURCES
   src/prefos/core/PREFOS_PassManager.c
   src/prefos/core/PREFOS_Postsolve.c
   src/prefos/core/PREFOS_Problem.c
+  src/prefos/local/PREFOS_LocalSparse.c
+  src/prefos/local/PREFOS_LocalAffine.c
+  src/prefos/local/PREFOS_LocalProjection.c
+  src/prefos/local/PREFOS_LocalStage.c
+  src/prefos/local/PREFOS_LocalRecovery.c
+  src/prefos/local/PREFOS_LocalPipeline.c
   src/prefos/core/PREFOS_RayRecovery.c
   src/prefos/core/PREFOS_Timer.c
   src/prefos/core/PREFOS_WorkingMatrix.c
@@ -188,6 +194,13 @@ if(PREFOS_BUILD_TESTING)
     target_link_libraries(prefos_column_reduction_tests PRIVATE m)
   endif()
   add_test(NAME prefos_column_reduction_tests COMMAND prefos_column_reduction_tests)
+
+  add_executable(prefos_local_elimination_tests tests/test_local_elimination.c)
+  target_link_libraries(prefos_local_elimination_tests PRIVATE PreFOS::PreFOS)
+  if(NOT MSVC)
+    target_link_libraries(prefos_local_elimination_tests PRIVATE m)
+  endif()
+  add_test(NAME prefos_local_elimination_tests COMMAND prefos_local_elimination_tests)
 
   add_executable(prefos_certificate_tests tests/test_certificates.c)
   target_link_libraries(prefos_certificate_tests PRIVATE PreFOS::PreFOS)

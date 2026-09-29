@@ -153,6 +153,11 @@ PreFOSStatus prefos_postsolve_primal(const PreFOSPresolver *presolver,
     {
         return PREFOS_STATUS_INVALID_ARGUMENT;
     }
+    if (presolver->local_delegate)
+        return prefos_local_pipeline_recover(
+            presolver, reduced_x, NULL, NULL, NULL,
+            presolver->settings.feasibility_tolerance, PREFOS_LOCAL_RECOVER_PRIMAL,
+            0, original_x, NULL, NULL, NULL);
     for (i = 0; i < presolver->original.n; ++i)
     {
         int mapped = presolver->original_to_reduced[i];
@@ -1322,6 +1327,12 @@ static PreFOSStatus postsolve_primal_dual_internal(
         (presolver->original.affine_cone_matrix.rows > 0 && !original_affine_z))
         return PREFOS_STATUS_INVALID_ARGUMENT;
 
+    if (presolver->local_delegate)
+        return prefos_local_pipeline_recover(
+            presolver, reduced_x, reduced_y, reduced_z, reduced_affine_z, tolerance,
+            PREFOS_LOCAL_RECOVER_PRIMAL_DUAL, 1, original_x, original_y, original_z,
+            original_affine_z);
+
     status = prefos_postsolve_primal(presolver, reduced_x, original_x);
     if (status != PREFOS_STATUS_OK) return status;
     for (row = 0; row < presolver->original.A.rows; ++row)
@@ -1540,6 +1551,10 @@ PreFOSStatus prefos_postsolve_primal_dual(const PreFOSPresolver *presolver,
                                     double *original_x, double *original_y,
                                     double *original_z)
 {
+    if (presolver && presolver->local_delegate && !presolver->local_stage)
+        return prefos_postsolve_primal_dual(presolver->local_delegate, reduced_x,
+                                            reduced_y, reduced_z, tolerance,
+                                            original_x, original_y, original_z);
     if (presolver && presolver->has_run &&
         (presolver->n_facial_reductions > 0 ||
          presolver->n_affine_face_substitutions > 0))
@@ -1567,6 +1582,11 @@ PreFOSStatus prefos_postsolve_full_primal_dual(
     double *original_x, double *original_y, double *original_z,
     double *original_affine_z)
 {
+    if (presolver && presolver->local_delegate && !presolver->local_stage)
+        return prefos_postsolve_full_primal_dual(
+            presolver->local_delegate, reduced_x, reduced_y, reduced_z,
+            reduced_affine_z, tolerance, original_x, original_y, original_z,
+            original_affine_z);
     if (presolver && presolver->has_run &&
         (presolver->n_facial_reductions > 0 ||
          presolver->n_affine_face_substitutions > 0))
@@ -2092,7 +2112,8 @@ verify_postsolve_kkt_internal(const PreFOSPresolver *presolver, const double *re
     if (status == PREFOS_STATUS_OK)
         status = evaluate_kkt(&original, original_x, original_y, original_z,
                               original_affine_z, tolerance,
-                              extended ? presolver : NULL, &verification->original);
+                              prefos_internal_face_context(presolver, extended),
+                              &verification->original);
     if (status == PREFOS_STATUS_OK)
         status = evaluate_objective(&original, original_x, &original_objective);
     if (status == PREFOS_STATUS_OK)

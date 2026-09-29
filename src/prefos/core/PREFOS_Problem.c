@@ -38,7 +38,7 @@ void prefos_internal_free_psd_face_reductions(PreFOSPSDFaceReduction *faces,
     free(faces);
 }
 
-static void free_problem_data(PreFOSProblemData *problem)
+void prefos_internal_free_problem_data(PreFOSProblemData *problem)
 {
     if (!problem) return;
     prefos_internal_free_csr(&problem->A);
@@ -656,7 +656,7 @@ static PreFOSStatus copy_problem(const PreFOSProblemData *source, PreFOSProblemD
     return PREFOS_STATUS_OK;
 
 failure:
-    free_problem_data(target);
+    prefos_internal_free_problem_data(target);
     return status;
 }
 
@@ -880,12 +880,13 @@ PreFOSStatus prefos_create_presolver(const PreFOSProblemData *problem,
 void prefos_free_presolver(PreFOSPresolver *presolver)
 {
     if (!presolver) return;
+    prefos_local_pipeline_clear(presolver);
     prefos_internal_free_linear_propagation_cache(presolver);
     prefos_internal_cuda_workspace_release(presolver);
     prefos_internal_clear_working_matrix_cache(presolver);
     prefos_internal_free_psd_face_reductions(presolver->psd_face_reductions,
                                           presolver->original.n_cones);
-    free_problem_data(&presolver->original);
+    prefos_internal_free_problem_data(&presolver->original);
     prefos_internal_free_reduced_problem(&presolver->reduced);
     free(presolver->original_to_reduced);
     free(presolver->original_to_reduced_rows);
