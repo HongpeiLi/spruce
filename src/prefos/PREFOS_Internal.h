@@ -177,6 +177,9 @@ struct PreFOSPresolver
 };
 
 PREFOS_INTERNAL void prefos_internal_free_problem_data(PreFOSProblemData *problem);
+PREFOS_INTERNAL void
+prefos_internal_clear_presolve_state(PreFOSPresolver *presolver);
+PREFOS_INTERNAL PreFOSStatus prefos_internal_run_native(PreFOSPresolver *presolver);
 PREFOS_INTERNAL void prefos_local_pipeline_clear(PreFOSPresolver *presolver);
 PREFOS_INTERNAL PreFOSStatus prefos_local_pipeline_run(PreFOSPresolver *presolver);
 typedef enum

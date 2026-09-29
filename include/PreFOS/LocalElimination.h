@@ -13,7 +13,7 @@ extern "C"
 {
 #endif
 
-    /* Optional CPU transformations, composed before the existing presolve passes.
+    /* Default-enabled CPU transformations, before the existing presolve passes.
      * A CUDA-enabled downstream presolver receives the smaller resulting model.
      * Limits apply to the whole call unless a field explicitly says per candidate.
      */
@@ -51,7 +51,8 @@ extern "C"
     PREFOS_API PreFOSLocalEliminationSettings
     prefos_default_local_elimination_settings(void);
 
-    /* Call before the first presolve run. NULL disables this optional stage.
+    /* Enabled by default. Call before the first run to customize or disable it.
+     * NULL disables the stage.
      * The presolver copies settings; no caller-owned storage is retained.
      */
     PREFOS_API PreFOSStatus prefos_set_local_elimination_settings(

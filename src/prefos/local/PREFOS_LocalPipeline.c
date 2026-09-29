@@ -90,11 +90,9 @@ PreFOSStatus prefos_local_pipeline_run(PreFOSPresolver *presolver)
     PreFOSLocalStage *stage = NULL;
     PreFOSStatus status;
     PreFOSTimestamp start, stop;
-    prefos_local_pipeline_clear(presolver);
-    presolver->has_run = 0;
-    memset(&presolver->local_stats, 0, sizeof(presolver->local_stats));
-    memset(&presolver->stats, 0, sizeof(presolver->stats));
     prefos_internal_timer_now(&start);
+    /* A prior call may have used either the native or composed path. */
+    prefos_internal_clear_presolve_state(presolver);
     status = prefos_local_stage_build(&presolver->original,
                                       &presolver->local_settings, &stage);
     if (stage) presolver->local_stats = stage->stats;
@@ -119,13 +117,20 @@ PreFOSStatus prefos_local_pipeline_run(PreFOSPresolver *presolver)
         prefos_local_stage_free(stage);
         stage = NULL;
     }
+    if (!stage)
+    {
+        /* Avoid a second model copy when screening or candidate checks reject
+         * every transformation. The root owns the native recovery state. */
+        status = prefos_internal_run_native(presolver);
+        goto finish;
+    }
     presolver->local_stage = stage;
-    status =
-        prefos_create_presolver(stage ? &stage->output : &presolver->original,
-                                &presolver->settings, &presolver->local_delegate);
+    status = prefos_create_presolver(&stage->output, &presolver->settings,
+                                     &presolver->local_delegate);
     if (status != PREFOS_STATUS_OK) return status;
-    if (stage) prefos_internal_free_problem_data(&stage->output);
-    status = prefos_run_presolve(presolver->local_delegate);
+    prefos_internal_free_problem_data(&stage->output);
+    /* Compose exactly one local stage, regardless of the public default. */
+    status = prefos_internal_run_native(presolver->local_delegate);
     if (stage && has_unmapped_faces(presolver->local_delegate))
     {
         /* Existing extended face proofs refer to original row IDs. Preserve
@@ -134,10 +139,8 @@ PreFOSStatus prefos_local_pipeline_run(PreFOSPresolver *presolver)
         ++presolver->local_stats.facial_reduction_fallbacks;
         presolver->local_stats.affine_eliminations = 0;
         presolver->local_stats.projected_variables = 0;
-        status = prefos_create_presolver(&presolver->original, &presolver->settings,
-                                         &presolver->local_delegate);
-        if (status != PREFOS_STATUS_OK) return status;
-        status = prefos_run_presolve(presolver->local_delegate);
+        status = prefos_internal_run_native(presolver);
+        goto finish;
     }
     presolver->stats = presolver->local_delegate->stats;
     presolver->stats.rows_original = presolver->original.A.rows;
@@ -151,6 +154,7 @@ PreFOSStatus prefos_local_pipeline_run(PreFOSPresolver *presolver)
         presolver->normalized_nonnegative_cones;
     presolver->has_run = presolver->local_delegate->has_run;
     if (presolver->has_run) presolver->reduced = presolver->local_delegate->reduced;
+finish:
     prefos_internal_timer_now(&stop);
     presolver->stats.presolve_total_milliseconds =
         prefos_internal_timer_elapsed_milliseconds(&start, &stop);

@@ -38,10 +38,11 @@ def measure(lib, model, mode):
     start = time.perf_counter()
     assert lib.prefos_create_presolver(ct.byref(problem), ct.byref(native), ct.byref(p)) == 0
     try:
-        if mode != "disabled":
+        if mode == "disabled":
+            assert lib.prefos_set_local_elimination_settings(p, None) == 0
+        elif mode == "cap-256":
             local = lib.prefos_default_local_elimination_settings()
-            if mode == "cap-256":
-                local.max_eliminations = 256
+            local.max_eliminations = 256
             assert lib.prefos_set_local_elimination_settings(p, ct.byref(local)) == 0
         assert lib.prefos_run_presolve(p) in (0, 1)
         presolve_ms = (time.perf_counter() - start) * 1000

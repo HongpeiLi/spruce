@@ -394,6 +394,133 @@ static void release_workspace(PreFOSLocalStage *stage)
     stage->active = NULL;
 }
 
+/* Screening uses one byte per column, without cloning any matrix or expanding
+ * Q. State 0 is a cone coordinate, 1 a box, 2 a zero-cost projection candidate.
+ * It is conservative: the full stage still checks degree, fill and numerics.
+ */
+static void block_projection(unsigned char *columns, int column, size_t *remaining)
+{
+    if (columns[column] == 2)
+    {
+        columns[column] = 1;
+        --*remaining;
+    }
+}
+
+static int screen_candidates(PreFOSLocalStage *stage)
+{
+    const PreFOSProblemData *input = stage->input;
+    const PreFOSLocalEliminationSettings *settings = &stage->settings;
+    unsigned char *columns = NULL;
+    size_t row, i, remaining = 0;
+    int has_equality = 0, has_zero_cost = 0, found = 0;
+    if (settings->affine_elimination)
+        for (row = 0; row < input->A.rows; ++row)
+        {
+            size_t width;
+            if (!prefos_local_charge(stage, 1)) return 0;
+            if (!isfinite(input->constraint_lower[row]) ||
+                input->constraint_lower[row] != input->constraint_upper[row])
+                continue;
+            width = input->A.row_pointers
+                        ? (size_t) (input->A.row_pointers[row + 1] -
+                                    input->A.row_pointers[row])
+                        : 0;
+            if (width && width <= settings->max_row_terms + 1)
+            {
+                has_equality = 1;
+                break;
+            }
+        }
+    if (settings->auxiliary_projection)
+        for (i = 0; i < input->n_box; ++i)
+        {
+            if (!prefos_local_charge(stage, 1)) return 0;
+            if (input->c[input->box_indices[i]] == 0.0)
+            {
+                has_zero_cost = 1;
+                break;
+            }
+        }
+    if (!has_equality && !has_zero_cost) return 0;
+    if (!prefos_local_charge(stage, input->n + input->n_box)) return 0;
+    columns = (unsigned char *) calloc(input->n, 1);
+    /* Screening is an optional optimization; allocation failure keeps the
+     * original model on the native path without attempting a larger workspace. */
+    if (!columns) return 0;
+    for (i = 0; i < input->n_box; ++i)
+    {
+        int column = input->box_indices[i];
+        columns[column] = has_zero_cost && input->c[column] == 0.0 ? 2 : 1;
+        if (columns[column] == 2) ++remaining;
+    }
+    if (has_equality)
+        for (row = 0; row < input->A.rows; ++row)
+        {
+            int start, end, k;
+            double largest = 0.0;
+            long double sum = 0.0L;
+            if (!prefos_local_charge(stage, 1)) goto cleanup;
+            if (!isfinite(input->constraint_lower[row]) ||
+                input->constraint_lower[row] != input->constraint_upper[row])
+                continue;
+            start = input->A.row_pointers ? input->A.row_pointers[row] : 0;
+            end = input->A.row_pointers ? input->A.row_pointers[row + 1] : 0;
+            if (end == start || (size_t) (end - start) > settings->max_row_terms + 1)
+                continue;
+            if (!prefos_local_charge(stage, 2 * (size_t) (end - start)))
+                goto cleanup;
+            for (k = start; k < end; ++k)
+            {
+                double magnitude = fabs(input->A.values[k]);
+                largest = fmax(largest, magnitude);
+                sum += magnitude;
+            }
+            for (k = start; k < end; ++k)
+            {
+                double magnitude = fabs(input->A.values[k]);
+                if (columns[input->A.column_indices[k]] && magnitude > 0.0 &&
+                    (long double) magnitude >=
+                        (long double) largest * settings->min_relative_pivot &&
+                    sum - magnitude <=
+                        (long double) magnitude * settings->max_substitution_growth)
+                {
+                    found = 1;
+                    goto cleanup;
+                }
+            }
+        }
+    /* Both triangles can affect a Q variable, irrespective of storage mode. */
+    for (row = 0; row < input->Q.rows && remaining; ++row)
+    {
+        int start = input->Q.row_pointers ? input->Q.row_pointers[row] : 0;
+        int end = input->Q.row_pointers ? input->Q.row_pointers[row + 1] : 0, k;
+        if (!prefos_local_charge(stage, 1 + (size_t) (end - start))) goto cleanup;
+        for (k = start; k < end && remaining; ++k)
+            if (input->Q.values[k] != 0.0)
+            {
+                block_projection(columns, (int) row, &remaining);
+                block_projection(columns, input->Q.column_indices[k], &remaining);
+            }
+    }
+    {
+        const PreFOSCsrMatrix *matrices[] = {&input->R, &input->affine_cone_matrix};
+        size_t matrix;
+        for (matrix = 0; matrix < 2 && remaining; ++matrix)
+            for (i = 0; i < matrices[matrix]->nnz && remaining; ++i)
+            {
+                if (!prefos_local_charge(stage, 1)) goto cleanup;
+                if (matrices[matrix]->values[i] != 0.0)
+                    block_projection(columns, matrices[matrix]->column_indices[i],
+                                     &remaining);
+            }
+    }
+    found = remaining > 0;
+cleanup:
+    free(columns);
+    return found;
+}
+
 PreFOSStatus prefos_local_stage_build(const PreFOSProblemData *input,
                                       const PreFOSLocalEliminationSettings *settings,
                                       PreFOSLocalStage **result)
@@ -411,6 +538,8 @@ PreFOSStatus prefos_local_stage_build(const PreFOSProblemData *input,
     if ((!settings->affine_elimination && !settings->auxiliary_projection) ||
         !settings->max_eliminations || !settings->max_work || !input->n_box)
         return PREFOS_STATUS_OK;
+    status = PREFOS_STATUS_OK;
+    if (!screen_candidates(stage)) goto finish;
     status = initialize_stage(stage);
     if (status == PREFOS_STATUS_OK) status = eliminate(stage);
     if (status == PREFOS_STATUS_OK && stage->n_steps) status = emit_stage(stage);
@@ -419,6 +548,7 @@ PreFOSStatus prefos_local_stage_build(const PreFOSProblemData *input,
     stage->output_m = stage->output.A.rows;
     stage->output_g = stage->output.affine_cone_matrix.rows;
     if (status == PREFOS_STATUS_OK) release_workspace(stage);
+finish:
     prefos_internal_timer_now(&stop);
     stage->stats.milliseconds =
         prefos_internal_timer_elapsed_milliseconds(&start, &stop);

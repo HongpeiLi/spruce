@@ -71,13 +71,10 @@ static int affine_objective_and_bounds(void)
     double lower[] = {0, -INFINITY}, upper[] = {.4, INFINITY};
     PreFOSProblemData model = {0};
     PreFOSSettings native = quiet_settings();
-    PreFOSLocalEliminationSettings local =
-        prefos_default_local_elimination_settings();
     PreFOSPresolver *p = NULL;
     const PreFOSPresolvedProblem *reduced;
     PreFOSPostsolveKKTVerification verification;
     double x[] = {.6}, y[] = {1.8}, z[] = {0}, ox[2], oy[1], oz[2];
-    local.auxiliary_projection = 0;
     model.n = 2;
     model.A = (PreFOSCsrMatrix){1, 2, 2, av, ai, ap};
     model.constraint_lower = model.constraint_upper = rhs;
@@ -90,7 +87,6 @@ static int affine_objective_and_bounds(void)
     model.box_lower = lower;
     model.box_upper = upper;
     CHECK(prefos_create_presolver(&model, &native, &p) == PREFOS_STATUS_OK);
-    CHECK(prefos_set_local_elimination_settings(p, &local) == PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(p) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_local_elimination_stats(p)->affine_eliminations == 1);
     reduced = prefos_get_reduced_problem(p);
@@ -245,8 +241,6 @@ static int zero_dimensional_recovery(void)
     double ox[1], oy[1], oz[1];
     PreFOSProblemData model = {0};
     PreFOSPresolver *p = NULL;
-    PreFOSLocalEliminationSettings local =
-        prefos_default_local_elimination_settings();
     PreFOSPostsolveKKTVerification check;
     model.n = 1;
     model.A = (PreFOSCsrMatrix){1, 1, 1, av, indices, rows};
@@ -260,7 +254,6 @@ static int zero_dimensional_recovery(void)
     model.box_lower = lower;
     model.box_upper = upper;
     CHECK(prefos_create_presolver(&model, NULL, &p) == PREFOS_STATUS_OK);
-    CHECK(prefos_set_local_elimination_settings(p, &local) == PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(p) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_reduced_problem(p)->n == 0);
     CHECK(fabs(prefos_get_reduced_problem(p)->objective_offset - 15) < 1e-12);
@@ -310,9 +303,68 @@ static int one_sided_and_infeasible(void)
     return 0;
 }
 
+static int screened_models_use_native_recovery(void)
+{
+    /* No equalities. Test rejection by c, by Q (including c==0), and by R. */
+    double av[] = {1, 1}, bounds[] = {-2}, upper[] = {2}, qv[] = {1, 1};
+    int ai[] = {0, 1}, ap[] = {0, 2}, diagonal_rows[] = {0, 1, 2};
+    double c[] = {.2, -.3}, bl[] = {-1, -1}, bu[] = {1, 1}, d[] = {1, 1};
+    double x[] = {0, 0};
+    PreFOSProblemData model = {0};
+    PreFOSPrimalVerification check;
+    int kind, repeat;
+    model.n = 2;
+    model.A = (PreFOSCsrMatrix){1, 2, 2, av, ai, ap};
+    model.constraint_lower = bounds;
+    model.constraint_upper = upper;
+    model.c = c;
+    model.n_box = 2;
+    model.box_indices = ai;
+    model.box_lower = bl;
+    model.box_upper = bu;
+    for (kind = 0; kind < 3; ++kind)
+    {
+        PreFOSPresolver *automatic = NULL, *disabled = NULL;
+        model.Q = (PreFOSCsrMatrix){2, 2, 2, qv, ai, diagonal_rows};
+        model.R = (PreFOSCsrMatrix){0, 2, 0, NULL, NULL, NULL};
+        if (kind == 1) c[0] = c[1] = 0;
+        if (kind == 2)
+        {
+            model.R = model.Q;
+            model.D = d;
+            model.Q = (PreFOSCsrMatrix){2, 2, 0, NULL, NULL, NULL};
+        }
+        CHECK(prefos_create_presolver(&model, NULL, &automatic) == PREFOS_STATUS_OK);
+        CHECK(prefos_create_presolver(&model, NULL, &disabled) == PREFOS_STATUS_OK);
+        CHECK(prefos_set_local_elimination_settings(disabled, NULL) ==
+              PREFOS_STATUS_OK);
+        for (repeat = 0; repeat < 2; ++repeat)
+        {
+            const PreFOSPresolvedProblem *a, *b;
+            const PreFOSLocalEliminationStats *stats;
+            CHECK(prefos_run_presolve(automatic) == prefos_run_presolve(disabled));
+            a = prefos_get_reduced_problem(automatic);
+            b = prefos_get_reduced_problem(disabled);
+            CHECK(a && b && a->n == b->n && a->A.rows == b->A.rows &&
+                  a->A.nnz == b->A.nnz && a->Q.nnz == b->Q.nnz &&
+                  a->R.nnz == b->R.nnz);
+            stats = prefos_get_local_elimination_stats(automatic);
+            CHECK(stats->work > 0 && stats->affine_eliminations == 0 &&
+                  stats->projected_variables == 0 && stats->log_nonzeros == 0);
+            CHECK(prefos_verify_postsolve_primal(automatic, x, 1e-9, &check) ==
+                  PREFOS_STATUS_OK);
+            CHECK(check.passed);
+        }
+        prefos_free_presolver(automatic);
+        prefos_free_presolver(disabled);
+    }
+    return 0;
+}
+
 int main(void)
 {
     CHECK(empty_and_settings() == 0);
+    CHECK(screened_models_use_native_recovery() == 0);
     CHECK(affine_objective_and_bounds() == 0);
     CHECK(projection_recovery(0) == 0);
     CHECK(projection_recovery(1) == 0);

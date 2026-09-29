@@ -609,6 +609,8 @@ extern "C"
     /* Release cached device allocations when no presolve call is active. */
     PREFOS_API void prefos_gpu_release_cache(void);
 
+    /* General local elimination is enabled by default. Include
+     * PreFOS/LocalElimination.h to tune its budgets or disable it before run. */
     PREFOS_API PreFOSStatus prefos_create_presolver(const PreFOSProblemData *problem,
                                                     const PreFOSSettings *settings,
                                                     PreFOSPresolver **presolver);

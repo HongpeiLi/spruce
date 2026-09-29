@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <PreFOS/PreFOS.h>
+#include "native_presolver.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -100,7 +100,7 @@ static int test_linear_infeasibility_certificate(void)
     problem.box_lower = box_lower;
     problem.box_upper = box_upper;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_OK);
     CHECK(prefos_postsolve_infeasibility_certificate(
@@ -165,7 +165,7 @@ static int test_affine_infeasibility_certificate(void)
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_OK);
     CHECK(prefos_postsolve_infeasibility_certificate(
@@ -235,7 +235,7 @@ static int test_working_bound_blocks_free_substitution(void)
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -294,8 +294,7 @@ static int test_direct_cone_certificate(PreFOSConeType type,
     problem.c = c;
     problem.n_cones = 1;
     problem.cones = &cone;
-    if (prefos_create_presolver(&problem, &settings, &presolver) !=
-        PREFOS_STATUS_OK)
+    if (create_native_presolver(&problem, &settings, &presolver) != PREFOS_STATUS_OK)
         goto cleanup;
     status = prefos_run_presolve(presolver);
     if (status != PREFOS_STATUS_OK && status != PREFOS_STATUS_REDUCED)
@@ -376,8 +375,7 @@ static int test_affine_cone_certificate(
     problem.affine_cone_offset = h;
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
-    if (prefos_create_presolver(&problem, &settings, &presolver) !=
-        PREFOS_STATUS_OK)
+    if (create_native_presolver(&problem, &settings, &presolver) != PREFOS_STATUS_OK)
         goto cleanup;
     status = prefos_run_presolve(presolver);
     if (status != PREFOS_STATUS_OK && status != PREFOS_STATUS_REDUCED)
@@ -463,7 +461,7 @@ static int test_propagated_bound_certificate(void)
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -565,8 +563,7 @@ static int test_long_propagated_bound_certificate(void)
     problem.affine_cone_offset = h;
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
-    if (prefos_create_presolver(&problem, &settings, &presolver) !=
-        PREFOS_STATUS_OK)
+    if (create_native_presolver(&problem, &settings, &presolver) != PREFOS_STATUS_OK)
         goto cleanup;
     if (prefos_run_presolve(presolver) != PREFOS_STATUS_REDUCED)
         goto cleanup;
@@ -646,7 +643,7 @@ static int test_input_affine_bound_certificate(void)
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -714,7 +711,7 @@ static int test_generated_affine_bound_certificate(void)
     problem.n_cones = 1;
     problem.cones = &cone;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -781,7 +778,7 @@ static int test_affine_aggregation_certificate(void)
     problem.box_upper = box_upper;
     problem.n_cones = 1;
     problem.cones = &cone;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -838,7 +835,7 @@ static int test_substitution_certificate(void)
     problem.box_indices = box_indices;
     problem.box_lower = box_lower;
     problem.box_upper = box_upper;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -907,7 +904,7 @@ static int test_residual_row_certificate(void)
     problem.box_lower = box_lower;
     problem.box_upper = box_upper;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -974,7 +971,7 @@ static int test_fixed_column_certificate(void)
     problem.affine_cone_offset = h;
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_reduced_problem(presolver)->n == 1);
@@ -1041,7 +1038,7 @@ static int test_parallel_row_certificate(void)
     problem.affine_cone_offset = h;
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1108,7 +1105,7 @@ static int test_parallel_column_certificate(void)
     problem.affine_cone_offset = h;
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1182,7 +1179,7 @@ static int test_bounded_doubleton_certificate(void)
     problem.affine_cone_offset = h;
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1242,7 +1239,7 @@ static int test_soc_collapse_certificate(void)
     problem.box_upper = box_upper;
     problem.n_cones = 1;
     problem.cones = &cone;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1303,7 +1300,7 @@ static int test_rsoc_face_extended_certificate(void)
     problem.box_upper = box_upper;
     problem.n_cones = 1;
     problem.cones = &cone;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1370,7 +1367,7 @@ static int test_affine_rsoc_face_extended_certificate(void)
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1445,7 +1442,7 @@ static int test_generated_affine_rsoc_face_extended_certificate(void)
     problem.n_cones = 1;
     problem.cones = &cone;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1516,7 +1513,7 @@ static int test_unbounded_ray_identity(void)
     problem.box_indices = box_indices;
     problem.box_lower = box_lower;
     problem.box_upper = box_upper;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_OK);
     CHECK(prefos_verify_postsolve_unbounded_ray(
@@ -1564,7 +1561,7 @@ static int test_substitution_unbounded_ray(void)
     problem.box_indices = box_indices;
     problem.box_lower = box_lower;
     problem.box_upper = box_upper;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1615,7 +1612,7 @@ static int test_parallel_column_unbounded_ray(void)
     problem.box_indices = box_indices;
     problem.box_lower = box_lower;
     problem.box_upper = box_upper;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_reduced_problem(presolver)->n == 1);
@@ -1666,7 +1663,7 @@ static int test_infinite_fixed_column_unbounded_ray(void)
     problem.box_indices = box_indices;
     problem.box_lower = box_lower;
     problem.box_upper = box_upper;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_reduced_problem(presolver)->n == 1);
@@ -1722,7 +1719,7 @@ static int test_affine_aggregation_unbounded_ray(void)
     problem.box_upper = box_upper;
     problem.n_cones = 1;
     problem.cones = &cone;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1779,8 +1776,7 @@ static int test_direct_cone_unbounded_ray(
     problem.c = c;
     problem.n_cones = 1;
     problem.cones = &cone;
-    if (prefos_create_presolver(&problem, &settings, &presolver) !=
-        PREFOS_STATUS_OK)
+    if (create_native_presolver(&problem, &settings, &presolver) != PREFOS_STATUS_OK)
         goto cleanup;
     status = prefos_run_presolve(presolver);
     if (status != PREFOS_STATUS_OK && status != PREFOS_STATUS_REDUCED)
@@ -1861,8 +1857,7 @@ static int test_affine_cone_unbounded_ray(
     problem.affine_cone_offset = h;
     problem.n_affine_cones = 1;
     problem.affine_cones = &affine;
-    if (prefos_create_presolver(&problem, &settings, &presolver) !=
-        PREFOS_STATUS_OK)
+    if (create_native_presolver(&problem, &settings, &presolver) != PREFOS_STATUS_OK)
         goto cleanup;
     status = prefos_run_presolve(presolver);
     if (status != PREFOS_STATUS_OK && status != PREFOS_STATUS_REDUCED)

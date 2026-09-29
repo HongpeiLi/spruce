@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <PreFOS/PreFOS.h>
+#include "native_presolver.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -63,7 +63,7 @@ static int test_empty_columns(void)
 
     init_linear_problem(&problem, 1, 0, 0, NULL, NULL, A_rows, NULL, NULL,
                         Q_rows, R_rows, c, box_indices, box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, NULL, &presolver) == PREFOS_STATUS_OK);
+    CHECK(create_native_presolver(&problem, NULL, &presolver) == PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
     CHECK(reduced != NULL && reduced->n == 0);
@@ -74,7 +74,7 @@ static int test_empty_columns(void)
     prefos_free_presolver(presolver);
 
     box_lower[0] = -INFINITY;
-    CHECK(prefos_create_presolver(&problem, NULL, &presolver) == PREFOS_STATUS_OK);
+    CHECK(create_native_presolver(&problem, NULL, &presolver) == PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_PRIMAL_UNBOUNDED);
     CHECK(prefos_get_reduced_problem(presolver) == NULL);
     CHECK(strcmp(prefos_status_string(PREFOS_STATUS_PRIMAL_UNBOUNDED),
@@ -102,7 +102,7 @@ static int test_quadratic_empty_column_is_protected(void)
     problem.Q.values = Q_values;
     problem.Q.column_indices = Q_columns;
     problem.Q.nnz = 1;
-    CHECK(prefos_create_presolver(&problem, NULL, &presolver) == PREFOS_STATUS_OK);
+    CHECK(create_native_presolver(&problem, NULL, &presolver) == PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_OK);
     CHECK(prefos_get_reduced_problem(presolver)->n == 1);
     CHECK(prefos_get_stats(presolver)->removed_empty_columns == 0);
@@ -133,7 +133,7 @@ static int test_dual_fixing_with_structural_gpu_enabled(void)
     init_linear_problem(&problem, 1, 1, 1, A_values, A_columns, A_rows,
                         row_lower, row_upper, Q_rows, R_rows, c, box_indices,
                         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     stats = prefos_get_stats(presolver);
@@ -144,7 +144,7 @@ static int test_dual_fixing_with_structural_gpu_enabled(void)
     prefos_free_presolver(presolver);
 
     c[0] = 0.0;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_stats(presolver)->dual_fixed_columns == 1);
@@ -162,7 +162,7 @@ static int test_dual_fixing_with_structural_gpu_enabled(void)
 
     c[0] = 1.0;
     box_lower[0] = -INFINITY;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_PRIMAL_UNBOUNDED);
     prefos_free_presolver(presolver);
@@ -192,7 +192,7 @@ static int test_zero_objective_infinite_dual_fixing(void)
     init_linear_problem(&problem, 1, 1, 1, A_values, A_columns, A_rows,
                         row_lower, row_upper, Q_rows, R_rows, c,
                         box_indices, box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_reduced_problem(presolver)->n == 0);
@@ -215,7 +215,7 @@ static int test_zero_objective_infinite_dual_fixing(void)
     row_upper[0] = -2.0;
     box_lower[0] = -INFINITY;
     box_upper[0] = 0.0;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_postsolve_primal_dual(
@@ -255,7 +255,7 @@ static int test_singleton_column_substitution(void)
     init_linear_problem(&problem, 2, 1, 2, A_values, A_columns, A_rows,
                         row_side, row_side, Q_rows, R_rows, c, box_indices,
                         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -310,8 +310,7 @@ static int test_singleton_residual_row_preserves_fixed_shift(void)
     problem.Q.values = Q_values;
     problem.Q.column_indices = Q_columns;
     problem.Q.nnz = 3;
-    CHECK(prefos_create_presolver(&problem, NULL, &presolver) ==
-          PREFOS_STATUS_OK);
+    CHECK(create_native_presolver(&problem, NULL, &presolver) == PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_stats(presolver)->residual_row_substitutions == 1);
     reduced = prefos_get_reduced_problem(presolver);
@@ -371,7 +370,7 @@ static int test_singleton_equality_retains_two_sided_box(void)
     problem.Q.column_indices = Q_columns;
     problem.Q.nnz = 1;
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -439,7 +438,7 @@ static int test_singleton_implied_free_avoids_large_bound_cancellation(void)
             row_lower, row_upper, Q_rows, R_rows, c, box_indices,
             box_lower, box_upper);
 
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_OK);
         reduced = prefos_get_reduced_problem(presolver);
@@ -489,7 +488,7 @@ static int test_one_sided_singleton_reductions(void)
         problem.Q.values = Q_values;
         problem.Q.column_indices = Q_columns;
         problem.Q.nnz = 1;
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         status = prefos_run_presolve(presolver);
         CHECK(status == PREFOS_STATUS_REDUCED);
@@ -536,7 +535,7 @@ static int test_one_sided_singleton_reductions(void)
                             row_side, row_side, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
         settings.parallel_column_reduction = 0;
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
         reduced = prefos_get_reduced_problem(presolver);
@@ -585,7 +584,7 @@ static int test_one_sided_singleton_reductions(void)
                             row_lower, row_upper, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
         settings.dual_fixing = 0;
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
         reduced = prefos_get_reduced_problem(presolver);
@@ -624,7 +623,7 @@ static int test_one_sided_singleton_reductions(void)
         init_linear_problem(&problem, 2, 1, 2, A_values, A_columns, A_rows,
                             row_lower, row_upper, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
-        CHECK(prefos_create_presolver(&problem, NULL, &presolver) ==
+        CHECK(create_native_presolver(&problem, NULL, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
         CHECK(prefos_get_reduced_problem(presolver)->n == 0);
@@ -668,7 +667,7 @@ static int test_one_sided_singleton_reductions(void)
         init_linear_problem(&problem, 2, 1, 2, A_values, A_columns, A_rows,
                             row_side, row_side, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
         CHECK(prefos_get_reduced_problem(presolver)->n == 1);
@@ -720,7 +719,7 @@ static int test_bounded_doubleton_substitution(void)
     init_linear_problem(&problem, 2, 1, 2, A_values, A_columns, A_rows,
                         row_side, row_side, Q_rows, R_rows, c, box_indices,
                         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -772,7 +771,7 @@ static int test_bounded_doubleton_substitution(void)
             positive_A_columns, positive_A_rows, positive_side, positive_side,
             positive_Q_rows, positive_R_rows, positive_c,
             positive_box_indices, positive_box_lower, positive_box_upper);
-        CHECK(prefos_create_presolver(&positive_problem, &positive_settings,
+        CHECK(create_native_presolver(&positive_problem, &positive_settings,
                                       &positive_presolver) == PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(positive_presolver) == PREFOS_STATUS_REDUCED);
         CHECK(prefos_postsolve_primal_dual(
@@ -817,7 +816,7 @@ static int test_bounded_doubleton_substitution(void)
             target_A_rows, target_side, target_side, target_Q_rows,
             target_R_rows, target_c, target_box_indices, target_box_lower,
             target_box_upper);
-        CHECK(prefos_create_presolver(&target_problem, &target_settings,
+        CHECK(create_native_presolver(&target_problem, &target_settings,
                                       &target_presolver) == PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(target_presolver) == PREFOS_STATUS_REDUCED);
         CHECK(prefos_postsolve_primal_dual(
@@ -871,7 +870,7 @@ static int test_materialized_propagation_dual_source(void)
         &problem, 3, 2, 5, A_values, A_columns, A_rows,
         row_lower, row_upper, Q_rows, R_rows, c, box_indices,
         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -933,7 +932,7 @@ static int test_budgeted_materialized_propagation_closure(void)
         &problem, 4, 3, 7, A_values, A_columns, A_rows,
         row_lower, row_upper, Q_rows, R_rows, c, box_indices,
         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -973,7 +972,7 @@ static int test_bounded_doubleton_skips_dirty_rows(void)
     init_linear_problem(&problem, 4, 2, 5, A_values, A_columns, A_rows,
                         row_side, row_side, Q_rows, R_rows, c, box_indices,
                         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     status = prefos_run_presolve(presolver);
     CHECK(status == PREFOS_STATUS_REDUCED || status == PREFOS_STATUS_OK);
@@ -1045,7 +1044,7 @@ static int test_bounded_doubleton_has_zero_net_fill(void)
         &problem, 12, 11, 22, A_values, A_columns, A_rows,
         row_lower, row_upper, Q_rows, R_rows, c, box_indices,
         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_stats(
@@ -1107,7 +1106,7 @@ static int test_bounded_doubleton_exposes_parallel_columns(void)
         &problem, 3, 6, 12, A_values, A_columns, A_rows,
         row_lower, row_upper, Q_rows, R_rows, c, box_indices,
         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_stats(
@@ -1166,7 +1165,7 @@ static int test_materialized_doubleton_in_place_fill(void)
         &problem, 4, 4, 8, A_values, A_columns, A_rows,
         row_lower, row_upper, Q_rows, R_rows, c, box_indices,
         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1223,7 +1222,7 @@ static int test_materialized_parallel_rows_preserve_fill_targets(void)
         &problem, 4, 3, 8, A_values, A_columns, A_rows,
         row_lower, row_upper, Q_rows, R_rows, c, box_indices,
         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1277,7 +1276,7 @@ static int test_parallel_row_roundoff_gap_is_snapped(void)
         &problem, 2, 2, 4, A_values, A_columns, A_rows,
         row_lower, row_upper, Q_rows, R_rows, c, box_indices,
         box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1292,7 +1291,7 @@ static int test_parallel_row_roundoff_gap_is_snapped(void)
     prefos_free_presolver(presolver);
 
     row_upper[1] = -side - 1e-8;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_OK);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1344,7 +1343,7 @@ static int test_materialized_closure_preserves_residual_source_exclusion(void)
     problem.Q.values = Q_values;
     problem.Q.column_indices = Q_columns;
     problem.Q.nnz = 5;
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     CHECK(prefos_get_stats(presolver)->residual_row_substitutions == 1);
@@ -1405,7 +1404,7 @@ static int test_materialized_singleton_row_update_survives_compaction(void)
         row_lower, row_upper, Q_rows, R_rows, c, box_indices,
         box_lower, box_upper);
 
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1465,7 +1464,7 @@ static int test_substitution_targets_survive_column_reductions(void)
     init_linear_problem(
         &problem, 6, 4, 9, A_values, A_columns, A_rows, row_side, row_side,
         Q_rows, R_rows, c, box_indices, box_lower, box_upper);
-    CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
     reduced = prefos_get_reduced_problem(presolver);
@@ -1527,7 +1526,7 @@ static int test_parallel_column_reductions(void)
         init_linear_problem(&problem, 4, 3, 8, A_values, A_columns, A_rows,
                             row_lower, row_upper, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
         reduced = prefos_get_reduced_problem(presolver);
@@ -1566,7 +1565,7 @@ static int test_parallel_column_reductions(void)
         init_linear_problem(&problem, 4, 2, 8, A_values, A_columns, A_rows,
                             row_lower, row_upper, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
         reduced = prefos_get_reduced_problem(presolver);
@@ -1611,8 +1610,7 @@ static int test_parallel_column_reductions(void)
             &problem, 3, 2, 6, A_values, A_columns, A_rows,
             row_lower, row_upper, Q_rows, R_rows, c,
             box_indices, box_lower, box_upper);
-        CHECK(prefos_create_presolver(
-                  &problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) ==
               PREFOS_STATUS_REDUCED);
@@ -1648,7 +1646,7 @@ static int test_parallel_column_reductions(void)
         init_linear_problem(&problem, 3, 2, 6, A_values, A_columns, A_rows,
                             row_side, row_side, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
         CHECK(prefos_get_reduced_problem(presolver)->n == 2);
@@ -1678,7 +1676,7 @@ static int test_parallel_column_reductions(void)
         init_linear_problem(&problem, 2, 1, 2, A_values, A_columns, A_rows,
                             row_side, row_side, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_PRIMAL_UNBOUNDED);
         prefos_free_presolver(presolver);
@@ -1732,8 +1730,7 @@ static int test_parallel_column_cache_after_row_removal(void)
     problem.box_upper = box_upper;
     settings.remove_redundant_rows = 1;
 
-    CHECK(prefos_create_presolver(
-              &problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) ==
           PREFOS_STATUS_REDUCED);
@@ -1770,8 +1767,7 @@ static int test_singleton_rows_expose_parallel_columns(void)
         &problem, 4, 3, 6, A_values, A_columns, A_rows,
         row_lower, row_upper, Q_rows, R_rows, c,
         box_indices, box_lower, box_upper);
-    CHECK(prefos_create_presolver(
-              &problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     CHECK(prefos_run_presolve(presolver) ==
           PREFOS_STATUS_REDUCED);
@@ -1842,8 +1838,7 @@ static int test_deferred_activity_wave_consistency(void)
     settings.dual_fixing = 0;
     settings.parallel_column_reduction = 0;
 
-    CHECK(prefos_create_presolver(
-              &problem, &settings, &presolver) ==
+    CHECK(create_native_presolver(&problem, &settings, &presolver) ==
           PREFOS_STATUS_OK);
     status = prefos_run_presolve(presolver);
     CHECK(status == PREFOS_STATUS_REDUCED);
@@ -1891,7 +1886,7 @@ static int test_redundant_sides_and_bounds(void)
         init_linear_problem(&problem, 2, 1, 2, A_values, A_columns, A_rows,
                             row_lower, row_upper, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
         reduced = prefos_get_reduced_problem(presolver);
@@ -1926,7 +1921,7 @@ static int test_redundant_sides_and_bounds(void)
         init_linear_problem(&problem, 2, 1, 2, A_values, A_columns, A_rows,
                             row_lower, row_upper, Q_rows, R_rows, c, box_indices,
                             box_lower, box_upper);
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
         reduced = prefos_get_reduced_problem(presolver);
@@ -1937,7 +1932,7 @@ static int test_redundant_sides_and_bounds(void)
 
         settings.propagated_bound_policy =
             PREFOS_PROPAGATED_BOUND_POLICY_FIRST_ORDER;
-        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+        CHECK(create_native_presolver(&problem, &settings, &presolver) ==
               PREFOS_STATUS_OK);
         CHECK(prefos_run_presolve(presolver) != PREFOS_STATUS_INVALID_ARGUMENT);
         CHECK(close_to(prefos_get_reduced_problem(presolver)->box_lower[0], 0.0));

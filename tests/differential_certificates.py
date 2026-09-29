@@ -304,7 +304,7 @@ def stress_settings(library, gpu):
     return settings
 
 
-def run_ray_seed(library, seed, gpu, bounded):
+def run_ray_seed(library, seed, gpu, bounded, enable_local=False):
     rng = np.random.default_rng(seed)
     n = int(rng.integers(4, 13))
     A = np.zeros((n - 1, n))
@@ -341,6 +341,14 @@ def run_ray_seed(library, seed, gpu, bounded):
     if status != 0:
         raise AssertionError(f"ray create failed at seed {seed}: {status}")
     try:
+        # Keep a nontrivial reduced model on which to construct a certificate or
+        # ray. Default local elimination can prove these deliberately simple
+        # stress models infeasible/unbounded before a postsolve target exists.
+        if not enable_local and hasattr(library, "prefos_set_local_elimination_settings"):
+            setter = library.prefos_set_local_elimination_settings
+            setter.argtypes = [ct.c_void_p, ct.c_void_p]
+            setter.restype = ct.c_int
+            assert setter(presolver, None) == 0
         status = library.prefos_run_presolve(presolver)
         if status not in (0, 1):
             raise AssertionError(f"ray presolve failed at seed {seed}: {status}")
@@ -364,7 +372,7 @@ def run_ray_seed(library, seed, gpu, bounded):
         library.prefos_free_presolver(presolver)
 
 
-def run_certificate_seed(library, seed, gpu):
+def run_certificate_seed(library, seed, gpu, enable_local=False):
     rng = np.random.default_rng(seed)
     n = int(rng.integers(4, 13))
     scales = rng.uniform(0.5, 1.75, n - 1)
@@ -399,6 +407,14 @@ def run_certificate_seed(library, seed, gpu):
     if status != 0:
         raise AssertionError(f"certificate create failed at seed {seed}: {status}")
     try:
+        # Keep a nontrivial reduced model on which to construct a certificate or
+        # ray. Default local elimination can prove these deliberately simple
+        # stress models infeasible/unbounded before a postsolve target exists.
+        if not enable_local and hasattr(library, "prefos_set_local_elimination_settings"):
+            setter = library.prefos_set_local_elimination_settings
+            setter.argtypes = [ct.c_void_p, ct.c_void_p]
+            setter.restype = ct.c_int
+            assert setter(presolver, None) == 0
         status = library.prefos_run_presolve(presolver)
         if status not in (0, 1):
             raise AssertionError(

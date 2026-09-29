@@ -127,7 +127,8 @@ def check_case(lib, model, local, seed, family, gpu=False):
     p = ct.c_void_p()
     assert lib.prefos_create_presolver(ct.byref(problem), ct.byref(native), ct.byref(p)) == 0
     try:
-        assert lib.prefos_set_local_elimination_settings(p, ct.byref(local)) == 0
+        if local is not None:
+            assert lib.prefos_set_local_elimination_settings(p, ct.byref(local)) == 0
         outcomes = []
         for repeat in range(2 if seed == 0 else 1):
             status = lib.prefos_run_presolve(p)
@@ -185,13 +186,13 @@ def recovery_suites(lib, seeds, gpu):
     settings.max_eliminations = 1
     enabled = EnabledLibrary(lib, settings)
     for seed in range(seeds):
-        run_certificate_seed(enabled, seed, gpu)
-        run_ray_seed(enabled, seed, gpu, bounded=False)
-        run_ray_seed(enabled, seed, gpu, bounded=True)
+        run_certificate_seed(enabled, seed, gpu, enable_local=True)
+        run_ray_seed(enabled, seed, gpu, bounded=False, enable_local=True)
+        run_ray_seed(enabled, seed, gpu, bounded=True, enable_local=True)
     settings.affine_elimination = 0
     projected = EnabledLibrary(lib, settings)
     for seed in range(seeds):
-        run_certificate_seed(projected, seed, gpu)
+        run_certificate_seed(projected, seed, gpu, enable_local=True)
     mixed = EnabledLibrary(lib, lib.prefos_default_local_elimination_settings())
     for seed in range(seeds):
         conic_seed(mixed, seed, use_gpu=gpu)
@@ -219,7 +220,7 @@ def main():
                 settings.affine_elimination = 0
                 settings.max_row_growth = 64
                 settings.max_generated_rows = 64
-            result = check_case(lib, factory(seed), settings, seed, family, args.gpu)
+            result = check_case(lib, factory(seed), settings if family == "projection" else None, seed, family, args.gpu)
             accepted = result["affine_eliminations" if family == "affine" else "projected_variables"]
             assert accepted > 0 or (family == "projection" and result["numerical_rejections"] > 0), result
             assert result["work"] <= settings.max_work and result["log_nonzeros"] <= settings.max_log_nonzeros

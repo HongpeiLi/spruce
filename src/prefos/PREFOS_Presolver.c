@@ -2200,6 +2200,14 @@ static PreFOSStatus run_materialized_parallel_row_closure(
 
 PreFOSStatus prefos_run_presolve(PreFOSPresolver *presolver)
 {
+    if (!presolver) return PREFOS_STATUS_INVALID_ARGUMENT;
+    presolver->local_config_locked = 1;
+    return presolver->local_enabled ? prefos_local_pipeline_run(presolver)
+                                    : prefos_internal_run_native(presolver);
+}
+
+PreFOSStatus prefos_internal_run_native(PreFOSPresolver *presolver)
+{
     PreFOSStatus status;
     size_t n_fixed_total = 0, n_substituted_total = 0;
     size_t n_parallel_removed = 0, i;
@@ -2221,7 +2229,6 @@ PreFOSStatus prefos_run_presolve(PreFOSPresolver *presolver)
 
     if (!presolver) return PREFOS_STATUS_INVALID_ARGUMENT;
     presolver->local_config_locked = 1;
-    if (presolver->local_enabled) return prefos_local_pipeline_run(presolver);
     memset(&shared_column_workspace, 0, sizeof(shared_column_workspace));
     prefos_internal_free_linear_propagation_cache(presolver);
     prefos_internal_cuda_workspace_release(presolver);

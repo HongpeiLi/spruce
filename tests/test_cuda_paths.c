@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <PreFOS/PreFOS.h>
+#include "native_presolver.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -183,10 +183,8 @@ static int test_bulk_linear_and_structural_paths(void)
     cpu_settings.linear_propagation_gpu = 0;
     cpu_settings.structural_reductions_gpu = 0;
 
-    if (prefos_create_presolver(&problem, &gpu_settings, &gpu) !=
-            PREFOS_STATUS_OK ||
-        prefos_create_presolver(&problem, &cpu_settings, &cpu) !=
-            PREFOS_STATUS_OK)
+    if (create_native_presolver(&problem, &gpu_settings, &gpu) != PREFOS_STATUS_OK ||
+        create_native_presolver(&problem, &cpu_settings, &cpu) != PREFOS_STATUS_OK)
         goto cleanup;
     if (prefos_run_presolve(gpu) != PREFOS_STATUS_REDUCED ||
         prefos_run_presolve(cpu) != PREFOS_STATUS_REDUCED)
@@ -304,8 +302,7 @@ static int test_parallel_row_and_cone_activity_paths(void)
     settings.remove_redundant_rows = 1;
     settings.cone_aware_row_activity = 1;
     settings.structural_reductions_gpu = 1;
-    if (prefos_create_presolver(&problem, &settings, &presolver) !=
-        PREFOS_STATUS_OK)
+    if (create_native_presolver(&problem, &settings, &presolver) != PREFOS_STATUS_OK)
         goto cleanup;
     {
         PreFOSStatus status = prefos_run_presolve(presolver);
@@ -374,8 +371,7 @@ static int test_direct_cone_gpu_path(void)
     settings.cone_propagation = 1;
     settings.max_cone_propagation_rounds = 1;
     settings.linear_propagation_gpu = 1;
-    if (prefos_create_presolver(&problem, &settings, &presolver) !=
-        PREFOS_STATUS_OK)
+    if (create_native_presolver(&problem, &settings, &presolver) != PREFOS_STATUS_OK)
         goto cleanup;
     {
         PreFOSStatus status = prefos_run_presolve(presolver);
@@ -460,8 +456,7 @@ static int test_affine_cone_gpu_path(void)
     settings.cone_propagation = 1;
     settings.max_cone_propagation_rounds = 1;
     settings.linear_propagation_gpu = 1;
-    if (prefos_create_presolver(&problem, &settings, &presolver) !=
-        PREFOS_STATUS_OK)
+    if (create_native_presolver(&problem, &settings, &presolver) != PREFOS_STATUS_OK)
         goto cleanup;
     {
         PreFOSStatus status = prefos_run_presolve(presolver);

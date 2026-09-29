@@ -3,30 +3,44 @@
 
 # General local elimination
 
-`PreFOS/LocalElimination.h` exposes an optional CPU stage before the ordinary
-presolver. It recognizes algebraic conditions rather than named model families,
-path layouts, variable names, or a fixed strategy. It is disabled by default.
-The existing `PreFOSSettings` layout and default behavior are unchanged.
+General local elimination runs automatically before the ordinary presolver,
+including when the caller supplies `PreFOSSettings` or uses strict settings.
+It recognizes algebraic conditions rather than named model families, path
+layouts, variable names, or a fixed strategy. Existing `create -> run` callers
+receive this behavior without an extra API call. The `PreFOSSettings` layout
+remains unchanged.
 
 ```c
-#include <PreFOS/LocalElimination.h>
+#include <PreFOS/PreFOS.h>
 
 PreFOSPresolver *presolver = NULL;
 PreFOSStatus status = prefos_create_presolver(&problem, NULL, &presolver);
 if (status == PREFOS_STATUS_OK)
 {
-    PreFOSLocalEliminationSettings local =
-        prefos_default_local_elimination_settings();
-    status = prefos_set_local_elimination_settings(presolver, &local);
-    if (status == PREFOS_STATUS_OK) status = prefos_run_presolve(presolver);
+    status = prefos_run_presolve(presolver);
     /* Use the usual reduced-model, postsolve and verification APIs. */
 }
 prefos_free_presolver(presolver);
 ```
 
-Configure the stage before the first presolve attempt. The setter copies the
-settings; passing `NULL` disables the stage. Repeated presolve calls rebuild the
-stage from the original model and replace all prior recovery records.
+`PreFOS/LocalElimination.h` is needed only to customize, disable, or inspect the
+stage. To disable it, call
+`prefos_set_local_elimination_settings(presolver, NULL)` before the first run.
+To tune it, obtain `prefos_default_local_elimination_settings()`, edit the budget
+fields, and pass the struct to the setter. The setter copies the settings.
+Repeated presolve calls start from the original model and replace prior recovery
+state. The existing settings for individual native passes still control those
+passes; they do not disable the preceding local stage.
+
+A budgeted preflight screens source equalities and objective/cone participation
+before allocating the mutable sparse workspace or expanding Q. It uses at most
+one byte per variable and can stop before allocating that array when no source
+equality or zero-cost box variable exists. This is a conservative filter, not a
+full symbolic elimination test. If screening or the full checks accept no
+transformation, the original presolver runs directly on its existing input copy.
+A composed child is created only after a successful local reduction, and runs
+the native passes directly so the automatic stage is never recursively applied.
+
 `prefos_get_local_elimination_stats()` reports its work, accepted transformations,
 budget/numerical rejections, generated rows, stored coefficients, and elapsed time.
 The ordinary total presolve timer includes this stage and its adapter overhead.
@@ -107,8 +121,8 @@ normals, and projected row multipliers. Infeasibility certificates use the same
 linear dual map without objective terms. Unbounded rays use homogeneous
 substitution and homogeneous projection intervals.
 
-The adapter runs the ordinary presolver on the locally reduced model and composes
-both recovery maps. It keeps ownership explicit: the child owns the final reduced
+When at least one local transformation succeeds, the adapter runs the ordinary
+presolver on that reduced model and composes both recovery maps. It keeps ownership explicit: the child owns the final reduced
 model, and the parent exposes a borrowed view. Temporary sparse workspaces and
 the intermediate input copy are released before solving; only the recovery log
 and coordinate maps remain in the local stage.
@@ -138,9 +152,15 @@ The implementation is contained in `src/prefos/local/`:
 | `PREFOS_LocalRecovery.c` | Reverse primal/dual/certificate/ray replay |
 | `PREFOS_LocalPipeline.c` | Public configuration and native-pass adapter |
 
-`ctest` includes `prefos_local_elimination_tests`, covering analytic KKT recovery,
+`ctest` includes `prefos_local_elimination_tests`, exercising the default entry
+point and covering analytic KKT recovery,
 R duplicates, unsorted input, projection rejection, certificates, rays, repeated
-calls, and public configuration. The C++ smoke test includes the installed header.
+calls, and public configuration. The C++ smoke test includes the installed header. Native pass-isolation tests
+explicitly disable this stage because they assert particular rows and per-pass
+counters. Default end-to-end behavior is covered separately by the analytic and
+solver-backed suites. Certificate/ray stress tests can also opt out to retain a
+nontrivial reduced model instead of proving their simple instances infeasible or
+unbounded during presolve.
 The optional solver-backed suite runs with NumPy, SciPy, and Clarabel:
 
 ```bash
@@ -189,7 +209,30 @@ claim. The restrictive cap demonstrates that too little elimination may not
 amortize workspace construction. The default is therefore 10,000 eliminations,
 with separate work, fill, row-growth and numerical limits still enforced.
 
-CUDA 12.6.2 compilation passed in CPU build job `7840694`. At the time of this
-report the GPU runtime suite is queued as job `7840741`; runtime correctness on
-an allocated GPU is not yet claimed. Machine-readable reports and Slurm logs
+CUDA 12.6.2 compilation of the initial version passed in CPU build job `7840694`.
+The initial GPU runtime job `7840741` was superseded by the default-enabled
+validation run; runtime correctness on an allocated GPU is not yet claimed. Machine-readable reports and Slurm logs
 are retained under `/projects/p53143/tqd3850/prefos-research/reports/` and `logs/`.
+
+### Default-enabled validation
+
+The default-enabled implementation passed Release job `7863322`: all five C/C++
+targets, the installed consumer, the 185 optimization/budget cases, 300 recovery
+compatibility cases, the original differential scripts, and the license audit.
+The affine/path cases now deliberately omit the configuration setter. ASan/UBSan
+job `7863368` passed the C/C++ targets and the new differential suite. Job
+`7863667` additionally checked repeated default-native recovery and explicit
+opt-out on models screened by their linear cost, Q, or R in both builds.
+
+On the same two equality-coupled synthetic QPs, five-run median total times in
+job `7863322` were 12.59 vs 9.61 ms (2,000 variables, disabled vs automatic) and
+49.13 vs 32.66 ms (10,000 variables). The separate screening experiment used
+10,000-variable inequality QPs with no eligible pivot. Screening itself took
+0.063 ms with nonzero linear costs and 0.109 ms when diagonal Q ruled out
+zero-cost auxiliaries; no mutable sparse workspace or child presolver was built.
+Total times in that experiment were 81.70 vs 82.23 ms and 38.14 vs 38.98 ms.
+These small timing differences are observations on synthetic models, not a
+universal overhead bound.
+
+CUDA compilation passed in job `7863369`. GPU runtime job `7863387` supersedes
+the initial pending job and is still queued as of this update.

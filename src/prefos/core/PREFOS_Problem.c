@@ -851,6 +851,8 @@ PreFOSStatus prefos_create_presolver(const PreFOSProblemData *problem,
     result = (PreFOSPresolver *) calloc(1, sizeof(PreFOSPresolver));
     if (!result) return PREFOS_STATUS_OUT_OF_MEMORY;
     result->settings = actual_settings;
+    result->local_enabled = 1;
+    result->local_settings = prefos_default_local_elimination_settings();
     status = copy_problem(problem, &result->original);
     if (status != PREFOS_STATUS_OK)
     {
@@ -877,16 +879,27 @@ PreFOSStatus prefos_create_presolver(const PreFOSProblemData *problem,
     return PREFOS_STATUS_OK;
 }
 
-void prefos_free_presolver(PreFOSPresolver *presolver)
+void prefos_internal_clear_presolve_state(PreFOSPresolver *presolver)
 {
+    PreFOSProblemData original;
+    PreFOSSettings settings;
+    PreFOSLocalEliminationSettings local_settings;
+    int local_enabled, local_config_locked;
+    size_t normalized_variables, normalized_cones;
     if (!presolver) return;
+    original = presolver->original;
+    settings = presolver->settings;
+    local_settings = presolver->local_settings;
+    local_enabled = presolver->local_enabled;
+    local_config_locked = presolver->local_config_locked;
+    normalized_variables = presolver->normalized_nonnegative_variables;
+    normalized_cones = presolver->normalized_nonnegative_cones;
     prefos_local_pipeline_clear(presolver);
     prefos_internal_free_linear_propagation_cache(presolver);
     prefos_internal_cuda_workspace_release(presolver);
     prefos_internal_clear_working_matrix_cache(presolver);
     prefos_internal_free_psd_face_reductions(presolver->psd_face_reductions,
-                                          presolver->original.n_cones);
-    prefos_internal_free_problem_data(&presolver->original);
+                                             presolver->original.n_cones);
     prefos_internal_free_reduced_problem(&presolver->reduced);
     free(presolver->original_to_reduced);
     free(presolver->original_to_reduced_rows);
@@ -942,5 +955,20 @@ void prefos_free_presolver(PreFOSPresolver *presolver)
     free(presolver->cone_collapse_source_rows);
     free(presolver->facial_reductions);
     presolve_transformation_log_free(&presolver->transformations);
+    memset(presolver, 0, sizeof(*presolver));
+    presolver->original = original;
+    presolver->settings = settings;
+    presolver->local_settings = local_settings;
+    presolver->local_enabled = local_enabled;
+    presolver->local_config_locked = local_config_locked;
+    presolver->normalized_nonnegative_variables = normalized_variables;
+    presolver->normalized_nonnegative_cones = normalized_cones;
+}
+
+void prefos_free_presolver(PreFOSPresolver *presolver)
+{
+    if (!presolver) return;
+    prefos_internal_clear_presolve_state(presolver);
+    prefos_internal_free_problem_data(&presolver->original);
     free(presolver);
 }
