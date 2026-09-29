@@ -4053,6 +4053,72 @@ static int test_interleaved_row_and_bound_postsolve(void)
     return 0;
 }
 
+static int test_cone_envelope_source_survives_compaction(void)
+{
+    /* Substitute x = -w into x + s = 1, retaining t = 1 for the RSOC. */
+    double values[] = {1.0, 1.0, 1.0, 1.0, 1.0};
+    int columns[] = {0, 3, 2, 0, 1};
+    int rows[] = {0, 2, 3, 5};
+    double lower[] = {0.0, 1.0, 1.0};
+    double upper[] = {0.0, 1.0, 1.0};
+    int Q_rows[] = {0, 0, 0, 0, 0};
+    int R_rows[] = {0};
+    double c[] = {0.0, 1.0, 0.0, 0.0};
+    int boxes[] = {0};
+    double box_lower[] = {-INFINITY};
+    double box_upper[] = {INFINITY};
+    int cone_indices[] = {1, 2, 3};
+    PreFOSConeBlock cone = {
+        PREFOS_CONE_ROTATED_SECOND_ORDER, 3, 0, cone_indices};
+    PreFOSProblemData problem;
+    int gpu;
+
+    memset(&problem, 0, sizeof(problem));
+    problem.n = 4;
+    problem.A = (PreFOSCsrMatrix){3, 4, 5, values, columns, rows};
+    problem.constraint_lower = lower;
+    problem.constraint_upper = upper;
+    problem.Q = (PreFOSCsrMatrix){4, 4, 0, NULL, NULL, Q_rows};
+    problem.q_storage = PREFOS_Q_UPPER_TRIANGULAR;
+    problem.R = (PreFOSCsrMatrix){0, 4, 0, NULL, NULL, R_rows};
+    problem.c = c;
+    problem.n_box = 1;
+    problem.box_indices = boxes;
+    problem.box_lower = box_lower;
+    problem.box_upper = box_upper;
+    problem.n_cones = 1;
+    problem.cones = &cone;
+
+    /* The GPU setting also exercises the noncached CPU fallback compactor. */
+    for (gpu = 0; gpu <= 1; ++gpu)
+    {
+        PreFOSSettings settings = prefos_strict_settings();
+        PreFOSPresolver *presolver = NULL;
+        const PreFOSPresolvedProblem *reduced;
+        PreFOSPrimalVerification verification;
+        double feasible[] = {1.0, 1.0, 0.0};
+        double invalid[] = {1.0, 2.0, 0.0};
+        settings.structural_reductions_gpu = gpu;
+        CHECK(prefos_create_presolver(&problem, &settings, &presolver) ==
+              PREFOS_STATUS_OK);
+        CHECK(prefos_run_presolve(presolver) == PREFOS_STATUS_REDUCED);
+        reduced = prefos_get_reduced_problem(presolver);
+        CHECK(prefos_get_stats(presolver)->substituted_free_variables == 1);
+        CHECK(reduced->n == 3 && reduced->A.rows == 2 && reduced->A.nnz == 3);
+        CHECK(reduced->A.column_indices[0] == 1);
+        CHECK(close_to(reduced->constraint_lower[0], 1.0));
+        CHECK(close_to(reduced->constraint_upper[0], 1.0));
+        CHECK(prefos_verify_postsolve_primal(presolver, feasible, 1e-12,
+                                           &verification) == PREFOS_STATUS_OK);
+        CHECK(verification.passed);
+        CHECK(prefos_verify_postsolve_primal(presolver, invalid, 1e-12,
+                                           &verification) == PREFOS_STATUS_OK);
+        CHECK(!verification.passed && verification.reduced_row_violation > 0.5);
+        prefos_free_presolver(presolver);
+    }
+    return 0;
+}
+
 static int test_cone_linked_free_column_substitution(void)
 {
     double A_values[] = {1.0, -1.0, 1.0, 1.0, 1.0};
@@ -5204,6 +5270,7 @@ int main(void)
     if (test_infeasible_parallel_rows()) return 1;
     if (test_interleaved_row_and_bound_postsolve()) return 1;
     if (test_cone_linked_free_column_substitution()) return 1;
+    if (test_cone_envelope_source_survives_compaction()) return 1;
     if (test_ternary_free_column_substitution()) return 1;
     if (test_lp_ternary_free_column_substitution()) return 1;
     if (test_chained_free_column_substitution()) return 1;

@@ -1066,8 +1066,11 @@ static PreFOSStatus compact_current_working_matrix(
         double lower, upper;
         long double minimum = 0.0L, maximum = 0.0L;
         int activity_valid = 1;
+        /* Cone envelopes are internal bounds; their source rows stay in A. */
         int classify_row =
             classify_changed_rows &&
+            !(presolver->nonmaterialized_bound_source_rows &&
+              presolver->nonmaterialized_bound_source_rows[row]) &&
             (exhaustive_row_classification ||
              (presolver->rows_require_materialization &&
               presolver->rows_require_materialization[row]));
@@ -1416,9 +1419,12 @@ PreFOSStatus prefos_internal_compact_a(PreFOSPresolver *presolver)
          * costly because classification uses directed arithmetic. In the
          * default budgeted mode, only rows whose algebra changed through a
          * substitution need another check; exhaustive settings retain the
-         * full final verification.
+         * full final verification. Internal cone envelopes cannot justify
+         * dropping the source rows that enforce those bounds in the output.
          */
         if (presolver->settings.remove_redundant_rows &&
+            !(presolver->nonmaterialized_bound_source_rows &&
+              presolver->nonmaterialized_bound_source_rows[row]) &&
             remaining > 0 &&
             (exhaustive_row_classification ||
              !presolver->rows_require_materialization ||
