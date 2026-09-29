@@ -7,7 +7,9 @@
 #include "PREFOS_CudaWorkspaceInternal.cuh"
 
 #include <cub/block/block_reduce.cuh>
+#include <cub/warp/warp_reduce.cuh>
 #include <cuda_runtime.h>
+#include <type_traits>
 
 #include <cfloat>
 #include <chrono>
@@ -160,6 +162,22 @@ void free_context(PreFOSCudaLinearPropagationContext *context)
         cudaFreeAsync(context->lower_source_rows, context->stream);
         cudaFreeAsync(context->upper_source_rows, context->stream);
         cudaFreeAsync(context->long_rows, context->stream);
+        cudaFreeAsync(context->medium_rows, context->stream);
+        cudaFreeAsync(context->column_length_order, context->stream);
+        cudaFreeAsync(context->row_activity, context->stream);
+        cudaFreeAsync(context->candidate_packet, context->stream);
+        cudaFreeAsync(context->hash.keys_in, context->stream);
+        cudaFreeAsync(context->hash.keys_out, context->stream);
+        cudaFreeAsync(context->hash.ids_in, context->stream);
+        cudaFreeAsync(context->hash.ids_out, context->stream);
+        cudaFreeAsync(context->hash.support, context->stream);
+        cudaFreeAsync(context->hash.coefficient, context->stream);
+        cudaFreeAsync(context->hash.active, context->stream);
+        cudaFreeAsync(context->hash.eligible, context->stream);
+        cudaFreeAsync(context->hash.dirty, context->stream);
+        cudaFreeAsync(context->hash.sort_storage, context->stream);
+        if (context->linear_start) cudaEventDestroy(context->linear_start);
+        if (context->linear_stop) cudaEventDestroy(context->linear_stop);
         cudaFreeAsync(context->suspected_infeasible_row, context->stream);
         cudaFreeAsync(context->numerical_error, context->stream);
         cudaFreeAsync(context->cone_types, context->stream);
@@ -193,6 +211,13 @@ void free_context(PreFOSCudaLinearPropagationContext *context)
         cudaStreamSynchronize(context->stream);
         cudaStreamDestroy(context->stream);
     }
+    if (context->host_candidate_packet) cudaFreeHost(context->host_candidate_packet);
+    std::free(context->mirror_lower_bounds.data);
+    std::free(context->mirror_upper_bounds.data);
+    std::free(context->mirror_constraint_lower.data);
+    std::free(context->mirror_constraint_upper.data);
+    std::free(context->mirror_candidate_map.data);
+    std::free(context->mirror_remove_rows.data);
     delete context;
 }
 
@@ -450,14 +475,15 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_workspace_column_stats(
         }                                                                     \
     } while (0)
 
-    PREFOS_CUDA_WORKSPACE_STATS_CHECK(copy_to_device(
-        context->constraint_lower, constraint_lower, context->rows,
-        context->stream));
-    PREFOS_CUDA_WORKSPACE_STATS_CHECK(copy_to_device(
-        context->constraint_upper, constraint_upper, context->rows,
-        context->stream));
-    PREFOS_CUDA_WORKSPACE_STATS_CHECK(copy_to_device(
-        context->remove_rows, remove_rows, context->rows, context->stream));
+    PREFOS_CUDA_WORKSPACE_STATS_CHECK(prefos_cuda_update_vector(
+        context->constraint_lower, constraint_lower, context->rows, context->stream,
+        context->mirror_constraint_lower));
+    PREFOS_CUDA_WORKSPACE_STATS_CHECK(prefos_cuda_update_vector(
+        context->constraint_upper, constraint_upper, context->rows, context->stream,
+        context->mirror_constraint_upper));
+    PREFOS_CUDA_WORKSPACE_STATS_CHECK(
+        prefos_cuda_update_vector(context->remove_rows, remove_rows, context->rows,
+                                  context->stream, context->mirror_remove_rows));
     PREFOS_CUDA_WORKSPACE_STATS_CHECK(
         allocate_device(&device_degrees, context->columns, context->stream));
     PREFOS_CUDA_WORKSPACE_STATS_CHECK(allocate_device(
@@ -569,6 +595,11 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_workspace_create(
     for (size_t row = 0; row < rows; ++row)
         if (row_pointers[row + 1] - row_pointers[row] >= kLongRowThreshold)
             host_long_rows[context->n_long_rows++] = static_cast<int>(row);
+    for (size_t row = 0; row < rows; ++row)
+        if (row_pointers[row + 1] - row_pointers[row] >= 32 &&
+            row_pointers[row + 1] - row_pointers[row] < kLongRowThreshold)
+            host_long_rows[context->n_long_rows + context->n_medium_rows++] =
+                static_cast<int>(row);
 
     PREFOS_CUDA_CHECK(
         allocate_device(&context->row_pointers, rows + 1, context->stream));
@@ -595,6 +626,8 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_workspace_create(
         allocate_device(&context->upper_source_rows, columns, context->stream));
     PREFOS_CUDA_CHECK(
         allocate_device(&context->long_rows, context->n_long_rows, context->stream));
+    PREFOS_CUDA_CHECK(allocate_device(&context->medium_rows, context->n_medium_rows,
+                                      context->stream));
     PREFOS_CUDA_CHECK(
         allocate_device(&context->suspected_infeasible_row, 1, context->stream));
     PREFOS_CUDA_CHECK(allocate_device(&context->numerical_error, 1, context->stream));
@@ -623,16 +656,23 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_workspace_create(
     PREFOS_CUDA_CHECK(copy_to_device(context->column_indices, column_indices, nnz,
                                   context->stream));
     PREFOS_CUDA_CHECK(copy_to_device(context->values, values, nnz, context->stream));
-    PREFOS_CUDA_CHECK(copy_to_device(context->constraint_lower, constraint_lower, rows,
-                                  context->stream));
-    PREFOS_CUDA_CHECK(copy_to_device(context->constraint_upper, constraint_upper, rows,
-                                  context->stream));
-    PREFOS_CUDA_CHECK(copy_to_device(context->candidate_map, candidate_map, columns,
-                                  context->stream));
+    PREFOS_CUDA_CHECK(prefos_cuda_update_vector(
+        context->constraint_lower, constraint_lower, rows, context->stream,
+        context->mirror_constraint_lower));
+    PREFOS_CUDA_CHECK(prefos_cuda_update_vector(
+        context->constraint_upper, constraint_upper, rows, context->stream,
+        context->mirror_constraint_upper));
     PREFOS_CUDA_CHECK(
-        copy_to_device(context->remove_rows, remove_rows, rows, context->stream));
+        prefos_cuda_update_vector(context->candidate_map, candidate_map, columns,
+                                  context->stream, context->mirror_candidate_map));
+    PREFOS_CUDA_CHECK(prefos_cuda_update_vector(context->remove_rows, remove_rows,
+                                                rows, context->stream,
+                                                context->mirror_remove_rows));
     PREFOS_CUDA_CHECK(copy_to_device(context->long_rows, host_long_rows,
                                   context->n_long_rows, context->stream));
+    PREFOS_CUDA_CHECK(copy_to_device(context->medium_rows,
+                                     host_long_rows + context->n_long_rows,
+                                     context->n_medium_rows, context->stream));
     PREFOS_CUDA_CHECK(
         copy_to_device(context->cone_types, cone_types, n_cones, context->stream));
     PREFOS_CUDA_CHECK(copy_to_device(context->cone_starts, cone_starts,
@@ -692,7 +732,6 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_linear_propagation_round(
 {
     using Clock = std::chrono::steady_clock;
     auto total_start = Clock::now();
-    cudaEvent_t kernel_start = nullptr, kernel_stop = nullptr;
     cudaError_t status;
     int numerical_error = 0;
     float elapsed = 0.0F;
@@ -704,41 +743,63 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_linear_propagation_round(
     if (transfer_milliseconds) *transfer_milliseconds = 0.0;
     if (kernel_milliseconds) *kernel_milliseconds = 0.0;
 
-#define PREFOS_CUDA_ROUND_CHECK(call)                                                  \
+#define PREFOS_CUDA_ROUND_CHECK(call)                                               \
     do                                                                              \
     {                                                                               \
         status = (call);                                                            \
         if (status != cudaSuccess)                                                  \
         {                                                                           \
-            if (kernel_start) cudaEventDestroy(kernel_start);                       \
-            if (kernel_stop) cudaEventDestroy(kernel_stop);                         \
             return status_from_cuda(status);                                        \
         }                                                                           \
     } while (0)
 
-    PREFOS_CUDA_ROUND_CHECK(copy_to_device(context->lower_bounds, lower_bounds,
-                                        context->columns, context->stream));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_device(context->upper_bounds, upper_bounds,
-                                        context->columns, context->stream));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_device(context->constraint_lower,
-                                           constraint_lower, context->rows,
-                                           context->stream));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_device(context->constraint_upper,
-                                           constraint_upper, context->rows,
-                                           context->stream));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_device(context->remove_rows, remove_rows,
-                                           context->rows, context->stream));
+    if (context->columns >= 4096 && !context->candidate_packet)
+    {
+        context->candidate_capacity = context->columns / 32 + 32;
+        if (context->candidate_capacity > 8192) context->candidate_capacity = 8192;
+        size_t bytes =
+            sizeof(PreFOSCudaCandidateHeader) +
+            context->candidate_capacity * sizeof(PreFOSCudaBoundCandidate);
+        /* Bounded pinned staging (at most 256 KiB), with a dense overflow path. */
+        if (!context->host_candidate_packet)
+            PREFOS_CUDA_ROUND_CHECK(cudaMallocHost(
+                reinterpret_cast<void **>(&context->host_candidate_packet), bytes));
+        PREFOS_CUDA_ROUND_CHECK(
+            cudaMallocAsync(reinterpret_cast<void **>(&context->candidate_packet),
+                            bytes, context->stream));
+    }
+    if (!context->row_activity)
+        PREFOS_CUDA_ROUND_CHECK(
+            allocate_device(&context->row_activity, context->rows, context->stream));
+    PREFOS_CUDA_ROUND_CHECK(prefos_cuda_update_vector(
+        context->lower_bounds, lower_bounds, context->columns, context->stream,
+        context->mirror_lower_bounds));
+    PREFOS_CUDA_ROUND_CHECK(prefos_cuda_update_vector(
+        context->upper_bounds, upper_bounds, context->columns, context->stream,
+        context->mirror_upper_bounds));
+    PREFOS_CUDA_ROUND_CHECK(prefos_cuda_update_vector(
+        context->constraint_lower, constraint_lower, context->rows, context->stream,
+        context->mirror_constraint_lower));
+    PREFOS_CUDA_ROUND_CHECK(prefos_cuda_update_vector(
+        context->constraint_upper, constraint_upper, context->rows, context->stream,
+        context->mirror_constraint_upper));
+    PREFOS_CUDA_ROUND_CHECK(
+        prefos_cuda_update_vector(context->remove_rows, remove_rows, context->rows,
+                                  context->stream, context->mirror_remove_rows));
     if (candidate_map)
-        PREFOS_CUDA_ROUND_CHECK(copy_to_device(
-            context->candidate_map, candidate_map, context->columns,
-            context->stream));
-    PREFOS_CUDA_ROUND_CHECK(cudaEventCreate(&kernel_start));
-    PREFOS_CUDA_ROUND_CHECK(cudaEventCreate(&kernel_stop));
-    PREFOS_CUDA_ROUND_CHECK(cudaEventRecord(kernel_start, context->stream));
+        PREFOS_CUDA_ROUND_CHECK(prefos_cuda_update_vector(
+            context->candidate_map, candidate_map, context->columns, context->stream,
+            context->mirror_candidate_map));
+    if (!context->linear_start)
+        PREFOS_CUDA_ROUND_CHECK(cudaEventCreate(&context->linear_start));
+    if (!context->linear_stop)
+        PREFOS_CUDA_ROUND_CHECK(cudaEventCreate(&context->linear_stop));
+    PREFOS_CUDA_ROUND_CHECK(cudaEventRecord(context->linear_start, context->stream));
     initialize_round_kernel<<<column_blocks, kThreads, 0, context->stream>>>(
         context->columns, context->lower_candidates, context->upper_candidates,
         context->lower_source_rows, context->upper_source_rows,
-        context->suspected_infeasible_row, context->numerical_error);
+        context->suspected_infeasible_row, context->numerical_error,
+        context->candidate_packet);
     PREFOS_CUDA_ROUND_CHECK(cudaGetLastError());
     propagation_kernel<<<row_blocks, kThreads, 0, context->stream>>>(
         context->rows, context->row_pointers, context->column_indices,
@@ -748,67 +809,157 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_linear_propagation_round(
         maximum_inferred_bound_magnitude, context->lower_candidates,
         context->upper_candidates, context->lower_source_rows,
         context->upper_source_rows, context->suspected_infeasible_row,
-        context->numerical_error, false);
+        context->numerical_error, context->row_activity, false);
     PREFOS_CUDA_ROUND_CHECK(cudaGetLastError());
-    if (context->n_long_rows > 0)
+    if (context->n_medium_rows > 0)
     {
-        long_row_propagation_kernel<<<static_cast<unsigned int>(
-                                          context->n_long_rows),
-                                      kThreads, 0, context->stream>>>(
-            context->n_long_rows, context->long_rows, context->row_pointers,
-            context->column_indices, context->values, context->constraint_lower,
-            context->constraint_upper, context->candidate_map, context->remove_rows,
-            context->lower_bounds, context->upper_bounds, feasibility_tolerance,
-            maximum_inferred_bound_magnitude, context->lower_candidates,
-            context->upper_candidates, context->lower_source_rows,
-            context->upper_source_rows, context->suspected_infeasible_row,
-            context->numerical_error, false);
+        tiled_row_propagation_kernel<32>
+            <<<static_cast<unsigned int>((context->n_medium_rows + 7) / 8), kThreads,
+               0, context->stream>>>(
+                context->n_medium_rows, context->medium_rows, context->row_pointers,
+                context->column_indices, context->values, context->constraint_lower,
+                context->constraint_upper, context->candidate_map,
+                context->remove_rows, context->lower_bounds, context->upper_bounds,
+                feasibility_tolerance, maximum_inferred_bound_magnitude,
+                context->lower_candidates, context->upper_candidates,
+                context->lower_source_rows, context->upper_source_rows,
+                context->suspected_infeasible_row, context->numerical_error,
+                context->row_activity, false);
         PREFOS_CUDA_ROUND_CHECK(cudaGetLastError());
     }
-    propagation_kernel<<<row_blocks, kThreads, 0, context->stream>>>(
-        context->rows, context->row_pointers, context->column_indices,
-        context->values, context->constraint_lower, context->constraint_upper,
-        context->candidate_map, context->remove_rows, context->lower_bounds,
-        context->upper_bounds, feasibility_tolerance,
-        maximum_inferred_bound_magnitude, context->lower_candidates,
-        context->upper_candidates, context->lower_source_rows,
-        context->upper_source_rows, context->suspected_infeasible_row,
-        context->numerical_error, true);
-    PREFOS_CUDA_ROUND_CHECK(cudaGetLastError());
     if (context->n_long_rows > 0)
     {
-        long_row_propagation_kernel<<<static_cast<unsigned int>(
-                                          context->n_long_rows),
-                                      kThreads, 0, context->stream>>>(
-            context->n_long_rows, context->long_rows, context->row_pointers,
-            context->column_indices, context->values, context->constraint_lower,
-            context->constraint_upper, context->candidate_map, context->remove_rows,
-            context->lower_bounds, context->upper_bounds, feasibility_tolerance,
-            maximum_inferred_bound_magnitude, context->lower_candidates,
-            context->upper_candidates, context->lower_source_rows,
-            context->upper_source_rows, context->suspected_infeasible_row,
-            context->numerical_error, true);
+        tiled_row_propagation_kernel<256>
+            <<<static_cast<unsigned int>(context->n_long_rows), kThreads, 0,
+               context->stream>>>(
+                context->n_long_rows, context->long_rows, context->row_pointers,
+                context->column_indices, context->values, context->constraint_lower,
+                context->constraint_upper, context->candidate_map,
+                context->remove_rows, context->lower_bounds, context->upper_bounds,
+                feasibility_tolerance, maximum_inferred_bound_magnitude,
+                context->lower_candidates, context->upper_candidates,
+                context->lower_source_rows, context->upper_source_rows,
+                context->suspected_infeasible_row, context->numerical_error,
+                context->row_activity, false);
         PREFOS_CUDA_ROUND_CHECK(cudaGetLastError());
     }
-    PREFOS_CUDA_ROUND_CHECK(cudaEventRecord(kernel_stop, context->stream));
-    PREFOS_CUDA_ROUND_CHECK(cudaEventSynchronize(kernel_stop));
-    PREFOS_CUDA_ROUND_CHECK(cudaEventElapsedTime(&elapsed, kernel_start, kernel_stop));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_host(lower_candidates, context->lower_candidates,
-                                      context->columns, context->stream));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_host(upper_candidates, context->upper_candidates,
-                                      context->columns, context->stream));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_host(lower_source_rows, context->lower_source_rows,
-                                      context->columns, context->stream));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_host(upper_source_rows, context->upper_source_rows,
-                                      context->columns, context->stream));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_host(suspected_infeasible_row,
-                                      context->suspected_infeasible_row, 1,
-                                      context->stream));
-    PREFOS_CUDA_ROUND_CHECK(copy_to_host(&numerical_error, context->numerical_error, 1,
-                                      context->stream));
-    PREFOS_CUDA_ROUND_CHECK(cudaStreamSynchronize(context->stream));
-    cudaEventDestroy(kernel_start);
-    cudaEventDestroy(kernel_stop);
+    if (context->csc_ready)
+    {
+        recover_sources_csc<<<column_blocks, kThreads, 0, context->stream>>>(
+            context->columns, context->csc_column_pointers, context->csc_row_indices,
+            context->csc_values, context->row_activity, context->constraint_lower,
+            context->constraint_upper, context->lower_bounds, context->upper_bounds,
+            maximum_inferred_bound_magnitude, context->lower_candidates,
+            context->upper_candidates, context->lower_source_rows,
+            context->upper_source_rows);
+    }
+    else
+    {
+        recover_sources_csr<1><<<row_blocks, kThreads, 0, context->stream>>>(
+            context->rows, nullptr, context->row_pointers, context->column_indices,
+            context->values, context->row_activity, context->candidate_map,
+            context->constraint_lower, context->constraint_upper,
+            context->lower_bounds, context->upper_bounds,
+            maximum_inferred_bound_magnitude, context->lower_candidates,
+            context->upper_candidates, context->lower_source_rows,
+            context->upper_source_rows);
+        if (context->n_medium_rows)
+            recover_sources_csr<32>
+                <<<static_cast<unsigned>((context->n_medium_rows + 7) / 8), kThreads,
+                   0, context->stream>>>(
+                    context->n_medium_rows, context->medium_rows,
+                    context->row_pointers, context->column_indices, context->values,
+                    context->row_activity, context->candidate_map,
+                    context->constraint_lower, context->constraint_upper,
+                    context->lower_bounds, context->upper_bounds,
+                    maximum_inferred_bound_magnitude, context->lower_candidates,
+                    context->upper_candidates, context->lower_source_rows,
+                    context->upper_source_rows);
+        if (context->n_long_rows)
+            recover_sources_csr<256><<<static_cast<unsigned>(context->n_long_rows),
+                                       kThreads, 0, context->stream>>>(
+                context->n_long_rows, context->long_rows, context->row_pointers,
+                context->column_indices, context->values, context->row_activity,
+                context->candidate_map, context->constraint_lower,
+                context->constraint_upper, context->lower_bounds,
+                context->upper_bounds, maximum_inferred_bound_magnitude,
+                context->lower_candidates, context->upper_candidates,
+                context->lower_source_rows, context->upper_source_rows);
+    }
+    PREFOS_CUDA_ROUND_CHECK(cudaGetLastError());
+    if (context->candidate_packet)
+    {
+        pack_bound_candidates<<<column_blocks, kThreads, 0, context->stream>>>(
+            context->columns, context->candidate_capacity, context->lower_candidates,
+            context->upper_candidates, context->lower_source_rows,
+            context->upper_source_rows, context->numerical_error,
+            context->suspected_infeasible_row, context->candidate_packet);
+        PREFOS_CUDA_ROUND_CHECK(cudaGetLastError());
+    }
+    PREFOS_CUDA_ROUND_CHECK(cudaEventRecord(context->linear_stop, context->stream));
+    bool compact = false;
+    if (context->candidate_packet)
+    {
+        size_t bytes =
+            sizeof(PreFOSCudaCandidateHeader) +
+            context->candidate_capacity * sizeof(PreFOSCudaBoundCandidate);
+        PREFOS_CUDA_ROUND_CHECK(cudaMemcpyAsync(
+            context->host_candidate_packet, context->candidate_packet, bytes,
+            cudaMemcpyDeviceToHost, context->stream));
+        PREFOS_CUDA_ROUND_CHECK(cudaStreamSynchronize(context->stream));
+        const auto *packet = context->host_candidate_packet;
+        if (packet->count < 0 ||
+            static_cast<size_t>(packet->count) > context->columns)
+            return PREFOS_CUDA_PROPAGATION_ERROR;
+        compact = static_cast<size_t>(packet->count) <= context->candidate_capacity;
+        if (compact)
+        {
+            numerical_error = packet->numerical_error;
+            *suspected_infeasible_row = packet->infeasible_row;
+            for (size_t column = 0; column < context->columns; ++column)
+            {
+                lower_candidates[column] = -INFINITY;
+                upper_candidates[column] = INFINITY;
+                lower_source_rows[column] = upper_source_rows[column] = -1;
+            }
+            const auto *entries =
+                reinterpret_cast<const PreFOSCudaBoundCandidate *>(packet + 1);
+            for (int i = 0; i < packet->count; ++i)
+            {
+                const auto &entry = entries[i];
+                if (entry.column < 0 ||
+                    static_cast<size_t>(entry.column) >= context->columns)
+                    return PREFOS_CUDA_PROPAGATION_ERROR;
+                lower_candidates[entry.column] = entry.lower;
+                upper_candidates[entry.column] = entry.upper;
+                lower_source_rows[entry.column] = entry.lower_row;
+                upper_source_rows[entry.column] = entry.upper_row;
+            }
+        }
+    }
+    if (!compact)
+    {
+        PREFOS_CUDA_ROUND_CHECK(copy_to_host(lower_candidates,
+                                             context->lower_candidates,
+                                             context->columns, context->stream));
+        PREFOS_CUDA_ROUND_CHECK(copy_to_host(upper_candidates,
+                                             context->upper_candidates,
+                                             context->columns, context->stream));
+        PREFOS_CUDA_ROUND_CHECK(copy_to_host(lower_source_rows,
+                                             context->lower_source_rows,
+                                             context->columns, context->stream));
+        PREFOS_CUDA_ROUND_CHECK(copy_to_host(upper_source_rows,
+                                             context->upper_source_rows,
+                                             context->columns, context->stream));
+        PREFOS_CUDA_ROUND_CHECK(copy_to_host(suspected_infeasible_row,
+                                             context->suspected_infeasible_row, 1,
+                                             context->stream));
+        PREFOS_CUDA_ROUND_CHECK(copy_to_host(
+            &numerical_error, context->numerical_error, 1, context->stream));
+        PREFOS_CUDA_ROUND_CHECK(cudaStreamSynchronize(context->stream));
+    }
+    PREFOS_CUDA_ROUND_CHECK(
+        cudaEventElapsedTime(&elapsed, context->linear_start, context->linear_stop));
     if (*suspected_infeasible_row == INT_MAX) *suspected_infeasible_row = -1;
     for (size_t column = 0; column < context->columns; ++column)
     {

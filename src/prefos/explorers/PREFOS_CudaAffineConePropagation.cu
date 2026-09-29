@@ -639,12 +639,12 @@ prefos_cuda_affine_coordinate_activity(
             return status_from_cuda(cuda_status);                          \
     } while (0)
 
-    PREFOS_CUDA_AFFINE_ACTIVITY_CHECK(copy_to_device(
-        context->lower_bounds, lower_bounds, context->columns,
-        context->stream));
-    PREFOS_CUDA_AFFINE_ACTIVITY_CHECK(copy_to_device(
-        context->upper_bounds, upper_bounds, context->columns,
-        context->stream));
+    PREFOS_CUDA_AFFINE_ACTIVITY_CHECK(prefos_cuda_update_vector(
+        context->lower_bounds, lower_bounds, context->columns, context->stream,
+        context->mirror_lower_bounds));
+    PREFOS_CUDA_AFFINE_ACTIVITY_CHECK(prefos_cuda_update_vector(
+        context->upper_bounds, upper_bounds, context->columns, context->stream,
+        context->mirror_upper_bounds));
     {
         unsigned int blocks = static_cast<unsigned int>(
             (context->affine_rows + kThreads - 1) / kThreads);
@@ -794,12 +794,12 @@ prefos_cuda_affine_row_propagation(
             return status_from_cuda(cuda_status);                          \
     } while (0)
 
-    PREFOS_CUDA_AFFINE_ROW_CHECK(copy_to_device(
-        context->lower_bounds, lower_bounds, context->columns,
-        context->stream));
-    PREFOS_CUDA_AFFINE_ROW_CHECK(copy_to_device(
-        context->upper_bounds, upper_bounds, context->columns,
-        context->stream));
+    PREFOS_CUDA_AFFINE_ROW_CHECK(prefos_cuda_update_vector(
+        context->lower_bounds, lower_bounds, context->columns, context->stream,
+        context->mirror_lower_bounds));
+    PREFOS_CUDA_AFFINE_ROW_CHECK(prefos_cuda_update_vector(
+        context->upper_bounds, upper_bounds, context->columns, context->stream,
+        context->mirror_upper_bounds));
     PREFOS_CUDA_AFFINE_ROW_CHECK(copy_to_device(
         context->affine_lower_bounds, coordinate_lower,
         context->affine_rows, context->stream));

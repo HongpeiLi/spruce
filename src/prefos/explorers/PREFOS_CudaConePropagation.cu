@@ -480,12 +480,12 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_cone_envelope_round(
         }                                                                  \
     } while (0)
 
-    PREFOS_CUDA_CONE_CHECK(copy_to_device(
-        context->lower_bounds, lower_bounds, context->columns,
-        context->stream));
-    PREFOS_CUDA_CONE_CHECK(copy_to_device(
-        context->upper_bounds, upper_bounds, context->columns,
-        context->stream));
+    PREFOS_CUDA_CONE_CHECK(prefos_cuda_update_vector(
+        context->lower_bounds, lower_bounds, context->columns, context->stream,
+        context->mirror_lower_bounds));
+    PREFOS_CUDA_CONE_CHECK(prefos_cuda_update_vector(
+        context->upper_bounds, upper_bounds, context->columns, context->stream,
+        context->mirror_upper_bounds));
     {
         size_t count =
             context->columns > context->n_cones ? context->columns

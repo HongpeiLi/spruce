@@ -197,6 +197,24 @@ if(PREFOS_BUILD_TESTING)
   add_test(NAME prefos_certificate_tests COMMAND prefos_certificate_tests)
 
   if(PREFOS_ENABLE_CUDA)
+    # Test/benchmark private kernels without exporting implementation symbols.
+    add_library(prefos_cuda_test_backend STATIC
+      src/prefos/explorers/PREFOS_CudaLinearPropagation.cu
+      src/prefos/explorers/PREFOS_CudaColumnWorkspace.cu
+      src/prefos/explorers/PREFOS_CudaParallelRows.cu
+      src/prefos/explorers/PREFOS_CudaParallelColumns.cu
+    )
+    target_include_directories(prefos_cuda_test_backend PUBLIC src/prefos/explorers)
+    target_link_libraries(prefos_cuda_test_backend PUBLIC Threads::Threads)
+    set_target_properties(prefos_cuda_test_backend PROPERTIES CUDA_STANDARD 14 CUDA_STANDARD_REQUIRED ON)
+    foreach(cuda_driver test_cuda_kernels benchmark_cuda_presolve)
+      add_executable(prefos_${cuda_driver} tests/${cuda_driver}.cu)
+      target_link_libraries(prefos_${cuda_driver} PRIVATE prefos_cuda_test_backend)
+      set_target_properties(prefos_${cuda_driver} PROPERTIES CUDA_STANDARD 14 CUDA_STANDARD_REQUIRED ON)
+    endforeach()
+    add_test(NAME prefos_cuda_kernel_tests COMMAND prefos_test_cuda_kernels)
+    set_tests_properties(prefos_cuda_kernel_tests PROPERTIES SKIP_RETURN_CODE 77)
+
     add_executable(prefos_cuda_path_tests tests/test_cuda_paths.c)
     target_link_libraries(prefos_cuda_path_tests PRIVATE PreFOS::PreFOS)
     if(NOT MSVC)

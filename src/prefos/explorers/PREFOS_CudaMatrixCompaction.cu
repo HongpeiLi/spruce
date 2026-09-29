@@ -153,9 +153,9 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_compact_a_analyze(
         }                                                                  \
     } while (0)
 
-    PREFOS_CUDA_COMPACT_ANALYZE_CHECK(copy_to_device(
-        context->remove_rows, remove_rows, context->rows,
-        context->stream));
+    PREFOS_CUDA_COMPACT_ANALYZE_CHECK(
+        prefos_cuda_update_vector(context->remove_rows, remove_rows, context->rows,
+                                  context->stream, context->mirror_remove_rows));
     PREFOS_CUDA_COMPACT_ANALYZE_CHECK(allocate_device(
         &device_is_fixed, context->columns, context->stream));
     PREFOS_CUDA_COMPACT_ANALYZE_CHECK(allocate_device(

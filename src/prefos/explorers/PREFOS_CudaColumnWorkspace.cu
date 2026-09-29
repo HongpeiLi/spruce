@@ -14,6 +14,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdint>
+#include <new>
 
 namespace
 {
@@ -63,6 +64,9 @@ void clear_csc(PreFOSCudaWorkspace *context)
     context->csc_column_pointers = nullptr;
     context->csc_row_indices = nullptr;
     context->csc_values = nullptr;
+    cudaFreeAsync(context->column_length_order, context->stream);
+    context->column_length_order = nullptr;
+    context->n_medium_columns = context->n_long_columns = 0;
     context->csc_nnz = 0;
     context->csc_ready = 0;
 }
@@ -134,6 +138,7 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_workspace_build_csc(
 {
     using Clock = std::chrono::steady_clock;
     auto start = Clock::now();
+    int *host_order = nullptr;
     uint64_t *keys_in = nullptr, *keys_out = nullptr;
     double *values_in = nullptr;
     void *sort_storage = nullptr, *scan_storage = nullptr;
@@ -163,9 +168,9 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_workspace_build_csc(
     } while (0)
 
     clear_csc(context);
-    PREFOS_CUDA_CSC_CHECK(copy_to_device(
-        context->remove_rows, remove_rows, context->rows,
-        context->stream));
+    PREFOS_CUDA_CSC_CHECK(
+        prefos_cuda_update_vector(context->remove_rows, remove_rows, context->rows,
+                                  context->stream, context->mirror_remove_rows));
     PREFOS_CUDA_CSC_CHECK(allocate_device(
         &context->csc_column_pointers, context->columns + 1,
         context->stream));
@@ -239,6 +244,28 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_workspace_build_csc(
         result = PREFOS_CUDA_PROPAGATION_ERROR;
         goto cleanup;
     }
+    host_order = new (std::nothrow) int[context->columns];
+    if (context->columns && !host_order)
+    {
+        result = PREFOS_CUDA_PROPAGATION_OUT_OF_MEMORY;
+        goto cleanup;
+    }
+    for (size_t column = 0; column < context->columns; ++column)
+    {
+        int length = column_pointers[column + 1] - column_pointers[column];
+        if (length >= 32 && length < 256)
+            host_order[context->n_medium_columns++] = static_cast<int>(column);
+    }
+    for (size_t column = 0; column < context->columns; ++column)
+        if (column_pointers[column + 1] - column_pointers[column] >= 256)
+            host_order[context->n_medium_columns + context->n_long_columns++] =
+                static_cast<int>(column);
+    PREFOS_CUDA_CSC_CHECK(allocate_device(
+        &context->column_length_order,
+        context->n_medium_columns + context->n_long_columns, context->stream));
+    PREFOS_CUDA_CSC_CHECK(copy_to_device(
+        context->column_length_order, host_order,
+        context->n_medium_columns + context->n_long_columns, context->stream));
     context->csc_nnz =
         static_cast<size_t>(column_pointers[context->columns]);
     context->csc_ready = 1;
@@ -252,6 +279,7 @@ cleanup:
     cudaFreeAsync(scan_storage, context->stream);
     if (result != PREFOS_CUDA_PROPAGATION_OK) clear_csc(context);
     (void) cudaStreamSynchronize(context->stream);
+    delete[] host_order;
     if (milliseconds)
         *milliseconds =
             std::chrono::duration<double, std::milli>(Clock::now() - start)

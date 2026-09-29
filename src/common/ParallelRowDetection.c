@@ -49,7 +49,7 @@ static void radix_sort_rows_by_hash(int *rows, size_t count,
                                     const int *coefficient_hashes,
                                     int *auxiliary)
 {
-    size_t counts[256];
+    size_t histograms[8][256];
     int *source = rows, *destination = auxiliary;
     int phase, pass;
 
@@ -58,21 +58,28 @@ static void radix_sort_rows_by_hash(int *rows, size_t count,
         insertion_sort_rows(rows, count, support_hashes, coefficient_hashes);
         return;
     }
+    /* Digit frequencies do not depend on the permutation produced by earlier
+     * radix passes. Read each pair of hashes once instead of eight times. */
+    memset(histograms, 0, sizeof(histograms));
+    for (size_t i = 0; i < count; ++i)
+    {
+        uint32_t coefficient = (uint32_t) coefficient_hashes[rows[i]];
+        uint32_t support = (uint32_t) support_hashes[rows[i]];
+        for (int digit = 0; digit < 4; ++digit)
+        {
+            ++histograms[digit][(coefficient >> (8 * digit)) & 0xFFU];
+            ++histograms[4 + digit][(support >> (8 * digit)) & 0xFFU];
+        }
+    }
     for (phase = 0; phase < 2; ++phase)
     {
         const int *keys = phase == 0 ? coefficient_hashes : support_hashes;
         for (pass = 0; pass < 4; ++pass)
         {
             int shift = pass * 8;
+            size_t *counts = histograms[4 * phase + pass];
             size_t i, total = 0;
             int bucket, skip = 0;
-            memset(counts, 0, sizeof(counts));
-            for (i = 0; i < count; ++i)
-            {
-                unsigned byte =
-                    ((uint32_t) keys[source[i]] >> shift) & 0xFFU;
-                ++counts[byte];
-            }
             if (!(phase == 0 && pass == 0))
             {
                 for (bucket = 0; bucket < 256; ++bucket)
@@ -135,19 +142,11 @@ static void *sort_parallel_chunk(void *argument)
     return NULL;
 }
 
-static int compare_hash_keys(int left, int right,
-                             const int *support_hashes,
-                             const int *coefficient_hashes)
+static uint64_t packed_hash_key(int row, const int *support_hashes,
+                                const int *coefficient_hashes)
 {
-    uint32_t left_support = (uint32_t) support_hashes[left];
-    uint32_t right_support = (uint32_t) support_hashes[right];
-    uint32_t left_coefficient, right_coefficient;
-    if (left_support != right_support)
-        return left_support < right_support ? -1 : 1;
-    left_coefficient = (uint32_t) coefficient_hashes[left];
-    right_coefficient = (uint32_t) coefficient_hashes[right];
-    if (left_coefficient == right_coefficient) return 0;
-    return left_coefficient < right_coefficient ? -1 : 1;
+    return ((uint64_t) (uint32_t) support_hashes[row] << 32) |
+           (uint32_t) coefficient_hashes[row];
 }
 
 void presolve_sort_rows_by_hash(int *rows, size_t count,
@@ -158,6 +157,7 @@ void presolve_sort_rows_by_hash(int *rows, size_t count,
     PreFOSThread threads[PARALLEL_CPU_THREADS - 1];
     unsigned char started[PARALLEL_CPU_THREADS - 1] = {0};
     size_t positions[PARALLEL_CPU_THREADS] = {0};
+    uint64_t heads[PARALLEL_CPU_THREADS];
     size_t base, extra, offset = 0, output;
     int n_chunks =
         prefos_cpu_thread_limit(PARALLEL_CPU_THREADS);
@@ -193,21 +193,24 @@ void presolve_sort_rows_by_hash(int *rows, size_t count,
         if (started[chunk - 1])
             (void) prefos_thread_join(&threads[chunk - 1]);
 
+    /* Only the winning run advances. Cache the other heads instead of
+     * reloading their randomly indexed hashes for every comparison. */
+    for (chunk = 0; chunk < n_chunks; ++chunk)
+        heads[chunk] = packed_hash_key(chunks[chunk].rows[0], support_hashes,
+                                       coefficient_hashes);
     for (output = 0; output < count; ++output)
     {
         int best = -1;
         for (chunk = 0; chunk < n_chunks; ++chunk)
         {
             if (positions[chunk] >= chunks[chunk].count) continue;
-            if (best < 0 ||
-                compare_hash_keys(
-                    chunks[chunk].rows[positions[chunk]],
-                    chunks[best].rows[positions[best]],
-                    support_hashes, coefficient_hashes) < 0)
-                best = chunk;
+            if (best < 0 || heads[chunk] < heads[best]) best = chunk;
         }
         auxiliary[output] =
             chunks[best].rows[positions[best]++];
+        if (positions[best] < chunks[best].count)
+            heads[best] = packed_hash_key(chunks[best].rows[positions[best]],
+                                          support_hashes, coefficient_hashes);
     }
     memcpy(rows, auxiliary, count * sizeof(int));
 }
@@ -246,7 +249,9 @@ static uint32_t hash_scaled_double_array(const double *values, int length)
     scale = values[0] > 0.0 ? 1.0 / maximum : -1.0 / maximum;
     for (i = 0; i < length; ++i)
     {
-        uint32_t normalized = (uint32_t) round(
+        /* The normalized value is in [-1e6, 1e6]. Convert through a signed
+         * integer so negative values wrap identically on CPU and CUDA. */
+        uint32_t normalized = (uint32_t) (int32_t) round(
             values[i] * scale * PARALLEL_HASH_INV_PRECISION);
         hash = ((hash << 5U) + hash) + normalized;
     }

@@ -6,12 +6,11 @@
 #ifndef PREFOS_CUDA_LINEAR_PROPAGATION_KERNELS_CUH
 #define PREFOS_CUDA_LINEAR_PROPAGATION_KERNELS_CUH
 
-__global__ void initialize_round_kernel(size_t columns, double *lower_candidates,
-                                        double *upper_candidates,
-                                        int *lower_source_rows,
-                                        int *upper_source_rows,
-                                        int *suspected_infeasible_row,
-                                        int *numerical_error)
+__global__ void
+initialize_round_kernel(size_t columns, double *lower_candidates,
+                        double *upper_candidates, int *lower_source_rows,
+                        int *upper_source_rows, int *suspected_infeasible_row,
+                        int *numerical_error, PreFOSCudaCandidateHeader *packet)
 {
     size_t column = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (column < columns)
@@ -25,6 +24,7 @@ __global__ void initialize_round_kernel(size_t columns, double *lower_candidates
     {
         *suspected_infeasible_row = INT_MAX;
         *numerical_error = 0;
+        if (packet) packet->count = 0;
     }
 }
 
@@ -101,7 +101,9 @@ __device__ void propagate_side(int row, double coefficient, double domain_lower,
             fabs(coefficient);
     is_lower = use_minimum ? coefficient < 0.0 : coefficient > 0.0;
     candidate += is_lower ? -arithmetic_error : arithmetic_error;
-    if (!isfinite(candidate)) return;
+    if (!isfinite(candidate) ||
+        (is_lower ? candidate <= domain_lower : candidate >= domain_upper))
+        return;
     {
         double *target =
             is_lower ? lower_candidates + column : upper_candidates + column;
@@ -116,16 +118,15 @@ __device__ void propagate_side(int row, double coefficient, double domain_lower,
     }
 }
 
-__global__ void
-propagation_kernel(size_t rows, const int *row_pointers, const int *column_indices,
-                   const double *values, const double *constraint_lower,
-                   const double *constraint_upper, const int *candidate_map,
-                   const unsigned char *remove_rows, const double *lower_bounds,
-                   const double *upper_bounds, double feasibility_tolerance,
-                   double maximum_magnitude, double *lower_candidates,
-                   double *upper_candidates, int *lower_source_rows,
-                   int *upper_source_rows, int *suspected_infeasible_row,
-                   int *numerical_error, bool collect_sources)
+__global__ void propagation_kernel(
+    size_t rows, const int *row_pointers, const int *column_indices,
+    const double *values, const double *constraint_lower,
+    const double *constraint_upper, const int *candidate_map,
+    const unsigned char *remove_rows, const double *lower_bounds,
+    const double *upper_bounds, double feasibility_tolerance,
+    double maximum_magnitude, double *lower_candidates, double *upper_candidates,
+    int *lower_source_rows, int *upper_source_rows, int *suspected_infeasible_row,
+    int *numerical_error, PreFOSCudaRowActivity *cache, bool collect_sources)
 {
     size_t row_index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     int start, end, position;
@@ -136,13 +137,16 @@ propagation_kernel(size_t rows, const int *row_pointers, const int *column_indic
     int n_nonzeros = 0;
     double row_lower, row_upper;
 
-    if (row_index >= rows || remove_rows[row_index]) return;
+    if (row_index >= rows) return;
+    if (row_pointers[row_index + 1] - row_pointers[row_index] >= 32) return;
+    cache[row_index].valid = 0;
+    if (remove_rows[row_index]) return;
     row_lower = constraint_lower[row_index];
     row_upper = constraint_upper[row_index];
     if (!isfinite(row_lower) && !isfinite(row_upper)) return;
     start = row_pointers[row_index];
     end = row_pointers[row_index + 1];
-    if (end - start >= kLongRowThreshold) return;
+    if (end - start >= 32) return;
 
     for (position = start; position < end; ++position)
     {
@@ -192,6 +196,10 @@ propagation_kernel(size_t rows, const int *row_pointers, const int *column_indic
         max_error =
             error_factor * absolute_max + static_cast<double>(n_nonzeros) * DBL_MIN;
     }
+
+    cache[row_index] =
+        PreFOSCudaRowActivity{finite_min,     finite_max,     min_error, max_error,
+                              n_infinite_min, n_infinite_max, 1};
 
     if (!collect_sources && isfinite(row_upper) && n_infinite_min == 0)
     {
@@ -254,7 +262,8 @@ struct AddBlockActivity
     }
 };
 
-__global__ void long_row_propagation_kernel(
+template <int Width>
+__global__ void tiled_row_propagation_kernel(
     size_t n_long_rows, const int *long_rows, const int *row_pointers,
     const int *column_indices, const double *values, const double *constraint_lower,
     const double *constraint_upper, const int *candidate_map,
@@ -262,21 +271,30 @@ __global__ void long_row_propagation_kernel(
     const double *upper_bounds, double feasibility_tolerance,
     double maximum_magnitude, double *lower_candidates, double *upper_candidates,
     int *lower_source_rows, int *upper_source_rows, int *suspected_infeasible_row,
-    int *numerical_error, bool collect_sources)
+    int *numerical_error, PreFOSCudaRowActivity *cache, bool collect_sources)
 {
-    using BlockReduce = cub::BlockReduce<BlockActivity, kThreads>;
-    __shared__ typename BlockReduce::TempStorage reduction_storage;
-    __shared__ BlockActivity activity;
-    __shared__ double min_error;
-    __shared__ double max_error;
-    __shared__ int activity_valid;
-    size_t long_position = blockIdx.x;
+    using BlockReduce =
+        typename std::conditional<Width == 32, cub::WarpReduce<BlockActivity>,
+                                  cub::BlockReduce<BlockActivity, kThreads>>::type;
+    int lane = threadIdx.x % Width;
+    int group = threadIdx.x / Width;
+    __shared__ typename BlockReduce::TempStorage reduction_storage[kThreads / Width];
+    __shared__ BlockActivity activities[kThreads / Width];
+    __shared__ double min_errors[kThreads / Width], max_errors[kThreads / Width];
+    __shared__ int valid[kThreads / Width];
+    auto &activity = activities[group];
+    auto &min_error = min_errors[group];
+    auto &max_error = max_errors[group];
+    auto &activity_valid = valid[group];
+    size_t long_position =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) / Width;
     int row, start, end;
     double row_lower, row_upper;
     BlockActivity local{};
 
     if (long_position >= n_long_rows) return;
     row = long_rows[long_position];
+    if (lane == 0) cache[row].valid = 0;
     if (remove_rows[row]) return;
     row_lower = constraint_lower[row];
     row_upper = constraint_upper[row];
@@ -284,7 +302,7 @@ __global__ void long_row_propagation_kernel(
     start = row_pointers[row];
     end = row_pointers[row + 1];
 
-    for (int position = start + threadIdx.x; position < end; position += blockDim.x)
+    for (int position = start + lane; position < end; position += Width)
     {
         int column = column_indices[position];
         double coefficient = values[position];
@@ -318,8 +336,8 @@ __global__ void long_row_propagation_kernel(
     }
 
     BlockActivity aggregate =
-        BlockReduce(reduction_storage).Reduce(local, AddBlockActivity{});
-    if (threadIdx.x == 0)
+        BlockReduce(reduction_storage[group]).Reduce(local, AddBlockActivity{});
+    if (lane == 0)
     {
         double error_factor =
             (4.0 * static_cast<double>(aggregate.n_nonzeros) + 16.0) * DBL_EPSILON;
@@ -337,6 +355,13 @@ __global__ void long_row_propagation_kernel(
                         static_cast<double>(aggregate.n_nonzeros) * DBL_MIN;
             max_error = error_factor * aggregate.absolute_max +
                         static_cast<double>(aggregate.n_nonzeros) * DBL_MIN;
+            cache[row] = PreFOSCudaRowActivity{aggregate.finite_min,
+                                               aggregate.finite_max,
+                                               min_error,
+                                               max_error,
+                                               aggregate.n_infinite_min,
+                                               aggregate.n_infinite_max,
+                                               1};
             if (!collect_sources && isfinite(row_upper) &&
                 aggregate.n_infinite_min == 0)
             {
@@ -355,10 +380,13 @@ __global__ void long_row_propagation_kernel(
             }
         }
     }
-    __syncthreads();
+    if (Width == 32)
+        __syncwarp();
+    else
+        __syncthreads();
     if (!activity_valid) return;
 
-    for (int position = start + threadIdx.x; position < end; position += blockDim.x)
+    for (int position = start + lane; position < end; position += Width)
     {
         int column = column_indices[position];
         double coefficient = values[position];
@@ -376,6 +404,106 @@ __global__ void long_row_propagation_kernel(
                        upper_candidates, lower_source_rows, upper_source_rows,
                        collect_sources);
     }
+}
+
+/* Source recovery uses exactly the activity and error bounds from the candidate
+ * pass. Recomputing the row reduction is both expensive and unnecessary. */
+__device__ void recover_source_entry(
+    int row, int column, double value, const PreFOSCudaRowActivity &a,
+    const double *row_lower, const double *row_upper, const double *lower,
+    const double *upper, double maximum_magnitude, double *lower_candidates,
+    double *upper_candidates, int *lower_sources, int *upper_sources)
+{
+    if (!a.valid || value == 0.0) return;
+    propagate_side(row, value, lower[column], upper[column], true, row_upper[row],
+                   a.minimum, a.maximum, a.infinite_minimum, a.infinite_maximum,
+                   a.minimum_error, a.maximum_error, maximum_magnitude, column,
+                   lower_candidates, upper_candidates, lower_sources, upper_sources,
+                   true);
+    propagate_side(row, value, lower[column], upper[column], false, row_lower[row],
+                   a.maximum, a.minimum, a.infinite_maximum, a.infinite_minimum,
+                   a.maximum_error, a.minimum_error, maximum_magnitude, column,
+                   lower_candidates, upper_candidates, lower_sources, upper_sources,
+                   true);
+}
+
+template <int Width>
+__global__ void
+recover_sources_csr(size_t count, const int *order, const int *pointers,
+                    const int *indices, const double *values,
+                    const PreFOSCudaRowActivity *cache, const int *candidate_map,
+                    const double *row_lower, const double *row_upper,
+                    const double *lower, const double *upper,
+                    double maximum_magnitude, double *lower_candidates,
+                    double *upper_candidates, int *lower_sources, int *upper_sources)
+{
+    size_t item =
+        (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) / Width;
+    if (item >= count) return;
+    int row = order ? order[item] : static_cast<int>(item);
+    if (Width == 1 && pointers[row + 1] - pointers[row] >= 32) return;
+    auto a = cache[row];
+    if (!a.valid) return;
+    for (int p = pointers[row] + threadIdx.x % Width; p < pointers[row + 1];
+         p += Width)
+    {
+        int column = indices[p];
+        if (candidate_map[column] < 0 || (!isfinite(lower_candidates[column]) &&
+                                          !isfinite(upper_candidates[column])))
+            continue;
+        recover_source_entry(row, column, values[p], a, row_lower, row_upper, lower,
+                             upper, maximum_magnitude, lower_candidates,
+                             upper_candidates, lower_sources, upper_sources);
+    }
+}
+
+__global__ void
+recover_sources_csc(size_t columns, const int *pointers, const int *indices,
+                    const double *values, const PreFOSCudaRowActivity *cache,
+                    const double *row_lower, const double *row_upper,
+                    const double *lower, const double *upper,
+                    double maximum_magnitude, double *lower_candidates,
+                    double *upper_candidates, int *lower_sources, int *upper_sources)
+{
+    size_t column = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (column >= columns) return;
+    bool need_lower = isfinite(lower_candidates[column]);
+    bool need_upper = isfinite(upper_candidates[column]);
+    if (!need_lower && !need_upper) return;
+    for (int p = pointers[column]; p < pointers[column + 1]; ++p)
+    {
+        int row = indices[p];
+        recover_source_entry(row, static_cast<int>(column), values[p], cache[row],
+                             row_lower, row_upper, lower, upper, maximum_magnitude,
+                             lower_candidates, upper_candidates, lower_sources,
+                             upper_sources);
+        if ((!need_lower || lower_sources[column] >= 0) &&
+            (!need_upper || upper_sources[column] >= 0))
+            break;
+    }
+}
+
+__global__ void pack_bound_candidates(size_t columns, size_t capacity,
+                                      const double *lower, const double *upper,
+                                      const int *lower_rows, const int *upper_rows,
+                                      const int *numerical_error,
+                                      const int *infeasible_row,
+                                      PreFOSCudaCandidateHeader *packet)
+{
+    size_t column = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (column == 0)
+    {
+        packet->numerical_error = *numerical_error;
+        packet->infeasible_row = *infeasible_row;
+    }
+    if (column >= columns || (!isfinite(lower[column]) && !isfinite(upper[column])))
+        return;
+    int slot = atomicAdd(&packet->count, 1);
+    if (static_cast<size_t>(slot) >= capacity) return;
+    auto *entries = reinterpret_cast<PreFOSCudaBoundCandidate *>(packet + 1);
+    entries[slot] = PreFOSCudaBoundCandidate{lower[column], upper[column],
+                                             static_cast<int>(column),
+                                             lower_rows[column], upper_rows[column]};
 }
 
 #endif

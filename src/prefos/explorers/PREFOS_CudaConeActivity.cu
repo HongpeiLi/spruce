@@ -621,20 +621,21 @@ extern "C" PreFOSCudaPropagationStatus prefos_cuda_cone_activity_candidates(
         }                                                                    \
     } while (0)
 
-    PREFOS_CUDA_ACTIVITY_CHECK(copy_to_device(
-        context->lower_bounds, lower_bounds, context->columns,
-        context->stream));
-    PREFOS_CUDA_ACTIVITY_CHECK(copy_to_device(
-        context->upper_bounds, upper_bounds, context->columns,
-        context->stream));
-    PREFOS_CUDA_ACTIVITY_CHECK(copy_to_device(
-        context->constraint_lower, constraint_lower, context->rows,
-        context->stream));
-    PREFOS_CUDA_ACTIVITY_CHECK(copy_to_device(
-        context->constraint_upper, constraint_upper, context->rows,
-        context->stream));
-    PREFOS_CUDA_ACTIVITY_CHECK(copy_to_device(
-        context->remove_rows, remove_rows, context->rows, context->stream));
+    PREFOS_CUDA_ACTIVITY_CHECK(prefos_cuda_update_vector(
+        context->lower_bounds, lower_bounds, context->columns, context->stream,
+        context->mirror_lower_bounds));
+    PREFOS_CUDA_ACTIVITY_CHECK(prefos_cuda_update_vector(
+        context->upper_bounds, upper_bounds, context->columns, context->stream,
+        context->mirror_upper_bounds));
+    PREFOS_CUDA_ACTIVITY_CHECK(prefos_cuda_update_vector(
+        context->constraint_lower, constraint_lower, context->rows, context->stream,
+        context->mirror_constraint_lower));
+    PREFOS_CUDA_ACTIVITY_CHECK(prefos_cuda_update_vector(
+        context->constraint_upper, constraint_upper, context->rows, context->stream,
+        context->mirror_constraint_upper));
+    PREFOS_CUDA_ACTIVITY_CHECK(
+        prefos_cuda_update_vector(context->remove_rows, remove_rows, context->rows,
+                                  context->stream, context->mirror_remove_rows));
     PREFOS_CUDA_ACTIVITY_CHECK(
         allocate_device(&finite_min, context->rows, context->stream));
     PREFOS_CUDA_ACTIVITY_CHECK(
