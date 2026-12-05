@@ -28,7 +28,7 @@ static bool enabled(const PfOptions *o)
 static bool eligible(const PfWorkspace *ws, int32_t j, double a, double other)
 {
     if (!pf_col_linear(ws->col_tag[j]) ||
-        fabs(a) < ws->nm.pivot * fmax(fabs(a), fabs(other)))
+        fabs(a) < ws->nm.pivot * pf_max(fabs(a), fabs(other)))
         return false;
     return pf_ws_col_len(ws, j) == 1 || fabs(other) <= ws->nm.growth * fabs(a);
 }

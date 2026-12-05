@@ -7,7 +7,7 @@
  *
  * Rules read it; only primitives write it, and only through the maintenance
  * functions at the end of this header, which keep A and A' consistent, the
- * activities and locks current, and append every change to the change stream. Row
+ * activities and locks current, and report every change to the subscribers. Row
  * and column indices are those of the input problem throughout; rows a primitive
  * generates are appended after the input rows. */
 
@@ -71,7 +71,6 @@ typedef struct PfWorkspace
     struct PfTape *tape;
 
     int32_t live_rows, live_cols;
-    uint8_t *mark_row, *mark_col; /* zeroed scratch, left zeroed */
     /* Scratch row of pf_ws_combine_rows, kept so that a merge does not allocate. */
     PfIntVec merge_cols;
     PfDblVec merge_vals;

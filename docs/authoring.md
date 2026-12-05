@@ -94,10 +94,11 @@ One file, three parts:
 2. **Record, then apply.** Write the record (`pf_tape_begin`, `pf_tape_push(idx, val)`,
    `pf_tape_end`) with everything the inverse will need — data as it is *before* the change,
    such as the column of a fixed variable or the row of a proof. Then change the workspace
-   only through the maintenance functions (`pf_ws_set_bound`, `pf_ws_set_side`,
-   `pf_ws_add_cost`, `pf_ws_set_coef`, `pf_ws_combine_rows`, `pf_ws_remove_cols`,
-   `pf_ws_remove_rows`), which keep A and A', activities and locks consistent and report
-   every change to the subscribers. Document the record layout at the top of the file.
+   only through the maintenance functions (design §6.5: `pf_ws_set_bounds`,
+   `pf_ws_set_sides`, `pf_ws_shift_sides`, `pf_ws_add_cost`, `pf_ws_set_coef`,
+   `pf_ws_combine_rows`, `pf_ws_remove_col`, `pf_ws_remove_row`), which change one line
+   in one pass, keep A and A', activities and locks consistent and report every change
+   to the subscribers. Document the record layout at the top of the file.
 3. **Inverse.** `PfRecordOps` with the undo functions and the capabilities. Recovery
    replays records last to first on a point in the workspace's index space
    (`PfRecoverState`: `x`, `z` over columns, `y` over rows):

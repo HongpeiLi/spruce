@@ -186,8 +186,8 @@ static double preference(const MergeRecord *m, const Box *w, double v,
 static void split(const MergeRecord *m, const Box *w, double v, double prefer,
                   double *x)
 {
-    const double lo = fmax(m->k.lo, v - w->hi), hi = fmin(m->k.hi, v - w->lo);
-    const double xk = fmin(fmax(prefer, lo), hi);
+    const double lo = pf_max(m->k.lo, v - w->hi), hi = pf_min(m->k.hi, v - w->lo);
+    const double xk = pf_min(pf_max(prefer, lo), hi);
     x[m->keep] = xk;
     x[m->drop] = (v - xk) / m->scale;
 }

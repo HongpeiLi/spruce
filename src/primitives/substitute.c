@@ -129,7 +129,7 @@ static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a)
     double largest = 0.0, sum = 0.0;
     for (int64_t k = 0; k < pf_ws_row_len(ws, row); ++k)
     {
-        largest = fmax(largest, fabs(vals[k]));
+        largest = pf_max(largest, fabs(vals[k]));
         sum += fabs(vals[k]);
     }
     if (fabs(a) < ws->nm.pivot * largest) return false;

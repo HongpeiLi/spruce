@@ -7,7 +7,8 @@
  * (design §6.5). Each one changes one line, a row or a column, in one pass over it:
  * an entry it adds to or removes from a crossing line is found there by binary
  * search, and each activity it affects is updated once. Each leaves A and A'
- * consistent, activities and locks current, and the change stream complete. */
+ * consistent, activities and locks current, and every change reported to the
+ * subscribers. */
 
 #include "maintain.h"
 
@@ -332,7 +333,7 @@ void pf_ws_combine_by_merge(PfWorkspace *ws, int32_t target, double scale,
 }
 
 /* Whether combining entry by entry pays. Only the source's columns can change, and
- * a changed entry costs the same either way (A', locks, change stream). Entry by
+ * a changed entry costs the same either way (A', locks, reports). Entry by
  * entry adds a binary search of the target per source entry, and a bulk move of the
  * target's tail per entry gained or lost; the merge adds a step and an exact
  * activity term per target entry. Measured on rows that gain and lose entries as in

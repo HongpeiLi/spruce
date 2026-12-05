@@ -39,7 +39,7 @@ static void plan_row(const PfContext *ctx, int32_t i)
     const int32_t *cols = pf_matrix_cols(&ws->A, i);
     const double *vals = pf_matrix_vals(&ws->A, i);
     double largest = 0.0;
-    for (int64_t p = 0; p < len; ++p) largest = fmax(largest, fabs(vals[p]));
+    for (int64_t p = 0; p < len; ++p) largest = pf_max(largest, fabs(vals[p]));
     for (int64_t p = 0; p < len && len >= 2; ++p)
         if (pf_ws_col_len(ws, cols[p]) == 1 &&
             (pf_free_singleton(ws, cols[p]) ||

@@ -75,11 +75,8 @@ static PfStatus allocate_vectors(PfWorkspace *ws, const PfModel *model)
     ws->col_tag = zalloc(model->n, sizeof(PfColTag));
     ws->act = zalloc(model->m, sizeof(PfActivity));
     ws->locks = zalloc(model->n, sizeof(PfLocks));
-    ws->mark_row = zalloc(model->m, 1);
-    ws->mark_col = zalloc(model->n, 1);
     return ws->row_lo && ws->row_hi && ws->col_lo && ws->col_hi && ws->c &&
-                   ws->row_tag && ws->col_tag && ws->act && ws->locks &&
-                   ws->mark_row && ws->mark_col
+                   ws->row_tag && ws->col_tag && ws->act && ws->locks
                ? PF_OK
                : PF_NO_MEMORY;
 }
@@ -101,8 +98,7 @@ static void tag_columns(PfWorkspace *ws, const PfModel *model)
         if (pf_matrix_len(&ws->Q, j) > 0) ws->col_tag[j] |= PF_COL_IN_Q;
 }
 
-/* Row tags, activities and locks in one pass over the rows of A. A row's sums are
- * those of pf_activity_exact, term by term, so they match it to the bit. */
+/* Row tags, locks and activities, row by row; the activities are exact. */
 static void derive_rows(PfWorkspace *ws)
 {
     for (int32_t i = 0; i < ws->m; ++i)
@@ -111,26 +107,9 @@ static void derive_rows(PfWorkspace *ws)
         ws->row_tag[i] = tag;
         const int32_t *cols = pf_matrix_cols(&ws->A, i);
         const double *vals = pf_matrix_vals(&ws->A, i);
-        const int64_t length = pf_matrix_len(&ws->A, i);
-        PfAcc min = pf_acc(0.0), max = pf_acc(0.0);
-        int32_t inf_min = 0, inf_max = 0;
-        for (int64_t k = 0; k < length; ++k)
-        {
-            const int32_t j = cols[k];
-            const PfContribution part = pf_contribution(
-                vals[k], ws->col_lo[j], ws->col_hi[j], ws->col_tag[j]);
-            if (part.min_inf)
-                ++inf_min;
-            else
-                pf_acc_add(&min, part.min);
-            if (part.max_inf)
-                ++inf_max;
-            else
-                pf_acc_add(&max, part.max);
-            pf_lock_update(&ws->locks[j], vals[k], tag, +1);
-        }
-        ws->act[i] = (PfActivity) {min.sum + min.compensation,
-                                   max.sum + max.compensation, inf_min, inf_max, 0};
+        for (int64_t k = 0; k < pf_matrix_len(&ws->A, i); ++k)
+            pf_lock_update(&ws->locks[cols[k]], vals[k], tag, +1);
+        ws->act[i] = pf_activity_exact(ws, i);
     }
 }
 
@@ -177,8 +156,6 @@ void pf_ws_destroy(PfWorkspace *ws)
     free(ws->c);
     free(ws->act);
     free(ws->locks);
-    free(ws->mark_row);
-    free(ws->mark_col);
     pf_int_free(&ws->merge_cols);
     pf_dbl_free(&ws->merge_vals);
     free(ws);

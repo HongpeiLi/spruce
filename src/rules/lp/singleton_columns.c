@@ -75,7 +75,7 @@ static int32_t choose(const PfWorkspace *ws, int32_t i, Remainder *best)
     const int32_t *cols = pf_matrix_cols(&ws->A, i);
     const double *vals = pf_matrix_vals(&ws->A, i);
     double largest = 0.0, pivot = 0.0;
-    for (int64_t p = 0; p < len; ++p) largest = fmax(largest, fabs(vals[p]));
+    for (int64_t p = 0; p < len; ++p) largest = pf_max(largest, fabs(vals[p]));
     int32_t chosen = -1;
     for (int64_t p = 0; p < len; ++p)
     {

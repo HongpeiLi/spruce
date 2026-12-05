@@ -23,7 +23,7 @@ static PfStatus check_bounds(const PfWorkspace *ws, int32_t j, double *value)
         return PF_REJECTED;
     if (!pf_le(lo, *value, &ws->nm) || !pf_le(*value, hi, &ws->nm))
         return PF_REJECTED;
-    *value = fmin(fmax(*value, lo), hi);
+    *value = pf_min(pf_max(*value, lo), hi);
     return PF_OK;
 }
 

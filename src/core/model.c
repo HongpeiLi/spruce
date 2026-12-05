@@ -4,6 +4,7 @@
  */
 
 #include "model.h"
+#include "numerics.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -102,7 +103,7 @@ static PfStatus copy_direct_cones(PfModel *model, const PreFOSProblem *p)
             if (j < 0 || j >= model->n || owned[j])
                 status = PF_INVALID;
             else if (cone->type == PREFOS_NONNEGATIVE)
-                model->col_lo[j] = fmax(model->col_lo[j], 0.0);
+                model->col_lo[j] = pf_max(model->col_lo[j], 0.0);
             else if (!(isinf(model->col_lo[j]) && model->col_lo[j] < 0) ||
                      !(isinf(model->col_hi[j]) && model->col_hi[j] > 0))
                 status = PF_INVALID;

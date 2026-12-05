@@ -66,12 +66,25 @@ PF_HD static inline bool pf_huge(double x, const PfNumerics *nm)
     return !(fabs(x) < nm->huge);
 }
 
+/* The larger and the smaller of two values that are not NaN. fmax and fmin also
+ * order NaN, which costs a library call; verification keeps them for points that
+ * come from outside. */
+PF_HD static inline double pf_max(double a, double b)
+{
+    return a > b ? a : b;
+}
+
+PF_HD static inline double pf_min(double a, double b)
+{
+    return a < b ? a : b;
+}
+
 /* ---- Comparisons -------------------------------------------------------- */
 
 /* The feasibility tolerance at the scale of a and b. */
 PF_HD static inline double pf_tolerance(double a, double b, const PfNumerics *nm)
 {
-    return nm->feasibility * fmax(1.0, fmax(fabs(a), fabs(b)));
+    return nm->feasibility * pf_max(1.0, pf_max(fabs(a), fabs(b)));
 }
 
 /* a <= b up to tolerance. Infinite values compare exactly. */
@@ -110,7 +123,7 @@ PF_HD static inline bool pf_improves_lower(double proposed, double current,
     if (!isfinite(current)) return isfinite(proposed) || proposed > current;
     if (nm->strict) return proposed > current;
     const double gain = proposed - current;
-    return gain > nm->gain_abs && gain > nm->gain_rel * fmax(1.0, fabs(current));
+    return gain > nm->gain_abs && gain > nm->gain_rel * pf_max(1.0, fabs(current));
 }
 
 PF_HD static inline bool pf_improves_upper(double proposed, double current,
@@ -125,7 +138,7 @@ PF_HD static inline bool pf_proportional(double a, double ratio, double b,
                                          const PfNumerics *nm)
 {
     const double rb = ratio * b;
-    return fabs(a - rb) <= nm->cancellation * fmax(fabs(a), fabs(rb));
+    return fabs(a - rb) <= nm->cancellation * pf_max(fabs(a), fabs(rb));
 }
 
 /* ---- Accumulation with magnitude ---------------------------------------- */

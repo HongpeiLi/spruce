@@ -123,6 +123,8 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
         malloc((size_t) (p->reduced.m > 0 ? p->reduced.m : 1) * sizeof(int32_t));
     if (!p->row_origin)
     {
+        free(p->reduced_cones);
+        p->reduced_cones = NULL;
         pf_model_free(&p->reduced);
         return PF_NO_MEMORY;
     }

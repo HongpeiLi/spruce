@@ -170,7 +170,7 @@ static double reach(const InfinityRecord *f, const double *x, double start, bool
         double rest = 0.0;
         for (int64_t k = 0; k < row.others; ++k) rest += row.coef[k] * x[row.col[k]];
         const double limit = ((ray ? 0.0 : row.side) - rest) / row.a;
-        value = down ? fmin(value, limit) : fmax(value, limit);
+        value = down ? pf_min(value, limit) : pf_max(value, limit);
     }
     return value;
 }
