@@ -217,6 +217,17 @@ extern "C"
                                             const PreFOSPointView *point,
                                             PreFOSResiduals *residuals);
 
+    /* ---- Statistics
+     * --------------------------------------------------------------------- */
+
+    /* A statistic of the last presolve, by key: "rows", "columns", "nonzeros" of the
+     * input; "reduced_rows", "reduced_columns", "reduced_nonzeros"; "seconds",
+     * "rounds", "records"; and "<rule>.calls", "<rule>.plans", "<rule>.steps",
+     * "<rule>.rejected",
+     * "<rule>.seconds" for every rule. */
+    PREFOS_API PreFOSStatus prefos_stat(const PreFOSPresolver *presolver,
+                                        const char *key, double *value);
+
     PREFOS_API const char *prefos_status_string(PreFOSStatus status);
 
 #ifdef __cplusplus

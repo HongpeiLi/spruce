@@ -41,8 +41,8 @@ PfStatus pf_changes_collect(const PfChanges *log, int64_t since, uint32_t mask,
         const bool is_row = log->kind[k] < PF_FIRST_COL_CHANGE;
         uint8_t *seen = is_row ? row_seen : col_seen;
         if (seen[id]) continue;
-        seen[id] = 1;
         status = pf_int_push(is_row ? rows : cols, id);
+        seen[id] = status == PF_OK; /* only pushed ids are reset below */
     }
     for (int64_t k = rows_before; k < rows->count; ++k) row_seen[rows->data[k]] = 0;
     for (int64_t k = cols_before; k < cols->count; ++k) col_seen[cols->data[k]] = 0;

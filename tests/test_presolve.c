@@ -32,6 +32,11 @@ static int solved_by_presolve(void)
     const PreFOSPointView none = {NULL, NULL, NULL, NULL};
     PreFOSPoint original = {x, y, z, NULL};
     CHECK(prefos_recover(p, &request, &none, &original) == PREFOS_OK);
+    double value = 0.0;
+    CHECK(prefos_stat(p, "reduced_columns", &value) == PREFOS_OK && value == 0.0);
+    CHECK(prefos_stat(p, "singleton_rows.steps", &value) == PREFOS_OK &&
+          value >= 4.0);
+    CHECK(prefos_stat(p, "no_such.calls", &value) == PREFOS_INVALID);
     CHECK(x[0] == 2.0 && x[1] == 1.0 && x[2] == 5.0);
     CHECK(y[0] == -1.0 && y[1] == -2.0 && y[2] == 0.0);
     CHECK(z[0] == 0.0 && z[1] == 0.0 && z[2] == 1.0);

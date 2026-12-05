@@ -15,6 +15,7 @@
 #include "schedule/schedule.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,6 +31,7 @@ struct PreFOSPresolver
     PreFOSProblem reduced_view;
     PreFOSCone *reduced_cones;
     int32_t n_reduced, m_reduced;
+    int64_t nnz_reduced;
     int32_t *col_of, *row_of; /* reduced index -> workspace index */
 };
 
@@ -118,8 +120,34 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
     p->rows = ws->m;
     p->n_reduced = p->reduced.n;
     p->m_reduced = p->reduced.m;
+    p->nnz_reduced = p->reduced.A.nnz;
     p->has_reduced = true;
     return PF_OK;
+}
+
+static void report(const PreFOSPresolver *p, PfStatus status)
+{
+    if (p->options.verbose < 1) return;
+    const PfModel *in = &p->original;
+    if (status == PF_OK)
+        printf(
+            "PreFOS: %d rows, %d columns, %lld nonzeros -> %d, %d, %lld in %.3f s "
+            "(%lld rounds, %lld records)\n",
+            in->m, in->n, (long long) in->A.nnz, p->m_reduced, p->n_reduced,
+            (long long) p->nnz_reduced, p->stats.seconds,
+            (long long) p->stats.rounds, (long long) p->tape.count);
+    else
+        printf("PreFOS: %s\n", prefos_status_string(public_status(status)));
+    for (int32_t r = 0; p->options.verbose >= 2 && r < p->stats.n_rules; ++r)
+    {
+        const PfRuleStats *rule = &p->stats.rules[r];
+        if (rule->calls > 0)
+            printf("  %-22s calls %6lld  plans %8lld  steps %8lld  rejected %8lld  "
+                   "%8.3f s\n",
+                   rule->name, (long long) rule->calls, (long long) rule->plans,
+                   (long long) rule->steps, (long long) rule->rejected,
+                   rule->seconds);
+    }
 }
 
 PreFOSStatus prefos_presolve(PreFOSPresolver *p)
@@ -134,6 +162,7 @@ PreFOSStatus prefos_presolve(PreFOSPresolver *p)
     if (status == PF_OK) status = keep_reduced(p, ws);
     pf_ws_destroy(ws);
     p->presolved = status == PF_OK;
+    report(p, status);
     return public_status(status);
 }
 
@@ -213,6 +242,64 @@ done:
     free(y);
     free(z);
     return status;
+}
+
+/* ---- Statistics ----------------------------------------------------------------
+ */
+
+static bool rule_stat(const PfScheduleStats *stats, const char *key, double *value)
+{
+    const char *dot = strchr(key, '.');
+    if (!dot) return false;
+    for (int32_t r = 0; r < stats->n_rules; ++r)
+    {
+        const PfRuleStats *rule = &stats->rules[r];
+        if (strlen(rule->name) != (size_t) (dot - key) ||
+            strncmp(rule->name, key, (size_t) (dot - key)) != 0)
+            continue;
+        const char *field = dot + 1;
+        if (strcmp(field, "calls") == 0)
+            *value = (double) rule->calls;
+        else if (strcmp(field, "plans") == 0)
+            *value = (double) rule->plans;
+        else if (strcmp(field, "steps") == 0)
+            *value = (double) rule->steps;
+        else if (strcmp(field, "rejected") == 0)
+            *value = (double) rule->rejected;
+        else if (strcmp(field, "seconds") == 0)
+            *value = rule->seconds;
+        else
+            return false;
+        return true;
+    }
+    return false;
+}
+
+PreFOSStatus prefos_stat(const PreFOSPresolver *p, const char *key, double *value)
+{
+    if (!p || !key || !value) return PREFOS_INVALID;
+    const struct
+    {
+        const char *key;
+        double value;
+    } plain[] = {
+        {"rows", p->original.m},
+        {"columns", p->original.n},
+        {"nonzeros", (double) p->original.A.nnz},
+        {"reduced_rows", p->m_reduced},
+        {"reduced_columns", p->n_reduced},
+        {"reduced_nonzeros", (double) p->nnz_reduced},
+        {"seconds", p->stats.seconds},
+        {"rounds", (double) p->stats.rounds},
+        {"records", (double) p->tape.count},
+    };
+    for (size_t k = 0; k < sizeof(plain) / sizeof(plain[0]); ++k)
+        if (strcmp(plain[k].key, key) == 0)
+        {
+            *value = plain[k].value;
+            return PREFOS_OK;
+        }
+    return rule_stat(&p->stats, key, value) ? PREFOS_OK : PREFOS_INVALID;
 }
 
 const char *prefos_status_string(PreFOSStatus status)
