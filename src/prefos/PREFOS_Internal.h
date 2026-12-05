@@ -7,6 +7,7 @@
 #define PREFOS_INTERNAL_H
 
 #include "TransformationLog.h"
+#include <PreFOS/DependentRows.h>
 #include <PreFOS/LocalElimination.h>
 #include <PreFOS/PreFOS.h>
 
@@ -66,6 +67,13 @@ struct PreFOSPresolver
     PreFOSLocalEliminationStats local_stats;
     struct PreFOSLocalStage *local_stage;
     PreFOSPresolver *local_delegate;
+    /* Optional dependent-row stage: dependent_reduced is reduced without the
+     * removed rows; it owns A and the row bounds and borrows everything else. */
+    int dependent_rows_enabled, dependent_rows_active;
+    PreFOSDependentRowSettings dependent_row_settings;
+    PreFOSDependentRowStats dependent_row_stats;
+    PreFOSPresolvedProblem dependent_reduced;
+    int *dependent_kept_rows;
     PreFOSProblemData original;
     PreFOSSettings settings;
     PreFOSPresolvedProblem reduced;
@@ -181,6 +189,14 @@ PREFOS_INTERNAL void
 prefos_internal_clear_presolve_state(PreFOSPresolver *presolver);
 PREFOS_INTERNAL PreFOSStatus prefos_internal_run_native(PreFOSPresolver *presolver);
 PREFOS_INTERNAL void prefos_local_pipeline_clear(PreFOSPresolver *presolver);
+PREFOS_INTERNAL void
+prefos_internal_clear_dependent_rows(PreFOSPresolver *presolver);
+PREFOS_INTERNAL PreFOSStatus
+prefos_internal_remove_dependent_rows(PreFOSPresolver *presolver);
+/* Points *reduced_y at a vector over the rows before the dependent-row stage
+ * when that stage removed rows; *storage then owns it (free it), else NULL. */
+PREFOS_INTERNAL PreFOSStatus prefos_internal_expand_dependent_duals(
+    const PreFOSPresolver *presolver, const double **reduced_y, double **storage);
 PREFOS_INTERNAL PreFOSStatus prefos_local_pipeline_run(PreFOSPresolver *presolver);
 typedef enum
 {

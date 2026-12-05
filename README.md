@@ -74,6 +74,13 @@ Use `include/PreFOS/LocalElimination.h` to tune or disable this stage. See
 [local elimination](docs/local-elimination.md) for eligibility, budgets, recovery,
 and CPU/CUDA behavior.
 
+Interior-point solvers need linearly independent equality rows. The optional
+stage in `include/PreFOS/DependentRows.h` removes equality rows of the reduced
+model that are combinations of its other equality rows (sparse elimination in
+model order, consistency checked on the right-hand side). Postsolve then takes
+duals of the smaller model and gives removed rows a zero dual. It is disabled
+by default.
+
 The public C API is defined in `include/PreFOS/PreFOS.h`. Installed CMake
 packages expose the `PreFOS::PreFOS` target:
 

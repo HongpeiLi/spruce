@@ -788,10 +788,9 @@ cleanup:
     return status;
 }
 
-PreFOSStatus prefos_verify_postsolve_infeasibility_certificate(
+static PreFOSStatus prefos_verify_postsolve_infeasibility_certificate_body(
     const PreFOSPresolver *presolver, const double *reduced_y,
-    const double *reduced_z, const double *reduced_affine_z,
-    double tolerance,
+    const double *reduced_z, const double *reduced_affine_z, double tolerance,
     PreFOSPostsolveInfeasibilityCertificateVerification *verification)
 {
     return verify_infeasibility_certificate_internal(
@@ -799,15 +798,44 @@ PreFOSStatus prefos_verify_postsolve_infeasibility_certificate(
         0, verification);
 }
 
-PreFOSStatus prefos_verify_postsolve_extended_infeasibility_certificate(
+PreFOSStatus prefos_verify_postsolve_infeasibility_certificate(
     const PreFOSPresolver *presolver, const double *reduced_y,
-    const double *reduced_z, const double *reduced_affine_z,
-    double tolerance,
+    const double *reduced_z, const double *reduced_affine_z, double tolerance,
+    PreFOSPostsolveInfeasibilityCertificateVerification *verification)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_verify_postsolve_infeasibility_certificate_body(
+        presolver, reduced_y, reduced_z, reduced_affine_z, tolerance, verification);
+    free(full_y);
+    return status;
+}
+
+static PreFOSStatus prefos_verify_postsolve_extended_infeasibility_certificate_body(
+    const PreFOSPresolver *presolver, const double *reduced_y,
+    const double *reduced_z, const double *reduced_affine_z, double tolerance,
     PreFOSPostsolveInfeasibilityCertificateVerification *verification)
 {
     return verify_infeasibility_certificate_internal(
         presolver, reduced_y, reduced_z, reduced_affine_z, tolerance,
         1, verification);
+}
+
+PreFOSStatus prefos_verify_postsolve_extended_infeasibility_certificate(
+    const PreFOSPresolver *presolver, const double *reduced_y,
+    const double *reduced_z, const double *reduced_affine_z, double tolerance,
+    PreFOSPostsolveInfeasibilityCertificateVerification *verification)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_verify_postsolve_extended_infeasibility_certificate_body(
+        presolver, reduced_y, reduced_z, reduced_affine_z, tolerance, verification);
+    free(full_y);
+    return status;
 }
 
 PreFOSStatus prefos_verify_postsolve_unbounded_ray(

@@ -879,24 +879,54 @@ cleanup:
     return status;
 }
 
-PreFOSStatus prefos_postsolve_infeasibility_certificate(
+static PreFOSStatus prefos_postsolve_infeasibility_certificate_body(
     const PreFOSPresolver *presolver, const double *reduced_y,
-    const double *reduced_z, const double *reduced_affine_z,
-    double tolerance, double *original_y, double *original_z,
-    double *original_affine_z)
+    const double *reduced_z, const double *reduced_affine_z, double tolerance,
+    double *original_y, double *original_z, double *original_affine_z)
 {
     return postsolve_infeasibility_certificate_internal(
         presolver, reduced_y, reduced_z, reduced_affine_z, tolerance,
         original_y, original_z, original_affine_z, 0);
 }
 
-PreFOSStatus prefos_postsolve_extended_infeasibility_certificate(
+PreFOSStatus prefos_postsolve_infeasibility_certificate(
     const PreFOSPresolver *presolver, const double *reduced_y,
-    const double *reduced_z, const double *reduced_affine_z,
-    double tolerance, double *original_y, double *original_z,
-    double *original_affine_z)
+    const double *reduced_z, const double *reduced_affine_z, double tolerance,
+    double *original_y, double *original_z, double *original_affine_z)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_postsolve_infeasibility_certificate_body(
+        presolver, reduced_y, reduced_z, reduced_affine_z, tolerance, original_y,
+        original_z, original_affine_z);
+    free(full_y);
+    return status;
+}
+
+static PreFOSStatus prefos_postsolve_extended_infeasibility_certificate_body(
+    const PreFOSPresolver *presolver, const double *reduced_y,
+    const double *reduced_z, const double *reduced_affine_z, double tolerance,
+    double *original_y, double *original_z, double *original_affine_z)
 {
     return postsolve_infeasibility_certificate_internal(
         presolver, reduced_y, reduced_z, reduced_affine_z, tolerance,
         original_y, original_z, original_affine_z, 1);
+}
+
+PreFOSStatus prefos_postsolve_extended_infeasibility_certificate(
+    const PreFOSPresolver *presolver, const double *reduced_y,
+    const double *reduced_z, const double *reduced_affine_z, double tolerance,
+    double *original_y, double *original_z, double *original_affine_z)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_postsolve_extended_infeasibility_certificate_body(
+        presolver, reduced_y, reduced_z, reduced_affine_z, tolerance, original_y,
+        original_z, original_affine_z);
+    free(full_y);
+    return status;
 }

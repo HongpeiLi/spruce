@@ -884,9 +884,12 @@ void prefos_internal_clear_presolve_state(PreFOSPresolver *presolver)
     PreFOSProblemData original;
     PreFOSSettings settings;
     PreFOSLocalEliminationSettings local_settings;
-    int local_enabled, local_config_locked;
+    PreFOSDependentRowSettings dependent_settings;
+    int local_enabled, local_config_locked, dependent_enabled;
     size_t normalized_variables, normalized_cones;
     if (!presolver) return;
+    dependent_settings = presolver->dependent_row_settings;
+    dependent_enabled = presolver->dependent_rows_enabled;
     original = presolver->original;
     settings = presolver->settings;
     local_settings = presolver->local_settings;
@@ -894,6 +897,7 @@ void prefos_internal_clear_presolve_state(PreFOSPresolver *presolver)
     local_config_locked = presolver->local_config_locked;
     normalized_variables = presolver->normalized_nonnegative_variables;
     normalized_cones = presolver->normalized_nonnegative_cones;
+    prefos_internal_clear_dependent_rows(presolver);
     prefos_local_pipeline_clear(presolver);
     prefos_internal_free_linear_propagation_cache(presolver);
     prefos_internal_cuda_workspace_release(presolver);
@@ -961,6 +965,8 @@ void prefos_internal_clear_presolve_state(PreFOSPresolver *presolver)
     presolver->local_settings = local_settings;
     presolver->local_enabled = local_enabled;
     presolver->local_config_locked = local_config_locked;
+    presolver->dependent_row_settings = dependent_settings;
+    presolver->dependent_rows_enabled = dependent_enabled;
     presolver->normalized_nonnegative_variables = normalized_variables;
     presolver->normalized_nonnegative_cones = normalized_cones;
 }

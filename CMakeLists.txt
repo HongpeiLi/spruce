@@ -52,6 +52,7 @@ set(PREFOS_SOURCES
   src/prefos/core/PREFOS_AffineConeFaces.c
   src/prefos/core/PREFOS_CertificateRecovery.c
   src/prefos/core/PREFOS_Certificates.c
+  src/prefos/core/PREFOS_DependentRows.c
   src/prefos/core/PREFOS_MatrixCompaction.c
   src/prefos/core/PREFOS_PassManager.c
   src/prefos/core/PREFOS_Postsolve.c
@@ -201,6 +202,13 @@ if(PREFOS_BUILD_TESTING)
     target_link_libraries(prefos_local_elimination_tests PRIVATE m)
   endif()
   add_test(NAME prefos_local_elimination_tests COMMAND prefos_local_elimination_tests)
+
+  add_executable(prefos_dependent_row_tests tests/test_dependent_rows.c)
+  target_link_libraries(prefos_dependent_row_tests PRIVATE PreFOS::PreFOS)
+  if(NOT MSVC)
+    target_link_libraries(prefos_dependent_row_tests PRIVATE m)
+  endif()
+  add_test(NAME prefos_dependent_row_tests COMMAND prefos_dependent_row_tests)
 
   add_executable(prefos_certificate_tests tests/test_certificates.c)
   target_link_libraries(prefos_certificate_tests PRIVATE PreFOS::PreFOS)

@@ -2200,10 +2200,17 @@ static PreFOSStatus run_materialized_parallel_row_closure(
 
 PreFOSStatus prefos_run_presolve(PreFOSPresolver *presolver)
 {
+    PreFOSStatus status, dependent_status;
     if (!presolver) return PREFOS_STATUS_INVALID_ARGUMENT;
     presolver->local_config_locked = 1;
-    return presolver->local_enabled ? prefos_local_pipeline_run(presolver)
-                                    : prefos_internal_run_native(presolver);
+    status = presolver->local_enabled ? prefos_local_pipeline_run(presolver)
+                                      : prefos_internal_run_native(presolver);
+    if ((status != PREFOS_STATUS_OK && status != PREFOS_STATUS_REDUCED) ||
+        !presolver->dependent_rows_enabled || !presolver->has_run)
+        return status;
+    dependent_status = prefos_internal_remove_dependent_rows(presolver);
+    if (dependent_status != PREFOS_STATUS_OK) return dependent_status;
+    return presolver->dependent_rows_active ? PREFOS_STATUS_REDUCED : status;
 }
 
 PreFOSStatus prefos_internal_run_native(PreFOSPresolver *presolver)
@@ -3597,7 +3604,8 @@ failure:
 const PreFOSPresolvedProblem *prefos_get_reduced_problem(const PreFOSPresolver *presolver)
 {
     if (!presolver || !presolver->has_run) return NULL;
-    return &presolver->reduced;
+    return presolver->dependent_rows_active ? &presolver->dependent_reduced
+                                            : &presolver->reduced;
 }
 
 const PreFOSStats *prefos_get_stats(const PreFOSPresolver *presolver)

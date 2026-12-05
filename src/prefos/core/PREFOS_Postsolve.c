@@ -1560,11 +1560,10 @@ affine_cleanup:
     return status;
 }
 
-PreFOSStatus prefos_postsolve_primal_dual(const PreFOSPresolver *presolver,
-                                    const double *reduced_x, const double *reduced_y,
-                                    const double *reduced_z, double tolerance,
-                                    double *original_x, double *original_y,
-                                    double *original_z)
+static PreFOSStatus prefos_postsolve_primal_dual_body(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, double tolerance,
+    double *original_x, double *original_y, double *original_z)
 {
     if (presolver && presolver->local_delegate && !presolver->local_stage)
         return prefos_postsolve_primal_dual(presolver->local_delegate, reduced_x,
@@ -1579,22 +1578,56 @@ PreFOSStatus prefos_postsolve_primal_dual(const PreFOSPresolver *presolver,
         original_y, original_z, NULL, 0);
 }
 
-PreFOSStatus prefos_postsolve_extended_dual(const PreFOSPresolver *presolver,
-                                      const double *reduced_x,
-                                      const double *reduced_y,
-                                      const double *reduced_z, double tolerance,
-                                      double *original_x, double *original_y,
-                                      double *original_z)
+PreFOSStatus prefos_postsolve_primal_dual(const PreFOSPresolver *presolver,
+                                          const double *reduced_x,
+                                          const double *reduced_y,
+                                          const double *reduced_z, double tolerance,
+                                          double *original_x, double *original_y,
+                                          double *original_z)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_postsolve_primal_dual_body(presolver, reduced_x, reduced_y,
+                                               reduced_z, tolerance, original_x,
+                                               original_y, original_z);
+    free(full_y);
+    return status;
+}
+
+static PreFOSStatus prefos_postsolve_extended_dual_body(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, double tolerance,
+    double *original_x, double *original_y, double *original_z)
 {
     return postsolve_primal_dual_internal(
         presolver, reduced_x, reduced_y, reduced_z, NULL, tolerance, original_x,
         original_y, original_z, NULL, 0);
 }
 
-PreFOSStatus prefos_postsolve_full_primal_dual(
-    const PreFOSPresolver *presolver, const double *reduced_x, const double *reduced_y,
-    const double *reduced_z, const double *reduced_affine_z, double tolerance,
-    double *original_x, double *original_y, double *original_z,
+PreFOSStatus prefos_postsolve_extended_dual(const PreFOSPresolver *presolver,
+                                            const double *reduced_x,
+                                            const double *reduced_y,
+                                            const double *reduced_z,
+                                            double tolerance, double *original_x,
+                                            double *original_y, double *original_z)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_postsolve_extended_dual_body(presolver, reduced_x, reduced_y,
+                                                 reduced_z, tolerance, original_x,
+                                                 original_y, original_z);
+    free(full_y);
+    return status;
+}
+
+static PreFOSStatus prefos_postsolve_full_primal_dual_body(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, const double *reduced_affine_z,
+    double tolerance, double *original_x, double *original_y, double *original_z,
     double *original_affine_z)
 {
     if (presolver && presolver->local_delegate && !presolver->local_stage)
@@ -1611,15 +1644,49 @@ PreFOSStatus prefos_postsolve_full_primal_dual(
         original_x, original_y, original_z, original_affine_z, 1);
 }
 
-PreFOSStatus prefos_postsolve_full_extended_dual(
-    const PreFOSPresolver *presolver, const double *reduced_x, const double *reduced_y,
-    const double *reduced_z, const double *reduced_affine_z, double tolerance,
-    double *original_x, double *original_y, double *original_z,
+PreFOSStatus prefos_postsolve_full_primal_dual(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, const double *reduced_affine_z,
+    double tolerance, double *original_x, double *original_y, double *original_z,
+    double *original_affine_z)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_postsolve_full_primal_dual_body(
+        presolver, reduced_x, reduced_y, reduced_z, reduced_affine_z, tolerance,
+        original_x, original_y, original_z, original_affine_z);
+    free(full_y);
+    return status;
+}
+
+static PreFOSStatus prefos_postsolve_full_extended_dual_body(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, const double *reduced_affine_z,
+    double tolerance, double *original_x, double *original_y, double *original_z,
     double *original_affine_z)
 {
     return postsolve_primal_dual_internal(
         presolver, reduced_x, reduced_y, reduced_z, reduced_affine_z, tolerance,
         original_x, original_y, original_z, original_affine_z, 1);
+}
+
+PreFOSStatus prefos_postsolve_full_extended_dual(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, const double *reduced_affine_z,
+    double tolerance, double *original_x, double *original_y, double *original_z,
+    double *original_affine_z)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_postsolve_full_extended_dual_body(
+        presolver, reduced_x, reduced_y, reduced_z, reduced_affine_z, tolerance,
+        original_x, original_y, original_z, original_affine_z);
+    free(full_y);
+    return status;
 }
 
 static void evaluate_interval_normal(double value, double lower, double upper,
@@ -2149,43 +2216,106 @@ verify_postsolve_kkt_internal(const PreFOSPresolver *presolver, const double *re
     return PREFOS_STATUS_OK;
 }
 
-PreFOSStatus prefos_verify_postsolve_kkt(const PreFOSPresolver *presolver,
-                                   const double *reduced_x, const double *reduced_y,
-                                   const double *reduced_z, double tolerance,
-                                   PreFOSPostsolveKKTVerification *verification)
+static PreFOSStatus
+prefos_verify_postsolve_kkt_body(const PreFOSPresolver *presolver,
+                                 const double *reduced_x, const double *reduced_y,
+                                 const double *reduced_z, double tolerance,
+                                 PreFOSPostsolveKKTVerification *verification)
 {
     return verify_postsolve_kkt_internal(presolver, reduced_x, reduced_y, reduced_z,
                                          NULL, tolerance, 0, 0, verification);
 }
 
 PreFOSStatus
-prefos_verify_postsolve_extended_kkt(const PreFOSPresolver *presolver,
-                                  const double *reduced_x, const double *reduced_y,
-                                  const double *reduced_z, double tolerance,
-                                  PreFOSPostsolveKKTVerification *verification)
+prefos_verify_postsolve_kkt(const PreFOSPresolver *presolver,
+                            const double *reduced_x, const double *reduced_y,
+                            const double *reduced_z, double tolerance,
+                            PreFOSPostsolveKKTVerification *verification)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_verify_postsolve_kkt_body(presolver, reduced_x, reduced_y,
+                                              reduced_z, tolerance, verification);
+    free(full_y);
+    return status;
+}
+
+static PreFOSStatus prefos_verify_postsolve_extended_kkt_body(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, double tolerance,
+    PreFOSPostsolveKKTVerification *verification)
 {
     return verify_postsolve_kkt_internal(presolver, reduced_x, reduced_y, reduced_z,
                                          NULL, tolerance, 1, 0, verification);
 }
 
-PreFOSStatus prefos_verify_postsolve_full_kkt(
-    const PreFOSPresolver *presolver, const double *reduced_x, const double *reduced_y,
-    const double *reduced_z, const double *reduced_affine_z, double tolerance,
+PreFOSStatus prefos_verify_postsolve_extended_kkt(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, double tolerance,
     PreFOSPostsolveKKTVerification *verification)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_verify_postsolve_extended_kkt_body(
+        presolver, reduced_x, reduced_y, reduced_z, tolerance, verification);
+    free(full_y);
+    return status;
+}
+
+static PreFOSStatus prefos_verify_postsolve_full_kkt_body(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, const double *reduced_affine_z,
+    double tolerance, PreFOSPostsolveKKTVerification *verification)
 {
     return verify_postsolve_kkt_internal(
         presolver, reduced_x, reduced_y, reduced_z, reduced_affine_z, tolerance, 0,
         1, verification);
 }
 
-PreFOSStatus prefos_verify_postsolve_full_extended_kkt(
-    const PreFOSPresolver *presolver, const double *reduced_x, const double *reduced_y,
-    const double *reduced_z, const double *reduced_affine_z, double tolerance,
-    PreFOSPostsolveKKTVerification *verification)
+PreFOSStatus prefos_verify_postsolve_full_kkt(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, const double *reduced_affine_z,
+    double tolerance, PreFOSPostsolveKKTVerification *verification)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_verify_postsolve_full_kkt_body(presolver, reduced_x, reduced_y,
+                                                   reduced_z, reduced_affine_z,
+                                                   tolerance, verification);
+    free(full_y);
+    return status;
+}
+
+static PreFOSStatus prefos_verify_postsolve_full_extended_kkt_body(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, const double *reduced_affine_z,
+    double tolerance, PreFOSPostsolveKKTVerification *verification)
 {
     return verify_postsolve_kkt_internal(
         presolver, reduced_x, reduced_y, reduced_z, reduced_affine_z, tolerance, 1,
         1, verification);
+}
+
+PreFOSStatus prefos_verify_postsolve_full_extended_kkt(
+    const PreFOSPresolver *presolver, const double *reduced_x,
+    const double *reduced_y, const double *reduced_z, const double *reduced_affine_z,
+    double tolerance, PreFOSPostsolveKKTVerification *verification)
+{
+    double *full_y;
+    PreFOSStatus status =
+        prefos_internal_expand_dependent_duals(presolver, &reduced_y, &full_y);
+    if (status != PREFOS_STATUS_OK) return status;
+    status = prefos_verify_postsolve_full_extended_kkt_body(
+        presolver, reduced_x, reduced_y, reduced_z, reduced_affine_z, tolerance,
+        verification);
+    free(full_y);
+    return status;
 }
 
 const char *prefos_status_string(PreFOSStatus status)
