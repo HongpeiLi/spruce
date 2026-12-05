@@ -85,7 +85,8 @@ static int reduced_core(void)
 
 /* The core of this problem is infeasible; the presolve keeps it, and a Farkas
  * certificate of the reduced problem maps back:  x0 + x1 >= 3,  x0 + x1 <= 1,  x2
- * = 4. */
+ * = 4. The two rows are parallel, and so are the columns of x0 and x1; the parallel
+ * rules, which would prove the infeasibility, are off. */
 static int farkas(void)
 {
     TestProblem t;
@@ -95,7 +96,11 @@ static int farkas(void)
     const double c[] = {1, 1, 1};
     test_problem(&t, 3, 3, A, rl, ru, cl, cu, c);
     PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
+    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
+    CHECK(o && prefos_options_set(o, "rule_parallel_rows", 0.0) == PREFOS_OK);
+    CHECK(prefos_options_set(o, "rule_parallel_columns", 0.0) == PREFOS_OK);
+    CHECK(prefos_create(&t.p, o, &p) == PREFOS_OK);
+    prefos_options_free(o);
     CHECK(prefos_presolve(p) == PREFOS_OK);
     CHECK(prefos_reduced(p)->n == 2 && prefos_reduced(p)->A.rows == 2);
     const double yr[] = {-1.0, 1.0}, zr[] = {0.0, 0.0};
