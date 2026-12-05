@@ -25,6 +25,8 @@ target_include_directories(prefos_objects
   PRIVATE
     ${PROJECT_SOURCE_DIR}/src)
 set_target_properties(prefos_objects PROPERTIES C_VISIBILITY_PRESET hidden)
+target_compile_definitions(prefos_objects PRIVATE PREFOS_BUILDING
+  $<$<BOOL:${BUILD_SHARED_LIBS}>:PREFOS_SHARED>)
 if(MSVC)
   target_compile_options(prefos_objects PRIVATE /W4 /fp:precise)
 else()
@@ -42,6 +44,9 @@ add_library(PreFOS::PreFOS ALIAS PreFOS)
 target_include_directories(PreFOS PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
+if(BUILD_SHARED_LIBS)
+  target_compile_definitions(PreFOS INTERFACE PREFOS_SHARED)
+endif()
 if(NOT MSVC)
   target_link_libraries(PreFOS PRIVATE m)
 endif()

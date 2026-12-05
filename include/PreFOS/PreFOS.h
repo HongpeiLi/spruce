@@ -1,0 +1,226 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* PreFOS 2: a presolver for linear, quadratic and conic optimization problems.
+ *
+ *   minimize    ½ x'Qx + ½ (Rx)'D(Rx) + c'x + c0
+ *   subject to  row_lower <= Ax <= row_upper
+ *               col_lower <=  x <= col_upper
+ *               x[cone k] in K_k                (direct cones, disjoint column sets)
+ *               Gx + h in K_G                    (affine cones)
+ *
+ * Dual convention: grad f(x) + A'y + z + G'affine_z = 0, where y is a normal to the
+ * row interval at Ax, z a normal to the variable domain at x, and -affine_z lies in
+ * the dual of K_G. Thus y_i <= 0 when row i is at its lower side and y_i >= 0 at its
+ * upper side; the same holds for z_j and the bounds of column j; and -z restricted
+ * to a direct cone lies in its dual cone. See docs/design.md. */
+
+#ifndef PREFOS_H
+#define PREFOS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#if defined(_WIN32) && defined(PREFOS_SHARED)
+#if defined(PREFOS_BUILDING)
+#define PREFOS_API __declspec(dllexport)
+#else
+#define PREFOS_API __declspec(dllimport)
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
+#define PREFOS_API __attribute__((visibility("default")))
+#else
+#define PREFOS_API
+#endif
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+    typedef enum
+    {
+        PREFOS_OK = 0,
+        PREFOS_INFEASIBLE,              /* presolve proved the problem infeasible */
+        PREFOS_UNBOUNDED_OR_INFEASIBLE, /* presolve found an improving ray */
+        PREFOS_INVALID,                 /* invalid argument or model */
+        PREFOS_NO_MEMORY,
+        PREFOS_UNAVAILABLE, /* the reductions do not support the requested recovery
+                             */
+        PREFOS_NUMERICAL    /* recovery could not meet the requested tolerance */
+    } PreFOSStatus;
+
+    /* ---- Problem data
+     * ------------------------------------------------------------------ */
+
+    /* Compressed sparse rows. Columns within a row may come in any order; duplicates
+     * are invalid. rows = 0 denotes an absent matrix. */
+    typedef struct
+    {
+        int32_t rows, cols;
+        int64_t nnz;
+        const int64_t *row_start; /* rows + 1 */
+        const int32_t *col;
+        const double *val;
+    } PreFOSSparse;
+
+    typedef enum
+    {
+        PREFOS_NONNEGATIVE = 0, /* x >= 0 */
+        PREFOS_SOC,             /* (t, x):    ||x|| <= t */
+        PREFOS_RSOC,            /* (u, v, x): ||x||^2 <= 2uv, u >= 0, v >= 0 */
+        PREFOS_PSD, /* svec(X), X positive semidefinite (row-major lower triangle,
+                       off-diagonal entries scaled by sqrt(2)) */
+        PREFOS_EXP, /* (x, y, z): y exp(x / y) <= z, y > 0, or x <= 0, y = 0, z >= 0
+                     */
+        PREFOS_POW  /* (x, y, z): x^alpha y^(1 - alpha) >= |z|, x >= 0, y >= 0 */
+    } PreFOSConeType;
+
+    typedef struct
+    {
+        PreFOSConeType type;
+        int32_t dim;
+        int32_t order; /* PSD: matrix order, with dim = order (order + 1) / 2 */
+        double alpha;  /* POW: exponent in (0, 1) */
+        const int32_t
+            *index; /* direct cones: member columns in cone order; affine: NULL */
+    } PreFOSCone;
+
+    /* Bounds are given for every column; members of a direct cone other than the
+     * nonnegative orthant must have bounds (-inf, inf). A nonnegative cone is
+     * equivalent to zero lower bounds and is treated as such. Q, R, D, cones, G and
+     * h are optional. */
+    typedef struct
+    {
+        int32_t n;
+        PreFOSSparse A;
+        const double *row_lower, *row_upper; /* +-INFINITY for absent sides */
+        const double *col_lower, *col_upper;
+        const double *c;
+        double c0;
+        PreFOSSparse Q;  /* n x n, symmetric, given by its upper triangle */
+        PreFOSSparse R;  /* k x n */
+        const double *D; /* k nonnegative weights */
+        int32_t n_cones;
+        const PreFOSCone *cones;
+        PreFOSSparse G; /* rows grouped by affine cone, in the order of `affine` */
+        const double *h;
+        int32_t n_affine;
+        const PreFOSCone *affine;
+    } PreFOSProblem;
+
+    /* ---- Options
+     * ------------------------------------------------------------------------ */
+
+    typedef enum
+    {
+        PREFOS_PRESET_IPM = 0,    /* interior-point solvers */
+        PREFOS_PRESET_FIRST_ORDER /* first-order solvers */
+    } PreFOSPreset;
+
+    typedef struct PreFOSOptions PreFOSOptions;
+
+    PREFOS_API PreFOSOptions *prefos_options_create(PreFOSPreset preset);
+    PREFOS_API PreFOSStatus prefos_options_set(PreFOSOptions *options,
+                                               const char *key, double value);
+    PREFOS_API PreFOSStatus prefos_options_get(const PreFOSOptions *options,
+                                               const char *key, double *value);
+    PREFOS_API void prefos_options_free(PreFOSOptions *options);
+
+    /* ---- Presolve
+     * ----------------------------------------------------------------------- */
+
+    typedef struct PreFOSPresolver PreFOSPresolver;
+
+    /* Copies the problem; the caller's arrays are not retained. NULL options select
+     * the interior-point preset. */
+    PREFOS_API PreFOSStatus prefos_create(const PreFOSProblem *problem,
+                                          const PreFOSOptions *options,
+                                          PreFOSPresolver **presolver);
+
+    PREFOS_API PreFOSStatus prefos_presolve(PreFOSPresolver *presolver);
+
+    /* The reduced problem, owned by the presolver; NULL before prefos_presolve
+     * succeeds. */
+    PREFOS_API const PreFOSProblem *prefos_reduced(const PreFOSPresolver *presolver);
+
+    /* Frees the reduced problem after the caller has copied it; recovery stays
+     * available. */
+    PREFOS_API void prefos_release_reduced(PreFOSPresolver *presolver);
+
+    PREFOS_API void prefos_free(PreFOSPresolver *presolver);
+
+    /* ---- Recovery
+     * ----------------------------------------------------------------------- */
+
+    typedef enum
+    {
+        PREFOS_PRIMAL = 0,  /* x */
+        PREFOS_PRIMAL_DUAL, /* x, y, z, affine_z */
+        PREFOS_FARKAS,      /* infeasibility certificate y, z, affine_z: A'y + z +
+                               G'affine_z = 0 */
+        PREFOS_RAY          /* recession direction x: unboundedness certificate */
+    } PreFOSRecovery;
+
+    typedef struct
+    {
+        PreFOSRecovery kind;
+        bool face_normals; /* accept normals that are only valid on an exposed cone
+                              face */
+        double tolerance;  /* feasibility tolerance of the reduced point */
+    } PreFOSRequest;
+
+    /* A point of a problem in its own dimensions: x and z have n entries, y one per
+     * row of A, affine_z one per row of G. Vectors a request does not use may be
+     * NULL. */
+    typedef struct
+    {
+        double *x, *y, *z, *affine_z;
+    } PreFOSPoint;
+
+    /* The same, read-only. */
+    typedef struct
+    {
+        const double *x, *y, *z, *affine_z;
+    } PreFOSPointView;
+
+    PREFOS_API PreFOSStatus prefos_recover(const PreFOSPresolver *presolver,
+                                           const PreFOSRequest *request,
+                                           const PreFOSPointView *reduced,
+                                           PreFOSPoint *original);
+
+    /* ---- Evaluation
+     * --------------------------------------------------------------------- */
+
+    /* Optimality and certificate measures of a point on a problem. Every measure is
+     * relative (see docs/design.md, §10) and zero for an exact solution or
+     * certificate. */
+    typedef struct
+    {
+        double primal_objective;
+        double dual_objective;
+        double objective_gap;      /* |primal - dual| / (1 + |primal| + |dual|) */
+        double primal_residual;    /* rows, bounds, direct and affine cones */
+        double dual_residual;      /* stationarity */
+        double dual_cone_residual; /* y, z, affine_z outside their normal or dual
+                                      cones */
+        double complementarity;
+        double
+            certificate_value; /* FARKAS: support value (< 0 proves infeasibility);
+                                  RAY: c'd + ... (< 0 proves unboundedness) */
+    } PreFOSResiduals;
+
+    PREFOS_API PreFOSStatus prefos_evaluate(const PreFOSProblem *problem,
+                                            PreFOSRecovery kind,
+                                            const PreFOSPointView *point,
+                                            PreFOSResiduals *residuals);
+
+    PREFOS_API const char *prefos_status_string(PreFOSStatus status);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
