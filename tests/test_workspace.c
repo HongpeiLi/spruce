@@ -109,6 +109,26 @@ static int maintenance(void)
     return 0;
 }
 
+static int combine_rows(void)
+{
+    TestProblem t;
+    Fixture f;
+    sample(&t);
+    CHECK(open_fixture(&f, &t.p) == 0);
+    PfWorkspace *ws = f.ws;
+    /* row 0 - row 1 eliminates x0: 2 x1 + x2. */
+    pf_ws_combine_rows(ws, 0, -1.0, 1, 0);
+    CHECK(pf_ws_check(ws) && pf_ws_row_len(ws, 0) == 2);
+    CHECK(pf_matrix_get(&ws->A, 0, 1) == 2.0 && pf_matrix_get(&ws->A, 0, 2) == 1.0);
+    CHECK(pf_ws_col_len(ws, 0) == 1 && pf_ws_col_len(ws, 2) == 2);
+    /* row 2 - 0.5 row 0 cancels x1 to rounding residue and adds x2. */
+    pf_ws_combine_rows(ws, 2, -0.5, 0, -1);
+    CHECK(pf_ws_check(ws) && pf_matrix_get(&ws->A, 2, 1) == 0.0);
+    CHECK(pf_matrix_get(&ws->A, 2, 2) == -0.5 && pf_matrix_get(&ws->A, 2, 3) == 3.0);
+    close_fixture(&f);
+    return 0;
+}
+
 static int change_stream(void)
 {
     TestProblem t;
@@ -168,6 +188,7 @@ int main(void)
     int failures = 0;
     RUN(construction, failures);
     RUN(maintenance, failures);
+    RUN(combine_rows, failures);
     RUN(change_stream, failures);
     RUN(model_validation, failures);
     return failures != 0;

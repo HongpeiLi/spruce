@@ -160,6 +160,12 @@ void pf_ws_add_cost(PfWorkspace *ws, int32_t j, double delta);
 /* Sets A(i, j); zero removes the entry. */
 void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value);
 
+/* Row `target` += scale * row `source`, with the entry of column `eliminate` set to
+ * zero exactly (scale is chosen to cancel it; pass -1 for none). Coefficients that
+ * cancel to rounding residue are removed. The sides are left to the caller. */
+void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
+                        int32_t source, int32_t eliminate);
+
 /* Removes columns from A, A' and Q. Their values must already be folded into the
  * sides and the objective; their current bounds are taken out of the activities. */
 void pf_ws_remove_cols(PfWorkspace *ws, const int32_t *cols, int32_t count,

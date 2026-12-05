@@ -175,6 +175,61 @@ void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value)
     }
 }
 
+/* One entry of the combined row: its column, and its coefficient before and after.
+ */
+static void combine_entry(PfWorkspace *ws, int32_t target, int32_t col, double old,
+                          double new_value, PfIntVec *cols, PfDblVec *vals)
+{
+    if (new_value != 0.0 &&
+        (pf_int_push(cols, col) != PF_OK || pf_dbl_push(vals, new_value) != PF_OK))
+        ws->failed = PF_NO_MEMORY;
+    if (old == new_value) return;
+    if (old != 0.0) pf_lock_update(&ws->locks[col], old, ws->row_tag[target], -1);
+    if (new_value != 0.0)
+    {
+        pf_lock_update(&ws->locks[col], new_value, ws->row_tag[target], +1);
+        if (pf_matrix_set(&ws->AT, col, target, new_value) != PF_OK)
+            ws->failed = PF_NO_MEMORY;
+    }
+    else
+        pf_matrix_remove(&ws->AT, col, target);
+    pf_changes_emit(&ws->changes, PF_COL_LOCKS, col);
+    if ((old == 0.0) != (new_value == 0.0))
+        pf_changes_emit(&ws->changes, PF_COL_SIZE, col);
+}
+
+void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
+                        int32_t source, int32_t eliminate)
+{
+    PfIntVec cols = {0};
+    PfDblVec vals = {0};
+    const int64_t lt = pf_matrix_len(&ws->A, target),
+                  ls = pf_matrix_len(&ws->A, source);
+    const int32_t *ct = pf_matrix_cols(&ws->A, target),
+                  *cs = pf_matrix_cols(&ws->A, source);
+    const double *vt = pf_matrix_vals(&ws->A, target),
+                 *vs = pf_matrix_vals(&ws->A, source);
+    int64_t p = 0, q = 0;
+    while (p < lt || q < ls)
+    {
+        const int32_t col = q == ls || (p < lt && ct[p] < cs[q]) ? ct[p] : cs[q];
+        const double old = p < lt && ct[p] == col ? vt[p++] : 0.0;
+        const double added = q < ls && cs[q] == col ? vs[q++] : 0.0;
+        const double combined =
+            col == eliminate ? 0.0 : pf_combine(old, scale, added, &ws->nm);
+        combine_entry(ws, target, col, old, combined, &cols, &vals);
+    }
+    if (pf_matrix_replace_row(&ws->A, target, cols.count, cols.data, vals.data) !=
+        PF_OK)
+        ws->failed = PF_NO_MEMORY;
+    pf_ws_refresh_activity(ws, target);
+    pf_changes_emit(&ws->changes, PF_ROW_COEFS, target);
+    pf_changes_emit(&ws->changes, PF_ROW_SIZE, target);
+    pf_changes_emit(&ws->changes, PF_ROW_ACTIVITY, target);
+    pf_int_free(&cols);
+    pf_dbl_free(&vals);
+}
+
 /* ---- Removal ------------------------------------------------------------ */
 
 /* Q loses the rows and columns of marked columns; a column left without quadratic
