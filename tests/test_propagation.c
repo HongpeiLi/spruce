@@ -1,0 +1,610 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* Activity propagation, redundant rows and sides, and redundant bounds: each rule on
+ * a workspace, then end to end through the public interface, where the reduced
+ * problem is solved by hand and the recovered point must satisfy the KKT conditions
+ * of the original problem. */
+
+#include "recover/recover.h"
+#include "schedule/rule.h"
+#include "support.h"
+#include "test.h"
+
+#include <stdlib.h>
+
+extern const PfRule pf_rule_propagation, pf_rule_redundant_rows,
+    pf_rule_relax_bounds;
+
+typedef struct
+{
+    TestProblem t;
+    PfModel model;
+    PfTape tape;
+    PfWorkspace *ws;
+    PfOptions options;
+    PfPlans plans;
+} Fixture;
+
+static int open_fixture(Fixture *f, PreFOSPreset preset)
+{
+    memset(&f->tape, 0, sizeof(f->tape));
+    memset(&f->plans, 0, sizeof(f->plans));
+    pf_options_preset(&f->options, preset);
+    const PfNumerics nm = pf_options_numerics(&f->options);
+    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
+    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    return 0;
+}
+
+static void close_fixture(Fixture *f)
+{
+    pf_plans_free(&f->plans);
+    pf_ws_destroy(f->ws);
+    pf_tape_free(&f->tape);
+    pf_model_free(&f->model);
+}
+
+/* Runs a rule with every live row and column a candidate, and commits its plans as
+ * the schedule does. The candidates come last index first, so that a result that
+ * depends on their order shows. */
+static PfStatus apply_rule(Fixture *f, const PfRule *rule)
+{
+    int32_t rows[T_MAX], cols[T_MAX];
+    int64_t n_rows = 0, n_cols = 0;
+    for (int32_t i = f->ws->m - 1; i >= 0; --i)
+        if (pf_ws_row_live(f->ws, i)) rows[n_rows++] = i;
+    for (int32_t j = f->ws->n - 1; j >= 0; --j)
+        if (pf_ws_col_live(f->ws, j)) cols[n_cols++] = j;
+    pf_plans_clear(&f->plans);
+    const PfContext ctx = {f->ws,  &f->options, rows,     cols,
+                           n_rows, n_cols,      &f->plans};
+    rule->find(&ctx);
+    if (f->plans.failed) return PF_NO_MEMORY;
+    for (int64_t p = 0; p < f->plans.n_plans; ++p)
+        for (int64_t s = 0; s < f->plans.plans[p].count; ++s)
+        {
+            const PfStep *step = &f->plans.steps[f->plans.plans[p].first + s];
+            const PfStatus status = pf_step_apply(f->ws, step);
+            if (status == PF_REJECTED) break;
+            if (status != PF_OK) return status;
+        }
+    return PF_OK;
+}
+
+/* The proof row of record r, a bound record. */
+static int32_t proof_of(const Fixture *f, int64_t r)
+{
+    const PfRecord record = pf_tape_record(&f->tape, r);
+    return record.kind == PF_REC_BOUND ? record.idx[2] : -2;
+}
+
+/* Options for the public interface with the rules other parts of milestone M1
+ * implement switched off, so the reduced problems depend on the rules under test.
+ */
+static PreFOSOptions *options_for(PreFOSPreset preset)
+{
+    PreFOSOptions *o = prefos_options_create(preset);
+    const char *others[] = {"rule_dual_fixing", "rule_singleton_columns",
+                            "rule_doubleton_equations", "rule_parallel_rows",
+                            "rule_parallel_columns"};
+    for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
+        if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)
+        {
+            prefos_options_free(o);
+            return NULL;
+        }
+    return o;
+}
+
+static PreFOSStatus presolve(const TestProblem *t, PreFOSOptions *o,
+                             PreFOSPresolver **p)
+{
+    PreFOSStatus status = o ? prefos_create(&t->p, o, p) : PREFOS_NO_MEMORY;
+    prefos_options_free(o);
+    return status == PREFOS_OK ? prefos_presolve(*p) : status;
+}
+
+/* Recovers a primal-dual point of the original problem from a solution of the
+ * reduced one and returns its KKT violation. */
+static double round_trip(const PreFOSPresolver *p, const PreFOSProblem *original,
+                         const double *x, const double *y, const double *z,
+                         double *ox, double *oy, double *oz)
+{
+    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
+    const PreFOSPointView view = {x, y, z, NULL};
+    PreFOSPoint point = {ox, oy, oz, NULL};
+    if (prefos_recover(p, &request, &view, &point) != PREFOS_OK) return INFINITY;
+    return test_kkt(original, ox, oy, oz);
+}
+
+/* ---- Propagation -------------------------------------------------------- */
+
+/* A chain whose rows come in the reverse order of the propagation:
+ *   r0: x2 - x3 >= 0,  r1: x1 - x2 >= 0,  r2: x0 + x1 <= 4,
+ *   x0 in [1, 10], x1, x2, x3 in [0, 10],  min -x3. */
+static void chain_problem(TestProblem *t)
+{
+    const double A[] = {0, 0, 1, -1, 0, 1, -1, 0, 1, 1, 0, 0};
+    const double rl[] = {0, 0, -INFINITY}, ru[] = {INFINITY, INFINITY, 4};
+    const double cl[] = {1, 0, 0, 0}, cu[] = {10, 10, 10, 10}, c[] = {0, 0, 0, -1};
+    test_problem(t, 3, 4, A, rl, ru, cl, cu, c);
+}
+
+/* One call follows the chain through three waves, one proposal per bound, each
+ * proved by the row it comes from, in an order the committer can verify. */
+static int chain(void)
+{
+    Fixture f;
+    chain_problem(&f.t);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 4 && f.tape.count == 4);
+    CHECK(f.ws->col_hi[0] == 4.0 && f.ws->col_hi[1] == 3.0);
+    CHECK(f.ws->col_hi[2] == 3.0 && f.ws->col_hi[3] == 3.0);
+    CHECK(proof_of(&f, 0) == 2 && proof_of(&f, 1) == 2);
+    CHECK(proof_of(&f, 2) == 1 && proof_of(&f, 3) == 0);
+    /* Nothing is left to derive. */
+    const int64_t records = f.tape.count;
+    CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
+    CHECK(f.plans.n_plans == 0 && f.tape.count == records);
+    close_fixture(&f);
+    return 0;
+}
+
+/* The optimum sits at the propagated bound x3 <= 3. The reduced solution puts the
+ * whole multiplier on that bound; recovery must carry it back along the chain, to
+ * r0, then through the bound of x2 to r1 and the bound of x1 to r2. */
+static int chain_recovery(void)
+{
+    TestProblem t;
+    chain_problem(&t);
+    PreFOSPresolver *p = NULL;
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r && r->n == 4 && r->A.rows == 3);
+    CHECK(r->col_upper[0] == 4.0 && r->col_upper[1] == 3.0 &&
+          r->col_upper[2] == 3.0 && r->col_upper[3] == 3.0);
+    const double x[] = {1, 3, 3, 3}, y[] = {0, 0, 0}, z[] = {0, 0, 0, 1};
+    double ox[4], oy[3], oz[4];
+    CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
+    CHECK(oy[0] == -1.0 && oy[1] == -1.0 && oy[2] == 1.0);
+    CHECK(oz[0] == -1.0 && oz[3] == 0.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* r0: x0 + x1 <= 4, x0 in [1, 10], x1 in [0, inf), min -x1. Propagation implies
+ * x0 <= 4 and x1 <= 3; the second bound is new. */
+static void exposure_problem(TestProblem *t)
+{
+    const double A[] = {1, 1};
+    const double rl[] = {-INFINITY}, ru[] = {4};
+    const double cl[] = {1, 0}, cu[] = {10, INFINITY}, c[] = {0, -1};
+    test_problem(t, 1, 2, A, rl, ru, cl, cu, c);
+}
+
+static int exposure(void)
+{
+    TestProblem t;
+    exposure_problem(&t);
+    PreFOSPresolver *p = NULL;
+    /* First order: every implied bound. */
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
+    CHECK(prefos_reduced(p)->col_upper[0] == 4.0 &&
+          prefos_reduced(p)->col_upper[1] == 3.0);
+    /* The optimum x1 = 3 sits at the new bound; its multiplier moves to r0. */
+    const double x[] = {1, 3}, y[] = {0}, z[] = {0, 1};
+    double ox[2], oy[1], oz[2];
+    CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
+    CHECK(oy[0] == 1.0 && oz[0] == -1.0 && oz[1] == 0.0);
+    prefos_free(p);
+    /* Interior point without bound relaxation: finite bounds tighten, the infinite
+     * one stays. The same with the switch set on the first-order preset. */
+    PreFOSOptions *o = options_for(PREFOS_PRESET_IPM);
+    CHECK(o && prefos_options_set(o, "relax_bounds", 0.0) == PREFOS_OK);
+    CHECK(presolve(&t, o, &p) == PREFOS_OK);
+    CHECK(prefos_reduced(p)->col_upper[0] == 4.0 &&
+          isinf(prefos_reduced(p)->col_upper[1]));
+    prefos_free(p);
+    o = options_for(PREFOS_PRESET_FIRST_ORDER);
+    CHECK(o && prefos_options_set(o, "expose_new_bounds", 0.0) == PREFOS_OK);
+    CHECK(presolve(&t, o, &p) == PREFOS_OK);
+    CHECK(prefos_reduced(p)->col_upper[0] == 4.0 &&
+          isinf(prefos_reduced(p)->col_upper[1]));
+    prefos_free(p);
+    /* The interior-point preset also removes x0 <= 4 at the end, which r0 implies.
+     * The multiplier of the optimum then belongs to r0 already. */
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_OK);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r->n == 2 && isinf(r->col_upper[0]) && isinf(r->col_upper[1]));
+    CHECK(r->col_lower[0] == 1.0 && r->col_lower[1] == 0.0);
+    const double y2[] = {1}, z2[] = {-1, 0};
+    CHECK(round_trip(p, &t.p, x, y2, z2, ox, oy, oz) < 1e-12);
+    prefos_free(p);
+    return 0;
+}
+
+/* r0: x0 + x1 <= row_hi, x0 in [2, inf), x1 in [0, 5], min -x0 + x1. */
+static void forcing_problem(TestProblem *t, double row_hi)
+{
+    const double A[] = {1, 1};
+    const double rl[] = {-INFINITY}, ru[] = {row_hi};
+    const double cl[] = {2, 0}, cu[] = {INFINITY, 5}, c[] = {-1, 1};
+    test_problem(t, 1, 2, A, rl, ru, cl, cu, c);
+}
+
+/* With row_hi = 2, r0 forces both columns to their lower bounds; x0 <= 2 fixes x0,
+ * so even the interior-point preset sets it, and the presolve removes everything.
+ * With row_hi = 3, x0 <= 3 would be a new bound, and only x1 <= 1 is set. */
+static int fixing(void)
+{
+    Fixture f;
+    forcing_problem(&f.t, 2.0);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
+    CHECK(f.ws->col_hi[0] == 2.0 && f.ws->col_hi[1] == 0.0 && f.tape.count == 2);
+    close_fixture(&f);
+    forcing_problem(&f.t, 3.0);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
+    CHECK(isinf(f.ws->col_hi[0]) && f.ws->col_hi[1] == 1.0 && f.tape.count == 1);
+    close_fixture(&f);
+    TestProblem t;
+    forcing_problem(&t, 2.0);
+    PreFOSPresolver *p = NULL;
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_OK);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r && r->n == 0 && r->A.rows == 0 && r->c0 == -2.0);
+    /* x0 = 2 is pushed up by its cost: the normal of x0 <= 2 belongs to r0. */
+    double ox[2], oy[1], oz[2];
+    CHECK(round_trip(p, &t.p, NULL, NULL, NULL, ox, oy, oz) < 1e-12);
+    CHECK(ox[0] == 2.0 && ox[1] == 0.0 && oy[0] == 1.0);
+    CHECK(oz[0] == 0.0 && oz[1] == -2.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* A row that meets its side within tolerance but implies, through a small
+ * coefficient, bounds past the other bounds of its columns fixes them rather than
+ * proving infeasibility:  1e-6 x0 + x1 <= 1, x0 in [0, 5], x1 in [1 + 1e-8, 5]. */
+static int tolerance_fix(void)
+{
+    Fixture f;
+    const double A[] = {1e-6, 1};
+    const double rl[] = {-INFINITY}, ru[] = {1};
+    const double cl[] = {0, 1 + 1e-8}, cu[] = {5, 5}, c[] = {0, 0};
+    test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_FIRST_ORDER) == 0);
+    CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
+    CHECK(f.ws->col_hi[0] == 0.0 && f.ws->col_hi[1] == f.ws->col_lo[1]);
+    CHECK(pf_ws_check(f.ws));
+    close_fixture(&f);
+    return 0;
+}
+
+/* Two rows bound x0; one call proposes only the tighter bound:
+ *   r0: x0 + x2 <= 6,  r1: x0 + x1 <= 4,  x in [0, 10].
+ * With row_hi = 4 in both rows, the first row is the proof. */
+static int dedupe(void)
+{
+    Fixture f;
+    const double A[] = {1, 0, 1, 1, 1, 0};
+    const double rl[] = {-INFINITY, -INFINITY}, ru[] = {6, 4};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {0, 0, 0};
+    test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_FIRST_ORDER) == 0);
+    CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
+    CHECK(f.plans.n_plans == 3 && f.tape.count == 3);
+    CHECK(f.ws->col_hi[0] == 4.0 && f.ws->col_hi[1] == 4.0 &&
+          f.ws->col_hi[2] == 6.0);
+    for (int64_t r = 0; r < f.tape.count; ++r)
+    {
+        const PfRecord record = pf_tape_record(&f.tape, r);
+        CHECK(record.idx[0] != 0 || (record.val[0] == 4.0 && record.idx[2] == 1));
+    }
+    close_fixture(&f);
+    const double tie[] = {4, 4};
+    test_problem(&f.t, 2, 3, A, rl, tie, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_FIRST_ORDER) == 0);
+    CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK && f.tape.count == 3);
+    for (int64_t r = 0; r < f.tape.count; ++r)
+        CHECK(pf_tape_record(&f.tape, r).idx[0] != 0 || proof_of(&f, r) == 0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Bounds too large to use, columns of cones, and the switch of the rule:
+ *   r0: x0 + x1 <= 4,  r1: x2 + 1e-12 x3 <= 1e4,
+ *   x0 in [1, 10], x1 in [0, 1e20], x2 in [0, 1], x3 in [0, inf). */
+static int limits(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 0, 0, 0, 0, 1, 1e-12};
+    const double rl[] = {-INFINITY, -INFINITY}, ru[] = {4, 1e4};
+    const double cl[] = {1, 0, 0, 0}, cu[] = {10, 1e20, 1, INFINITY};
+    const double c[] = {0, 0, 0, 0};
+    test_problem(&t, 2, 4, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = NULL;
+    /* A huge bound tightens to a usable one; x3 <= 1e16 is too large to propose. */
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
+    CHECK(prefos_reduced(p)->col_upper[1] == 3.0 &&
+          isinf(prefos_reduced(p)->col_upper[3]));
+    prefos_free(p);
+    /* A huge bound counts as infinite for the interior-point preset. */
+    PreFOSOptions *o = options_for(PREFOS_PRESET_IPM);
+    CHECK(o && prefos_options_set(o, "relax_bounds", 0.0) == PREFOS_OK);
+    CHECK(presolve(&t, o, &p) == PREFOS_OK);
+    CHECK(prefos_reduced(p)->col_upper[0] == 4.0 &&
+          prefos_reduced(p)->col_upper[1] == 1e20);
+    prefos_free(p);
+    o = options_for(PREFOS_PRESET_FIRST_ORDER);
+    CHECK(o && prefos_options_set(o, "rule_propagation", 0.0) == PREFOS_OK);
+    CHECK(presolve(&t, o, &p) == PREFOS_OK);
+    CHECK(prefos_reduced(p)->col_upper[0] == 10.0);
+    prefos_free(p);
+    /* x1 in a second-order cone with x2 (both free): r0 would bound x1 only. */
+    t.col_lo[1] = t.col_lo[2] = -INFINITY;
+    t.col_hi[1] = t.col_hi[2] = INFINITY;
+    const int32_t members[] = {2, 1};
+    const PreFOSCone soc = {PREFOS_SOC, 2, 0, 0.0, members};
+    t.p.n_cones = 1;
+    t.p.cones = &soc;
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
+    CHECK(isinf(prefos_reduced(p)->col_upper[1]) &&
+          prefos_reduced(p)->col_upper[0] == 10.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* A cycle that converges geometrically, x0 <= x1 / 2 and x1 <= x0 + 1 from
+ * x in [0, 100]: the presolve ends, with bounds that keep the limit x <= (1, 2). */
+static int cycle(void)
+{
+    TestProblem t;
+    const double A[] = {1, -0.5, -1, 1};
+    const double rl[] = {-INFINITY, -INFINITY}, ru[] = {0, 1};
+    const double cl[] = {0, 0}, cu[] = {100, 100}, c[] = {-1, -1};
+    test_problem(&t, 2, 2, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = NULL;
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r->col_upper[0] < 100.0 && r->col_upper[1] < 100.0);
+    CHECK(r->col_upper[0] >= 1.0 && r->col_upper[1] >= 2.0);
+    /* The optimum (1, 2), where both rows hold with y = (4, 3). */
+    const double x[] = {1, 2}, y[] = {4, 3}, z[] = {0, 0};
+    double ox[2], oy[2], oz[2];
+    CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
+    prefos_free(p);
+    return 0;
+}
+
+/* ---- Infeasibility ------------------------------------------------------ */
+
+/* r0 implies x <= (1, 1), and then r1 cannot reach 3:
+ *   r0: x0 + x1 <= 1,  r1: x0 + x1 >= 3,  x in [0, 10]. */
+static void unreachable_problem(TestProblem *t)
+{
+    const double A[] = {1, 1, 1, 1};
+    const double rl[] = {-INFINITY, 3}, ru[] = {1, INFINITY};
+    const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {0, 0};
+    test_problem(t, 2, 2, A, rl, ru, cl, cu, c);
+}
+
+/* x0 + x1 >= 5 with x in [0, 2]. */
+static void infeasible_row_problem(TestProblem *t)
+{
+    const double A[] = {1, 1};
+    const double rl[] = {5}, ru[] = {INFINITY};
+    const double cl[] = {0, 0}, cu[] = {2, 2}, c[] = {0, 0};
+    test_problem(t, 1, 2, A, rl, ru, cl, cu, c);
+}
+
+static int infeasibility(void)
+{
+    TestProblem t;
+    PreFOSPresolver *p = NULL;
+    unreachable_problem(&t);
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_INFEASIBLE);
+    CHECK(prefos_reduced(p) == NULL);
+    prefos_free(p);
+    Fixture f;
+    unreachable_problem(&f.t);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_propagation) == PF_INFEASIBLE);
+    close_fixture(&f);
+    /* x0 <= 1 from r0 and x0 >= 2 from r1 cross:
+     *   r0: x0 + x1 <= 1,  r1: x0 - x2 >= 2,  x0 in [-10, 10], x1, x2 in [0, 10]. */
+    const double B[] = {1, 1, 0, 1, 0, -1};
+    const double bl[] = {-INFINITY, 2}, bu[] = {1, INFINITY};
+    const double dl[] = {-10, 0, 0}, du[] = {10, 10, 10}, d[] = {0, 0, 0};
+    test_problem(&t, 2, 3, B, bl, bu, dl, du, d);
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_INFEASIBLE);
+    prefos_free(p);
+    /* Without propagation, the redundant-row rule sees x0 + x1 >= 5 > 4. */
+    infeasible_row_problem(&t);
+    PreFOSOptions *o = options_for(PREFOS_PRESET_IPM);
+    CHECK(o && prefos_options_set(o, "rule_propagation", 0.0) == PREFOS_OK);
+    CHECK(presolve(&t, o, &p) == PREFOS_INFEASIBLE);
+    prefos_free(p);
+    infeasible_row_problem(&f.t);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_redundant_rows) == PF_INFEASIBLE);
+    close_fixture(&f);
+    return 0;
+}
+
+/* ---- Redundant rows and sides ------------------------------------------- */
+
+/*   r0: x0 + x1 <= 10         redundant: dropped
+ *   r1: -10 <= x0 - x1 <= 1   lower side redundant: relaxed
+ *   r2: x0 + x1 = 3           kept
+ *   r3: x0 + x1 = 0           forcing equality: kept whole
+ *   r4: x0 - x1 free          dropped
+ *   x in [0, 2]. */
+static int redundant_rows(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1, -1, 1, 1, 1, 1, 1, -1};
+    const double rl[] = {-INFINITY, -10, 3, 0, -INFINITY};
+    const double ru[] = {10, 1, 3, 0, INFINITY};
+    const double cl[] = {0, 0}, cu[] = {2, 2}, c[] = {0, 0};
+    test_problem(&f.t, 5, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_redundant_rows) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.tape.count == 3 && f.ws->live_rows == 3);
+    CHECK(!pf_ws_row_live(f.ws, 0) && !pf_ws_row_live(f.ws, 4));
+    CHECK(isinf(f.ws->row_lo[1]) && f.ws->row_hi[1] == 1.0);
+    CHECK(f.ws->row_lo[2] == 3.0 && f.ws->row_hi[2] == 3.0);
+    CHECK(f.ws->row_lo[3] == 0.0 && f.ws->row_hi[3] == 0.0);
+    CHECK(apply_rule(&f, &pf_rule_redundant_rows) == PF_OK && f.plans.n_plans == 0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* min -x0 - x1  s.t.  r0: x0 + x1 <= 10,  r1: -10 <= x0 - 2 x1 <= 1,  x in [0, 2].
+ * The reduced problem keeps r1 as x0 - 2 x1 <= 1, inactive at the optimum (2, 2). */
+static int redundant_recovery(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 1, -2};
+    const double rl[] = {-INFINITY, -10}, ru[] = {10, 1};
+    const double cl[] = {0, 0}, cu[] = {2, 2}, c[] = {-1, -1};
+    test_problem(&t, 2, 2, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = NULL;
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r->n == 2 && r->A.rows == 1 && isinf(r->row_lower[0]) &&
+          r->row_upper[0] == 1.0);
+    const double x[] = {2, 2}, y[] = {0}, z[] = {1, 1};
+    double ox[2], oy[2], oz[2];
+    CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
+    CHECK(oy[0] == 0.0 && oy[1] == 0.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* ---- Redundant bounds --------------------------------------------------- */
+
+/*   r0: x0 + x1 <= 1   x0, x1 in [0, 1]            both upper bounds go
+ *   r1: x2 + x3 <= 1   x2 in [0, 0.5], x3 in [0, 2]  x2 <= 0.5 is needed
+ *   r2: x4 + x5 <= 1   x4 in [1, 1], x5 in [0, 3]    x4 is fixed
+ *   r3: x6 - x7 <= 0,  r4: x7 - x6 <= 0,  x6, x7 in [0, 1]: x6 = x7, so the bounds
+ *   of one of them go, and those of the other stay. */
+static int relax_bounds(void)
+{
+    Fixture f;
+    double A[5 * 8] = {0};
+    const int32_t at[][3] = {{0, 0, 1}, {0, 1, 1}, {1, 2, 1}, {1, 3, 1},
+                             {2, 4, 1}, {2, 5, 1}, {3, 6, 1}, {3, 7, -1},
+                             {4, 7, 1}, {4, 6, -1}};
+    for (size_t k = 0; k < sizeof(at) / sizeof(at[0]); ++k)
+        A[at[k][0] * 8 + at[k][1]] = at[k][2];
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY, -INFINITY, -INFINITY};
+    const double ru[] = {1, 1, 1, 0, 0};
+    const double cl[] = {0, 0, 0, 0, 1, 0, 0, 0}, cu[] = {1, 1, 0.5, 2, 1, 3, 1, 1};
+    const double c[] = {0, 0, 0, 0, 0, 0, 0, 0};
+    test_problem(&f.t, 5, 8, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 6 && f.tape.count == 6);
+    const double inf = INFINITY;
+    const double lo[] = {0, 0, 0, 0, 1, 0, -inf, 0};
+    const double hi[] = {inf, inf, 0.5, inf, 1, inf, inf, 1};
+    for (int32_t j = 0; j < 8; ++j)
+        CHECK(f.ws->col_lo[j] == lo[j] && f.ws->col_hi[j] == hi[j]);
+    close_fixture(&f);
+    return 0;
+}
+
+/* A bound a planned proof uses stays, even if another row implies it:
+ *   r0: x0 + x1 <= 1,  r1: x1 - x2 >= 0,  x in [0, 1].
+ * x0 <= 1 goes through r0 and x1 >= 0, and x2 <= 1 through r1 and x1 <= 1. r0
+ * implies x1 <= 1 and r1 implies x1 >= 0, but both are needed: the bounds of x1
+ * stay. Among two rows that imply x0 <= 1, the shorter is the proof:
+ *   r0: x0 + x1 + x2 <= 1,  r1: x0 + x3 <= 1,  x in [0, 1].
+ * And a removed bound proves nothing afterwards. */
+static int relax_needed(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 0, 0, 1, -1};
+    const double rl[] = {-INFINITY, 0}, ru[] = {1, INFINITY};
+    const double cl[] = {0, 0, 0}, cu[] = {1, 1, 1}, c[] = {0, 0, 0};
+    test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.tape.count == 2);
+    CHECK(isinf(f.ws->col_hi[0]) && isinf(f.ws->col_hi[2]));
+    CHECK(f.ws->col_lo[1] == 0.0 && f.ws->col_hi[1] == 1.0);
+    close_fixture(&f);
+    const double B[] = {1, 1, 1, 0, 1, 0, 0, 1};
+    const double bl[] = {-INFINITY, -INFINITY}, bu[] = {1, 1};
+    const double dl[] = {0, 0, 0, 0}, du[] = {1, 1, 1, 1}, d[] = {0, 0, 0, 0};
+    test_problem(&f.t, 2, 4, B, bl, bu, dl, du, d);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.tape.count == 4);
+    for (int32_t j = 0; j < 4; ++j) CHECK(isinf(f.ws->col_hi[j]));
+    CHECK(pf_tape_record(&f.tape, 3).idx[0] == 0 && proof_of(&f, 3) == 1);
+    close_fixture(&f);
+    /* Once x1 <= 1 goes, r1 no longer implies x2 <= 1, and no plan claims it:
+     *   r0: x0 + x1 <= 1,  r1: x2 - x1 <= 0,  r2: x2 + x3 <= 5,  x in [0, 1]. */
+    const double C[] = {1, 1, 0, 0, 0, -1, 1, 0, 0, 0, 1, 1};
+    const double el[] = {-INFINITY, -INFINITY, -INFINITY}, eu[] = {1, 0, 5};
+    test_problem(&f.t, 3, 4, C, el, eu, dl, du, d);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 2 && f.tape.count == 2);
+    CHECK(isinf(f.ws->col_hi[0]) && isinf(f.ws->col_hi[1]) &&
+          f.ws->col_hi[2] == 1.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* min -x1  s.t.  x0 + x1 <= 1,  x in [0, 1]: the interior-point preset removes
+ * both upper bounds, although x1 <= 1 is active at the optimum (0, 1). */
+static int relax_recovery(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1};
+    const double rl[] = {-INFINITY}, ru[] = {1};
+    const double cl[] = {0, 0}, cu[] = {1, 1}, c[] = {0, -1};
+    test_problem(&t, 1, 2, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = NULL;
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_OK);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r->n == 2 && isinf(r->col_upper[0]) && isinf(r->col_upper[1]));
+    CHECK(r->col_lower[0] == 0.0 && r->col_lower[1] == 0.0);
+    const double x[] = {0, 1}, y[] = {1}, z[] = {-1, 0};
+    double ox[2], oy[1], oz[2];
+    CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
+    prefos_free(p);
+    /* The first-order preset keeps the bounds. */
+    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
+    CHECK(prefos_reduced(p)->col_upper[0] == 1.0 &&
+          prefos_reduced(p)->col_upper[1] == 1.0);
+    prefos_free(p);
+    return 0;
+}
+
+int main(void)
+{
+    int failures = 0;
+    RUN(chain, failures);
+    RUN(chain_recovery, failures);
+    RUN(exposure, failures);
+    RUN(fixing, failures);
+    RUN(tolerance_fix, failures);
+    RUN(dedupe, failures);
+    RUN(limits, failures);
+    RUN(cycle, failures);
+    RUN(infeasibility, failures);
+    RUN(redundant_rows, failures);
+    RUN(redundant_recovery, failures);
+    RUN(relax_bounds, failures);
+    RUN(relax_needed, failures);
+    RUN(relax_recovery, failures);
+    return failures != 0;
+}

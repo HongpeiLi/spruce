@@ -3,9 +3,183 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Redundant bounds: not implemented yet (milestone M1). */
+/* Redundant bounds (PSLP's remove_redundant_bounds), for interior-point solvers,
+ * which pay for every finite bound: a bound that a row implies, given the bounds of
+ * the row's other columns, is removed.
+ *
+ * Removals interact: a removed bound leaves its column's rows with an infinite
+ * activity on one side, and those rows can then no longer prove bounds of their
+ * other columns. The rule plans every removal in one pass, against activities that
+ * already count the planned removals as infinite, so each plan holds when it
+ * commits. Its choices aim at removing many bounds:
+ *
+ *   - columns are visited shortest first, as PSLP does: a removal there takes the
+ *     fewest rows out of play;
+ *   - among the rows that imply a bound, the shortest is the proof;
+ *   - the bounds a planned proof uses are needed and stay. Each removed bound is
+ *     then implied by one row and bounds of the reduced problem, so tolerances do
+ *     not compound along chains of removals.
+ *
+ * A fixed column keeps its bounds, and singleton rows, which the trivial rules turn
+ * into bounds, prove nothing. One pass costs O(nnz) after sorting the columns. */
 
 #include "schedule/rule.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* Bit of a side in the removed and needed masks. */
+static uint8_t bit(PfSide side)
+{
+    return (uint8_t) (1u << side);
+}
+
+typedef struct
+{
+    const PfWorkspace *ws;
+    PfActivity *act;  /* [m]: activities once the planned removals commit */
+    uint8_t *removed; /* [n]: sides whose bound a plan removes */
+    uint8_t *needed;  /* [n]: sides whose bound a planned proof uses */
+    /* [2m]: per row and activity (0 minimum, 1 maximum) used by proofs: 1 + the
+     * column of the first proof, whose own bound is not needed by it; -1 once the
+     * bounds of all columns are needed; 0 before any proof. */
+    int32_t *proved;
+} Relaxation;
+
+typedef struct
+{
+    int64_t len;
+    int32_t col;
+} Order;
+
+static int shortest_first(const void *x, const void *y)
+{
+    const Order *a = x, *b = y;
+    if (a->len != b->len) return a->len < b->len ? -1 : 1;
+    return (a->col > b->col) - (a->col < b->col);
+}
+
+/* The contribution of column j with coefficient a, given the sides in `removed`. */
+static PfContribution contribution(const PfWorkspace *ws, int32_t j, double a,
+                                   uint8_t removed)
+{
+    PfColTag tag = ws->col_tag[j];
+    if (removed & bit(PF_LOWER)) tag |= PF_COL_LOWER_INF;
+    if (removed & bit(PF_UPPER)) tag |= PF_COL_UPPER_INF;
+    return pf_contribution(a, ws->col_lo[j], ws->col_hi[j], tag);
+}
+
+static void add(PfActivity *act, PfContribution part, int32_t sign)
+{
+    if (part.min_inf)
+        act->inf_min += sign;
+    else
+        act->min += sign * part.min;
+    if (part.max_inf)
+        act->inf_max += sign;
+    else
+        act->max += sign * part.max;
+}
+
+/* The bound of x_j that row i implies, as pf_bound computes it after the planned
+ * removals. */
+static double implied(const Relaxation *r, int32_t i, int32_t j, double a,
+                      PfSide side)
+{
+    const PfWorkspace *ws = r->ws;
+    const bool from_hi = (side == PF_UPPER) == (a > 0.0); /* minimum activity */
+    const double row_side = from_hi ? ws->row_hi[i] : ws->row_lo[i];
+    const PfContribution own = contribution(ws, j, a, r->removed[j]);
+    const PfActivity *act = &r->act[i];
+    const bool infinite =
+        from_hi ? act->inf_min - own.min_inf > 0 : act->inf_max - own.max_inf > 0;
+    if (!pf_finite(row_side) || infinite) return side == PF_UPPER ? PF_INF : -PF_INF;
+    const double rest = from_hi ? act->min - (own.min_inf ? 0.0 : own.min)
+                                : act->max - (own.max_inf ? 0.0 : own.max);
+    return (row_side - rest) / a;
+}
+
+/* The shortest row that implies the bound of x_j on `side` (the first on ties), or
+ * -1. */
+static int32_t proof_row(const Relaxation *r, int32_t j, PfSide side)
+{
+    const PfWorkspace *ws = r->ws;
+    const double bound = side == PF_UPPER ? ws->col_hi[j] : ws->col_lo[j];
+    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const double *vals = pf_matrix_vals(&ws->AT, j);
+    int32_t best = -1;
+    int64_t best_len = 0;
+    for (int64_t k = 0; k < pf_ws_col_len(ws, j); ++k)
+    {
+        const int32_t i = rows[k];
+        const int64_t len = pf_ws_row_len(ws, i);
+        if (len < 2 || (best >= 0 && len >= best_len)) continue;
+        const double v = implied(r, i, j, vals[k], side);
+        if (side == PF_UPPER ? pf_le(v, bound, &ws->nm) : pf_ge(v, bound, &ws->nm))
+            best = i, best_len = len;
+    }
+    return best;
+}
+
+/* Marks as needed the bound of column k that an activity of a row uses: the
+ * minimum activity uses the lower bound of a positive entry. */
+static void need(Relaxation *r, int32_t k, double a, bool min_activity)
+{
+    r->needed[k] |= bit((a > 0.0) == min_activity ? PF_LOWER : PF_UPPER);
+}
+
+/* Row i proves a bound of x_j through one activity, which uses the bounds of the
+ * row's other columns. Marking them all at the first proof and the first column at
+ * the second keeps the cost per row linear. */
+static void hold(Relaxation *r, int32_t i, int32_t j, bool min_activity)
+{
+    int32_t *state = &r->proved[2 * (int64_t) i + (min_activity ? 0 : 1)];
+    const PfWorkspace *ws = r->ws;
+    if (*state == 0)
+    {
+        const int32_t *cols = pf_matrix_cols(&ws->A, i);
+        const double *vals = pf_matrix_vals(&ws->A, i);
+        for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
+            if (cols[k] != j) need(r, cols[k], vals[k], min_activity);
+        *state = j + 1;
+    }
+    else if (*state > 0 && *state - 1 != j)
+    {
+        const int32_t first = *state - 1;
+        need(r, first, pf_matrix_get(&ws->A, i, first), min_activity);
+        *state = -1;
+    }
+}
+
+/* Removes the bound of x_j on `side` if a row implies it. */
+static void try_remove(Relaxation *r, PfPlans *plans, int32_t j, PfSide side)
+{
+    const PfWorkspace *ws = r->ws;
+    const double bound = side == PF_UPPER ? ws->col_hi[j] : ws->col_lo[j];
+    if (!pf_finite(bound) || (r->needed[j] & bit(side))) return;
+    const int32_t proof = proof_row(r, j, side);
+    if (proof < 0) return;
+    pf_plan_bound(plans, j, side, side == PF_UPPER ? PF_INF : -PF_INF, proof);
+    const double a = pf_matrix_get(&ws->A, proof, j);
+    hold(r, proof, j, (side == PF_UPPER) == (a > 0.0));
+    const uint8_t before = r->removed[j], after = before | bit(side);
+    r->removed[j] = after;
+    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const double *vals = pf_matrix_vals(&ws->AT, j);
+    for (int64_t k = 0; k < pf_ws_col_len(ws, j); ++k)
+    {
+        add(&r->act[rows[k]], contribution(ws, j, vals[k], before), -1);
+        add(&r->act[rows[k]], contribution(ws, j, vals[k], after), +1);
+    }
+}
+
+static bool relaxable(const PfWorkspace *ws, int32_t j)
+{
+    const double lo = ws->col_lo[j], hi = ws->col_hi[j];
+    return pf_ws_col_live(ws, j) && !(ws->col_tag[j] & PF_COL_IN_CONE) &&
+           pf_ws_col_len(ws, j) > 0 && (pf_finite(lo) || pf_finite(hi)) &&
+           !(pf_finite(lo) && pf_eq(lo, hi, &ws->nm));
+}
 
 static bool enabled(const PfOptions *o)
 {
@@ -14,7 +188,35 @@ static bool enabled(const PfOptions *o)
 
 static void find(const PfContext *ctx)
 {
-    (void) ctx;
+    const PfWorkspace *ws = ctx->ws;
+    const size_t m = (size_t) (ws->m > 0 ? ws->m : 1);
+    const size_t n = (size_t) (ws->n > 0 ? ws->n : 1);
+    Relaxation r = {ws, malloc(m * sizeof(PfActivity)), calloc(n, 1), calloc(n, 1),
+                    calloc(2 * m, sizeof(int32_t))};
+    Order *order =
+        malloc((size_t) (ctx->n_cols > 0 ? ctx->n_cols : 1) * sizeof(Order));
+    if (!r.act || !r.removed || !r.needed || !r.proved || !order)
+        ctx->plans->failed = true;
+    else
+    {
+        memcpy(r.act, ws->act, (size_t) ws->m * sizeof(PfActivity));
+        int64_t count = 0;
+        for (int64_t k = 0; k < ctx->n_cols; ++k)
+            if (relaxable(ws, ctx->cols[k]))
+                order[count++] =
+                    (Order) {pf_ws_col_len(ws, ctx->cols[k]), ctx->cols[k]};
+        qsort(order, (size_t) count, sizeof(Order), shortest_first);
+        for (int64_t k = 0; k < count; ++k)
+        {
+            try_remove(&r, ctx->plans, order[k].col, PF_UPPER);
+            try_remove(&r, ctx->plans, order[k].col, PF_LOWER);
+        }
+    }
+    free(r.act);
+    free(r.removed);
+    free(r.needed);
+    free(r.proved);
+    free(order);
 }
 
 const PfRule pf_rule_relax_bounds = {"relax_bounds", PF_FINAL,
