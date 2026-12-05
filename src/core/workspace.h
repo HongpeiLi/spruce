@@ -156,8 +156,16 @@ double pf_ws_max_activity_without(const PfWorkspace *ws, int32_t i, int32_t j,
 
 /* ---- Maintenance: primitives only --------------------------------------- */
 
+/* Each function changes one line in one pass (design §6.5). Bounds and sides are set
+ * together; setting one of them keeps the other. */
+void pf_ws_set_bounds(PfWorkspace *ws, int32_t j, double lo, double hi);
 void pf_ws_set_bound(PfWorkspace *ws, int32_t j, PfSide side, double value);
+void pf_ws_set_sides(PfWorkspace *ws, int32_t i, double lo, double hi);
 void pf_ws_set_side(PfWorkspace *ws, int32_t i, PfSide side, double value);
+
+/* Adds delta to the finite sides of row i, as the value of a column leaves it. */
+void pf_ws_shift_sides(PfWorkspace *ws, int32_t i, double delta);
+
 void pf_ws_add_cost(PfWorkspace *ws, int32_t j, double delta);
 
 /* Sets A(i, j); zero removes the entry. */
@@ -170,12 +178,13 @@ void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value);
 void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate);
 
-/* Removes columns from A, A' and Q. Their values must already be folded into the
- * sides and the objective; their current bounds are taken out of the activities. */
-void pf_ws_remove_cols(PfWorkspace *ws, const int32_t *cols, int32_t count,
-                       PfColTag why);
+/* Removes column j from A, A' and Q. Its value must already be folded into the sides
+ * and the objective; its current bounds leave the activities. */
+void pf_ws_remove_col(PfWorkspace *ws, int32_t j, PfColTag why);
 
-void pf_ws_remove_rows(PfWorkspace *ws, const int32_t *rows, int32_t count);
+/* Removes row i from A and A'; its entries leave the locks of their columns. Either
+ * function leaves a removed line as it is. */
+void pf_ws_remove_row(PfWorkspace *ws, int32_t i);
 
 /* Recomputes the activity of a row exactly. */
 void pf_ws_refresh_activity(PfWorkspace *ws, int32_t i);

@@ -353,22 +353,6 @@ void pf_matrix_clear_row(PfMatrix *A, int32_t row)
     A->span[row].end = A->span[row].start;
 }
 
-int64_t pf_matrix_drop_marked(PfMatrix *A, int32_t row, const uint8_t *marked)
-{
-    PfSpan *span = &A->span[row];
-    int64_t kept = span->start;
-    for (int64_t p = span->start; p < span->end; ++p)
-        if (!marked[A->col[p]])
-        {
-            A->col[kept] = A->col[p];
-            A->val[kept++] = A->val[p];
-        }
-    const int64_t dropped = span->end - kept;
-    span->end = kept;
-    A->nnz -= dropped;
-    return dropped;
-}
-
 PfStatus pf_matrix_add_rows(PfMatrix *A, int32_t count, int32_t *first)
 {
     if (count < 0 || A->rows > INT32_MAX - count) return PF_INVALID;

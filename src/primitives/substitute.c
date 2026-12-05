@@ -286,7 +286,9 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
 
 /* Works from the record, whose arrays stay put while the matrices move. [lo, hi] is
  * the interval of s that the bounds of x_j give; [lower, upper] the bounds of x_k
- * for SUB_MOVED. */
+ * for SUB_MOVED. The combinations take x_j out of the other rows, so that it is left
+ * in the row alone: a row that goes takes x_j's entry with it, before x_k takes its
+ * new bounds in one pass over the rows that remain. */
 static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
                   double lower, double upper)
 {
@@ -302,26 +304,22 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
         const int32_t i = s->in_row[p];
         const double scale = -s->a_in_row[p] / s->pivot;
         pf_ws_combine_rows(ws, i, scale, s->row, s->j);
-        if (s->rhs == 0.0) continue;
-        if (pf_finite(ws->row_lo[i]))
-            pf_ws_set_side(ws, i, PF_LOWER, ws->row_lo[i] + scale * s->rhs);
-        if (pf_finite(ws->row_hi[i]))
-            pf_ws_set_side(ws, i, PF_UPPER, ws->row_hi[i] + scale * s->rhs);
+        if (s->rhs != 0.0) pf_ws_shift_sides(ws, i, scale * s->rhs);
     }
-    pf_ws_remove_cols(ws, &s->j, 1, PF_COL_SUBSTITUTED);
     if (s->mode == SUB_KEPT)
     {
-        pf_ws_set_side(ws, s->row, PF_LOWER, lo);
-        pf_ws_set_side(ws, s->row, PF_UPPER, hi);
+        pf_ws_remove_col(ws, s->j, PF_COL_SUBSTITUTED);
+        pf_ws_set_sides(ws, s->row, lo, hi);
         return;
     }
-    if (s->mode == SUB_MOVED)
+    pf_ws_remove_row(ws, s->row);
+    pf_ws_remove_col(ws, s->j, PF_COL_SUBSTITUTED);
+    if (s->lower_moved || s->upper_moved)
     {
         const int32_t k = s->col[0];
-        if (s->lower_moved) pf_ws_set_bound(ws, k, PF_LOWER, lower);
-        if (s->upper_moved) pf_ws_set_bound(ws, k, PF_UPPER, upper);
+        pf_ws_set_bounds(ws, k, s->lower_moved ? lower : ws->col_lo[k],
+                         s->upper_moved ? upper : ws->col_hi[k]);
     }
-    pf_ws_remove_rows(ws, &s->row, 1);
 }
 
 PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row)

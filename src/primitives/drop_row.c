@@ -60,7 +60,7 @@ PfStatus pf_drop_row(PfWorkspace *ws, int32_t i, PfDropReason why, int32_t proof
     pf_tape_begin(ws->tape, PF_REC_DROP_ROW);
     pf_tape_push(ws->tape, i, (double) why);
     pf_tape_end(ws->tape);
-    pf_ws_remove_rows(ws, &i, 1);
+    pf_ws_remove_row(ws, i);
     return PF_OK;
 }
 

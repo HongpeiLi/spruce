@@ -110,10 +110,6 @@ PfStatus pf_matrix_replace_row(PfMatrix *A, int32_t row, int64_t length,
 
 void pf_matrix_clear_row(PfMatrix *A, int32_t row);
 
-/* Removes from a row every entry whose column is marked; returns how many it
- * removed. */
-int64_t pf_matrix_drop_marked(PfMatrix *A, int32_t row, const uint8_t *marked);
-
 /* Appends empty rows; returns the index of the first. */
 PfStatus pf_matrix_add_rows(PfMatrix *A, int32_t count, int32_t *first);
 

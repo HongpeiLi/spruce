@@ -114,10 +114,12 @@ PfStatus pf_merge(PfWorkspace *ws, int32_t keep, int32_t drop, double scale)
     const PfStatus status = check(ws, keep, drop, scale, &lo, &hi);
     if (status != PF_OK) return status;
     record(ws, keep, drop, scale);
-    /* The cost of keep already prices the combination: c_drop = scale * c_keep. */
-    if (lo != ws->col_lo[keep]) pf_ws_set_bound(ws, keep, PF_LOWER, lo);
-    if (hi != ws->col_hi[keep]) pf_ws_set_bound(ws, keep, PF_UPPER, hi);
-    pf_ws_remove_cols(ws, &drop, 1, PF_COL_SUBSTITUTED);
+    /* The cost of keep already prices the combination: c_drop = scale * c_keep. A
+     * bound whose value stays is kept as it is (a sum may turn -0 into +0). */
+    const double lk = ws->col_lo[keep], uk = ws->col_hi[keep];
+    if (lo != lk || hi != uk)
+        pf_ws_set_bounds(ws, keep, lo != lk ? lo : lk, hi != uk ? hi : uk);
+    pf_ws_remove_col(ws, drop, PF_COL_SUBSTITUTED);
     return PF_OK;
 }
 
