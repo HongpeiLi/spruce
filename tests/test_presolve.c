@@ -129,6 +129,17 @@ static int statuses(void)
     CHECK(prefos_presolve(p) == PREFOS_INFEASIBLE); /* x0 >= 3 > 2 */
     CHECK(prefos_reduced(p) == NULL);
     prefos_free(p);
+    /* A badly scaled singleton row that x0 = 1 meets within its tolerance: 1e-6 x0
+     * <= 0.9999e-6 implies x0 <= 0.9999 < 1, which fixes x0 at 1. */
+    const double As[] = {1e-6, 0}, rls[] = {-INFINITY}, rus[] = {0.9999e-6};
+    const double cls[] = {1, 0}, cus[] = {2, 1}, cs[] = {1, -1};
+    test_problem(&t, 1, 2, As, rls, rus, cls, cus, cs);
+    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
+    CHECK(prefos_presolve(p) == PREFOS_OK);
+    double columns = -1.0;
+    CHECK(prefos_stat(p, "reduced_columns", &columns) == PREFOS_OK &&
+          columns == 0.0);
+    prefos_free(p);
     /* An empty column whose cost improves without limit. */
     const double rl2[] = {0}, cu2[] = {2, INFINITY};
     test_problem(&t, 1, 2, A, rl2, ru, cl, cu2, c);

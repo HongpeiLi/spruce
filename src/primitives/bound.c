@@ -9,7 +9,13 @@
  * columns. A looser bound replaces one that row `proof` implies. Record: (j, v)
  * (side, previous bound) (proof, a_pj) [(k, a_pk) for the other columns of the proof
  * row, when tightening]. In a solution of the reduced problem, the normal of a
- * tightened bound belongs to the proof row; the inverse moves it there. */
+ * tightened bound belongs to the proof row; the inverse moves it there.
+ *
+ * A tighter bound past the other bound of x_j is judged by the proof row at its own
+ * scale: the problem is infeasible if the row cannot be met with x_j at that other
+ * bound. Otherwise the row meets its side within tolerance there, and the excess is
+ * that tolerance divided by a small coefficient, so the column closes at the other
+ * bound, as it does for a bound within tolerance of it. */
 
 #include "primitives.h"
 
@@ -32,6 +38,18 @@ static bool implies(double implied, double bound, PfSide side, const PfNumerics 
     return side == PF_UPPER ? pf_le(implied, bound, nm) : pf_ge(implied, bound, nm);
 }
 
+/* Whether row i meets the side that bounds x_j on `side`, at the row's scale, with
+ * x_j at `at` and its other columns at the extreme activity the bound comes from. */
+static bool meets_side(const PfWorkspace *ws, int32_t i, int32_t j, double a,
+                       PfSide side, double at)
+{
+    if ((side == PF_UPPER) == (a > 0.0))
+        return pf_le(a * at + pf_ws_min_activity_without(ws, i, j, a), ws->row_hi[i],
+                     &ws->nm);
+    return pf_ge(a * at + pf_ws_max_activity_without(ws, i, j, a), ws->row_lo[i],
+                 &ws->nm);
+}
+
 PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
                   int32_t proof)
 {
@@ -49,12 +67,11 @@ PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
         return PF_REJECTED;
     if (tighter)
     {
-        /* A bound beyond the other one proves infeasibility; one within tolerance
-         * closes the column exactly. */
-        if (side == PF_UPPER ? pf_lt(value, other, &ws->nm)
-                             : pf_gt(value, other, &ws->nm))
+        const bool crosses = side == PF_UPPER ? pf_lt(value, other, &ws->nm)
+                                              : pf_gt(value, other, &ws->nm);
+        if (crosses && !meets_side(ws, proof, j, a, side, other))
             return PF_INFEASIBLE;
-        if (pf_eq(value, other, &ws->nm)) value = other;
+        if (crosses || pf_eq(value, other, &ws->nm)) value = other;
     }
     PfTape *tape = ws->tape;
     pf_tape_begin(tape, PF_REC_BOUND);

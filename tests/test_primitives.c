@@ -225,6 +225,25 @@ static int infeasibility(void)
     return 0;
 }
 
+/* A bound past the other bound of its column is judged at the scale of its proof
+ * row. x in [1, 2]; at x = 1, row 0 (1e-6 x0 <= 0.9999e-6) is violated by 1e-10,
+ * within its tolerance, and row 1 (1e-3 x1 <= 0.999e-3) by 1e-6, beyond it. */
+static int scaled_crossing(void)
+{
+    Fixture f;
+    const double A[] = {1e-6, 0, 0, 1e-3};
+    const double rl[] = {-INFINITY, -INFINITY}, ru[] = {0.9999e-6, 0.999e-3};
+    const double cl[] = {1, 1}, cu[] = {2, 2}, c[] = {1, 1};
+    test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_bound(f.ws, 1, PF_UPPER, 0.999, 1) == PF_INFEASIBLE);
+    CHECK(f.tape.count == 0 && f.ws->col_hi[1] == 2.0 && pf_ws_check(f.ws));
+    CHECK(pf_bound(f.ws, 0, PF_UPPER, 0.9999, 0) == PF_OK);
+    CHECK(f.ws->col_lo[0] == 1.0 && f.ws->col_hi[0] == 1.0 && pf_ws_check(f.ws));
+    close_fixture(&f);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -235,5 +254,6 @@ int main(void)
     RUN(quadratic_fix, failures);
     RUN(dual_fix_bounds, failures);
     RUN(infeasibility, failures);
+    RUN(scaled_crossing, failures);
     return failures != 0;
 }
