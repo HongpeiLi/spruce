@@ -1,0 +1,357 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* The elimination rules, singleton columns and doubleton equations, through the
+ * public interface: the reduced problem is checked and solved by hand, and the
+ * recovered point must satisfy the KKT or certificate conditions of the original
+ * problem. The rules of other modules are switched off where they could change the
+ * reduced problem; the test of a problem solved completely runs every rule. */
+
+#include "certificates.h"
+#include "test.h"
+
+#include <PreFOS/PreFOS.h>
+
+/* ---- The rules through the public interface ----------------------------- */
+
+/* Options under which only the trivial rules and the elimination rules change the
+ * problem, so that the reduced problems are those solved here. */
+static PreFOSOptions *elimination_alone(void)
+{
+    static const char *const others[] = {
+        "rule_dual_fixing",   "rule_propagation",      "rule_redundant_rows",
+        "rule_parallel_rows", "rule_parallel_columns", "relax_bounds"};
+    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
+    for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
+        if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)
+        {
+            prefos_options_free(o);
+            return NULL;
+        }
+    return o;
+}
+
+static PreFOSPresolver *presolve(const TestProblem *t, bool alone)
+{
+    PreFOSOptions *o = alone ? elimination_alone() : NULL;
+    PreFOSPresolver *p = NULL;
+    if ((alone && !o) || prefos_create(&t->p, o, &p) != PREFOS_OK ||
+        prefos_presolve(p) != PREFOS_OK)
+    {
+        prefos_free(p);
+        p = NULL;
+    }
+    prefos_options_free(o);
+    return p;
+}
+
+/* Recovers a primal-dual point of t from one of the reduced problem; returns the KKT
+ * violation of the hand solution on the reduced problem and of the result on t. */
+static double recover_api(const PreFOSPresolver *p, const TestProblem *t,
+                          const double *xr, const double *yr, const double *zr,
+                          double *x, double *y, double *z)
+{
+    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
+    const PreFOSPointView view = {xr, yr, zr, NULL};
+    PreFOSPoint original = {x, y, z, NULL};
+    if (prefos_recover(p, &request, &view, &original) != PREFOS_OK) return INFINITY;
+    return fmax(test_kkt(prefos_reduced(p), xr, yr, zr), test_kkt(&t->p, x, y, z));
+}
+
+/* Two singleton columns in equality rows; the free one takes its row along.
+ *   min x0 + 2 x1 + x2 + x3  s.t.  x0 + x1 + x2 = 4,  x0 - x1 + x3 = 1,
+ *   x0, x1 in [0, 10], x2 >= 0, x3 free. */
+static int rule_singleton_columns(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 1, 0, 1, -1, 0, 1};
+    const double rl[] = {4, 1}, ru[] = {4, 1};
+    const double cl[] = {0, 0, 0, -INFINITY}, cu[] = {10, 10, INFINITY, INFINITY};
+    const double c[] = {1, 2, 1, 1};
+    test_problem(&t, 2, 4, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p != NULL);
+    const PreFOSProblem *r = prefos_reduced(p);
+    /* Reduced: min -x0 + 2 x1 + 5 s.t. x0 + x1 <= 4. */
+    CHECK(r->n == 2 && r->A.rows == 1 && r->A.nnz == 2 && r->c0 == 5.0);
+    CHECK(r->c[0] == -1.0 && r->c[1] == 2.0);
+    CHECK(isinf(r->row_lower[0]) && r->row_upper[0] == 4.0);
+    const double xr[] = {4, 0}, yr[] = {1}, zr[] = {0, -3};
+    double x[4], y[2], z[4];
+    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    CHECK(x[2] == 0.0 && x[3] == -3.0 && y[0] == 0.0 && y[1] == -1.0);
+    prefos_free(p);
+    /* The same columns in inequality rows stay. */
+    const double rl2[] = {-INFINITY, -INFINITY};
+    test_problem(&t, 2, 4, A, rl2, ru, cl, cu, c);
+    p = presolve(&t, true);
+    CHECK(p && prefos_reduced(p)->n == 4 && prefos_reduced(p)->A.nnz == 6);
+    prefos_free(p);
+    return 0;
+}
+
+/* A singleton column implied free by its row: after the substitution the row's
+ * remaining sides are implied too. x0 + x1 + x2 = 4, x0 + x1 >= 1, x2 in [0, u2],
+ * x0, x1 in [0, u], min x0 + 2 x1 + x2. */
+static int rule_implied_free(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 1, 1, 1, 0};
+    const double rl[] = {4, 1}, ru[] = {4, INFINITY}, cl[] = {0, 0, 0};
+    const double c[] = {1, 2, 1};
+    double x[3], y[2], z[3];
+    /* x0, x1 <= 1: x2 >= 2 > 0 always, the row goes. */
+    const double cu[] = {1, 1, INFINITY};
+    test_problem(&t, 2, 3, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p != NULL);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r->n == 2 && r->A.rows == 1 && r->c0 == 4.0);
+    CHECK(r->c[0] == 0.0 && r->c[1] == 1.0 && r->row_lower[0] == 1.0);
+    const double xr[] = {1, 0}, yr[] = {-0.5}, zr[] = {0.5, -0.5};
+    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    CHECK(x[2] == 3.0 && y[0] == -1.0);
+    prefos_free(p);
+    /* x0, x1 <= 3, x2 <= 10: x2 <= 10 is implied, x2 >= 0 is not; the row keeps
+     * x0 + x1 <= 4 only. */
+    const double cu2[] = {3, 3, 10};
+    test_problem(&t, 2, 3, A, rl, ru, cl, cu2, c);
+    p = presolve(&t, true);
+    CHECK(p != NULL);
+    r = prefos_reduced(p);
+    CHECK(r->n == 2 && r->A.rows == 2 && isinf(r->row_lower[0]));
+    CHECK(r->row_upper[0] == 4.0);
+    const double xr2[] = {2, 0}, yr2[] = {0, 0}, zr2[] = {0, -1};
+    CHECK(recover_api(p, &t, xr2, yr2, zr2, x, y, z) < 1e-12);
+    CHECK(x[2] == 2.0 && y[0] == -1.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* Of two singleton columns in a row, the free one goes and the row with it; the
+ * other is left empty and fixed.
+ *   min x0 + x1 + x2 + x3  s.t.  x0 + x1 + x2 = 4,  x0 + x3 <= 3,
+ *   x0 in [0, 10], x1 in [0, 1], x2 free, x3 in [0, 1]. */
+static int rule_prefers_free(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 1, 0, 1, 0, 0, 1};
+    const double rl[] = {4, -INFINITY}, ru[] = {4, 3};
+    const double cl[] = {0, 0, -INFINITY, 0}, cu[] = {10, 1, INFINITY, 1};
+    const double c[] = {1, 1, 1, 1};
+    test_problem(&t, 2, 4, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p != NULL);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r->n == 2 && r->A.rows == 1 && r->c[0] == 0.0 && r->c[1] == 1.0);
+    const double xr[] = {1, 0}, yr[] = {0}, zr[] = {0, -1};
+    double x[4], y[2], z[4];
+    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    CHECK(x[1] == 0.0 && x[2] == 3.0 && y[0] == -1.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* A quadratic singleton column is not substituted, even where it would take its row
+ * along; the linear one is.
+ *   min ½ x0² + x1 + x2  s.t.  x0 + x1 + x2 = 4,  x2 + x3 <= 3,
+ *   x0 free, x1, x2 in [0, 10], x3 in [0, 1]. */
+static int rule_singleton_quadratic(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 1, 0, 0, 0, 1, 1};
+    const double rl[] = {4, -INFINITY}, ru[] = {4, 3};
+    const double cl[] = {-INFINITY, 0, 0, 0}, cu[] = {INFINITY, 10, 10, 1};
+    const double c[] = {0, 1, 1, 0};
+    test_problem(&t, 2, 4, A, rl, ru, cl, cu, c);
+    const double Q[16] = {[0] = 1.0};
+    test_quadratic(&t, Q);
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p != NULL);
+    const PreFOSProblem *r = prefos_reduced(p);
+    /* Reduced: min ½ x0² - x0 + 4 s.t. -6 <= x0 + x2 <= 4, x2 + x3 <= 3. */
+    CHECK(r->n == 3 && r->A.rows == 2 && r->c[0] == -1.0 && r->c[1] == 0.0);
+    CHECK(r->row_lower[0] == -6.0 && r->row_upper[0] == 4.0);
+    const double xr[] = {1, 1, 0.5}, yr[] = {0, 0}, zr[] = {0, 0, 0};
+    double x[4], y[2], z[4];
+    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    CHECK(x[1] == 2.0 && y[0] == -1.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* x0 becomes a singleton column only when the doubleton row 1 goes with x3; row 0,
+ * where x0 is left, does not change, so the rule finds it through the column.
+ *   min x0 + x1 + 2 x2 + x3  s.t.  x0 + x1 + x2 = 6,  x0 - x3 = 1,  x1 + x2 >= 1,
+ *   x0 in [0, 20], x1, x2, x3 in [0, 10]. */
+static int rule_singleton_cascade(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 1, 0, 1, 0, 0, -1, 0, 1, 1, 0};
+    const double rl[] = {6, 1, 1}, ru[] = {6, 1, INFINITY};
+    const double cl[] = {0, 0, 0, 0}, cu[] = {20, 10, 10, 10}, c[] = {1, 1, 2, 1};
+    test_problem(&t, 3, 4, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p != NULL);
+    const PreFOSProblem *r = prefos_reduced(p);
+    /* x3 goes first, moving x0 into [1, 11]; then x0 goes, and row 0 keeps
+     * x1 + x2 <= 5 (its lower side -5 is implied). Reduced: min -x1 + 11. */
+    CHECK(r->n == 2 && r->A.rows == 2 && r->c0 == 11.0);
+    CHECK(r->c[0] == -1.0 && r->c[1] == 0.0);
+    CHECK(isinf(r->row_lower[0]) && r->row_upper[0] == 5.0);
+    const double xr[] = {5, 0}, yr[] = {1, 0}, zr[] = {0, -1};
+    double x[4], y[3], z[4];
+    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    CHECK(x[0] == 1.0 && x[3] == 0.0 && y[0] == -1.0 && y[1] == 0.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* x0 - 2 x1 = 0 is a doubleton; x0 has fewer entries and goes, bounding x1 by 2.
+ *   min -x0 + x1 + x2  s.t.  x0 - 2 x1 = 0,  x0 + x1 + x2 <= 6,  x1 + x2 >= 1,
+ *   x0 in [0, 4], x1, x2 in [0, 10]. */
+static int rule_doubleton_equations(void)
+{
+    TestProblem t;
+    const double A[] = {1, -2, 0, 1, 1, 1, 0, 1, 1};
+    const double rl[] = {0, -INFINITY, 1}, ru[] = {0, 6, INFINITY};
+    const double cl[] = {0, 0, 0}, cu[] = {4, 10, 10}, c[] = {-1, 1, 1};
+    test_problem(&t, 3, 3, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p != NULL);
+    const PreFOSProblem *r = prefos_reduced(p);
+    /* Reduced: min -x1 + x2 s.t. 3 x1 + x2 <= 6, x1 + x2 >= 1, x1 in [0, 2]. */
+    CHECK(r->n == 2 && r->A.rows == 2 && r->A.nnz == 4 && r->col_upper[0] == 2.0);
+    CHECK(r->c[0] == -1.0 && r->A.val[0] == 3.0 && r->row_upper[0] == 6.0);
+    const double xr[] = {2, 0}, yr[] = {0, 0}, zr[] = {1, -1};
+    double x[3], y[3], z[3];
+    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    CHECK(x[0] == 4.0 && y[0] == 0.5);
+    prefos_free(p);
+    /* As an inequality the row stays. */
+    const double rl2[] = {-INFINITY, -INFINITY, 1};
+    test_problem(&t, 3, 3, A, rl2, ru, cl, cu, c);
+    p = presolve(&t, true);
+    CHECK(p && prefos_reduced(p)->n == 3 && prefos_reduced(p)->A.rows == 3);
+    prefos_free(p);
+    return 0;
+}
+
+/* In x0 - x1 = 0 the shorter column x0 has a quadratic term, so the linear x1 goes
+ * and x0 takes its bounds.
+ *   min ½ x0² - 5 x0  s.t.  x0 - x1 = 0,  x1 + x2 <= 4,  x1 - x2 >= -2,
+ *   x0 free, x1, x2 in [0, 10]. */
+static int rule_doubleton_quadratic(void)
+{
+    TestProblem t;
+    const double A[] = {1, -1, 0, 0, 1, 1, 0, 1, -1};
+    const double rl[] = {0, -INFINITY, -2}, ru[] = {0, 4, INFINITY};
+    const double cl[] = {-INFINITY, 0, 0}, cu[] = {INFINITY, 10, 10};
+    const double c[] = {-5, 0, 0};
+    test_problem(&t, 3, 3, A, rl, ru, cl, cu, c);
+    const double Q[9] = {[0] = 1.0};
+    test_quadratic(&t, Q);
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p != NULL);
+    const PreFOSProblem *r = prefos_reduced(p);
+    /* Reduced: min ½ x0² - 5 x0 s.t. x0 + x2 <= 4, x0 - x2 >= -2, x0 in [0, 10]. */
+    CHECK(r->n == 2 && r->A.rows == 2 && r->Q.nnz == 1);
+    CHECK(r->col_lower[0] == 0.0 && r->col_upper[0] == 10.0);
+    const double xr[] = {4, 0}, yr[] = {1, 0}, zr[] = {0, -1};
+    double x[3], y[3], z[3];
+    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    CHECK(x[1] == 4.0 && y[0] == 1.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* Two doubletons collapse completely, with every rule on.
+ *   min x0 + x1 + x2  s.t.  x0 + x1 = 2,  x1 - x2 = 0,
+ *   x0 in [0, 5], x1 in [0, 1], x2 in [0.5, 3]: x = (1.5, 0.5, 0.5). */
+static int rule_chain_solved(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 0, 0, 1, -1};
+    const double rl[] = {2, 0}, ru[] = {2, 0};
+    const double cl[] = {0, 0, 0.5}, cu[] = {5, 1, 3}, c[] = {1, 1, 1};
+    test_problem(&t, 2, 3, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = presolve(&t, false);
+    CHECK(p != NULL);
+    CHECK(prefos_reduced(p)->n == 0 && prefos_reduced(p)->A.rows == 0);
+    CHECK(fabs(prefos_reduced(p)->c0 - 2.5) < 1e-12);
+    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
+    const PreFOSPointView none = {NULL, NULL, NULL, NULL};
+    double x[3], y[2], z[3];
+    PreFOSPoint original = {x, y, z, NULL};
+    CHECK(prefos_recover(p, &request, &none, &original) == PREFOS_OK);
+    CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
+    CHECK(fabs(x[0] - 1.5) < 1e-12 && fabs(x[1] - 0.5) < 1e-12 &&
+          fabs(x[2] - 0.5) < 1e-12);
+    prefos_free(p);
+    /* x0 + x1 = 10 with x0 <= 2 and x1 <= 5 cannot hold. */
+    const double A2[] = {1, 1};
+    const double rl2[] = {10}, cl2[] = {0, 0}, cu2[] = {2, 5}, c2[] = {0, 0};
+    test_problem(&t, 1, 2, A2, rl2, rl2, cl2, cu2, c2);
+    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
+    CHECK(prefos_presolve(p) == PREFOS_INFEASIBLE);
+    prefos_free(p);
+    return 0;
+}
+
+/* Certificates of reduced problems map back through the rules.
+ * Farkas: x0 - x1 = 0, x0 + x2 >= 3, x1 + x2 <= 1, x in [0, 10]^3; the doubleton
+ * leaves x1 + x2 >= 3 and x1 + x2 <= 1.
+ * Ray: min -x0 s.t. x0 - x1 = 0, x0 - x2 >= 0, x0 >= 0, x1 free, x2 in [0, 1]. */
+static int rule_certificates(void)
+{
+    TestProblem t;
+    const double A[] = {1, -1, 0, 1, 0, 1, 0, 1, 1};
+    const double rl[] = {0, 3, -INFINITY}, ru[] = {0, INFINITY, 1};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
+    test_problem(&t, 3, 3, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p && prefos_reduced(p)->n == 2 && prefos_reduced(p)->A.rows == 2);
+    const double yr[] = {-1, 1}, zr[] = {0, 0};
+    const PreFOSPointView view = {NULL, yr, zr, NULL};
+    double x[3], y[3], z[3];
+    PreFOSPoint original = {x, y, z, NULL};
+    const PreFOSRequest farkas = {PREFOS_FARKAS, false, 1e-9};
+    CHECK(prefos_recover(p, &farkas, &view, &original) == PREFOS_OK);
+    CHECK(test_farkas_residual(&t.p, y, z) < 1e-12 &&
+          test_support(&t.p, y, z) < -1.5);
+    CHECK(y[0] == 1.0);
+    prefos_free(p);
+    const double A2[] = {1, -1, 0, 1, 0, -1};
+    const double rl2[] = {0, 0}, ru2[] = {0, INFINITY};
+    const double cl2[] = {0, -INFINITY, 0}, cu2[] = {INFINITY, INFINITY, 1};
+    const double c2[] = {-1, 0, 0};
+    test_problem(&t, 2, 3, A2, rl2, ru2, cl2, cu2, c2);
+    p = presolve(&t, true);
+    CHECK(p && prefos_reduced(p)->n == 2 && prefos_reduced(p)->A.rows == 1);
+    double slope = 0.0;
+    const double dr[] = {1, 0};
+    CHECK(test_ray(prefos_reduced(p), dr, &slope) == 0.0 && slope < 0.0);
+    const PreFOSPointView direction = {dr, NULL, NULL, NULL};
+    const PreFOSRequest ray = {PREFOS_RAY, false, 1e-9};
+    CHECK(prefos_recover(p, &ray, &direction, &original) == PREFOS_OK);
+    CHECK(test_ray(&t.p, x, &slope) < 1e-12 && slope < -0.5 && x[1] == 1.0);
+    prefos_free(p);
+    return 0;
+}
+
+int main(void)
+{
+    int failures = 0;
+    RUN(rule_singleton_columns, failures);
+    RUN(rule_implied_free, failures);
+    RUN(rule_prefers_free, failures);
+    RUN(rule_singleton_quadratic, failures);
+    RUN(rule_singleton_cascade, failures);
+    RUN(rule_doubleton_equations, failures);
+    RUN(rule_doubleton_quadratic, failures);
+    RUN(rule_chain_solved, failures);
+    RUN(rule_certificates, failures);
+    return failures != 0;
+}
