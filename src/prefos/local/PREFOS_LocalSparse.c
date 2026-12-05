@@ -74,21 +74,33 @@ PreFOSStatus prefos_local_vector_combine(const PreFOSLocalVector *a, long double
     while (i < a->count || j < b->count)
     {
         int column;
-        long double value = 0.0L;
+        long double value = 0.0L, magnitude = 0.0L;
         double rounded;
         if (j == b->count || (i < a->count && a->indices[i] < b->indices[j]))
             column = a->indices[i];
         else
             column = b->indices[j];
-        if (i < a->count && a->indices[i] == column) value += sa * a->values[i++];
-        if (j < b->count && b->indices[j] == column) value += sb * b->values[j++];
+        if (i < a->count && a->indices[i] == column)
+        {
+            const long double term = sa * a->values[i++];
+            value += term;
+            magnitude += fabsl(term);
+        }
+        if (j < b->count && b->indices[j] == column)
+        {
+            const long double term = sb * b->values[j++];
+            value += term;
+            magnitude += fabsl(term);
+        }
         if (column == skip) continue;
         if (!prefos_local_finite_cast(value, &rounded))
         {
             prefos_local_vector_free(result);
             return PREFOS_STATUS_NUMERICAL_ERROR;
         }
-        if (rounded != 0.0)
+        /* A sum that cancels to the rounding level of its terms is an exact zero whose
+         * residue would otherwise survive as a meaningless coefficient (and pivot). */
+        if (rounded != 0.0 && fabsl(value) > PREFOS_LOCAL_CANCELLATION * magnitude)
         {
             result->indices[result->count] = column;
             result->values[result->count++] = rounded;

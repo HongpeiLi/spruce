@@ -8,6 +8,11 @@
 
 #include "PREFOS_Internal.h"
 #include <PreFOS/LocalElimination.h>
+#include <float.h>
+#include <math.h>
+
+/* Relative size below which a combined coefficient is treated as cancelled (rounding residue). */
+#define PREFOS_LOCAL_CANCELLATION (64.0L * DBL_EPSILON)
 
 /* All workspace indices stay in the input coordinate system. New linear rows
  * receive monotonically increasing IDs. Only output compaction renumbers them.
