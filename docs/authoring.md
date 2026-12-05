@@ -49,9 +49,12 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
                                 enabled, find};
 ```
 
-- **Candidates.** `ctx->rows` and `ctx->cols` hold what changed in the ways `watches` names
-  since the rule last ran; on the first run they hold every live row and column. Watch
-  exactly what can create a new opportunity for the rule, and nothing else.
+- **Candidates.** The rule subscribes to the kinds of change `watches` names. `ctx->rows`
+  and `ctx->cols` hold the rows and columns that changed in those kinds since the rule last
+  ran, each once, in the order of their first change; on the first run they hold every
+  live row if it watches a kind of row change and every live column if it watches a kind
+  of column change. Watch exactly what can create a new opportunity for the rule, and
+  nothing else: each watched kind makes lines pending for it.
 - **Read-only.** `ctx->ws` is `const`. Use the reading functions of `core/workspace.h`
   (`pf_ws_row_len`, `pf_matrix_cols(&ws->A, i)`, `pf_ws_min_activity_without`, tags,
   locks, …).
@@ -87,8 +90,8 @@ One file, three parts:
    such as the column of a fixed variable or the row of a proof. Then change the workspace
    only through the maintenance functions (`pf_ws_set_bound`, `pf_ws_set_side`,
    `pf_ws_add_cost`, `pf_ws_set_coef`, `pf_ws_combine_rows`, `pf_ws_remove_cols`,
-   `pf_ws_remove_rows`), which keep A and A', activities, locks and the change stream
-   consistent. Document the record layout at the top of the file.
+   `pf_ws_remove_rows`), which keep A and A', activities and locks consistent and report
+   every change to the subscribers. Document the record layout at the top of the file.
 3. **Inverse.** `PfRecordOps` with the undo functions and the capabilities. Recovery
    replays records last to first on a point in the workspace's index space
    (`PfRecoverState`: `x`, `z` over columns, `y` over rows):

@@ -7,63 +7,76 @@
 
 #include <string.h>
 
-void pf_changes_emit(PfChanges *log, PfChangeKind kind, int32_t id)
+static void free_pending(PfPending *lines)
 {
-    if (log->count == log->capacity)
+    free(lines->pending);
+    for (int32_t s = 0; s < PF_MAX_SUBSCRIBERS; ++s) pf_int_free(&lines->list[s]);
+}
+
+void pf_changes_free(PfChanges *changes)
+{
+    free_pending(&changes->rows);
+    free_pending(&changes->cols);
+    memset(changes, 0, sizeof(*changes));
+}
+
+int32_t pf_changes_subscribe(PfChanges *changes, uint32_t watches)
+{
+    if (changes->subscribers == PF_MAX_SUBSCRIBERS) return -1;
+    const int32_t s = changes->subscribers++;
+    for (int32_t kind = 0; kind < PF_CHANGE_KINDS; ++kind)
+        if (watches & PF_CHANGE(kind))
+            changes->watching[kind] |= (PfSubscribers) 1 << s;
+    return s;
+}
+
+static void take(PfPending *lines, int32_t s, PfIntVec *out)
+{
+    PfIntVec *list = &lines->list[s];
+    const PfSubscribers others = (PfSubscribers) ~((PfSubscribers) 1 << s);
+    for (int64_t k = 0; k < list->count; ++k)
+        lines->pending[list->data[k]] &= others;
+    const PfIntVec taken = *list;
+    *list = *out;
+    list->count = 0;
+    *out = taken;
+}
+
+void pf_changes_take(PfChanges *changes, int32_t subscriber, PfIntVec *rows,
+                     PfIntVec *cols)
+{
+    take(&changes->rows, subscriber, rows);
+    take(&changes->cols, subscriber, cols);
+}
+
+/* Covers the lines up to `id`, at least doubling, so that lines reported in
+ * increasing order, such as rows generated one at a time, cost amortized constant
+ * time. */
+static bool cover(PfPending *lines, int32_t id)
+{
+    int64_t count = lines->count > 0 ? 2 * lines->count : 1024;
+    if (count <= id) count = (int64_t) id + 1;
+    PfSubscribers *grown =
+        realloc(lines->pending, (size_t) count * sizeof(PfSubscribers));
+    if (!grown) return false;
+    memset(grown + lines->count, 0,
+           (size_t) (count - lines->count) * sizeof(PfSubscribers));
+    lines->pending = grown;
+    lines->count = count;
+    return true;
+}
+
+void pf_changes_mark(PfChanges *changes, PfChangeKind kind, int32_t id)
+{
+    PfPending *lines = kind < PF_FIRST_COL_CHANGE ? &changes->rows : &changes->cols;
+    if (id >= lines->count && !cover(lines, id))
     {
-        const int64_t capacity = log->capacity ? 2 * log->capacity : 1024;
-        uint8_t *kinds = realloc(log->kind, (size_t) capacity * sizeof(uint8_t));
-        if (kinds) log->kind = kinds;
-        int32_t *ids = realloc(log->id, (size_t) capacity * sizeof(int32_t));
-        if (ids) log->id = ids;
-        if (!kinds || !ids)
-        {
-            log->failed = true;
-            return;
-        }
-        log->capacity = capacity;
+        changes->failed = true;
+        return;
     }
-    log->kind[log->count] = (uint8_t) kind;
-    log->id[log->count++] = id;
-}
-
-PfStatus pf_changes_collect(const PfChanges *log, int64_t since, uint32_t mask,
-                            PfIntVec *rows, PfIntVec *cols, uint8_t *row_seen,
-                            uint8_t *col_seen)
-{
-    const int64_t first = since > log->base ? since - log->base : 0;
-    const int64_t rows_before = rows->count, cols_before = cols->count;
-    PfStatus status = PF_OK;
-    for (int64_t k = first; k < log->count && status == PF_OK; ++k)
-    {
-        if (!(mask & PF_CHANGE(log->kind[k]))) continue;
-        const int32_t id = log->id[k];
-        const bool is_row = log->kind[k] < PF_FIRST_COL_CHANGE;
-        uint8_t *seen = is_row ? row_seen : col_seen;
-        if (seen[id]) continue;
-        status = pf_int_push(is_row ? rows : cols, id);
-        seen[id] = status == PF_OK; /* only pushed ids are reset below */
-    }
-    for (int64_t k = rows_before; k < rows->count; ++k) row_seen[rows->data[k]] = 0;
-    for (int64_t k = cols_before; k < cols->count; ++k) col_seen[cols->data[k]] = 0;
-    return status;
-}
-
-void pf_changes_truncate(PfChanges *log, int64_t before)
-{
-    const int64_t drop = before - log->base;
-    if (drop <= 0) return;
-    const int64_t keep = drop < log->count ? log->count - drop : 0;
-    const int64_t from = log->count - keep;
-    memmove(log->kind, log->kind + from, (size_t) keep * sizeof(uint8_t));
-    memmove(log->id, log->id + from, (size_t) keep * sizeof(int32_t));
-    log->count = keep;
-    log->base += from;
-}
-
-void pf_changes_free(PfChanges *log)
-{
-    free(log->kind);
-    free(log->id);
-    memset(log, 0, sizeof(*log));
+    PfSubscribers fresh = changes->watching[kind] & ~lines->pending[id];
+    lines->pending[id] |= fresh;
+    for (int32_t s = 0; fresh != 0; ++s, fresh >>= 1)
+        if ((fresh & 1u) && pf_int_push(&lines->list[s], id) != PF_OK)
+            changes->failed = true;
 }

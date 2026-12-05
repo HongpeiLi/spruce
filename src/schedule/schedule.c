@@ -19,8 +19,7 @@ typedef struct
     const PfOptions *options;
     const PfRule *const *rules;
     int32_t n_rules;
-    int64_t *cursor; /* per rule: the change sequence it has seen; -1 before its
-                        first run */
+    int32_t *subscriber; /* per rule: its subscriber number; -1 before it runs */
     PfIntVec rows, cols;
     PfPlans plans;
     PfScheduleStats *stats;
@@ -35,25 +34,29 @@ static PfStatus memory_status(const PfRun *run)
                : PF_OK;
 }
 
-/* The rows and columns rule r should look at. */
+/* The rows and columns rule r should look at: what changed in the ways it watches
+ * since it last ran or, on its first run, every live line it could receive (rows
+ * if it watches a kind of row change, columns if a kind of column change), after
+ * which it subscribes. */
 static PfStatus gather(PfRun *run, int32_t r)
 {
     PfWorkspace *ws = run->ws;
+    const uint32_t watches = run->rules[r]->watches;
+    if (run->subscriber[r] >= 0)
+    {
+        pf_changes_take(&ws->changes, run->subscriber[r], &run->rows, &run->cols);
+        return PF_OK;
+    }
     run->rows.count = run->cols.count = 0;
     PfStatus status = PF_OK;
-    if (run->cursor[r] < 0)
-    {
+    if (watches & PF_ROW_CHANGES)
         for (int32_t i = 0; i < ws->m && status == PF_OK; ++i)
             if (pf_ws_row_live(ws, i)) status = pf_int_push(&run->rows, i);
+    if (watches & PF_COL_CHANGES)
         for (int32_t j = 0; j < ws->n && status == PF_OK; ++j)
             if (pf_ws_col_live(ws, j)) status = pf_int_push(&run->cols, j);
-    }
-    else
-        status =
-            pf_changes_collect(&ws->changes, run->cursor[r], run->rules[r]->watches,
-                               &run->rows, &run->cols, ws->mark_row, ws->mark_col);
-    run->cursor[r] = pf_changes_end(&ws->changes);
-    return status;
+    run->subscriber[r] = pf_changes_subscribe(&ws->changes, watches);
+    return run->subscriber[r] < 0 ? PF_NO_MEMORY : status;
 }
 
 /* Applies the plans in order; the first rejected step ends its plan. */
@@ -123,15 +126,6 @@ static PfStatus run_trivial(PfRun *run)
     return PF_OK;
 }
 
-/* Changes every rule has seen are no longer needed. */
-static void forget_seen_changes(PfRun *run)
-{
-    int64_t oldest = pf_changes_end(&run->ws->changes);
-    for (int32_t r = 0; r < run->n_rules; ++r)
-        if (run->cursor[r] >= 0 && run->cursor[r] < oldest) oldest = run->cursor[r];
-    pf_changes_truncate(&run->ws->changes, oldest);
-}
-
 static bool reduced_enough(int64_t before, int64_t after)
 {
     return (double) (before - after) >= PF_PROGRESS * (double) before &&
@@ -177,7 +171,6 @@ static PfStatus run_levels(PfRun *run)
             level = cycle ? PF_MEDIUM : PF_EXHAUSTIVE;
             if (cycle) cycle_start = run->ws->A.nnz;
         }
-        forget_seen_changes(run);
     }
     PfStatus status = PF_OK;
     int64_t committed = 0;
@@ -196,24 +189,24 @@ PfStatus pf_schedule(PfWorkspace *ws, const PfOptions *options,
     run.stats = stats;
     const double started = pf_seconds();
     run.deadline = started + options->time_limit;
-    run.cursor =
-        malloc((size_t) (run.n_rules > 0 ? run.n_rules : 1) * sizeof(int64_t));
+    run.subscriber =
+        malloc((size_t) (run.n_rules > 0 ? run.n_rules : 1) * sizeof(int32_t));
     stats->rules =
         calloc((size_t) (run.n_rules > 0 ? run.n_rules : 1), sizeof(PfRuleStats));
-    if (!run.cursor || !stats->rules)
+    if (!run.subscriber || !stats->rules)
     {
-        free(run.cursor);
+        free(run.subscriber);
         return PF_NO_MEMORY;
     }
     stats->n_rules = run.n_rules;
     for (int32_t r = 0; r < run.n_rules; ++r)
     {
-        run.cursor[r] = -1;
+        run.subscriber[r] = -1;
         stats->rules[r].name = run.rules[r]->name;
     }
     const PfStatus status = run_levels(&run);
     stats->seconds = pf_seconds() - started;
-    free(run.cursor);
+    free(run.subscriber);
     pf_int_free(&run.rows);
     pf_int_free(&run.cols);
     pf_plans_free(&run.plans);
