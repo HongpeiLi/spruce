@@ -9,8 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Copies a sparse matrix through PfMatrix, which sorts rows, drops zeros and rejects
- * duplicates, out-of-range columns and nonfinite values. */
+/* Copies a sparse matrix in one pass, which sorts only unsorted rows, drops zeros
+ * and rejects duplicates, out-of-range columns and nonfinite values. */
 static PfStatus copy_sparse(PfCsr *out, const PreFOSSparse *in, int32_t cols)
 {
     memset(out, 0, sizeof(*out));
@@ -19,15 +19,7 @@ static PfStatus copy_sparse(PfCsr *out, const PreFOSSparse *in, int32_t cols)
     if (in->rows < 0 || in->cols != cols || !in->row_start ||
         in->nnz != in->row_start[in->rows])
         return PF_INVALID;
-    for (int32_t i = 0; i < in->rows; ++i)
-        if (in->row_start[i + 1] < in->row_start[i]) return PF_INVALID;
-    PfMatrix M;
-    PfStatus status =
-        pf_matrix_from_csr(&M, in->rows, cols, in->row_start, in->col, in->val);
-    if (status != PF_OK) return status;
-    status = pf_matrix_to_csr(&M, NULL, M.rows, NULL, cols, out);
-    pf_matrix_destroy(&M);
-    return status;
+    return pf_csr_copy(out, in->rows, cols, in->row_start, in->col, in->val);
 }
 
 static double *copy_doubles(const double *src, int64_t count)
