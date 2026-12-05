@@ -57,4 +57,14 @@ static inline void pf_lock_update(PfLocks *locks, double a, PfRowTag tag,
 
 PfActivity pf_activity_exact(const PfWorkspace *ws, int32_t i);
 
+/* The two ways of pf_ws_combine_rows, which picks one from the lengths of the rows;
+ * exposed for the tests that compare them. Both keep its contract and give the same
+ * entries, locks and change stream. Entry by entry (source != target) updates only
+ * the source's columns in place and keeps the activity incrementally; the merge
+ * rebuilds the row and recomputes the activity exactly. */
+void pf_ws_combine_by_entry(PfWorkspace *ws, int32_t target, double scale,
+                            int32_t source, int32_t eliminate);
+void pf_ws_combine_by_merge(PfWorkspace *ws, int32_t target, double scale,
+                            int32_t source, int32_t eliminate);
+
 #endif

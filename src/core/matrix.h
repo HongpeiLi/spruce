@@ -81,6 +81,12 @@ int64_t pf_matrix_find(const PfMatrix *A, int32_t row, int32_t col);
 /* Value at (row, col); zero when absent. */
 double pf_matrix_get(const PfMatrix *A, int32_t row, int32_t col);
 
+/* Offset, from the start of the row, of the first entry at offset `from` or later
+ * whose column is >= col; the row's length when there is none. Offsets survive the
+ * moves of a row, positions do not. A caller visiting columns in increasing order
+ * passes the previous answer as `from`. */
+int64_t pf_matrix_search(const PfMatrix *A, int32_t row, int64_t from, int32_t col);
+
 /* ---- Writing ------------------------------------------------------------ */
 
 /* Ensures that `row` can hold `length` entries without moving again. */
@@ -91,6 +97,12 @@ PfStatus pf_matrix_set(PfMatrix *A, int32_t row, int32_t col, double value);
 
 /* Removes an entry; returns whether it was present. */
 bool pf_matrix_remove(PfMatrix *A, int32_t row, int32_t col);
+
+/* The same at an offset from pf_matrix_search, which saves the search: insertion of
+ * a nonzero entry that belongs at `offset`, and removal of the entry there. */
+PfStatus pf_matrix_insert_at(PfMatrix *A, int32_t row, int64_t offset, int32_t col,
+                             double value);
+void pf_matrix_remove_at(PfMatrix *A, int32_t row, int64_t offset);
 
 /* Replaces the content of a row by sorted, duplicate-free, nonzero entries. */
 PfStatus pf_matrix_replace_row(PfMatrix *A, int32_t row, int64_t length,
