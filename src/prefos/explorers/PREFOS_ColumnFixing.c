@@ -5,6 +5,8 @@
 
 #include "PREFOS_ColumnReductionInternal.h"
 
+#include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -261,6 +263,11 @@ PreFOSStatus prefos_internal_reduce_empty_and_dual_fixed_columns(
     const int trace = getenv("PREFOS_TRACE_DUAL_FIX") != NULL;
     size_t examined = 0, eligible = 0, empty = 0;
     size_t down_free = 0, up_free = 0, fixed = 0;
+    double objective_scale = 1.0, zero_objective;
+    for (size_t j = 0; j < presolver->original.n; ++j)
+        if (presolver->original.c && fabs(presolver->original.c[j]) > objective_scale)
+            objective_scale = fabs(presolver->original.c[j]);
+    zero_objective = 64.0 * DBL_EPSILON * objective_scale;
 
     while (workspace->dual_candidate_position <
            workspace->n_dual_candidate_columns)
@@ -283,6 +290,9 @@ PreFOSStatus prefos_internal_reduce_empty_and_dual_fixed_columns(
         lower = presolver->working_box_lower[box_position];
         upper = presolver->working_box_upper[box_position];
         objective = workspace->objective[column];
+        /* Cost transfers leave rounding residue on columns whose cost is zero in exact
+         * arithmetic; such a residue must not fix a column or prove unboundedness. */
+        if (fabs(objective) <= zero_objective) objective = 0.0;
 
         if ((workspace->gpu_stats_valid &&
              workspace->gpu_degrees[column] == 0) ||
