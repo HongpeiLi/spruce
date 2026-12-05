@@ -38,6 +38,67 @@ static int construction(void)
     CHECK(pf_matrix_from_csr(&A, 1, 4, start, duplicate, val) == PF_INVALID);
     CHECK(pf_matrix_from_csr(&A, 1, 4, start, outside, val) == PF_INVALID);
     CHECK(pf_matrix_from_csr(&A, 1, 4, start, outside, nan) == PF_INVALID);
+    /* A duplicate that only sorting brings together, and bad row starts. */
+    const int64_t three[] = {0, 3}, decreasing[] = {0, 2, 1}, offset[] = {1, 2};
+    const int32_t apart[] = {3, 1, 3};
+    const double vals[] = {1.0, 2.0, 3.0};
+    CHECK(pf_matrix_from_csr(&A, 1, 4, three, apart, vals) == PF_INVALID);
+    CHECK(pf_matrix_from_csr(&A, 2, 4, decreasing, outside, val) == PF_INVALID);
+    CHECK(pf_matrix_from_csr(&A, 1, 4, offset, outside, val) == PF_INVALID);
+    return 0;
+}
+
+/* Whether a matrix and a CSR matrix hold the same rows. */
+static bool same_rows(const PfMatrix *A, const PfCsr *csr)
+{
+    if (A->rows != csr->rows || A->cols != csr->cols || A->nnz != csr->nnz)
+        return false;
+    for (int32_t i = 0; i < A->rows; ++i)
+    {
+        const int64_t length = csr->row_start[i + 1] - csr->row_start[i];
+        if (pf_matrix_len(A, i) != length) return false;
+        const int64_t at = csr->row_start[i];
+        for (int64_t k = 0; k < length; ++k)
+            if (pf_matrix_cols(A, i)[k] != csr->col[at + k] ||
+                pf_matrix_vals(A, i)[k] != csr->val[at + k])
+                return false;
+    }
+    return true;
+}
+
+/* The CSR copy keeps sorted rows as they are, sorts the others (a long one through
+ * the merge sort), drops zeros and rejects what pf_matrix_from_csr rejects. */
+static int copies(void)
+{
+    enum
+    {
+        LONG = 40
+    };
+    int64_t start[] = {0, 3, 3, 5, 5 + LONG};
+    int32_t col[5 + LONG] = {2, 0, 1, 1, 3};
+    double val[5 + LONG] = {2.0, 1.0, 0.0, 3.0, 4.0};
+    for (int k = 0; k < LONG; ++k)
+    {
+        col[5 + k] = LONG - 1 - k;
+        val[5 + k] = (double) (k + 1);
+    }
+    PfMatrix A;
+    PfCsr csr;
+    CHECK(pf_matrix_from_csr(&A, 4, LONG, start, col, val) == PF_OK);
+    CHECK(pf_csr_copy(&csr, 4, LONG, start, col, val) == PF_OK);
+    CHECK(pf_matrix_check(&A) && same_rows(&A, &csr) && csr.nnz == 4 + LONG);
+    CHECK(csr.row_start[1] == 2 && csr.col[0] == 0 && csr.col[1] == 2);
+    CHECK(csr.col[2] == 1 && csr.val[2] == 3.0); /* sorted row: as it was */
+    for (int k = 0; k < LONG; ++k)
+        CHECK(csr.col[4 + k] == k && csr.val[4 + k] == (double) (LONG - k));
+    pf_matrix_destroy(&A);
+    pf_csr_destroy(&csr);
+    col[5 + LONG / 2] = col[5];
+    CHECK(pf_csr_copy(&csr, 4, LONG, start, col, val) == PF_INVALID);
+    CHECK(pf_matrix_from_csr(&A, 4, LONG, start, col, val) == PF_INVALID);
+    col[5 + LONG / 2] = LONG;
+    CHECK(pf_csr_copy(&csr, 4, LONG, start, col, val) == PF_INVALID);
+    CHECK(csr.row_start == NULL && csr.nnz == 0);
     return 0;
 }
 
@@ -83,12 +144,17 @@ static int output(void)
     PfCsr csr;
     CHECK(small(&A) == PF_OK);
     /* Drop row 1 and column 2; keep the order of the rest. */
-    const int32_t row_map[] = {0, -1, 1}, col_map[] = {0, 1, -1, 2};
-    CHECK(pf_matrix_to_csr(&A, row_map, 2, col_map, 3, &csr) == PF_OK);
+    const int32_t row_of[] = {0, 2}, col_map[] = {0, 1, -1, 2};
+    CHECK(pf_matrix_to_csr(&A, row_of, 2, col_map, 3, &csr) == PF_OK);
     CHECK(csr.nnz == 3 && csr.row_start[1] == 1 && csr.row_start[2] == 3);
     CHECK(csr.col[0] == 0 && csr.val[0] == 1.0);
     CHECK(csr.col[1] == 1 && csr.val[1] == 3.0 && csr.col[2] == 2 &&
           csr.val[2] == 4.0);
+    pf_csr_destroy(&csr);
+    /* Every row, every column: the matrix as it is. */
+    const int32_t rows[] = {0, 1, 2}, cols[] = {0, 1, 2, 3};
+    CHECK(pf_matrix_to_csr(&A, rows, 3, cols, 4, &csr) == PF_OK);
+    CHECK(same_rows(&A, &csr) && csr.row_start[0] == 0);
     pf_csr_destroy(&csr);
     pf_matrix_destroy(&A);
     return 0;
@@ -157,6 +223,7 @@ int main(void)
 {
     int failures = 0;
     RUN(construction, failures);
+    RUN(copies, failures);
     RUN(transpose, failures);
     RUN(editing, failures);
     RUN(output, failures);

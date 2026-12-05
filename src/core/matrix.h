@@ -48,10 +48,16 @@ typedef struct
 /* ---- Lifetime ----------------------------------------------------------- */
 
 /* Copies a CSR matrix. Rows may be unsorted; explicit zeros are dropped. Returns
- * PF_INVALID for out-of-range or duplicate columns and for nonfinite values. */
+ * PF_INVALID for out-of-range or duplicate columns and for nonfinite values. Rows
+ * in increasing column order are copied as they are; only the others are sorted. */
 PfStatus pf_matrix_from_csr(PfMatrix *A, int32_t rows, int32_t cols,
                             const int64_t *row_start, const int32_t *col,
                             const double *val);
+
+/* The same copy into tightly packed CSR. */
+PfStatus pf_csr_copy(PfCsr *out, int32_t rows, int32_t cols,
+                     const int64_t *row_start, const int32_t *col,
+                     const double *val);
 
 /* T = A' with the same room policy. */
 PfStatus pf_matrix_transpose(const PfMatrix *A, PfMatrix *T);
@@ -119,10 +125,10 @@ PfStatus pf_matrix_add_rows(PfMatrix *A, int32_t count, int32_t *first);
 
 /* ---- Output ------------------------------------------------------------- */
 
-/* Packs the live entries into CSR, renumbering rows and columns: row i becomes
- * row_map[i] and column j becomes col_map[j]; -1 drops the row or the column. A NULL
- * map keeps the numbering. */
-PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_map, int32_t rows,
+/* Packs rows of A into CSR in one pass: output row r is row row_of[r] of A (the
+ * rows distinct), and column j becomes col_map[j], -1 dropping it. The column map
+ * keeps the order of the columns, so the output rows stay sorted. */
+PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_of, int32_t rows,
                           const int32_t *col_map, int32_t cols, PfCsr *out);
 
 void pf_csr_destroy(PfCsr *csr);

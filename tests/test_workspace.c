@@ -50,6 +50,51 @@ static void close_fixture(Fixture *f)
     pf_model_free(&f->model);
 }
 
+/* Whether the activities of the creation pass are those of pf_activity_exact, to
+ * the bit. */
+static bool activities_exact(const PfWorkspace *ws)
+{
+    for (int32_t i = 0; i < ws->m; ++i)
+    {
+        const PfActivity exact = pf_activity_exact(ws, i), have = ws->act[i];
+        if (memcmp(&exact.min, &have.min, sizeof(double)) != 0 ||
+            memcmp(&exact.max, &have.max, sizeof(double)) != 0 ||
+            exact.inf_min != have.inf_min || exact.inf_max != have.inf_max)
+            return false;
+    }
+    return true;
+}
+
+/* Emitted before any reduction, the workspace gives its model back. */
+static int emits_model(const PfWorkspace *ws, const PfModel *model)
+{
+    PfModel same;
+    int32_t *col_of, *row_of;
+    CHECK(pf_ws_emit(ws, &same, &col_of, &row_of) == PF_OK);
+    const PfCsr *A = &model->A, *Q = &model->Q;
+    CHECK(same.n == model->n && same.m == model->m && same.A.nnz == A->nnz &&
+          same.Q.nnz == Q->nnz && same.Q.rows == Q->rows);
+    CHECK(!memcmp(same.A.row_start, A->row_start,
+                  (size_t) (A->rows + 1) * sizeof(int64_t)) &&
+          !memcmp(same.A.col, A->col, (size_t) A->nnz * sizeof(int32_t)) &&
+          !memcmp(same.A.val, A->val, (size_t) A->nnz * sizeof(double)));
+    CHECK(Q->rows == 0 ||
+          (!memcmp(same.Q.row_start, Q->row_start,
+                   (size_t) (Q->rows + 1) * sizeof(int64_t)) &&
+           !memcmp(same.Q.col, Q->col, (size_t) Q->nnz * sizeof(int32_t)) &&
+           !memcmp(same.Q.val, Q->val, (size_t) Q->nnz * sizeof(double))));
+    for (int32_t j = 0; j < model->n; ++j)
+        CHECK(col_of[j] == j && same.col_lo[j] == model->col_lo[j] &&
+              same.col_hi[j] == model->col_hi[j] && same.c[j] == model->c[j]);
+    for (int32_t i = 0; i < model->m; ++i)
+        CHECK(row_of[i] == i && same.row_lo[i] == model->row_lo[i] &&
+              same.row_hi[i] == model->row_hi[i]);
+    pf_model_free(&same);
+    free(col_of);
+    free(row_of);
+    return 0;
+}
+
 static int construction(void)
 {
     TestProblem t;
@@ -69,6 +114,19 @@ static int construction(void)
     CHECK((ws->col_tag[1] & PF_COL_IN_Q) && (ws->col_tag[2] & PF_COL_IN_Q));
     CHECK(!(ws->col_tag[0] & PF_COL_IN_Q) && pf_col_linear(ws->col_tag[0]));
     CHECK(pf_matrix_get(&ws->Q, 2, 1) == 1.0 && pf_matrix_get(&ws->Q, 1, 2) == 1.0);
+    CHECK(activities_exact(ws) && emits_model(ws, &f.model) == 0);
+    close_fixture(&f);
+    /* Sums that round, and infinite and huge bounds on either side. */
+    const double A[] = {0.1, 0.2, -0.3, 1e-3, 1e5, -0.7, 0, 3, 1.0 / 3, 0, 0.7, -1};
+    const double row_lo[] = {-INFINITY, 1, -2}, row_hi[] = {4, 1, INFINITY};
+    const double col_lo[] = {-1.5, -INFINITY, -1e9, 0.1},
+                 col_hi[] = {2.25, 7, 0.3, 1e9};
+    const double c[] = {1, 0, -1, 0};
+    test_problem(&t, 3, 4, A, row_lo, row_hi, col_lo, col_hi, c);
+    CHECK(open_fixture(&f, &t.p) == 0);
+    CHECK(pf_ws_check(f.ws) && activities_exact(f.ws));
+    CHECK(f.ws->act[0].inf_min == 1 && f.ws->act[0].inf_max == 2);
+    CHECK(emits_model(f.ws, &f.model) == 0);
     close_fixture(&f);
     return 0;
 }
