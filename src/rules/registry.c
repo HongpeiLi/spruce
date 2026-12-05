@@ -1,0 +1,27 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "schedule/rule.h"
+
+extern const PfRule pf_rule_fixed_columns, pf_rule_empty_rows, pf_rule_empty_columns,
+    pf_rule_singleton_rows, pf_rule_dual_fixing, pf_rule_singleton_columns,
+    pf_rule_doubleton_equations, pf_rule_propagation, pf_rule_redundant_rows,
+    pf_rule_parallel_rows, pf_rule_parallel_columns, pf_rule_relax_bounds;
+
+/* Within a level, rules run in this order. */
+static const PfRule *const rules[] = {
+    &pf_rule_fixed_columns,       &pf_rule_empty_rows,
+    &pf_rule_empty_columns,       &pf_rule_singleton_rows,
+    &pf_rule_dual_fixing,         &pf_rule_singleton_columns,
+    &pf_rule_doubleton_equations, &pf_rule_propagation,
+    &pf_rule_redundant_rows,      &pf_rule_parallel_rows,
+    &pf_rule_parallel_columns,    &pf_rule_relax_bounds,
+};
+
+const PfRule *const *pf_rules(int32_t *count)
+{
+    *count = (int32_t) (sizeof(rules) / sizeof(rules[0]));
+    return rules;
+}

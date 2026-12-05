@@ -100,8 +100,7 @@ PfStatus pf_matrix_reserve(PfMatrix *A, int32_t row, int64_t length)
     return PF_OK;
 }
 
-/* ---- Construction
- * ------------------------------------------------------------------- */
+/* ---- Construction ------------------------------------------------------- */
 
 /* Sorts entries by column: insertion sort for short rows, merge sort otherwise. */
 static void sort_entries(int32_t *col, double *val, int64_t n, int32_t *tmp_col,
@@ -244,8 +243,7 @@ void pf_matrix_destroy(PfMatrix *A)
     memset(A, 0, sizeof(*A));
 }
 
-/* ---- Reading
- * ------------------------------------------------------------------------ */
+/* ---- Reading ------------------------------------------------------------ */
 
 /* First position in the row whose column is >= col. */
 static int64_t lower_bound(const PfMatrix *A, int32_t row, int32_t col)
@@ -274,8 +272,7 @@ double pf_matrix_get(const PfMatrix *A, int32_t row, int32_t col)
     return p < 0 ? 0.0 : A->val[p];
 }
 
-/* ---- Writing
- * ------------------------------------------------------------------------ */
+/* ---- Writing ------------------------------------------------------------ */
 
 PfStatus pf_matrix_set(PfMatrix *A, int32_t row, int32_t col, double value)
 {
@@ -333,6 +330,22 @@ void pf_matrix_clear_row(PfMatrix *A, int32_t row)
     A->span[row].end = A->span[row].start;
 }
 
+int64_t pf_matrix_drop_marked(PfMatrix *A, int32_t row, const uint8_t *marked)
+{
+    PfSpan *span = &A->span[row];
+    int64_t kept = span->start;
+    for (int64_t p = span->start; p < span->end; ++p)
+        if (!marked[A->col[p]])
+        {
+            A->col[kept] = A->col[p];
+            A->val[kept++] = A->val[p];
+        }
+    const int64_t dropped = span->end - kept;
+    span->end = kept;
+    A->nnz -= dropped;
+    return dropped;
+}
+
 PfStatus pf_matrix_add_rows(PfMatrix *A, int32_t count, int32_t *first)
 {
     if (count < 0 || A->rows > INT32_MAX - count) return PF_INVALID;
@@ -348,8 +361,7 @@ PfStatus pf_matrix_add_rows(PfMatrix *A, int32_t count, int32_t *first)
     return PF_OK;
 }
 
-/* ---- Output
- * ------------------------------------------------------------------------- */
+/* ---- Output ------------------------------------------------------------- */
 
 PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_map, int32_t rows,
                           const int32_t *col_map, int32_t cols, PfCsr *out)
@@ -400,8 +412,7 @@ void pf_csr_destroy(PfCsr *csr)
     memset(csr, 0, sizeof(*csr));
 }
 
-/* ---- Checking
- * ----------------------------------------------------------------------- */
+/* ---- Checking ----------------------------------------------------------- */
 
 static int compare_spans(const void *a, const void *b)
 {

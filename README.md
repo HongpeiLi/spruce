@@ -15,7 +15,9 @@ a recovery engine that replays the inverses. The previous implementation lives o
 
 ## Status
 
-Milestone M0 (foundation) is in progress: numerics and sparse storage are in place.
+Milestone M0 (foundation) is in place: workspace, primitives `fix`, `bound`, `side` and
+`drop_row`, the tape and recovery, the schedule with the trivial rules, options and the
+public interface. Milestone M1 (all LP rules) is next.
 
 ## Build
 

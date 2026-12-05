@@ -1,0 +1,111 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* The primitives (design §7): the only transformations of the workspace.
+ *
+ * Each primitive checks its own precondition with the workspace's current data. If
+ * it does not hold, the primitive returns PF_REJECTED and changes nothing; otherwise
+ * it records its inverse on the tape and applies itself. Every primitive is an
+ * equivalence on its own (or keeps an optimal solution, for fixings justified by the
+ * objective), so any sequence of accepted primitives leaves a problem from which the
+ * original can be recovered. */
+
+#ifndef PF_PRIMITIVES_H
+#define PF_PRIMITIVES_H
+
+#include "core/workspace.h"
+#include "tape.h"
+#include <PreFOS/PreFOS.h>
+
+/* ---- The primitives ----------------------------------------------------- */
+
+typedef enum
+{
+    PF_FIX_BOUNDS, /* the bounds of the column coincide */
+    PF_FIX_DUAL,   /* nothing stops the column from moving to the bound its cost
+                      prefers */
+    PF_FIX_EMPTY   /* the column appears in no row: its best bound, or zero */
+} PfFixReason;
+
+/* x_j := value. */
+PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why);
+
+/* Sets a bound of column j. A tighter bound must be implied by row `proof` and the
+ * current bounds of its other columns; a looser one requires that row `proof`
+ * implies the current bound. */
+PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
+                  int32_t proof);
+
+/* Sets a side of row i. With proof = -1 the side is relaxed to infinity, which
+ * requires that the activity of row i implies it. Otherwise row i is `ratio` times
+ * row `proof` and the new side is implied by the matching side of row `proof`. */
+PfStatus pf_side(PfWorkspace *ws, int32_t i, PfSide side, double value,
+                 int32_t proof, double ratio);
+
+typedef enum
+{
+    PF_DROP_EMPTY,     /* the row has no entries and its sides contain zero */
+    PF_DROP_REDUNDANT, /* the activity of the row lies within its sides */
+    PF_DROP_PARALLEL   /* the row is `ratio` times row `proof`, whose sides imply its
+                          own */
+} PfDropReason;
+
+PfStatus pf_drop_row(PfWorkspace *ws, int32_t i, PfDropReason why, int32_t proof,
+                     double ratio);
+
+/* Eliminates column j through the equality row `row`: x_j = (b - sum_k a_k x_k) /
+ * a_j. The finite bounds of x_j become sides of the row, or bounds of the other
+ * column when the row has two entries. */
+PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row);
+
+/* Merges parallel columns: column `drop` is `scale` times column `keep` in A and in
+ * the cost; x_keep takes the role of x_keep + scale * x_drop. */
+PfStatus pf_merge(PfWorkspace *ws, int32_t keep, int32_t drop, double scale);
+
+/* Moves column j to infinity in direction `side`: possible when its cost is zero and
+ * nothing blocks that direction. Its rows can always be satisfied and are removed
+ * with it. */
+PfStatus pf_fix_at_infinity(PfWorkspace *ws, int32_t j, PfSide side);
+
+/* ---- Proofs ------------------------------------------------------------- */
+
+/* Returns PF_INFEASIBLE when the activity of row i cannot meet its sides,
+ * PF_REJECTED otherwise. A proof changes nothing; it ends the presolve. */
+PfStatus pf_prove_infeasible_row(const PfWorkspace *ws, int32_t i);
+
+/* ---- Recovery ----------------------------------------------------------- */
+
+/* The point being recovered, in the workspace's index space: x and z over the
+ * columns, y over the rows including generated ones. */
+typedef struct
+{
+    PreFOSRecovery kind;
+    double tolerance;
+    double *x, *y, *z;
+} PfRecoverState;
+
+typedef void (*PfUndo)(const PfRecord *record, PfRecoverState *state);
+
+enum
+{
+    PF_CAN_PRIMAL = 1u << 0,
+    PF_CAN_DUAL = 1u << 1,      /* standard multipliers */
+    PF_CAN_FACE_DUAL = 1u << 2, /* normals valid only on an exposed face */
+    PF_CAN_FARKAS = 1u << 3,
+    PF_CAN_RAY = 1u << 4
+};
+
+/* How each kind of record is inverted. An undo function may be NULL when it has
+ * nothing to do; capabilities say which recoveries the record supports at all. */
+typedef struct
+{
+    const char *name;
+    unsigned capabilities;
+    PfUndo primal, dual, farkas, ray;
+} PfRecordOps;
+
+const PfRecordOps *pf_record_ops(PfRecordKind kind);
+
+#endif

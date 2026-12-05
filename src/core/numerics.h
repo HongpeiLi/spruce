@@ -54,8 +54,7 @@ static inline PfNumerics pf_numerics_default(void)
     return nm;
 }
 
-/* ---- Values
- * ------------------------------------------------------------------------- */
+/* ---- Values ------------------------------------------------------------- */
 
 PF_HD static inline bool pf_finite(double x)
 {
@@ -67,8 +66,7 @@ PF_HD static inline bool pf_huge(double x, const PfNumerics *nm)
     return !(fabs(x) < nm->huge);
 }
 
-/* ---- Comparisons
- * -------------------------------------------------------------------- */
+/* ---- Comparisons -------------------------------------------------------- */
 
 /* The feasibility tolerance at the scale of a and b. */
 PF_HD static inline double pf_tolerance(double a, double b, const PfNumerics *nm)
@@ -121,8 +119,16 @@ PF_HD static inline bool pf_improves_upper(double proposed, double current,
     return pf_improves_lower(-proposed, -current, nm);
 }
 
-/* ---- Accumulation with magnitude
- * ------------------------------------------------------ */
+/* a == ratio * b up to rounding: coefficients of rows or columns that are multiples.
+ */
+PF_HD static inline bool pf_proportional(double a, double ratio, double b,
+                                         const PfNumerics *nm)
+{
+    const double rb = ratio * b;
+    return fabs(a - rb) <= nm->cancellation * fmax(fabs(a), fabs(rb));
+}
+
+/* ---- Accumulation with magnitude ---------------------------------------- */
 
 /* A sum that remembers the magnitude of its terms (Neumaier summation for the
  * value). A result within cancellation * magnitude of zero is rounding residue, not
@@ -170,8 +176,7 @@ PF_HD static inline double pf_combine(double a, double s, double b,
     return fabs(value) <= nm->cancellation * (fabs(a) + fabs(term)) ? 0.0 : value;
 }
 
-/* ---- Outward rounding
- * --------------------------------------------------------------- */
+/* ---- Outward rounding --------------------------------------------------- */
 
 /* Interval endpoints are widened by a few units in the last place so that host and
  * device, which may round differently, accept the same intervals. */

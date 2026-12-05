@@ -1,0 +1,238 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* The public presolver: the input model, the tape and the reduced problem. The
+ * workspace lives only during prefos_presolve; recovery needs the tape and the input
+ * model alone. */
+
+#include "core/model.h"
+#include "core/workspace.h"
+#include "options/options.h"
+#include "primitives/tape.h"
+#include "recover/recover.h"
+#include "schedule/schedule.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct PreFOSPresolver
+{
+    PfOptions options;
+    PfModel original;
+    PfTape tape;
+    PfScheduleStats stats;
+    int32_t rows; /* rows of the workspace: input rows, then generated ones */
+    bool presolved, has_reduced;
+    PfModel reduced;
+    PreFOSProblem reduced_view;
+    PreFOSCone *reduced_cones;
+    int32_t n_reduced, m_reduced;
+    int32_t *col_of, *row_of; /* reduced index -> workspace index */
+};
+
+static PreFOSStatus public_status(PfStatus status)
+{
+    switch (status)
+    {
+        case PF_OK:
+        case PF_REJECTED:
+            return PREFOS_OK;
+        case PF_INFEASIBLE:
+            return PREFOS_INFEASIBLE;
+        case PF_UNBOUNDED:
+            return PREFOS_UNBOUNDED_OR_INFEASIBLE;
+        case PF_INVALID:
+            return PREFOS_INVALID;
+        case PF_NO_MEMORY:
+            return PREFOS_NO_MEMORY;
+    }
+    return PREFOS_INVALID;
+}
+
+PreFOSStatus prefos_create(const PreFOSProblem *problem,
+                           const PreFOSOptions *options, PreFOSPresolver **out)
+{
+    if (!out) return PREFOS_INVALID;
+    *out = NULL;
+    PreFOSPresolver *p = calloc(1, sizeof(PreFOSPresolver));
+    if (!p) return PREFOS_NO_MEMORY;
+    if (options)
+        p->options = options->values;
+    else
+        pf_options_preset(&p->options, PREFOS_PRESET_IPM);
+    const PfStatus status = pf_model_copy(&p->original, problem);
+    if (status != PF_OK)
+    {
+        free(p);
+        return public_status(status);
+    }
+    *out = p;
+    return PREFOS_OK;
+}
+
+void prefos_release_reduced(PreFOSPresolver *p)
+{
+    if (!p || !p->has_reduced) return;
+    pf_model_free(&p->reduced);
+    free(p->reduced_cones);
+    p->reduced_cones = NULL;
+    p->has_reduced = false;
+}
+
+static void clear_results(PreFOSPresolver *p)
+{
+    prefos_release_reduced(p);
+    pf_tape_free(&p->tape);
+    pf_schedule_stats_free(&p->stats);
+    free(p->col_of);
+    free(p->row_of);
+    p->col_of = p->row_of = NULL;
+    p->presolved = false;
+}
+
+/* Crossing bounds or sides make the problem infeasible before any rule runs. */
+static PfStatus check_intervals(const PfModel *model, const PfNumerics *nm)
+{
+    for (int32_t j = 0; j < model->n; ++j)
+        if (pf_gt(model->col_lo[j], model->col_hi[j], nm)) return PF_INFEASIBLE;
+    for (int32_t i = 0; i < model->m; ++i)
+        if (pf_gt(model->row_lo[i], model->row_hi[i], nm)) return PF_INFEASIBLE;
+    return PF_OK;
+}
+
+static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
+{
+    PfStatus status = pf_ws_emit(ws, &p->reduced, &p->col_of, &p->row_of);
+    if (status != PF_OK) return status;
+    const int32_t cones = p->reduced.n_cones + p->reduced.n_affine;
+    p->reduced_cones = malloc((size_t) (cones > 0 ? cones : 1) * sizeof(PreFOSCone));
+    if (!p->reduced_cones)
+    {
+        pf_model_free(&p->reduced);
+        return PF_NO_MEMORY;
+    }
+    pf_model_view(&p->reduced, &p->reduced_view, p->reduced_cones);
+    p->rows = ws->m;
+    p->n_reduced = p->reduced.n;
+    p->m_reduced = p->reduced.m;
+    p->has_reduced = true;
+    return PF_OK;
+}
+
+PreFOSStatus prefos_presolve(PreFOSPresolver *p)
+{
+    if (!p) return PREFOS_INVALID;
+    clear_results(p);
+    const PfNumerics nm = pf_options_numerics(&p->options);
+    PfStatus status = check_intervals(&p->original, &nm);
+    PfWorkspace *ws = NULL;
+    if (status == PF_OK) status = pf_ws_create(&ws, &p->original, &nm, &p->tape);
+    if (status == PF_OK) status = pf_schedule(ws, &p->options, &p->stats);
+    if (status == PF_OK) status = keep_reduced(p, ws);
+    pf_ws_destroy(ws);
+    p->presolved = status == PF_OK;
+    return public_status(status);
+}
+
+const PreFOSProblem *prefos_reduced(const PreFOSPresolver *p)
+{
+    return p && p->has_reduced ? &p->reduced_view : NULL;
+}
+
+void prefos_free(PreFOSPresolver *p)
+{
+    if (!p) return;
+    clear_results(p);
+    pf_model_free(&p->original);
+    free(p);
+}
+
+/* ---- Recovery ----------------------------------------------------------- */
+
+static bool request_valid(const PreFOSPresolver *p, const PreFOSRequest *request,
+                          const PreFOSPointView *in, const PreFOSPoint *out)
+{
+    if (!p || !p->presolved || !request || !in || !out ||
+        !(request->tolerance >= 0.0) || !isfinite(request->tolerance))
+        return false;
+    const bool affine = p->original.G.rows > 0;
+    switch (request->kind)
+    {
+        case PREFOS_PRIMAL:
+        case PREFOS_RAY:
+            return (in->x || p->n_reduced == 0) && out->x;
+        case PREFOS_PRIMAL_DUAL:
+            return (in->x || p->n_reduced == 0) && (in->z || p->n_reduced == 0) &&
+                   (in->y || p->m_reduced == 0) && out->x && out->y && out->z &&
+                   (!affine || (in->affine_z && out->affine_z));
+        case PREFOS_FARKAS:
+            return (in->z || p->n_reduced == 0) && (in->y || p->m_reduced == 0) &&
+                   out->y && out->z && (!affine || (in->affine_z && out->affine_z));
+    }
+    return false;
+}
+
+PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *request,
+                            const PreFOSPointView *in, PreFOSPoint *out)
+{
+    if (!request_valid(p, request, in, out)) return PREFOS_INVALID;
+    const int32_t n = p->original.n, m = p->original.m;
+    double *x = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
+    double *y = calloc((size_t) (p->rows > 0 ? p->rows : 1), sizeof(double));
+    double *z = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
+    PreFOSStatus status = PREFOS_NO_MEMORY;
+    if (!x || !y || !z) goto done;
+    for (int32_t k = 0; k < p->n_reduced; ++k)
+    {
+        if (in->x) x[p->col_of[k]] = in->x[k];
+        if (in->z) z[p->col_of[k]] = in->z[k];
+    }
+    for (int32_t r = 0; in->y && r < p->m_reduced; ++r) y[p->row_of[r]] = in->y[r];
+    PfRecoverState state = {request->kind, request->tolerance, x, y, z};
+    status = PREFOS_UNAVAILABLE;
+    if (pf_replay(&p->tape, &state, request->face_normals) != PF_OK) goto done;
+    /* Affine cones are carried unchanged, so their multipliers are too. */
+    const int32_t affine_rows = p->original.G.rows;
+    if (affine_rows > 0 && out->affine_z)
+        memcpy(out->affine_z, in->affine_z, (size_t) affine_rows * sizeof(double));
+    if (request->kind == PREFOS_PRIMAL_DUAL || request->kind == PREFOS_FARKAS)
+    {
+        pf_derive_z(&p->original, request->kind, x, y,
+                    affine_rows > 0 ? in->affine_z : NULL, z);
+        memcpy(out->y, y, (size_t) m * sizeof(double));
+        memcpy(out->z, z, (size_t) n * sizeof(double));
+    }
+    if (request->kind != PREFOS_FARKAS)
+        memcpy(out->x, x, (size_t) n * sizeof(double));
+    status = PREFOS_OK;
+done:
+    free(x);
+    free(y);
+    free(z);
+    return status;
+}
+
+const char *prefos_status_string(PreFOSStatus status)
+{
+    switch (status)
+    {
+        case PREFOS_OK:
+            return "ok";
+        case PREFOS_INFEASIBLE:
+            return "infeasible";
+        case PREFOS_UNBOUNDED_OR_INFEASIBLE:
+            return "unbounded or infeasible";
+        case PREFOS_INVALID:
+            return "invalid argument";
+        case PREFOS_NO_MEMORY:
+            return "out of memory";
+        case PREFOS_UNAVAILABLE:
+            return "recovery unavailable";
+        case PREFOS_NUMERICAL:
+            return "numerical difficulty";
+    }
+    return "unknown status";
+}

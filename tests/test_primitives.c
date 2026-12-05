@@ -1,0 +1,208 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* Each primitive applied by hand, then inverted: the reduced problem is solved by
+ * hand and the recovered point must satisfy the KKT conditions of the original
+ * problem. */
+
+#include "primitives/primitives.h"
+#include "recover/recover.h"
+#include "support.h"
+#include "test.h"
+
+#include <stdlib.h>
+
+typedef struct
+{
+    TestProblem t;
+    PfModel model;
+    PfTape tape;
+    PfWorkspace *ws;
+    double x[T_MAX], y[T_MAX], z[T_MAX];
+} Fixture;
+
+static int open_fixture(Fixture *f)
+{
+    const PfNumerics nm = pf_numerics_default();
+    memset(&f->tape, 0, sizeof(f->tape));
+    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
+    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    return 0;
+}
+
+static void close_fixture(Fixture *f)
+{
+    pf_ws_destroy(f->ws);
+    pf_tape_free(&f->tape);
+    pf_model_free(&f->model);
+}
+
+/* Recovers a primal-dual point of the original problem from one of the current
+ * workspace, given in reduced numbering, and returns its KKT violation. */
+static double recover(Fixture *f, const double *x, const double *y, const double *z)
+{
+    PfModel reduced;
+    int32_t *col_of, *row_of;
+    if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return INFINITY;
+    memset(f->x, 0, sizeof(f->x));
+    memset(f->y, 0, sizeof(f->y));
+    memset(f->z, 0, sizeof(f->z));
+    for (int32_t k = 0; k < reduced.n; ++k)
+    {
+        f->x[col_of[k]] = x[k];
+        f->z[col_of[k]] = z[k];
+    }
+    for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
+    PfRecoverState state = {PREFOS_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
+    const PfStatus status = pf_replay(&f->tape, &state, false);
+    pf_derive_z(&f->model, PREFOS_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
+    pf_model_free(&reduced);
+    free(col_of);
+    free(row_of);
+    return status == PF_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
+}
+
+/* min 2 x0 + x1  s.t.  x0 + x1 >= 3,  x0 - x1 <= 1,  x0 in [1, 1],  x1 in [0, 10].
+ */
+static int fix_column(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1, -1};
+    const double rl[] = {3, -INFINITY}, ru[] = {INFINITY, 1};
+    const double cl[] = {1, 0}, cu[] = {1, 10}, c[] = {2, 1};
+    test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_fix(f.ws, 1, 3.0, PF_FIX_BOUNDS) == PF_REJECTED); /* bounds differ */
+    CHECK(pf_fix(f.ws, 0, 1.0, PF_FIX_BOUNDS) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.ws->row_lo[0] == 2.0 && f.ws->row_hi[1] == 0.0);
+    CHECK(f.ws->c0 == 2.0 && f.tape.count == 1);
+    /* Reduced: min x1 s.t. x1 >= 2, -x1 <= 0: x1 = 2 with y0 = -1. */
+    const double x[] = {2}, y[] = {-1, 0}, z[] = {0};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.x[0] == 1.0 && f.y[0] == -1.0 && f.z[0] == -1.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* A singleton row becomes a bound; its multiplier returns through the bound's
+ * record. min -x0 - x1  s.t.  x0 <= 2 (row 0),  x0 + x1 <= 3 (row 1),  x in [0, 10].
+ */
+static int singleton_row(void)
+{
+    Fixture f;
+    const double A[] = {1, 0, 1, 1};
+    const double rl[] = {-INFINITY, -INFINITY}, ru[] = {2, 3};
+    const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {-2, -1};
+    test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_bound(f.ws, 0, PF_UPPER, 1.0, 0) == PF_REJECTED); /* not implied */
+    CHECK(pf_drop_row(f.ws, 0, PF_DROP_REDUNDANT, -1, 0.0) == PF_REJECTED);
+    CHECK(pf_bound(f.ws, 0, PF_UPPER, 2.0, 0) == PF_OK);
+    CHECK(pf_drop_row(f.ws, 0, PF_DROP_REDUNDANT, -1, 0.0) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1 && f.ws->col_hi[0] == 2.0);
+    /* Reduced: min -2x0 - x1 s.t. x0 + x1 <= 3, x0 <= 2: x = (2, 1), y1 = 1, z0 = 1.
+     */
+    const double x[] = {2, 1}, y[] = {1}, z[] = {1, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.y[0] == 1.0 && f.y[1] == 1.0 && f.z[0] == 0.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Parallel rows: row 0 takes the tighter side of row 1, then row 1 is dropped.
+ * min -x0 - 2 x1  s.t.  x0 + x1 <= 4,  2 x0 + 2 x1 <= 6,  x in [0, 10]. */
+static int parallel_rows(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 2, 2};
+    const double rl[] = {-INFINITY, -INFINITY}, ru[] = {4, 6};
+    const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {-1, -2};
+    test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_side(f.ws, 0, PF_UPPER, 2.5, 1, 0.5) ==
+          PF_REJECTED); /* tighter than implied */
+    CHECK(pf_side(f.ws, 0, PF_UPPER, 3.0, 1, 0.5) == PF_OK);
+    CHECK(pf_drop_row(f.ws, 1, PF_DROP_PARALLEL, 0, 2.0) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1);
+    /* Reduced: min -x0 - 2x1 s.t. x0 + x1 <= 3: x = (0, 3), y0 = 2, z0 = -1. */
+    const double x[] = {0, 3}, y[] = {2}, z[] = {-1, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.y[0] == 0.0 && f.y[1] == 1.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* A redundant side and a bound implied by a row are removed.
+ * min x0 + x1  s.t.  -10 <= x0 + x1 <= 5,  x0 in [0, 2],  x1 in [0, 2]. */
+static int relaxations(void)
+{
+    Fixture f;
+    const double A[] = {1, 1};
+    const double rl[] = {-10}, ru[] = {5};
+    const double cl[] = {0, 0}, cu[] = {2, 2}, c[] = {1, 1};
+    test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_side(f.ws, 0, PF_UPPER, INFINITY, -1, 0.0) ==
+          PF_OK); /* max activity 4 <= 5 */
+    CHECK(pf_side(f.ws, 0, PF_LOWER, -INFINITY, -1, 0.0) == PF_OK);
+    CHECK(pf_drop_row(f.ws, 0, PF_DROP_REDUNDANT, -1, 0.0) == PF_OK);
+    CHECK(pf_ws_check(f.ws));
+    const double x[] = {0, 0}, y[] = {0}, z[] = {-1, -1};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Fixing a column of Q moves its coupling into the costs of its partners.
+ * min ½(x0² + 2 x0 x1 + 2 x1²) - x1  s.t.  x0 in [1, 1],  x1 in [-5, 5]. */
+static int quadratic_fix(void)
+{
+    Fixture f;
+    const double A[] = {0, 0};
+    const double rl[] = {-INFINITY}, ru[] = {INFINITY};
+    const double cl[] = {1, -5}, cu[] = {1, 5}, c[] = {0, -1};
+    test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
+    const double Q[] = {1, 1, 1, 2};
+    test_quadratic(&f.t, Q);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_fix(f.ws, 0, 1.0, PF_FIX_BOUNDS) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.ws->c[1] == 0.0 && f.ws->c0 == 0.5);
+    /* Reduced: min x1² + 0 x1: x1 = 0. */
+    const double x[] = {0}, y[] = {0}, z[] = {0};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.z[0] == -1.0); /* gradient of column 0 at (1, 0) is 1 */
+    close_fixture(&f);
+    return 0;
+}
+
+static int infeasibility(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1, 0};
+    const double rl[] = {5, -INFINITY}, ru[] = {INFINITY, 1};
+    const double cl[] = {0, 0}, cu[] = {2, 2}, c[] = {0, 0};
+    test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_prove_infeasible_row(f.ws, 0) == PF_INFEASIBLE); /* x0 + x1 <= 4 < 5 */
+    CHECK(pf_prove_infeasible_row(f.ws, 1) == PF_REJECTED);
+    CHECK(pf_bound(f.ws, 0, PF_UPPER, 1.0, 1) == PF_OK);
+    CHECK(pf_bound(f.ws, 0, PF_LOWER, 3.5, 0) ==
+          PF_REJECTED); /* row 0 implies only 3 */
+    CHECK(pf_bound(f.ws, 1, PF_LOWER, 4.0, 0) == PF_INFEASIBLE);
+    close_fixture(&f);
+    return 0;
+}
+
+int main(void)
+{
+    int failures = 0;
+    RUN(fix_column, failures);
+    RUN(singleton_row, failures);
+    RUN(parallel_rows, failures);
+    RUN(relaxations, failures);
+    RUN(quadratic_fix, failures);
+    RUN(infeasibility, failures);
+    return failures != 0;
+}

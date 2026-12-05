@@ -1,0 +1,108 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "recover.h"
+
+#include <string.h>
+
+static unsigned required(PreFOSRecovery kind)
+{
+    switch (kind)
+    {
+        case PREFOS_PRIMAL:
+            return PF_CAN_PRIMAL;
+        case PREFOS_PRIMAL_DUAL:
+            return PF_CAN_PRIMAL | PF_CAN_DUAL;
+        case PREFOS_FARKAS:
+            return PF_CAN_FARKAS;
+        case PREFOS_RAY:
+            return PF_CAN_RAY;
+    }
+    return ~0u;
+}
+
+static bool supports(const PfRecordOps *ops, unsigned need, bool face_normals)
+{
+    unsigned have = ops->capabilities;
+    if (face_normals && (have & PF_CAN_FACE_DUAL)) have |= PF_CAN_DUAL;
+    return (have & need) == need;
+}
+
+PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals)
+{
+    const unsigned need = required(state->kind);
+    for (int64_t r = 0; r < tape->count; ++r)
+        if (!supports(pf_record_ops((PfRecordKind) tape->kind[r]), need,
+                      face_normals))
+            return PF_INVALID;
+    for (int64_t r = tape->count - 1; r >= 0; --r)
+    {
+        const PfRecord record = pf_tape_record(tape, r);
+        const PfRecordOps *ops = pf_record_ops(record.kind);
+        PfUndo first = NULL, second = NULL;
+        switch (state->kind)
+        {
+            case PREFOS_PRIMAL:
+                first = ops->primal;
+                break;
+            case PREFOS_PRIMAL_DUAL:
+                first = ops->primal, second = ops->dual;
+                break;
+            case PREFOS_FARKAS:
+                first = ops->farkas;
+                break;
+            case PREFOS_RAY:
+                first = ops->ray;
+                break;
+        }
+        if (first) first(&record, state);
+        if (second) second(&record, state);
+    }
+    return PF_OK;
+}
+
+/* out += M' u for a CSR matrix M. */
+static void add_transposed(const PfCsr *M, const double *u, double *out)
+{
+    for (int32_t i = 0; i < M->rows; ++i)
+        for (int64_t k = M->row_start[i]; k < M->row_start[i + 1]; ++k)
+            out[M->col[k]] += M->val[k] * u[i];
+}
+
+/* out += H x for H = Q + R'DR, with Q given by its upper triangle. */
+static void add_hessian(const PfModel *model, const double *x, double *out)
+{
+    const PfCsr *Q = &model->Q;
+    for (int32_t i = 0; i < Q->rows; ++i)
+        for (int64_t k = Q->row_start[i]; k < Q->row_start[i + 1]; ++k)
+        {
+            const int32_t j = Q->col[k];
+            out[i] += Q->val[k] * x[j];
+            if (j != i) out[j] += Q->val[k] * x[i];
+        }
+    const PfCsr *R = &model->R;
+    for (int32_t r = 0; r < R->rows; ++r)
+    {
+        double rx = 0.0;
+        for (int64_t k = R->row_start[r]; k < R->row_start[r + 1]; ++k)
+            rx += R->val[k] * x[R->col[k]];
+        for (int64_t k = R->row_start[r]; k < R->row_start[r + 1]; ++k)
+            out[R->col[k]] += R->val[k] * model->D[r] * rx;
+    }
+}
+
+void pf_derive_z(const PfModel *model, PreFOSRecovery kind, const double *x,
+                 const double *y, const double *affine_z, double *z)
+{
+    memset(z, 0, (size_t) model->n * sizeof(double));
+    if (kind == PREFOS_PRIMAL_DUAL)
+    {
+        for (int32_t j = 0; j < model->n; ++j) z[j] = model->c[j];
+        add_hessian(model, x, z);
+    }
+    add_transposed(&model->A, y, z);
+    if (affine_z && model->G.rows > 0) add_transposed(&model->G, affine_z, z);
+    for (int32_t j = 0; j < model->n; ++j) z[j] = -z[j];
+}

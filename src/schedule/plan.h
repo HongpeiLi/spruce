@@ -1,0 +1,73 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* Plans (design §8): what a rule proposes. A plan is a short sequence of primitive
+ * calls, applied in order by the committer; the first rejected step ends the plan.
+ * Because every primitive checks its own precondition and is an equivalence on its
+ * own, a plan that ends early still leaves a valid problem. */
+
+#ifndef PF_PLAN_H
+#define PF_PLAN_H
+
+#include "primitives/primitives.h"
+
+typedef enum
+{
+    PF_STEP_FIX,
+    PF_STEP_BOUND,
+    PF_STEP_SIDE,
+    PF_STEP_DROP_ROW,
+    PF_STEP_SUBSTITUTE,
+    PF_STEP_MERGE,
+    PF_STEP_FIX_AT_INFINITY,
+    PF_STEP_INFEASIBLE_ROW
+} PfStepKind;
+
+/* The arguments of one primitive call; see the pf_plan_* helpers for their meaning.
+ */
+typedef struct
+{
+    uint8_t kind;
+    int32_t a, b, c;
+    double x, y;
+} PfStep;
+
+typedef struct
+{
+    int64_t first, count;
+} PfPlan;
+
+typedef struct
+{
+    PfStep *steps;
+    int64_t n_steps, step_capacity;
+    PfPlan *plans;
+    int64_t n_plans, plan_capacity;
+    bool open, failed;
+} PfPlans;
+
+/* Steps between begin and end form one plan; a step outside is a plan of its own. */
+void pf_plan_begin(PfPlans *plans);
+void pf_plan_end(PfPlans *plans);
+
+void pf_plan_fix(PfPlans *plans, int32_t j, double value, PfFixReason why);
+void pf_plan_bound(PfPlans *plans, int32_t j, PfSide side, double value,
+                   int32_t proof);
+void pf_plan_side(PfPlans *plans, int32_t i, PfSide side, double value,
+                  int32_t proof, double ratio);
+void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why, int32_t proof,
+                      double ratio);
+void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row);
+void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale);
+void pf_plan_fix_at_infinity(PfPlans *plans, int32_t j, PfSide side);
+void pf_plan_infeasible_row(PfPlans *plans, int32_t i);
+
+void pf_plans_clear(PfPlans *plans);
+void pf_plans_free(PfPlans *plans);
+
+/* Applies one step through its primitive. */
+PfStatus pf_step_apply(PfWorkspace *ws, const PfStep *step);
+
+#endif

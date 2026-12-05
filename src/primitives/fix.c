@@ -1,0 +1,178 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* fix(j, v): x_j := v.
+ *
+ * Record: (j, v) (rows of column j, c_j) (i, a_ij)... (quadratic partners, Q_jj) (k,
+ * Q_jk)... The column and its objective terms are kept as they were at the time of
+ * fixing, so the inverse can evaluate the stationarity of column j. */
+
+#include "primitives.h"
+
+static PfStatus check_bounds(const PfWorkspace *ws, int32_t j, double *value)
+{
+    const double lo = ws->col_lo[j], hi = ws->col_hi[j];
+    if (!pf_finite(lo) || !pf_finite(hi) || !pf_eq(lo, hi, &ws->nm))
+        return PF_REJECTED;
+    if (!pf_le(lo, *value, &ws->nm) || !pf_le(*value, hi, &ws->nm))
+        return PF_REJECTED;
+    *value = fmin(fmax(*value, lo), hi);
+    return PF_OK;
+}
+
+/* Moving x_j to the bound its cost prefers must not be blocked by any row. */
+static PfStatus check_dual(const PfWorkspace *ws, int32_t j, double value)
+{
+    if (!pf_col_linear(ws->col_tag[j])) return PF_REJECTED;
+    const double c = ws->c[j];
+    if (value == ws->col_lo[j] && pf_finite(value))
+        return c >= 0.0 && ws->locks[j].down == 0 ? PF_OK : PF_REJECTED;
+    if (value == ws->col_hi[j] && pf_finite(value))
+        return c <= 0.0 && ws->locks[j].up == 0 ? PF_OK : PF_REJECTED;
+    return PF_REJECTED;
+}
+
+/* An empty column sits at the bound its cost prefers; if that bound is infinite, the
+ * objective decreases without limit wherever the rest of the problem is feasible. */
+static PfStatus check_empty(const PfWorkspace *ws, int32_t j, double *value)
+{
+    if (!pf_col_linear(ws->col_tag[j]) || pf_ws_col_len(ws, j) > 0)
+        return PF_REJECTED;
+    const double c = ws->c[j], lo = ws->col_lo[j], hi = ws->col_hi[j];
+    if (c > 0.0)
+        *value = lo;
+    else if (c < 0.0)
+        *value = hi;
+    else
+        *value = pf_finite(lo) ? lo : pf_finite(hi) ? hi : 0.0;
+    return pf_finite(*value) ? PF_OK : PF_UNBOUNDED;
+}
+
+static void record(PfWorkspace *ws, int32_t j, double value)
+{
+    PfTape *tape = ws->tape;
+    const int64_t len = pf_ws_col_len(ws, j);
+    pf_tape_begin(tape, PF_REC_FIX);
+    pf_tape_push(tape, j, value);
+    pf_tape_push(tape, (int32_t) len, ws->c[j]);
+    for (int64_t k = 0; k < len; ++k)
+        pf_tape_push(tape, pf_matrix_cols(&ws->AT, j)[k],
+                     pf_matrix_vals(&ws->AT, j)[k]);
+    const bool quadratic = ws->Q.rows > 0;
+    const double qjj = quadratic ? pf_matrix_get(&ws->Q, j, j) : 0.0;
+    const int64_t partners = quadratic ? pf_matrix_len(&ws->Q, j) - (qjj != 0.0) : 0;
+    pf_tape_push(tape, (int32_t) partners, qjj);
+    for (int64_t k = 0; quadratic && k < pf_matrix_len(&ws->Q, j); ++k)
+        if (pf_matrix_cols(&ws->Q, j)[k] != j)
+            pf_tape_push(tape, pf_matrix_cols(&ws->Q, j)[k],
+                         pf_matrix_vals(&ws->Q, j)[k]);
+    pf_tape_end(tape);
+}
+
+PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why)
+{
+    /* Columns of cones and of carried terms keep their place until those terms are
+     * presolved. */
+    if (!pf_ws_col_live(ws, j) ||
+        (ws->col_tag[j] & (PF_COL_IN_CONE | PF_COL_IN_R | PF_COL_IN_G)))
+        return PF_REJECTED;
+    PfStatus status = why == PF_FIX_BOUNDS ? check_bounds(ws, j, &value)
+                      : why == PF_FIX_DUAL ? check_dual(ws, j, value)
+                                           : check_empty(ws, j, &value);
+    if (status != PF_OK) return status;
+    record(ws, j, value);
+    pf_ws_set_bound(ws, j, PF_LOWER, value);
+    pf_ws_set_bound(ws, j, PF_UPPER, value);
+    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const double *vals = pf_matrix_vals(&ws->AT, j);
+    for (int64_t k = 0; k < pf_ws_col_len(ws, j); ++k)
+    {
+        const int32_t i = rows[k];
+        const double shift = vals[k] * value;
+        if (pf_finite(ws->row_lo[i]))
+            pf_ws_set_side(ws, i, PF_LOWER, ws->row_lo[i] - shift);
+        if (pf_finite(ws->row_hi[i]))
+            pf_ws_set_side(ws, i, PF_UPPER, ws->row_hi[i] - shift);
+    }
+    double qjj = 0.0;
+    for (int64_t k = 0; ws->Q.rows > 0 && k < pf_matrix_len(&ws->Q, j); ++k)
+    {
+        const int32_t partner = pf_matrix_cols(&ws->Q, j)[k];
+        const double q = pf_matrix_vals(&ws->Q, j)[k];
+        if (partner == j)
+            qjj = q;
+        else
+            pf_ws_add_cost(ws, partner, q * value);
+    }
+    ws->c0 += ws->c[j] * value + 0.5 * qjj * value * value;
+    pf_ws_remove_cols(ws, &j, 1, PF_COL_FIXED);
+    return PF_OK;
+}
+
+/* ---- Inverse ------------------------------------------------------------ */
+
+typedef struct
+{
+    int32_t j;
+    double value, cost, qjj;
+    int64_t rows, partners;
+    const int32_t *row, *partner;
+    const double *a, *q;
+} FixRecord;
+
+static FixRecord decode(const PfRecord *r)
+{
+    FixRecord f;
+    f.j = r->idx[0];
+    f.value = r->val[0];
+    f.rows = r->idx[1];
+    f.cost = r->val[1];
+    f.row = r->idx + 2;
+    f.a = r->val + 2;
+    const int64_t at = 2 + f.rows;
+    f.partners = r->idx[at];
+    f.qjj = r->val[at];
+    f.partner = r->idx + at + 1;
+    f.q = r->val + at + 1;
+    return f;
+}
+
+static void undo_primal(const PfRecord *record, PfRecoverState *s)
+{
+    const FixRecord f = decode(record);
+    s->x[f.j] = f.value;
+}
+
+static double row_term(const FixRecord *f, const double *y)
+{
+    double sum = 0.0;
+    for (int64_t k = 0; k < f->rows; ++k) sum += f->a[k] * y[f->row[k]];
+    return sum;
+}
+
+/* z_j from the stationarity of column j: c_j + (Qx)_j + a_j'y + z_j = 0. */
+static void undo_dual(const PfRecord *record, PfRecoverState *s)
+{
+    const FixRecord f = decode(record);
+    double gradient = f.cost + f.qjj * f.value;
+    for (int64_t k = 0; k < f.partners; ++k) gradient += f.q[k] * s->x[f.partner[k]];
+    s->z[f.j] = -(gradient + row_term(&f, s->y));
+}
+
+static void undo_farkas(const PfRecord *record, PfRecoverState *s)
+{
+    const FixRecord f = decode(record);
+    s->z[f.j] = -row_term(&f, s->y);
+}
+
+static void undo_ray(const PfRecord *record, PfRecoverState *s)
+{
+    s->x[decode(record).j] = 0.0;
+}
+
+const PfRecordOps pf_fix_ops = {
+    "fix",       PF_CAN_PRIMAL | PF_CAN_DUAL | PF_CAN_FARKAS | PF_CAN_RAY,
+    undo_primal, undo_dual,
+    undo_farkas, undo_ray};

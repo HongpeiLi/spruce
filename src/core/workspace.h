@@ -1,0 +1,173 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* The workspace: the mutable problem during presolve (design §6).
+ *
+ * Rules read it; only primitives write it, and only through the maintenance
+ * functions at the end of this header, which keep A and A' consistent, the
+ * activities and locks current, and append every change to the change stream. Row
+ * and column indices are those of the input problem throughout; rows a primitive
+ * generates are appended after the input rows. */
+
+#ifndef PF_WORKSPACE_H
+#define PF_WORKSPACE_H
+
+#include "changes.h"
+#include "matrix.h"
+#include "model.h"
+#include "numerics.h"
+#include "tags.h"
+
+typedef enum
+{
+    PF_LOWER = 0,
+    PF_UPPER = 1
+} PfSide;
+
+/* Extreme activities of a row over the current bounds. `min` and `max` hold the
+ * finite parts; contributions from infinite or huge bounds are counted instead. */
+typedef struct
+{
+    double min, max;
+    int32_t inf_min, inf_max;
+    int32_t updates; /* incremental updates since the last exact computation */
+} PfActivity;
+
+/* Rows that forbid increasing (up) or decreasing (down) a column. */
+typedef struct
+{
+    int32_t up, down;
+} PfLocks;
+
+struct PfTape;
+
+typedef struct PfWorkspace
+{
+    PfNumerics nm;
+    PfStatus failed; /* sticky: set when a maintenance step runs out of memory */
+
+    int32_t n, m, m_input;
+    double *row_lo, *row_hi;
+    PfRowTag *row_tag;
+    double *col_lo, *col_hi;
+    PfColTag *col_tag;
+    double *c;
+    double c0;
+
+    PfMatrix A, AT;
+    PfMatrix
+        Q; /* full symmetric pattern, n x n; 0 x 0 without a quadratic objective */
+
+    /* Data no rule changes yet, carried to the reduced problem with columns
+     * renumbered: the factor term, affine cones and direct cones of the input model.
+     */
+    const PfModel *carried;
+
+    PfActivity *act;
+    PfLocks *locks;
+    PfChanges changes;
+    struct PfTape *tape;
+
+    int32_t live_rows, live_cols;
+    uint8_t *mark_row, *mark_col; /* zeroed scratch, left zeroed */
+} PfWorkspace;
+
+/* ---- Lifetime ----------------------------------------------------------- */
+
+PfStatus pf_ws_create(PfWorkspace **ws, const PfModel *model, const PfNumerics *nm,
+                      struct PfTape *tape);
+void pf_ws_destroy(PfWorkspace *ws);
+
+/* The reduced problem: live rows and columns, renumbered in order. `col_of[k]` and
+ * `row_of[k]` give the workspace index of reduced column and row k. */
+PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *reduced, int32_t **col_of,
+                    int32_t **row_of);
+
+/* Verifies the invariants of design §6.4; used by tests and debug builds. */
+bool pf_ws_check(const PfWorkspace *ws);
+
+/* ---- Reading ------------------------------------------------------------ */
+
+static inline bool pf_ws_row_live(const PfWorkspace *ws, int32_t i)
+{
+    return pf_row_active(ws->row_tag[i]);
+}
+
+static inline bool pf_ws_col_live(const PfWorkspace *ws, int32_t j)
+{
+    return pf_col_active(ws->col_tag[j]);
+}
+
+static inline int64_t pf_ws_row_len(const PfWorkspace *ws, int32_t i)
+{
+    return pf_matrix_len(&ws->A, i);
+}
+
+static inline int64_t pf_ws_col_len(const PfWorkspace *ws, int32_t j)
+{
+    return pf_matrix_len(&ws->AT, j);
+}
+
+/* The contribution of a column with coefficient a to a row's extreme activities. */
+typedef struct
+{
+    double min, max;
+    bool min_inf, max_inf;
+} PfContribution;
+
+static inline PfContribution pf_contribution(double a, double lo, double hi,
+                                             PfColTag tag)
+{
+    const bool lo_ok = pf_col_lower_usable(tag), hi_ok = pf_col_upper_usable(tag);
+    PfContribution k;
+    if (a > 0.0)
+    {
+        k.min_inf = !lo_ok, k.min = lo_ok ? a * lo : 0.0;
+        k.max_inf = !hi_ok, k.max = hi_ok ? a * hi : 0.0;
+    }
+    else
+    {
+        k.min_inf = !hi_ok, k.min = hi_ok ? a * hi : 0.0;
+        k.max_inf = !lo_ok, k.max = lo_ok ? a * lo : 0.0;
+    }
+    return k;
+}
+
+static inline double pf_ws_min_activity(const PfWorkspace *ws, int32_t i)
+{
+    return ws->act[i].inf_min > 0 ? -PF_INF : ws->act[i].min;
+}
+
+static inline double pf_ws_max_activity(const PfWorkspace *ws, int32_t i)
+{
+    return ws->act[i].inf_max > 0 ? PF_INF : ws->act[i].max;
+}
+
+/* Extreme activities of row i over every column but j, whose coefficient is a. */
+double pf_ws_min_activity_without(const PfWorkspace *ws, int32_t i, int32_t j,
+                                  double a);
+double pf_ws_max_activity_without(const PfWorkspace *ws, int32_t i, int32_t j,
+                                  double a);
+
+/* ---- Maintenance: primitives only --------------------------------------- */
+
+void pf_ws_set_bound(PfWorkspace *ws, int32_t j, PfSide side, double value);
+void pf_ws_set_side(PfWorkspace *ws, int32_t i, PfSide side, double value);
+void pf_ws_add_cost(PfWorkspace *ws, int32_t j, double delta);
+
+/* Sets A(i, j); zero removes the entry. */
+void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value);
+
+/* Removes columns from A, A' and Q. Their values must already be folded into the
+ * sides and the objective; their current bounds are taken out of the activities. */
+void pf_ws_remove_cols(PfWorkspace *ws, const int32_t *cols, int32_t count,
+                       PfColTag why);
+
+void pf_ws_remove_rows(PfWorkspace *ws, const int32_t *rows, int32_t count);
+
+/* Recomputes the activity of a row exactly. */
+void pf_ws_refresh_activity(PfWorkspace *ws, int32_t i);
+
+#endif

@@ -1,0 +1,208 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "schedule.h"
+#include "core/clock.h"
+
+#include <string.h>
+
+/* A level makes progress when it removes this share of the nonzeros (PSLP's rule).
+ */
+#define PF_PROGRESS 0.05
+
+typedef struct
+{
+    PfWorkspace *ws;
+    const PfOptions *options;
+    const PfRule *const *rules;
+    int32_t n_rules;
+    int64_t *cursor; /* per rule: the change sequence it has seen; -1 before its
+                        first run */
+    PfIntVec rows, cols;
+    PfPlans plans;
+    PfScheduleStats *stats;
+    double deadline;
+} PfRun;
+
+static PfStatus memory_status(const PfRun *run)
+{
+    const PfWorkspace *ws = run->ws;
+    return ws->failed || ws->changes.failed || ws->tape->failed || run->plans.failed
+               ? PF_NO_MEMORY
+               : PF_OK;
+}
+
+/* The rows and columns rule r should look at. */
+static PfStatus gather(PfRun *run, int32_t r)
+{
+    PfWorkspace *ws = run->ws;
+    run->rows.count = run->cols.count = 0;
+    PfStatus status = PF_OK;
+    if (run->cursor[r] < 0)
+    {
+        for (int32_t i = 0; i < ws->m && status == PF_OK; ++i)
+            if (pf_ws_row_live(ws, i)) status = pf_int_push(&run->rows, i);
+        for (int32_t j = 0; j < ws->n && status == PF_OK; ++j)
+            if (pf_ws_col_live(ws, j)) status = pf_int_push(&run->cols, j);
+    }
+    else
+        status =
+            pf_changes_collect(&ws->changes, run->cursor[r], run->rules[r]->watches,
+                               &run->rows, &run->cols, ws->mark_row, ws->mark_col);
+    run->cursor[r] = pf_changes_end(&ws->changes);
+    return status;
+}
+
+/* Applies the plans in order; the first rejected step ends its plan. */
+static PfStatus commit(PfRun *run, PfRuleStats *stats, int64_t *committed)
+{
+    for (int64_t p = 0; p < run->plans.n_plans; ++p)
+    {
+        const PfPlan *plan = &run->plans.plans[p];
+        for (int64_t s = plan->first; s < plan->first + plan->count; ++s)
+        {
+            const PfStatus status = pf_step_apply(run->ws, &run->plans.steps[s]);
+            if (status == PF_REJECTED)
+            {
+                ++stats->rejected;
+                break;
+            }
+            if (status != PF_OK) return status;
+            ++stats->steps;
+            ++*committed;
+        }
+    }
+    return memory_status(run);
+}
+
+static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
+{
+    const PfRule *rule = run->rules[r];
+    if (!rule->enabled(run->options)) return PF_OK;
+    PfStatus status = gather(run, r);
+    if (status != PF_OK || (run->rows.count == 0 && run->cols.count == 0))
+        return status;
+    PfRuleStats *stats = &run->stats->rules[r];
+    const double started = pf_seconds();
+    pf_plans_clear(&run->plans);
+    const PfContext ctx = {run->ws,        run->options,    run->rows.data,
+                           run->cols.data, run->rows.count, run->cols.count,
+                           &run->plans};
+    rule->find(&ctx);
+    ++stats->calls;
+    stats->plans += run->plans.n_plans;
+    status = memory_status(run);
+    if (status == PF_OK) status = commit(run, stats, committed);
+    stats->seconds += pf_seconds() - started;
+    return status;
+}
+
+static PfStatus run_level(PfRun *run, PfLevel level, int64_t *committed)
+{
+    for (int32_t r = 0; r < run->n_rules; ++r)
+        if (run->rules[r]->level == level)
+        {
+            const PfStatus status = run_rule(run, r, committed);
+            if (status != PF_OK) return status;
+        }
+    return PF_OK;
+}
+
+static PfStatus run_trivial(PfRun *run)
+{
+    int64_t committed;
+    do
+    {
+        committed = 0;
+        const PfStatus status = run_level(run, PF_TRIVIAL, &committed);
+        if (status != PF_OK) return status;
+    } while (committed > 0 && pf_seconds() < run->deadline);
+    return PF_OK;
+}
+
+/* Changes every rule has seen are no longer needed. */
+static void forget_seen_changes(PfRun *run)
+{
+    int64_t oldest = pf_changes_end(&run->ws->changes);
+    for (int32_t r = 0; r < run->n_rules; ++r)
+        if (run->cursor[r] >= 0 && run->cursor[r] < oldest) oldest = run->cursor[r];
+    pf_changes_truncate(&run->ws->changes, oldest);
+}
+
+static bool reduced_enough(int64_t before, int64_t after)
+{
+    return (double) (before - after) >= PF_PROGRESS * (double) before &&
+           before > after;
+}
+
+/* The level loop of design §9. */
+static PfStatus run_levels(PfRun *run)
+{
+    PfLevel level = PF_FAST;
+    int64_t cycle_start = run->ws->A.nnz;
+    while (level != PF_FINAL && pf_seconds() < run->deadline)
+    {
+        PfStatus status = run_trivial(run);
+        const int64_t before = run->ws->A.nnz;
+        int64_t committed = 0;
+        if (status == PF_OK) status = run_level(run, level, &committed);
+        if (status != PF_OK) return status;
+        ++run->stats->rounds;
+        if (level == PF_FAST)
+            level = reduced_enough(before, run->ws->A.nnz) ? PF_FAST : PF_MEDIUM;
+        else if (level == PF_MEDIUM)
+            level = reduced_enough(cycle_start, run->ws->A.nnz) ? PF_FAST
+                                                                : PF_EXHAUSTIVE;
+        else
+            level = committed > 0 ? PF_FAST : PF_FINAL;
+        if (level == PF_FAST) cycle_start = run->ws->A.nnz;
+        forget_seen_changes(run);
+    }
+    PfStatus status = PF_OK;
+    int64_t committed = 0;
+    status = run_level(run, PF_FINAL, &committed);
+    return status == PF_OK ? run_trivial(run) : status;
+}
+
+PfStatus pf_schedule(PfWorkspace *ws, const PfOptions *options,
+                     PfScheduleStats *stats)
+{
+    memset(stats, 0, sizeof(*stats));
+    PfRun run = {0};
+    run.ws = ws;
+    run.options = options;
+    run.rules = pf_rules(&run.n_rules);
+    run.stats = stats;
+    const double started = pf_seconds();
+    run.deadline = started + options->time_limit;
+    run.cursor =
+        malloc((size_t) (run.n_rules > 0 ? run.n_rules : 1) * sizeof(int64_t));
+    stats->rules =
+        calloc((size_t) (run.n_rules > 0 ? run.n_rules : 1), sizeof(PfRuleStats));
+    if (!run.cursor || !stats->rules)
+    {
+        free(run.cursor);
+        return PF_NO_MEMORY;
+    }
+    stats->n_rules = run.n_rules;
+    for (int32_t r = 0; r < run.n_rules; ++r)
+    {
+        run.cursor[r] = -1;
+        stats->rules[r].name = run.rules[r]->name;
+    }
+    const PfStatus status = run_levels(&run);
+    stats->seconds = pf_seconds() - started;
+    free(run.cursor);
+    pf_int_free(&run.rows);
+    pf_int_free(&run.cols);
+    pf_plans_free(&run.plans);
+    return status;
+}
+
+void pf_schedule_stats_free(PfScheduleStats *stats)
+{
+    free(stats->rules);
+    memset(stats, 0, sizeof(*stats));
+}

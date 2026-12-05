@@ -45,8 +45,7 @@ typedef struct
     double *val;
 } PfCsr;
 
-/* ---- Lifetime
- * ----------------------------------------------------------------------- */
+/* ---- Lifetime ----------------------------------------------------------- */
 
 /* Copies a CSR matrix. Rows may be unsorted; explicit zeros are dropped. Returns
  * PF_INVALID for out-of-range or duplicate columns and for nonfinite values. */
@@ -59,8 +58,7 @@ PfStatus pf_matrix_transpose(const PfMatrix *A, PfMatrix *T);
 
 void pf_matrix_destroy(PfMatrix *A);
 
-/* ---- Reading
- * ------------------------------------------------------------------------ */
+/* ---- Reading ------------------------------------------------------------ */
 
 static inline int64_t pf_matrix_len(const PfMatrix *A, int32_t row)
 {
@@ -83,8 +81,7 @@ int64_t pf_matrix_find(const PfMatrix *A, int32_t row, int32_t col);
 /* Value at (row, col); zero when absent. */
 double pf_matrix_get(const PfMatrix *A, int32_t row, int32_t col);
 
-/* ---- Writing
- * ------------------------------------------------------------------------ */
+/* ---- Writing ------------------------------------------------------------ */
 
 /* Ensures that `row` can hold `length` entries without moving again. */
 PfStatus pf_matrix_reserve(PfMatrix *A, int32_t row, int64_t length);
@@ -101,11 +98,14 @@ PfStatus pf_matrix_replace_row(PfMatrix *A, int32_t row, int64_t length,
 
 void pf_matrix_clear_row(PfMatrix *A, int32_t row);
 
+/* Removes from a row every entry whose column is marked; returns how many it
+ * removed. */
+int64_t pf_matrix_drop_marked(PfMatrix *A, int32_t row, const uint8_t *marked);
+
 /* Appends empty rows; returns the index of the first. */
 PfStatus pf_matrix_add_rows(PfMatrix *A, int32_t count, int32_t *first);
 
-/* ---- Output
- * ------------------------------------------------------------------------- */
+/* ---- Output ------------------------------------------------------------- */
 
 /* Packs the live entries into CSR, renumbering rows and columns: row i becomes
  * row_map[i] and column j becomes col_map[j]; -1 drops the row or the column. A NULL
@@ -115,8 +115,7 @@ PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_map, int32_t row
 
 void pf_csr_destroy(PfCsr *csr);
 
-/* ---- Checking
- * ----------------------------------------------------------------------- */
+/* ---- Checking ----------------------------------------------------------- */
 
 /* Verifies the storage invariants; used by tests and debug builds. */
 bool pf_matrix_check(const PfMatrix *A);

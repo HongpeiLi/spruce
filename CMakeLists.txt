@@ -14,7 +14,35 @@ set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(PREFOS_SOURCES
+  src/api/presolver.c
+  src/core/changes.c
+  src/core/maintain.c
   src/core/matrix.c
+  src/core/model.c
+  src/core/workspace.c
+  src/options/options.c
+  src/primitives/bound.c
+  src/primitives/drop_row.c
+  src/primitives/fix.c
+  src/primitives/fix_at_infinity.c
+  src/primitives/merge.c
+  src/primitives/registry.c
+  src/primitives/side.c
+  src/primitives/substitute.c
+  src/primitives/tape.c
+  src/recover/recover.c
+  src/rules/lp/doubleton_equations.c
+  src/rules/lp/dual_fixing.c
+  src/rules/lp/parallel_columns.c
+  src/rules/lp/parallel_rows.c
+  src/rules/lp/propagation.c
+  src/rules/lp/redundant_rows.c
+  src/rules/lp/relax_bounds.c
+  src/rules/lp/singleton_columns.c
+  src/rules/lp/trivial.c
+  src/rules/registry.c
+  src/schedule/plan.c
+  src/schedule/schedule.c
 )
 
 # One set of objects builds the public library and the internal library the tests link.
@@ -59,7 +87,7 @@ if(PREFOS_BUILD_TESTING)
   if(NOT MSVC)
     target_link_libraries(prefos_internal PUBLIC m)
   endif()
-  foreach(name numerics matrix)
+  foreach(name numerics matrix workspace primitives presolve)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

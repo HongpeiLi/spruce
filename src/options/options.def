@@ -1,0 +1,31 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* Every option of PreFOS, once (design §13).
+ * PF_OPTION(key, interior point, first order, minimum, maximum, description)
+ * Options are doubles in the key-value API; switches take 0 or 1. */
+
+PF_OPTION(feasibility_tolerance, 1e-7, 1e-6, 0.0, 1e-2,
+          "relative tolerance of bound and side comparisons")
+PF_OPTION(time_limit, INFINITY, INFINITY, 0.0, INFINITY,
+          "wall-clock limit of prefos_presolve in seconds")
+PF_OPTION(expose_new_bounds, 0, 1, 0, 1,
+          "propagation may give an infinite bound a finite value")
+PF_OPTION(remove_dependent_rows, 1, 0, 0, 1, "remove linearly dependent equality rows")
+PF_OPTION(relax_bounds, 1, 0, 0, 1, "remove bounds that the rows imply")
+PF_OPTION(verbose, 0, 0, 0, 2, "0 quiet, 1 summary, 2 every round")
+
+/* Rules: 1 runs the rule, 0 skips it. */
+PF_OPTION(rule_fixed_columns, 1, 1, 0, 1, "fix columns whose bounds coincide")
+PF_OPTION(rule_empty_rows, 1, 1, 0, 1, "drop rows without entries")
+PF_OPTION(rule_empty_columns, 1, 1, 0, 1, "fix columns without entries")
+PF_OPTION(rule_singleton_rows, 1, 1, 0, 1, "turn rows with one entry into bounds")
+PF_OPTION(rule_singleton_columns, 1, 1, 0, 1, "eliminate columns with one entry")
+PF_OPTION(rule_doubleton_equations, 1, 1, 0, 1, "eliminate a column of two-entry equalities")
+PF_OPTION(rule_dual_fixing, 1, 1, 0, 1, "fix columns at the bound their cost prefers")
+PF_OPTION(rule_propagation, 1, 1, 0, 1, "tighten bounds from row activities")
+PF_OPTION(rule_redundant_rows, 1, 1, 0, 1, "drop rows and sides the bounds imply")
+PF_OPTION(rule_parallel_rows, 1, 1, 0, 1, "merge rows that are multiples of each other")
+PF_OPTION(rule_parallel_columns, 1, 1, 0, 1, "merge columns that are multiples of each other")

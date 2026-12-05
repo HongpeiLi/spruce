@@ -1,0 +1,124 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "plan.h"
+#include "core/vec.h"
+
+#include <string.h>
+
+void pf_plan_begin(PfPlans *plans)
+{
+    if (pf_grow((void **) &plans->plans, &plans->plan_capacity, plans->n_plans + 1,
+                sizeof(PfPlan)) != PF_OK)
+    {
+        plans->failed = true;
+        return;
+    }
+    plans->plans[plans->n_plans] = (PfPlan) {plans->n_steps, 0};
+    plans->open = true;
+}
+
+void pf_plan_end(PfPlans *plans)
+{
+    if (!plans->open) return;
+    PfPlan *plan = &plans->plans[plans->n_plans];
+    plan->count = plans->n_steps - plan->first;
+    plans->n_plans += plan->count > 0;
+    plans->open = false;
+}
+
+static void add(PfPlans *plans, PfStep step)
+{
+    const bool alone = !plans->open;
+    if (alone) pf_plan_begin(plans);
+    if (plans->failed || pf_grow((void **) &plans->steps, &plans->step_capacity,
+                                 plans->n_steps + 1, sizeof(PfStep)) != PF_OK)
+    {
+        plans->failed = true;
+        return;
+    }
+    plans->steps[plans->n_steps++] = step;
+    if (alone) pf_plan_end(plans);
+}
+
+void pf_plan_fix(PfPlans *plans, int32_t j, double value, PfFixReason why)
+{
+    add(plans, (PfStep) {PF_STEP_FIX, j, (int32_t) why, 0, value, 0.0});
+}
+
+void pf_plan_bound(PfPlans *plans, int32_t j, PfSide side, double value,
+                   int32_t proof)
+{
+    add(plans, (PfStep) {PF_STEP_BOUND, j, (int32_t) side, proof, value, 0.0});
+}
+
+void pf_plan_side(PfPlans *plans, int32_t i, PfSide side, double value,
+                  int32_t proof, double ratio)
+{
+    add(plans, (PfStep) {PF_STEP_SIDE, i, (int32_t) side, proof, value, ratio});
+}
+
+void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why, int32_t proof,
+                      double ratio)
+{
+    add(plans, (PfStep) {PF_STEP_DROP_ROW, i, (int32_t) why, proof, 0.0, ratio});
+}
+
+void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row)
+{
+    add(plans, (PfStep) {PF_STEP_SUBSTITUTE, j, row, 0, 0.0, 0.0});
+}
+
+void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale)
+{
+    add(plans, (PfStep) {PF_STEP_MERGE, keep, drop, 0, scale, 0.0});
+}
+
+void pf_plan_fix_at_infinity(PfPlans *plans, int32_t j, PfSide side)
+{
+    add(plans, (PfStep) {PF_STEP_FIX_AT_INFINITY, j, (int32_t) side, 0, 0.0, 0.0});
+}
+
+void pf_plan_infeasible_row(PfPlans *plans, int32_t i)
+{
+    add(plans, (PfStep) {PF_STEP_INFEASIBLE_ROW, i, 0, 0, 0.0, 0.0});
+}
+
+void pf_plans_clear(PfPlans *plans)
+{
+    plans->n_steps = plans->n_plans = 0;
+    plans->open = plans->failed = false;
+}
+
+void pf_plans_free(PfPlans *plans)
+{
+    free(plans->steps);
+    free(plans->plans);
+    memset(plans, 0, sizeof(*plans));
+}
+
+PfStatus pf_step_apply(PfWorkspace *ws, const PfStep *s)
+{
+    switch ((PfStepKind) s->kind)
+    {
+        case PF_STEP_FIX:
+            return pf_fix(ws, s->a, s->x, (PfFixReason) s->b);
+        case PF_STEP_BOUND:
+            return pf_bound(ws, s->a, (PfSide) s->b, s->x, s->c);
+        case PF_STEP_SIDE:
+            return pf_side(ws, s->a, (PfSide) s->b, s->x, s->c, s->y);
+        case PF_STEP_DROP_ROW:
+            return pf_drop_row(ws, s->a, (PfDropReason) s->b, s->c, s->y);
+        case PF_STEP_SUBSTITUTE:
+            return pf_substitute(ws, s->a, s->b);
+        case PF_STEP_MERGE:
+            return pf_merge(ws, s->a, s->b, s->x);
+        case PF_STEP_FIX_AT_INFINITY:
+            return pf_fix_at_infinity(ws, s->a, (PfSide) s->b);
+        case PF_STEP_INFEASIBLE_ROW:
+            return pf_prove_infeasible_row(ws, s->a);
+    }
+    return PF_REJECTED;
+}
