@@ -89,11 +89,11 @@ static int maintenance(void)
     CHECK(pf_ws_check(ws) && pf_ws_row_len(ws, 2) == 3 && pf_ws_col_len(ws, 0) == 3);
     pf_ws_set_coef(ws, 2, 0, 0.0);
     CHECK(pf_ws_check(ws) && pf_ws_row_len(ws, 2) == 2);
-    const int32_t rows[] = {1, 1};
-    pf_ws_remove_rows(ws, rows, 2);
+    pf_ws_remove_row(ws, 1);
+    pf_ws_remove_row(ws, 1); /* removing a removed line changes nothing */
     CHECK(pf_ws_check(ws) && ws->live_rows == 2 && pf_ws_col_len(ws, 2) == 0);
-    const int32_t cols[] = {2};
-    pf_ws_remove_cols(ws, cols, 1, PF_COL_FIXED);
+    pf_ws_remove_col(ws, 2, PF_COL_FIXED);
+    pf_ws_remove_col(ws, 2, PF_COL_FIXED);
     CHECK(pf_ws_check(ws) && ws->live_cols == 3);
     CHECK(pf_matrix_len(&ws->Q, 1) == 1 &&
           (ws->col_tag[1] & PF_COL_IN_Q)); /* Q11 remains */
@@ -534,6 +534,87 @@ static int combine_paths_agree(void)
     return 0;
 }
 
+/* ---- Removing lines ----------------------------------------------------- */
+
+/* The workspace holds exactly the entries of problem p that lie in live rows and
+ * columns, bit for bit. */
+static bool live_entries(const PfWorkspace *ws, const PreFOSProblem *p)
+{
+    int64_t live = 0;
+    for (int32_t i = 0; i < p->A.rows; ++i)
+        for (int64_t k = p->A.row_start[i]; k < p->A.row_start[i + 1]; ++k)
+        {
+            const int32_t j = p->A.col[k];
+            const bool kept = pf_ws_row_live(ws, i) && pf_ws_col_live(ws, j);
+            if (kept != (pf_matrix_get(&ws->A, i, j) == p->A.val[k])) return false;
+            live += kept;
+        }
+    return live == ws->A.nnz;
+}
+
+/* Rows and columns of a random problem removed one at a time, in random order, until
+ * none is left: after each removal the workspace holds the entries of the live lines
+ * in A and A', and activities and locks that agree with them. Removing a removed
+ * line changes nothing. */
+static int remove_lines(void)
+{
+    uint64_t state = 0x2545f4914f6cdd1dull;
+    RandomProblem r;
+    random_problem(&r, &state);
+    Fixture f;
+    CHECK(open_fixture(&f, &r.p) == 0);
+    PfWorkspace *ws = f.ws;
+    int64_t repeats = 0;
+    while (ws->live_rows > 0 || ws->live_cols > 0)
+    {
+        const int32_t rows = ws->live_rows, cols = ws->live_cols;
+        if (random_below(&state, 2))
+        {
+            const int32_t i = random_below(&state, ws->m);
+            const bool live = pf_ws_row_live(ws, i);
+            pf_ws_remove_row(ws, i);
+            CHECK(!pf_ws_row_live(ws, i) && pf_ws_row_len(ws, i) == 0);
+            CHECK(ws->live_rows == rows - live && ws->live_cols == cols);
+            repeats += !live;
+        }
+        else
+        {
+            const int32_t j = random_below(&state, ws->n);
+            const bool live = pf_ws_col_live(ws, j);
+            pf_ws_remove_col(ws, j, PF_COL_FIXED);
+            CHECK(!pf_ws_col_live(ws, j) && pf_ws_col_len(ws, j) == 0);
+            CHECK(ws->live_cols == cols - live && ws->live_rows == rows);
+            repeats += !live;
+        }
+        CHECK(pf_ws_check(ws) && live_entries(ws, &r.p));
+    }
+    CHECK(repeats > 0 && ws->A.nnz == 0 && ws->AT.nnz == 0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* A column removed from Q takes its terms along. Q couples x0 with x1, which keeps
+ * its diagonal term, and with x2, which is left without terms and becomes linear. */
+static int remove_quadratic(void)
+{
+    TestProblem t;
+    Fixture f;
+    const double A[] = {1, 1, 1};
+    const double row_lo[] = {-INFINITY}, row_hi[] = {3};
+    const double col_lo[] = {0, 0, 0}, col_hi[] = {1, 1, 1}, c[] = {0, 0, 0};
+    test_problem(&t, 1, 3, A, row_lo, row_hi, col_lo, col_hi, c);
+    const double Q[] = {0, 1, 3, 1, 2, 0, 3, 0, 0};
+    test_quadratic(&t, Q);
+    CHECK(open_fixture(&f, &t.p) == 0);
+    PfWorkspace *ws = f.ws;
+    CHECK(ws->Q.nnz == 5 && !pf_col_linear(ws->col_tag[2]));
+    pf_ws_remove_col(ws, 0, PF_COL_FIXED);
+    CHECK(pf_ws_check(ws) && ws->Q.nnz == 1 && pf_matrix_get(&ws->Q, 1, 1) == 2.0);
+    CHECK((ws->col_tag[1] & PF_COL_IN_Q) && pf_col_linear(ws->col_tag[2]));
+    close_fixture(&f);
+    return 0;
+}
+
 /* The storage of A is repacked by an insertion halfway through a combination entry
  * by entry, which moves the source row: the rest of it must be read from its new
  * place. Growing a spare row first leaves less and less free storage, until the
@@ -634,6 +715,8 @@ int main(void)
     int failures = 0;
     RUN(construction, failures);
     RUN(maintenance, failures);
+    RUN(remove_lines, failures);
+    RUN(remove_quadratic, failures);
     RUN(combine_rows, failures);
     RUN(combine_short, failures);
     RUN(combine_dispatch, failures);

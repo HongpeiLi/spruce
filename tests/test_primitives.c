@@ -86,6 +86,59 @@ static int fix_column(void)
     return 0;
 }
 
+/* Bounds within tolerance of each other: the column is fixed between them. Its value
+ * leaves the sides, and its bounds as they are leave the activities, exactly here
+ * since the numbers are binary fractions. x0 in [1, 1 + 2^-40] is fixed at
+ * 1 + 2^-41 in min x1  s.t.  2 x0 + x1 >= 1,  x0 - x1 <= 3,  x1 in [0, 10]. */
+static int fix_between_bounds(void)
+{
+    Fixture f;
+    const double hi = 1.0 + 0x1p-40, v = 1.0 + 0x1p-41;
+    const double A[] = {2, 1, 1, -1};
+    const double rl[] = {1, -INFINITY}, ru[] = {INFINITY, 3};
+    const double cl[] = {1, 0}, cu[] = {hi, 10}, c[] = {0, 1};
+    test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(f.ws->act[0].min == 2.0 && f.ws->act[0].max == 2.0 * hi + 10.0);
+    CHECK(pf_fix(f.ws, 0, v, PF_FIX_BOUNDS) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.ws->row_lo[0] == 1.0 - 2.0 * v &&
+          f.ws->row_hi[1] == 3.0 - v);
+    CHECK(f.ws->act[0].min == 0.0 && f.ws->act[0].max == 10.0);
+    CHECK(f.ws->act[1].min == -10.0 && f.ws->act[1].max == 0.0);
+    CHECK(f.tape.count == 1 && pf_tape_record(&f.tape, 0).len == 5);
+    /* Reduced: min x1 s.t. x1 >= 1 - 2v, -x1 <= 3 - v: x1 = 0, z1 = -1. */
+    const double x[] = {0}, y[] = {0, 0}, z[] = {-1};
+    CHECK(recover(&f, x, y, z) < 1e-12 && f.x[0] == v && f.z[0] == 0.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* A fix takes infinite and huge bounds out of the activities: x0 and x2 go freely
+ * to their lower bounds.
+ * min x0 + x1 + x2  s.t.  x0 + x1 + x2 <= 4,  x0 >= 0,  x1 in [0, 2],
+ * x2 in [0, 1e20]. */
+static int fix_unbounded_column(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1};
+    const double rl[] = {-INFINITY}, ru[] = {4};
+    const double cl[] = {0, 0, 0}, cu[] = {INFINITY, 2, 1e20}, c[] = {1, 1, 1};
+    test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(f.ws->act[0].inf_max == 2 && f.ws->locks[0].down == 0);
+    CHECK(pf_fix(f.ws, 0, 0.0, PF_FIX_DUAL) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.ws->act[0].inf_max == 1);
+    CHECK(pf_fix(f.ws, 2, 0.0, PF_FIX_DUAL) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.ws->act[0].inf_max == 0 &&
+          f.ws->act[0].max == 2.0 && f.ws->act[0].min == 0.0);
+    CHECK(f.ws->row_hi[0] == 4.0 && f.ws->c0 == 0.0 && f.ws->live_cols == 1);
+    /* Reduced: min x1 s.t. x1 <= 4, x1 in [0, 2]: x1 = 0, z1 = -1. */
+    const double x[] = {0}, y[] = {0}, z[] = {-1};
+    CHECK(recover(&f, x, y, z) < 1e-12 && f.z[0] == -1.0 && f.z[2] == -1.0);
+    close_fixture(&f);
+    return 0;
+}
+
 /* A singleton row becomes a bound; its multiplier returns through the bound's
  * record. min -x0 - x1  s.t.  x0 <= 2 (row 0),  x0 + x1 <= 3 (row 1),  x in [0, 10].
  */
@@ -248,6 +301,8 @@ int main(void)
 {
     int failures = 0;
     RUN(fix_column, failures);
+    RUN(fix_between_bounds, failures);
+    RUN(fix_unbounded_column, failures);
     RUN(singleton_row, failures);
     RUN(parallel_rows, failures);
     RUN(relaxations, failures);

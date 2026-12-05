@@ -79,37 +79,7 @@ static void record(PfWorkspace *ws, int32_t j, PfSide side)
     pf_tape_end(tape);
 }
 
-PfStatus pf_fix_at_infinity(PfWorkspace *ws, int32_t j, PfSide side)
-{
-    /* Costs cancel to exact zero when they change (pf_ws_add_cost), so a zero cost
-     * is a fact here, not a comparison within tolerance. */
-    if (!unblocked(ws, j, side) || ws->c[j] != 0.0) return PF_REJECTED;
-    /* Removing the rows edits the column, so its row list is copied first. */
-    const int64_t len = pf_ws_col_len(ws, j);
-    PfIntVec rows = {0};
-    if (pf_int_reserve(&rows, len) != PF_OK) return PF_NO_MEMORY;
-    for (int64_t r = 0; r < len; ++r)
-        rows.data[rows.count++] = pf_matrix_cols(&ws->AT, j)[r];
-    record(ws, j, side);
-    pf_ws_remove_rows(ws, rows.data, (int32_t) rows.count);
-    pf_ws_remove_cols(ws, &j, 1, PF_COL_FIXED);
-    pf_int_free(&rows);
-    return PF_OK;
-}
-
-/* From any feasible point, moving x_j in a direction where its cost improves and
- * nothing stops it lowers the objective without limit. */
-PfStatus pf_prove_unbounded_column(const PfWorkspace *ws, int32_t j)
-{
-    if (j < 0 || j >= ws->n) return PF_REJECTED;
-    const double c = ws->c[j];
-    if (c > 0.0 && unblocked(ws, j, PF_LOWER)) return PF_UNBOUNDED;
-    if (c < 0.0 && unblocked(ws, j, PF_UPPER)) return PF_UNBOUNDED;
-    return PF_REJECTED;
-}
-
-/* ---- Inverse ------------------------------------------------------------ */
-
+/* The record as the forward action and the inverses read it. */
 typedef struct
 {
     int32_t j;
@@ -155,6 +125,36 @@ static RemovedRow next_row(const InfinityRecord *f, int64_t *pos)
     *pos += 2 + row.others;
     return row;
 }
+
+PfStatus pf_fix_at_infinity(PfWorkspace *ws, int32_t j, PfSide side)
+{
+    /* Costs cancel to exact zero when they change (pf_ws_add_cost), so a zero cost
+     * is a fact here, not a comparison within tolerance. */
+    if (!unblocked(ws, j, side) || ws->c[j] != 0.0) return PF_REJECTED;
+    record(ws, j, side);
+    if (ws->tape->failed) return PF_NO_MEMORY;
+    /* The column goes first: removing its rows one by one from it would move its
+     * remaining entries each time. The record lists the rows in column order. */
+    pf_ws_remove_col(ws, j, PF_COL_FIXED);
+    const PfRecord last = pf_tape_record(ws->tape, ws->tape->count - 1);
+    const InfinityRecord f = decode(&last);
+    int64_t pos = 0;
+    for (int64_t r = 0; r < f.rows; ++r) pf_ws_remove_row(ws, next_row(&f, &pos).i);
+    return PF_OK;
+}
+
+/* From any feasible point, moving x_j in a direction where its cost improves and
+ * nothing stops it lowers the objective without limit. */
+PfStatus pf_prove_unbounded_column(const PfWorkspace *ws, int32_t j)
+{
+    if (j < 0 || j >= ws->n) return PF_REJECTED;
+    const double c = ws->c[j];
+    if (c > 0.0 && unblocked(ws, j, PF_LOWER)) return PF_UNBOUNDED;
+    if (c < 0.0 && unblocked(ws, j, PF_UPPER)) return PF_UNBOUNDED;
+    return PF_REJECTED;
+}
+
+/* ---- Inverse ------------------------------------------------------------ */
 
 /* The value of x_j nearest to `start` at which every removed row holds, given the
  * other columns in x. A ray uses zero sides. */

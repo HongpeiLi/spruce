@@ -7,7 +7,12 @@
  *
  * Record: (j, v) (rows of column j, c_j) (i, a_ij)... (quadratic partners, Q_jj) (k,
  * Q_jk)... The column and its objective terms are kept as they were at the time of
- * fixing, so the inverse can evaluate the stationarity of column j. */
+ * fixing, so the inverse can evaluate the stationarity of column j.
+ *
+ * Forward, in one pass: a_ij v leaves the sides of each row i, v enters the costs of
+ * the quadratic partners and c0, and the column leaves the problem. Its bounds are
+ * not set to v first: the removal takes out of the activities whatever the current
+ * bounds contribute. */
 
 #include "primitives.h"
 
@@ -85,19 +90,10 @@ PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why)
                                            : check_empty(ws, j, &value);
     if (status != PF_OK) return status;
     record(ws, j, value);
-    pf_ws_set_bound(ws, j, PF_LOWER, value);
-    pf_ws_set_bound(ws, j, PF_UPPER, value);
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *vals = pf_matrix_vals(&ws->AT, j);
     for (int64_t k = 0; k < pf_ws_col_len(ws, j); ++k)
-    {
-        const int32_t i = rows[k];
-        const double shift = vals[k] * value;
-        if (pf_finite(ws->row_lo[i]))
-            pf_ws_set_side(ws, i, PF_LOWER, ws->row_lo[i] - shift);
-        if (pf_finite(ws->row_hi[i]))
-            pf_ws_set_side(ws, i, PF_UPPER, ws->row_hi[i] - shift);
-    }
+        pf_ws_shift_sides(ws, rows[k], -vals[k] * value);
     double qjj = 0.0;
     for (int64_t k = 0; ws->Q.rows > 0 && k < pf_matrix_len(&ws->Q, j); ++k)
     {
@@ -109,7 +105,7 @@ PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why)
             pf_ws_add_cost(ws, partner, q * value);
     }
     ws->c0 += ws->c[j] * value + 0.5 * qjj * value * value;
-    pf_ws_remove_cols(ws, &j, 1, PF_COL_FIXED);
+    pf_ws_remove_col(ws, j, PF_COL_FIXED);
     return PF_OK;
 }
 

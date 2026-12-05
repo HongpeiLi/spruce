@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The maintenance functions of the workspace: the only code that changes its state.
- * Each one leaves A and A' consistent, activities and locks current, and the change
- * stream complete. */
+/* The maintenance functions of the workspace: the only code that changes its state
+ * (design §6.5). Each one changes one line, a row or a column, in one pass over it:
+ * an entry it adds to or removes from a crossing line is found there by binary
+ * search, and each activity it affects is updated once. Each leaves A and A'
+ * consistent, activities and locks current, and the change stream complete. */
 
 #include "maintain.h"
 
@@ -85,39 +87,41 @@ double pf_ws_max_activity_without(const PfWorkspace *ws, int32_t i, int32_t j,
 
 /* ---- Bounds, sides, costs ----------------------------------------------- */
 
-void pf_ws_set_bound(PfWorkspace *ws, int32_t j, PfSide side, double value)
+void pf_ws_set_bounds(PfWorkspace *ws, int32_t j, double lo, double hi)
 {
-    const double lo = ws->col_lo[j], hi = ws->col_hi[j];
-    const double new_lo = side == PF_LOWER ? value : lo;
-    const double new_hi = side == PF_UPPER ? value : hi;
+    const double old_lo = ws->col_lo[j], old_hi = ws->col_hi[j];
     const PfColTag tag = ws->col_tag[j];
-    const PfColTag new_tag = (PfColTag) ((tag & ~PF_BOUND_TAGS) |
-                                         pf_col_bound_tags(new_lo, new_hi, &ws->nm));
+    const PfColTag new_tag =
+        (PfColTag) ((tag & ~PF_BOUND_TAGS) | pf_col_bound_tags(lo, hi, &ws->nm));
+    /* Stored first, so that an activity recomputed exactly sees the new bounds. */
+    ws->col_lo[j] = lo;
+    ws->col_hi[j] = hi;
+    ws->col_tag[j] = new_tag;
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *vals = pf_matrix_vals(&ws->AT, j);
     for (int64_t k = 0; k < pf_matrix_len(&ws->AT, j); ++k)
     {
         PfActivity *act = &ws->act[rows[k]];
-        activity_add(act, pf_contribution(vals[k], lo, hi, tag), -1);
-        activity_add(act, pf_contribution(vals[k], new_lo, new_hi, new_tag), +1);
-    }
-    ws->col_lo[j] = new_lo;
-    ws->col_hi[j] = new_hi;
-    ws->col_tag[j] = new_tag;
-    for (int64_t k = 0; k < pf_matrix_len(&ws->AT, j); ++k)
+        activity_add(act, pf_contribution(vals[k], old_lo, old_hi, tag), -1);
+        activity_add(act, pf_contribution(vals[k], lo, hi, new_tag), +1);
         activity_changed(ws, rows[k]);
+    }
     pf_changes_emit(&ws->changes, PF_COL_BOUNDS, j);
 }
 
-void pf_ws_set_side(PfWorkspace *ws, int32_t i, PfSide side, double value)
+void pf_ws_set_bound(PfWorkspace *ws, int32_t j, PfSide side, double value)
 {
-    if (side == PF_LOWER)
-        ws->row_lo[i] = value;
-    else
-        ws->row_hi[i] = value;
+    pf_ws_set_bounds(ws, j, side == PF_LOWER ? value : ws->col_lo[j],
+                     side == PF_UPPER ? value : ws->col_hi[j]);
+}
+
+void pf_ws_set_sides(PfWorkspace *ws, int32_t i, double lo, double hi)
+{
     const PfRowTag tag = ws->row_tag[i];
-    const PfRowTag new_tag = (PfRowTag) ((tag & ~PF_SIDE_TAGS) |
-                                         pf_row_tags(ws->row_lo[i], ws->row_hi[i]));
+    const PfRowTag new_tag =
+        (PfRowTag) ((tag & ~PF_SIDE_TAGS) | pf_row_tags(lo, hi));
+    ws->row_lo[i] = lo;
+    ws->row_hi[i] = hi;
     ws->row_tag[i] = new_tag;
     if ((tag ^ new_tag) & (PF_ROW_LOWER_INF | PF_ROW_UPPER_INF))
     {
@@ -131,6 +135,21 @@ void pf_ws_set_side(PfWorkspace *ws, int32_t i, PfSide side, double value)
         }
     }
     pf_changes_emit(&ws->changes, PF_ROW_SIDES, i);
+}
+
+void pf_ws_set_side(PfWorkspace *ws, int32_t i, PfSide side, double value)
+{
+    pf_ws_set_sides(ws, i, side == PF_LOWER ? value : ws->row_lo[i],
+                    side == PF_UPPER ? value : ws->row_hi[i]);
+}
+
+/* A free row has nothing to move and reports nothing. */
+void pf_ws_shift_sides(PfWorkspace *ws, int32_t i, double delta)
+{
+    const double lo = ws->row_lo[i], hi = ws->row_hi[i];
+    if (!pf_finite(lo) && !pf_finite(hi)) return;
+    pf_ws_set_sides(ws, i, pf_finite(lo) ? lo + delta : lo,
+                    pf_finite(hi) ? hi + delta : hi);
 }
 
 void pf_ws_add_cost(PfWorkspace *ws, int32_t j, double delta)
@@ -338,121 +357,65 @@ void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
 
 /* ---- Removal ------------------------------------------------------------ */
 
-/* Q loses the rows and columns of marked columns; a column left without quadratic
+/* Q loses the row and the column of column j; a partner left without quadratic
  * terms becomes eligible for the linear rules. */
-static void remove_from_q(PfWorkspace *ws, const int32_t *cols, int32_t count)
+static void remove_from_q(PfWorkspace *ws, int32_t j)
 {
     if (ws->Q.rows == 0) return;
-    for (int32_t c = 0; c < count; ++c)
+    const int32_t *partners = pf_matrix_cols(&ws->Q, j);
+    for (int64_t k = 0; k < pf_matrix_len(&ws->Q, j); ++k)
     {
-        const int32_t j = cols[c];
-        const int32_t *partners = pf_matrix_cols(&ws->Q, j);
-        for (int64_t k = 0; k < pf_matrix_len(&ws->Q, j); ++k)
+        const int32_t partner = partners[k];
+        if (partner == j) continue;
+        pf_matrix_remove(&ws->Q, partner, j);
+        if (pf_matrix_len(&ws->Q, partner) == 0)
         {
-            const int32_t partner = partners[k];
-            if (ws->mark_col[partner]) continue;
-            pf_matrix_remove(&ws->Q, partner, j);
-            if (pf_matrix_len(&ws->Q, partner) == 0)
-            {
-                ws->col_tag[partner] &= (PfColTag) ~PF_COL_IN_Q;
-                pf_changes_emit(&ws->changes, PF_COL_LOCKS, partner);
-            }
+            ws->col_tag[partner] &= (PfColTag) ~PF_COL_IN_Q;
+            pf_changes_emit(&ws->changes, PF_COL_LOCKS, partner);
         }
-        pf_matrix_clear_row(&ws->Q, j);
     }
+    pf_matrix_clear_row(&ws->Q, j);
 }
 
-void pf_ws_remove_cols(PfWorkspace *ws, const int32_t *cols, int32_t count,
-                       PfColTag why)
+void pf_ws_remove_col(PfWorkspace *ws, int32_t j, PfColTag why)
 {
-    PfIntVec rows = {0};
-    for (int32_t c = 0; c < count; ++c)
+    if (!pf_ws_col_live(ws, j)) return;
+    const double lo = ws->col_lo[j], hi = ws->col_hi[j];
+    const PfColTag tag = ws->col_tag[j];
+    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const double *vals = pf_matrix_vals(&ws->AT, j);
+    for (int64_t k = 0; k < pf_matrix_len(&ws->AT, j); ++k)
     {
-        const int32_t j = cols[c];
-        if (ws->mark_col[j] || !pf_ws_col_live(ws, j)) continue;
-        ws->mark_col[j] = 1;
-        const int32_t *ids = pf_matrix_cols(&ws->AT, j);
-        const double *vals = pf_matrix_vals(&ws->AT, j);
-        for (int64_t k = 0; k < pf_matrix_len(&ws->AT, j); ++k)
-        {
-            const int32_t i = ids[k];
-            activity_add(&ws->act[i],
-                         pf_contribution(vals[k], ws->col_lo[j], ws->col_hi[j],
-                                         ws->col_tag[j]),
-                         -1);
-            if (!ws->mark_row[i])
-            {
-                ws->mark_row[i] = 1;
-                if (pf_int_push(&rows, i) != PF_OK) ws->failed = PF_NO_MEMORY;
-            }
-        }
-    }
-    for (int64_t k = 0; k < rows.count; ++k)
-    {
-        const int32_t i = rows.data[k];
-        pf_matrix_drop_marked(&ws->A, i, ws->mark_col);
-        ws->mark_row[i] = 0;
+        const int32_t i = rows[k];
+        activity_add(&ws->act[i], pf_contribution(vals[k], lo, hi, tag), -1);
+        pf_matrix_remove(&ws->A, i, j);
         activity_changed(ws, i);
         pf_changes_emit(&ws->changes, PF_ROW_SIZE, i);
         pf_changes_emit(&ws->changes, PF_ROW_COEFS, i);
     }
-    remove_from_q(ws, cols, count);
-    for (int32_t c = 0; c < count; ++c)
-    {
-        const int32_t j = cols[c];
-        if (!ws->mark_col[j]) continue;
-        ws->mark_col[j] = 0;
-        pf_matrix_clear_row(&ws->AT, j);
-        ws->col_tag[j] |= why;
-        --ws->live_cols;
-        pf_changes_emit(&ws->changes, PF_COL_REMOVED, j);
-    }
-    pf_int_free(&rows);
+    remove_from_q(ws, j);
+    pf_matrix_clear_row(&ws->AT, j);
+    ws->col_tag[j] |= why;
+    --ws->live_cols;
+    pf_changes_emit(&ws->changes, PF_COL_REMOVED, j);
 }
 
-void pf_ws_remove_rows(PfWorkspace *ws, const int32_t *rows, int32_t count)
+void pf_ws_remove_row(PfWorkspace *ws, int32_t i)
 {
-    PfIntVec cols = {0};
-    for (int32_t r = 0; r < count; ++r)
+    if (!pf_ws_row_live(ws, i)) return;
+    const int32_t *cols = pf_matrix_cols(&ws->A, i);
+    const double *vals = pf_matrix_vals(&ws->A, i);
+    for (int64_t k = 0; k < pf_matrix_len(&ws->A, i); ++k)
     {
-        const int32_t i = rows[r];
-        if (ws->mark_row[i] || !pf_ws_row_live(ws, i)) continue;
-        ws->mark_row[i] = 1;
-        const int32_t *ids = pf_matrix_cols(&ws->A, i);
-        const double *vals = pf_matrix_vals(&ws->A, i);
-        for (int64_t k = 0; k < pf_matrix_len(&ws->A, i); ++k)
-        {
-            const int32_t j = ids[k];
-            pf_lock_update(&ws->locks[j], vals[k], ws->row_tag[i], -1);
-            if (!ws->mark_col[j])
-            {
-                ws->mark_col[j] = 1;
-                if (pf_int_push(&cols, j) != PF_OK) ws->failed = PF_NO_MEMORY;
-            }
-        }
-    }
-    for (int64_t k = 0; k < cols.count; ++k)
-    {
-        const int32_t j = cols.data[k];
-        /* A single row is found by a search, not by a scan of the column. */
-        if (count == 1)
-            pf_matrix_remove(&ws->AT, j, rows[0]);
-        else
-            pf_matrix_drop_marked(&ws->AT, j, ws->mark_row);
-        ws->mark_col[j] = 0;
+        const int32_t j = cols[k];
+        pf_lock_update(&ws->locks[j], vals[k], ws->row_tag[i], -1);
+        pf_matrix_remove(&ws->AT, j, i);
         pf_changes_emit(&ws->changes, PF_COL_SIZE, j);
         pf_changes_emit(&ws->changes, PF_COL_LOCKS, j);
     }
-    for (int32_t r = 0; r < count; ++r)
-    {
-        const int32_t i = rows[r];
-        if (!ws->mark_row[i]) continue;
-        ws->mark_row[i] = 0;
-        pf_matrix_clear_row(&ws->A, i);
-        ws->row_tag[i] |= PF_ROW_INACTIVE;
-        memset(&ws->act[i], 0, sizeof(PfActivity));
-        --ws->live_rows;
-        pf_changes_emit(&ws->changes, PF_ROW_REMOVED, i);
-    }
-    pf_int_free(&cols);
+    pf_matrix_clear_row(&ws->A, i);
+    ws->row_tag[i] |= PF_ROW_INACTIVE;
+    memset(&ws->act[i], 0, sizeof(PfActivity));
+    --ws->live_rows;
+    pf_changes_emit(&ws->changes, PF_ROW_REMOVED, i);
 }
