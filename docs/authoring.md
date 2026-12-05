@@ -1,0 +1,131 @@
+<!--
+Copyright 2026 Hongpei Li
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Writing rules and primitives
+
+How to add a reduction to PreFOS 2. Read [design.md](design.md) first; this page is the
+practical companion. The trivial rules (`src/rules/lp/trivial.c`) and the primitives `fix`,
+`bound`, `side` and `drop_row` (`src/primitives/`) are complete examples of everything below.
+
+## The division of labour
+
+| | Rule | Primitive |
+|---|---|---|
+| reads the workspace | yes | yes |
+| writes the workspace | never | only through `pf_ws_*` maintenance functions |
+| decides what to reduce | yes | no |
+| checks validity | may, to avoid useless plans | always, against the current workspace |
+| writes the tape | no | yes, one record per call |
+| knows how to undo | no | yes, for every recovery it supports |
+
+A wrong rule can only miss reductions. A wrong primitive breaks recovery, so primitives get
+the careful reasoning and the round-trip tests.
+
+## A rule
+
+```c
+static bool enabled(const PfOptions *o) { return o->rule_example != 0.0; }
+
+static void find(const PfContext *ctx)
+{
+    const PfWorkspace *ws = ctx->ws;
+    for (int64_t k = 0; k < ctx->n_rows; ++k)
+    {
+        const int32_t i = ctx->rows[k];
+        if (!pf_ws_row_live(ws, i))   /* candidates may have been removed since */
+            continue;
+        ...
+        pf_plan_begin(ctx->plans);    /* steps up to pf_plan_end form one plan */
+        pf_plan_bound(ctx->plans, j, PF_UPPER, value, i);
+        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, -1, 0.0);
+        pf_plan_end(ctx->plans);
+    }
+}
+
+const PfRule pf_rule_example = {"example", PF_MEDIUM,
+                                PF_CHANGE(PF_ROW_ACTIVITY) | PF_CHANGE(PF_ROW_SIDES),
+                                enabled, find};
+```
+
+- **Candidates.** `ctx->rows` and `ctx->cols` hold what changed in the ways `watches` names
+  since the rule last ran; on the first run they hold every live row and column. Watch
+  exactly what can create a new opportunity for the rule, and nothing else.
+- **Read-only.** `ctx->ws` is `const`. Use the reading functions of `core/workspace.h`
+  (`pf_ws_row_len`, `pf_matrix_cols(&ws->A, i)`, `pf_ws_min_activity_without`, tags,
+  locks, …).
+- **Plans.** One helper per primitive (`schedule/plan.h`). The committer applies the steps
+  of a plan in order and stops the plan at the first rejected step. Order the steps so that
+  each makes the next one valid (the bound before the drop of a singleton row).
+- **Scope.** LP rules act only on columns where `pf_col_linear(tag)` holds (not in a cone,
+  `Q`, `R` or `G`).
+- **Infeasibility and unboundedness** are proved by primitives (a bound crossing the other
+  bound, `pf_plan_infeasible_row`, an empty column with an improving infinite bound); a rule
+  proposes the step that exposes them.
+- **Cost.** A rule should do work proportional to its candidates, not to the problem.
+
+Register a new rule in `src/rules/registry.c` (the order within a level is the run order)
+and give it an option in `src/options/options.def`.
+
+## A primitive
+
+One file, three parts:
+
+1. **Precondition.** Check everything that makes the transformation an equivalence, with
+   the workspace as it is now: liveness, the proof (activity of the proof row, proportional
+   rows, a column's locks and cost), numerical safety (pivot size, growth). Return
+   `PF_REJECTED` without touching anything when it fails, `PF_INFEASIBLE` or `PF_UNBOUNDED`
+   when the check proves one of them.
+2. **Record, then apply.** Write the record (`pf_tape_begin`, `pf_tape_push(idx, val)`,
+   `pf_tape_end`) with everything the inverse will need — data as it is *before* the change,
+   such as the column of a fixed variable or the row of a proof. Then change the workspace
+   only through the maintenance functions (`pf_ws_set_bound`, `pf_ws_set_side`,
+   `pf_ws_add_cost`, `pf_ws_set_coef`, `pf_ws_combine_rows`, `pf_ws_remove_cols`,
+   `pf_ws_remove_rows`), which keep A and A', activities, locks and the change stream
+   consistent. Document the record layout at the top of the file.
+3. **Inverse.** `PfRecordOps` with the undo functions and the capabilities. Recovery
+   replays records last to first on a point in the workspace's index space
+   (`PfRecoverState`: `x`, `z` over columns, `y` over rows):
+   - `primal`: restore the eliminated values of `x`;
+   - `dual`: restore `y` (and the `z` entries later records need); the returned `z` is
+     recomputed at the end from stationarity on the original problem, so a dual undo only
+     has to get `y` right and keep `z` consistent for the records still to be undone;
+   - `farkas`: the same without objective terms (`A'y + z = 0`);
+   - `ray`: the recession direction (an eliminated column usually gets the value its
+     defining relation gives with zero right-hand side).
+   Declare a capability only if the undo is correct for it. Register the ops in
+   `src/primitives/registry.c`.
+
+Dual convention (`include/PreFOS/PreFOS.h`): `∇f(x) + A'y + z = 0`, `y_i ≤ 0` at the lower
+side of row i and `≥ 0` at its upper side, the same for `z_j` and the bounds of column j.
+
+## Numerics
+
+All tolerance decisions use `core/numerics.h`: `pf_le`, `pf_eq`, `pf_improves_lower`,
+`pf_combine` (cancellation to zero), `pf_proportional`. Never compare a computed value with
+`== 0.0`; exact comparisons are for structural facts (an absent entry, a bound copied as
+is).
+
+## Tests
+
+- A **round trip** per primitive and per case of it: build a tiny problem
+  (`tests/support.h`), apply the primitive (directly, or through the rule), solve the reduced
+  problem by hand, recover, and check the KKT conditions of the original with `test_kkt`.
+  Do the same for Farkas certificates and rays where the primitive claims them.
+- **Rejections**: every precondition that can fail, with the workspace unchanged
+  (`pf_ws_check`, tape length).
+- **Rules**: a problem where the rule must act and one where it must not; through the public
+  interface where possible (`tests/test_presolve.c`).
+
+## Conventions
+
+C11; `.clang-format` in the repository root; every file starts with the copyright and SPDX
+lines; internal names `pf_*`/`Pf*`; files below about 800 lines, functions below about 80;
+comments say why. Build and test with warnings as errors and the sanitizers:
+
+```sh
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DPREFOS_WARNINGS_AS_ERRORS=ON \
+  -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+cmake --build build/debug && ctest --test-dir build/debug --output-on-failure
+```
