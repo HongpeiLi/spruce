@@ -434,7 +434,11 @@ void pf_ws_remove_rows(PfWorkspace *ws, const int32_t *rows, int32_t count)
     for (int64_t k = 0; k < cols.count; ++k)
     {
         const int32_t j = cols.data[k];
-        pf_matrix_drop_marked(&ws->AT, j, ws->mark_row);
+        /* A single row is found by a search, not by a scan of the column. */
+        if (count == 1)
+            pf_matrix_remove(&ws->AT, j, rows[0]);
+        else
+            pf_matrix_drop_marked(&ws->AT, j, ws->mark_row);
         ws->mark_col[j] = 0;
         pf_changes_emit(&ws->changes, PF_COL_SIZE, j);
         pf_changes_emit(&ws->changes, PF_COL_LOCKS, j);
