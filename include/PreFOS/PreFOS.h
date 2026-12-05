@@ -209,14 +209,15 @@ extern "C"
     } PreFOSPointView;
 
     /* Maps a point of the reduced problem to the input problem.
-     *   PRIMAL:      reduced x        -> x
-     *   PRIMAL_DUAL: reduced x, y, z  -> x, y, z  (z carries the normals of bounds
-     * the presolve introduced; the returned z is recomputed from stationarity)
-     *   FARKAS:      reduced y, z     -> y, z
-     *   RAY:         reduced x        -> x
-     * affine_z is needed in and out for PRIMAL_DUAL and FARKAS when there are affine
-     * cones. Returns PREFOS_UNAVAILABLE when a reduction does not support the
-     * request, such as standard multipliers after a face reduction. */
+     *   PRIMAL       reduced x        ->  x
+     *   PRIMAL_DUAL  reduced x, y, z  ->  x, y, z
+     *   FARKAS       reduced y, z     ->  y, z
+     *   RAY          reduced x        ->  x
+     * The reduced z carries the normals of bounds the presolve introduced; the
+     * returned z is recomputed from stationarity. affine_z is needed in and out for
+     * PRIMAL_DUAL and FARKAS when there are affine cones. Returns PREFOS_UNAVAILABLE
+     * when a reduction does not support the request, such as standard multipliers
+     * after a face reduction. */
     PREFOS_API PreFOSStatus prefos_recover(const PreFOSPresolver *presolver,
                                            const PreFOSRequest *request,
                                            const PreFOSPointView *reduced,
@@ -226,26 +227,37 @@ extern "C"
      * --------------------------------------------------------------------- */
 
     /* Optimality and certificate measures of a point on a problem. Every measure is
-     * relative and zero for an exact solution or certificate; fields a kind does not
-     * use are zero. PRIMAL:      primal_objective, primal_residual PRIMAL_DUAL: all
-     * but certificate_value FARKAS:      dual_residual, dual_cone_residual,
-     * certificate_value RAY:         primal_residual, dual_residual (of the
-     * Hessian), certificate_value */
+     * relative and zero for an exact solution or certificate. The fields each kind
+     * fills (the others are zero):
+     *   PRIMAL       primal_objective, primal_residual
+     *   PRIMAL_DUAL  all but certificate_value
+     *   FARKAS       dual_residual, dual_cone_residual, certificate_value
+     *   RAY          primal_residual, dual_residual, certificate_value
+     * Certificates are directions and are measured at unit length: (y, z, affine_z)
+     * with |y| + |z| + |affine_z| = 1 for FARKAS, |x| = 1 for RAY (infinity norms).
+     * Normals recovered with face_normals belong to an exposed face, so their
+     * dual_cone_residual against the original cones is positive by design. */
     typedef struct
     {
         double primal_objective;
         double dual_objective;
-        double objective_gap;      /* |primal - dual| / (1 + |primal| + |dual|) */
-        double primal_residual;    /* rows, bounds, direct and affine cones */
-        double dual_residual;      /* stationarity */
-        double dual_cone_residual; /* y, z, affine_z outside their normal or dual
-                                      cones */
+        /* |primal - dual| / (1 + |primal| + |dual|) */
+        double objective_gap;
+        /* rows, bounds, direct and affine cones; for RAY, recession conditions */
+        double primal_residual;
+        /* stationarity; FARKAS: A'y + z + G'affine_z; RAY: the Hessian times x */
+        double dual_residual;
+        /* y, z and affine_z outside their normal or dual cones */
+        double dual_cone_residual;
         double complementarity;
-        double
-            certificate_value; /* FARKAS: support value (< 0 proves infeasibility);
-                                  RAY: c'd + ... (< 0 proves unboundedness) */
+        /* FARKAS: the support value, negative for a certificate of infeasibility.
+         * RAY: c'x / (|c| |x|), negative for a certificate of unboundedness. */
+        double certificate_value;
     } PreFOSResiduals;
 
+    /* Returns PREFOS_INVALID for an invalid problem or a missing vector, with every
+     * measure +inf; a point with nonfinite entries gives PREFOS_OK and +inf
+     * measures. A problem with crossed sides or bounds is valid, and infeasible. */
     PREFOS_API PreFOSStatus prefos_evaluate(const PreFOSProblem *problem,
                                             PreFOSRecovery kind,
                                             const PreFOSPointView *point,
