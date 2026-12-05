@@ -60,9 +60,9 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
   each makes the next one valid (the bound before the drop of a singleton row).
 - **Scope.** LP rules act only on columns where `pf_col_linear(tag)` holds (not in a cone,
   `Q`, `R` or `G`).
-- **Infeasibility and unboundedness** are proved by primitives (a bound crossing the other
-  bound, `pf_plan_infeasible_row`, an empty column with an improving infinite bound); a rule
-  proposes the step that exposes them.
+- **Infeasibility and unboundedness** are proved by primitives and proof steps (a bound
+  crossing the other bound, `pf_plan_infeasible_row`, `pf_plan_unbounded_column`, an empty
+  column with an improving infinite bound); a rule proposes the step that exposes them.
 - **Cost.** A rule should do work proportional to its candidates, not to the problem.
 
 Register a new rule in `src/rules/registry.c` (the order within a level is the run order)

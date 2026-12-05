@@ -177,6 +177,36 @@ static int quadratic_fix(void)
     return 0;
 }
 
+/* A dual fix may take either bound when they coincide, and refuses a huge one.
+ * min -x0 + x1  s.t.  x0 + x1 <= 4,  x0 in [2, 2],  x1 in [1e16, 2e16]. */
+static int dual_fix_bounds(void)
+{
+    Fixture f;
+    const double A[] = {1, 1};
+    const double rl[] = {-INFINITY}, ru[] = {4};
+    const double cl[] = {2, 1e16}, cu[] = {2, 2e16}, c[] = {-1, 1};
+    test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    /* The row blocks x0 upwards, where its cost points. */
+    CHECK(f.ws->locks[0].up == 1);
+    CHECK(pf_fix(f.ws, 0, 2.0, PF_FIX_DUAL) == PF_REJECTED);
+    CHECK(pf_fix(f.ws, 0, 2.0, PF_FIX_BOUNDS) == PF_OK);
+    /* Nothing blocks x1 downwards, but its lower bound is huge. */
+    CHECK(f.ws->locks[1].down == 0);
+    CHECK(pf_fix(f.ws, 1, 1e16, PF_FIX_DUAL) == PF_REJECTED);
+    close_fixture(&f);
+
+    /* Coinciding bounds and a cost preferring the upper one. */
+    const double cl2[] = {3, 0}, cu2[] = {3, 1}, c2[] = {-1, 0};
+    const double A2[] = {-1, 1}, rl2[] = {-INFINITY}, ru2[] = {5};
+    test_problem(&f.t, 1, 2, A2, rl2, ru2, cl2, cu2, c2);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(f.ws->locks[0].up == 0);
+    CHECK(pf_fix(f.ws, 0, 3.0, PF_FIX_DUAL) == PF_OK);
+    close_fixture(&f);
+    return 0;
+}
+
 static int infeasibility(void)
 {
     Fixture f;
@@ -203,6 +233,7 @@ int main(void)
     RUN(parallel_rows, failures);
     RUN(relaxations, failures);
     RUN(quadratic_fix, failures);
+    RUN(dual_fix_bounds, failures);
     RUN(infeasibility, failures);
     return failures != 0;
 }

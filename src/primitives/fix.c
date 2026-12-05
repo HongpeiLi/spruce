@@ -22,16 +22,18 @@ static PfStatus check_bounds(const PfWorkspace *ws, int32_t j, double *value)
     return PF_OK;
 }
 
-/* Moving x_j to the bound its cost prefers must not be blocked by any row. */
+/* Moving x_j to the bound its cost prefers must not be blocked by any row. Either
+ * bound may qualify when they coincide; a huge bound is refused, since fixing there
+ * would carry a huge value into the sides. */
 static PfStatus check_dual(const PfWorkspace *ws, int32_t j, double value)
 {
-    if (!pf_col_linear(ws->col_tag[j])) return PF_REJECTED;
+    if (!pf_col_linear(ws->col_tag[j]) || !pf_finite(value) ||
+        pf_huge(value, &ws->nm))
+        return PF_REJECTED;
     const double c = ws->c[j];
-    if (value == ws->col_lo[j] && pf_finite(value))
-        return c >= 0.0 && ws->locks[j].down == 0 ? PF_OK : PF_REJECTED;
-    if (value == ws->col_hi[j] && pf_finite(value))
-        return c <= 0.0 && ws->locks[j].up == 0 ? PF_OK : PF_REJECTED;
-    return PF_REJECTED;
+    const bool down = value == ws->col_lo[j] && c >= 0.0 && ws->locks[j].down == 0;
+    const bool up = value == ws->col_hi[j] && c <= 0.0 && ws->locks[j].up == 0;
+    return down || up ? PF_OK : PF_REJECTED;
 }
 
 /* An empty column sits at the bound its cost prefers; if that bound is infinite, the
