@@ -150,6 +150,50 @@ static int statuses(void)
     return 0;
 }
 
+/* MEDIUM leaves work to FAST even when it removes few nonzeros: dropping the
+ * parallel row p leaves x0 and x1 as singleton columns of r, and the cost of x0
+ * settles the side of r. The block w only adds nonzeros that nothing removes, so
+ * that the cycle stays under the 5% of PSLP's rule.
+ *   r: x0 + x1 <= 4,  p: 2 x0 + 2 x1 <= 10,  min -x0 - 2 x1,  x0, x1 in [0, 10];
+ *   sum_k (1 + i k) w_k <= 100 (1 + 4 i), i < 10,  min -sum w,  w in [0, 100]^5. */
+static int cleanup_after_medium(void)
+{
+    enum
+    {
+        M = 12,
+        N = 7
+    };
+    double A[M * N] = {0}, rl[M], ru[M], cl[N], cu[N], c[N];
+    A[0] = A[1] = 1.0;
+    A[N] = A[N + 1] = 2.0;
+    ru[0] = 4.0;
+    ru[1] = 10.0;
+    for (int i = 0; i < 10; ++i)
+    {
+        for (int k = 0; k < 5; ++k) A[(2 + i) * N + 2 + k] = 1.0 + i * k;
+        ru[2 + i] = 100.0 * (1 + 4 * i);
+    }
+    for (int i = 0; i < M; ++i) rl[i] = -INFINITY;
+    for (int j = 0; j < N; ++j)
+    {
+        cl[j] = 0.0;
+        cu[j] = j < 2 ? 10.0 : 100.0;
+        c[j] = -1.0;
+    }
+    c[1] = -2.0;
+    TestProblem t;
+    test_problem(&t, M, N, A, rl, ru, cl, cu, c);
+    PreFOSPresolver *p = NULL;
+    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
+    CHECK(prefos_presolve(p) == PREFOS_OK);
+    double steps = 0.0;
+    CHECK(prefos_stat(p, "singleton_inequalities.steps", &steps) == PREFOS_OK &&
+          steps >= 1.0);
+    CHECK(prefos_reduced(p)->n == 5 && prefos_reduced(p)->A.rows == 10);
+    prefos_free(p);
+    return 0;
+}
+
 static int options(void)
 {
     PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_FIRST_ORDER);
@@ -176,6 +220,7 @@ int main(void)
     RUN(reduced_core, failures);
     RUN(farkas, failures);
     RUN(statuses, failures);
+    RUN(cleanup_after_medium, failures);
     RUN(options, failures);
     return failures != 0;
 }

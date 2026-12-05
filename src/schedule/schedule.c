@@ -138,27 +138,45 @@ static bool reduced_enough(int64_t before, int64_t after)
            before > after;
 }
 
-/* The level loop of design §9. */
+/* Progress of a FAST round (design §9): it removed PF_PROGRESS of the nonzeros or
+ * eliminated a column. */
+static bool progressed(const PfRun *run, int64_t nnz, int32_t cols)
+{
+    return reduced_enough(nnz, run->ws->A.nnz) || run->ws->live_cols < cols;
+}
+
+/* The level loop of design §9. FAST, whose rules work on what changed, runs to a
+ * fixed point, and again after every MEDIUM, to take up what MEDIUM leaves. A cycle,
+ * a MEDIUM round and the FAST rounds after it, that removes PF_PROGRESS of the
+ * nonzeros earns another MEDIUM; otherwise EXHAUSTIVE runs, and starts over if it
+ * commits anything. */
 static PfStatus run_levels(PfRun *run)
 {
     PfLevel level = PF_FAST;
-    int64_t cycle_start = run->ws->A.nnz;
+    int64_t cycle_start = -1; /* nonzeros when the current cycle's MEDIUM began */
     while (level != PF_FINAL && pf_seconds() < run->deadline)
     {
         PfStatus status = run_trivial(run);
         const int64_t before = run->ws->A.nnz;
+        const int32_t cols = run->ws->live_cols;
         int64_t committed = 0;
         if (status == PF_OK) status = run_level(run, level, &committed);
         if (status != PF_OK) return status;
         ++run->stats->rounds;
-        if (level == PF_FAST)
-            level = reduced_enough(before, run->ws->A.nnz) ? PF_FAST : PF_MEDIUM;
-        else if (level == PF_MEDIUM)
-            level = reduced_enough(cycle_start, run->ws->A.nnz) ? PF_FAST
-                                                                : PF_EXHAUSTIVE;
-        else
+        if (level == PF_MEDIUM)
+            level = PF_FAST;
+        else if (level == PF_EXHAUSTIVE)
+        {
             level = committed > 0 ? PF_FAST : PF_FINAL;
-        if (level == PF_FAST) cycle_start = run->ws->A.nnz;
+            cycle_start = -1;
+        }
+        else if (!progressed(run, before, cols))
+        {
+            const bool cycle =
+                cycle_start < 0 || reduced_enough(cycle_start, run->ws->A.nnz);
+            level = cycle ? PF_MEDIUM : PF_EXHAUSTIVE;
+            if (cycle) cycle_start = run->ws->A.nnz;
+        }
         forget_seen_changes(run);
     }
     PfStatus status = PF_OK;
