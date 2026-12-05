@@ -807,6 +807,50 @@ static int subscriptions(void)
     return 0;
 }
 
+/* An activity is recomputed exactly after as many incremental updates as its row has
+ * entries, and at least PF_ACTIVITY_REFRESH, so that a dense row touched by every
+ * column costs a constant per update. Row 0 holds 200 columns, row 1 two of them. */
+static int refresh_interval(void)
+{
+    enum
+    {
+        N = 200
+    };
+    static int64_t start[3];
+    static int32_t col[N + 2];
+    static double val[N + 2], col_lo[N], col_hi[N], c[N];
+    const double row_lo[] = {-INFINITY, -INFINITY}, row_hi[] = {1e3, 1e3};
+    for (int32_t j = 0; j < N; ++j)
+    {
+        col[j] = j, val[j] = 1.0 + 0.001 * j;
+        col_lo[j] = 0.0, col_hi[j] = 1.0, c[j] = 0.0;
+    }
+    col[N] = 0, col[N + 1] = 1, val[N] = val[N + 1] = 1.0;
+    start[1] = N, start[2] = N + 2;
+    PreFOSProblem p;
+    memset(&p, 0, sizeof(p));
+    p.n = N;
+    p.A = (PreFOSSparse) {2, N, N + 2, start, col, val};
+    p.row_lower = row_lo, p.row_upper = row_hi;
+    p.col_lower = col_lo, p.col_upper = col_hi, p.c = c;
+    Fixture f;
+    CHECK(open_fixture(&f, &p) == 0);
+    PfWorkspace *ws = f.ws;
+    for (int32_t j = 0; j < N - 1; ++j) pf_ws_set_bound(ws, j, PF_UPPER, 0.5);
+    CHECK(ws->act[0].updates == N - 1 && activity_close(ws, 0, 1e-12));
+    pf_ws_set_bound(ws, N - 1, PF_UPPER, 0.5);
+    CHECK(ws->act[0].updates == 0 && activity_close(ws, 0, 0.0));
+    /* Row 1 has had two updates, from x0 and x1; 62 more recompute it. */
+    for (int32_t k = 0; k < PF_ACTIVITY_REFRESH - 3; ++k)
+        pf_ws_set_bound(ws, 1, PF_UPPER, k % 2 ? 0.5 : 0.25);
+    CHECK(ws->act[1].updates == PF_ACTIVITY_REFRESH - 1 &&
+          activity_close(ws, 1, 1e-12));
+    pf_ws_set_bound(ws, 1, PF_UPPER, 0.75);
+    CHECK(ws->act[1].updates == 0 && pf_ws_check(ws));
+    close_fixture(&f);
+    return 0;
+}
+
 static int model_validation(void)
 {
     TestProblem t;
@@ -848,6 +892,7 @@ int main(void)
     RUN(combine_paths_agree, failures);
     RUN(combine_repack, failures);
     RUN(subscriptions, failures);
+    RUN(refresh_interval, failures);
     RUN(model_validation, failures);
     return failures != 0;
 }

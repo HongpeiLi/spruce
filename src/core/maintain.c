@@ -59,10 +59,16 @@ static void activity_add(PfActivity *act, PfContribution part, int32_t sign)
 }
 
 /* Called once per row after incremental updates: bounds the drift and reports the
- * change. */
+ * change. A row is recomputed after as many updates as it has entries (at least
+ * PF_ACTIVITY_REFRESH), so the recomputation costs a constant per update even on a
+ * dense row that every column touches, and the drift stays within a small multiple
+ * of the rounding of one recomputation. */
 static void activity_changed(PfWorkspace *ws, int32_t i)
 {
-    if (++ws->act[i].updates >= PF_ACTIVITY_REFRESH) pf_ws_refresh_activity(ws, i);
+    const int64_t length = pf_matrix_len(&ws->A, i);
+    if (++ws->act[i].updates >=
+        (length > PF_ACTIVITY_REFRESH ? length : PF_ACTIVITY_REFRESH))
+        pf_ws_refresh_activity(ws, i);
     pf_changes_emit(&ws->changes, PF_ROW_ACTIVITY, i);
 }
 

@@ -16,7 +16,8 @@
 #define PF_BOUND_TAGS                                                               \
     (PF_COL_LOWER_INF | PF_COL_UPPER_INF | PF_COL_LOWER_HUGE | PF_COL_UPPER_HUGE)
 
-/* Incremental updates an activity accepts before it is recomputed exactly. */
+/* Incremental updates an activity accepts before it is recomputed exactly: as many
+ * as its row has entries, and at least this many. */
 #define PF_ACTIVITY_REFRESH 64
 
 static inline PfRowTag pf_row_tags(double lo, double hi)
