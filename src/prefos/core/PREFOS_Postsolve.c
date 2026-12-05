@@ -142,8 +142,23 @@ static PreFOSStatus replay_parallel_column_primal(
     return PREFOS_STATUS_OK;
 }
 
+/* Primal recovery with an explicit tolerance for interval replays: the primal-dual entry points
+ * pass the caller's tolerance, so an approximate reduced point (an interior-point solution) whose
+ * implied bounds hold only to that tolerance is still recovered. */
+static PreFOSStatus postsolve_primal_with_tolerance(const PreFOSPresolver *presolver,
+                                                    const double *reduced_x, double tolerance,
+                                                    double *original_x);
+
 PreFOSStatus prefos_postsolve_primal(const PreFOSPresolver *presolver,
                                const double *reduced_x, double *original_x)
+{
+    return postsolve_primal_with_tolerance(
+        presolver, reduced_x, presolver ? presolver->settings.feasibility_tolerance : 0.0, original_x);
+}
+
+static PreFOSStatus postsolve_primal_with_tolerance(const PreFOSPresolver *presolver,
+                                                    const double *reduced_x, double tolerance,
+                                                    double *original_x)
 {
     size_t i;
     if (!presolver || !presolver->has_run ||
@@ -156,7 +171,7 @@ PreFOSStatus prefos_postsolve_primal(const PreFOSPresolver *presolver,
     if (presolver->local_delegate)
         return prefos_local_pipeline_recover(
             presolver, reduced_x, NULL, NULL, NULL,
-            presolver->settings.feasibility_tolerance, PREFOS_LOCAL_RECOVER_PRIMAL,
+            tolerance, PREFOS_LOCAL_RECOVER_PRIMAL,
             0, original_x, NULL, NULL, NULL);
     for (i = 0; i < presolver->original.n; ++i)
     {
@@ -188,8 +203,7 @@ PreFOSStatus prefos_postsolve_primal(const PreFOSPresolver *presolver,
         if (record->type == PRESOLVE_COLUMNS_PARALLEL)
         {
             PreFOSStatus status = replay_parallel_column_primal(
-                record, presolver->original.n,
-                presolver->settings.feasibility_tolerance, original_x);
+                record, presolver->original.n, tolerance, original_x);
             if (status != PREFOS_STATUS_OK) return status;
             continue;
         }
@@ -1333,7 +1347,8 @@ static PreFOSStatus postsolve_primal_dual_internal(
             PREFOS_LOCAL_RECOVER_PRIMAL_DUAL, 1, original_x, original_y, original_z,
             original_affine_z);
 
-    status = prefos_postsolve_primal(presolver, reduced_x, original_x);
+    status = postsolve_primal_with_tolerance(
+        presolver, reduced_x, fmax(tolerance, presolver->settings.feasibility_tolerance), original_x);
     if (status != PREFOS_STATUS_OK) return status;
     for (row = 0; row < presolver->original.A.rows; ++row)
     {
