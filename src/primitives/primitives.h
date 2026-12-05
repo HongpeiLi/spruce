@@ -75,6 +75,11 @@ PfStatus pf_fix_at_infinity(PfWorkspace *ws, int32_t j, PfSide side);
  * PF_REJECTED otherwise. A proof changes nothing; it ends the presolve. */
 PfStatus pf_prove_infeasible_row(const PfWorkspace *ws, int32_t i);
 
+/* Returns PF_UNBOUNDED when column j is linear and its cost improves in a direction
+ * in which its bound is infinite and no row blocks it: the problem is then unbounded
+ * if it is feasible. PF_REJECTED otherwise. */
+PfStatus pf_prove_unbounded_column(const PfWorkspace *ws, int32_t j);
+
 /* ---- Recovery ----------------------------------------------------------- */
 
 /* The point being recovered, in the workspace's index space: x and z over the
