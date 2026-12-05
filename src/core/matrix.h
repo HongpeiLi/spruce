@@ -1,0 +1,124 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* Sparse matrix with room to grow (design §6.1).
+ *
+ * Row i holds its entries in col[start, end) and val[start, end), sorted by column,
+ * without duplicates or zeros; it may grow in place up to `limit`. A row that
+ * outgrows its room moves to the end of the storage, and the storage is repacked
+ * when the end is reached. Positions are therefore not stable across calls that may
+ * grow a row: re-read a row's span after any such call. */
+
+#ifndef PF_MATRIX_H
+#define PF_MATRIX_H
+
+#include "status.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct
+{
+    int64_t start, end, limit;
+} PfSpan;
+
+typedef struct
+{
+    int32_t rows, cols;
+    int64_t nnz; /* live entries */
+    int64_t
+        used; /* storage handed out to rows, including slack and abandoned room */
+    int64_t capacity; /* storage allocated */
+    PfSpan *span;     /* [rows] */
+    int32_t *col;     /* [capacity] */
+    double *val;      /* [capacity] */
+} PfMatrix;
+
+/* Compressed sparse rows, tightly packed: the input and output format. */
+typedef struct
+{
+    int32_t rows, cols;
+    int64_t nnz;
+    int64_t *row_start; /* [rows + 1] */
+    int32_t *col;
+    double *val;
+} PfCsr;
+
+/* ---- Lifetime
+ * ----------------------------------------------------------------------- */
+
+/* Copies a CSR matrix. Rows may be unsorted; explicit zeros are dropped. Returns
+ * PF_INVALID for out-of-range or duplicate columns and for nonfinite values. */
+PfStatus pf_matrix_from_csr(PfMatrix *A, int32_t rows, int32_t cols,
+                            const int64_t *row_start, const int32_t *col,
+                            const double *val);
+
+/* T = A' with the same room policy. */
+PfStatus pf_matrix_transpose(const PfMatrix *A, PfMatrix *T);
+
+void pf_matrix_destroy(PfMatrix *A);
+
+/* ---- Reading
+ * ------------------------------------------------------------------------ */
+
+static inline int64_t pf_matrix_len(const PfMatrix *A, int32_t row)
+{
+    return A->span[row].end - A->span[row].start;
+}
+
+static inline const int32_t *pf_matrix_cols(const PfMatrix *A, int32_t row)
+{
+    return A->col + A->span[row].start;
+}
+
+static inline const double *pf_matrix_vals(const PfMatrix *A, int32_t row)
+{
+    return A->val + A->span[row].start;
+}
+
+/* Position of (row, col) in the storage, or -1. */
+int64_t pf_matrix_find(const PfMatrix *A, int32_t row, int32_t col);
+
+/* Value at (row, col); zero when absent. */
+double pf_matrix_get(const PfMatrix *A, int32_t row, int32_t col);
+
+/* ---- Writing
+ * ------------------------------------------------------------------------ */
+
+/* Ensures that `row` can hold `length` entries without moving again. */
+PfStatus pf_matrix_reserve(PfMatrix *A, int32_t row, int64_t length);
+
+/* Sets a nonzero entry, inserting it if absent. */
+PfStatus pf_matrix_set(PfMatrix *A, int32_t row, int32_t col, double value);
+
+/* Removes an entry; returns whether it was present. */
+bool pf_matrix_remove(PfMatrix *A, int32_t row, int32_t col);
+
+/* Replaces the content of a row by sorted, duplicate-free, nonzero entries. */
+PfStatus pf_matrix_replace_row(PfMatrix *A, int32_t row, int64_t length,
+                               const int32_t *cols, const double *vals);
+
+void pf_matrix_clear_row(PfMatrix *A, int32_t row);
+
+/* Appends empty rows; returns the index of the first. */
+PfStatus pf_matrix_add_rows(PfMatrix *A, int32_t count, int32_t *first);
+
+/* ---- Output
+ * ------------------------------------------------------------------------- */
+
+/* Packs the live entries into CSR, renumbering rows and columns: row i becomes
+ * row_map[i] and column j becomes col_map[j]; -1 drops the row or the column. A NULL
+ * map keeps the numbering. */
+PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_map, int32_t rows,
+                          const int32_t *col_map, int32_t cols, PfCsr *out);
+
+void pf_csr_destroy(PfCsr *csr);
+
+/* ---- Checking
+ * ----------------------------------------------------------------------- */
+
+/* Verifies the storage invariants; used by tests and debug builds. */
+bool pf_matrix_check(const PfMatrix *A);
+
+#endif
