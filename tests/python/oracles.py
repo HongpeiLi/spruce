@@ -1,0 +1,559 @@
+# Copyright 2026 Hongpei Li
+# SPDX-License-Identifier: Apache-2.0
+"""Reference presolvers (PSLP, PreFOS v1), PreFOS 2, and the end-to-end pipeline.
+
+Every presolver is wrapped as an *oracle*: ``oracle.presolve(model)`` returns a
+PresolveRun with the presolve status, the reduced Model, timings, and ``postsolve(x, y,
+z)`` mapping a reduced primal-dual point to the original model, both in the PreFOS 2 sign
+convention (see solve.py). run_pipeline then does
+
+    presolve -> solve the reduced LP with HiGHS -> postsolve -> audit on the original
+    -> compare the recovered objective with the direct solve
+
+and returns one flat record (a dict ready for JSON).
+
+PSLP (include/PSLP/PSLP_API.h at /projects/p53143/tqd3850/prefos-research/upstream/PSLP,
+built by build_pslp.sh into /scratch/tqd3850/prefos-v2/pslp/libPSLP.so, or env PSLP_LIB)
+documents its postsolve input as: z = c - A'y are the bound multipliers, z >= 0 at a
+lower bound and <= 0 at an upper bound, y >= 0 at a row's lhs and <= 0 at its rhs. That is
+HiGHS' minimization convention and the negative of ours, so
+
+    PSLP -> PreFOS:  y = -y_pslp,  z = -z_pslp      (and back the same way).
+
+new_presolver takes no objective offset: the reduced offset counts only the fixings, so the
+reduced model's c0 is model.c0 + reduced_prob->obj_offset.
+
+PreFOS v1 (prefos_v1.py) shares our convention. Its interior-point preset sets
+``propagated_bound_policy = 1`` (no new finite bound on an infinite side); its first-order
+preset is the library default.
+"""
+
+from __future__ import annotations
+
+import ctypes as ct
+import math
+import os
+import time
+import traceback
+
+import numpy as np
+import scipy.sparse as sp
+
+import prefos2
+import prefos_v1
+from audit import audit, relative_difference
+from models import Model, canonical_csr
+from solve import solve_highs
+
+DEFAULT_PSLP_LIBRARY = "/scratch/tqd3850/prefos-v2/pslp/libPSLP.so"
+INFEASIBLE_STATUSES = ("infeasible", "unbounded", "infeasible_or_unbounded",
+                       "unbounded_or_infeasible")
+
+
+class Unavailable(RuntimeError):
+    """The presolver cannot run here (library missing or incomplete)."""
+
+
+# ---- PSLP binding ---------------------------------------------------------------------
+
+
+class PSLPSettings(ct.Structure):
+    _fields_ = [
+        ("ston_cols", ct.c_bool),
+        ("dton_eq", ct.c_bool),
+        ("parallel_rows", ct.c_bool),
+        ("parallel_cols", ct.c_bool),
+        ("primal_propagation", ct.c_bool),
+        ("finite_bound_tightening", ct.c_bool),
+        ("dual_fix", ct.c_bool),
+        ("relax_bounds", ct.c_bool),
+        ("max_shift", ct.c_int),
+        ("max_time", ct.c_double),
+        ("verbose", ct.c_bool),
+    ]
+
+
+class PSLPPresolvedProblem(ct.Structure):
+    _fields_ = [
+        ("Ax", ct.POINTER(ct.c_double)),
+        ("Ai", ct.POINTER(ct.c_int)),
+        ("Ap", ct.POINTER(ct.c_int)),
+        ("m", ct.c_size_t),
+        ("n", ct.c_size_t),
+        ("nnz", ct.c_size_t),
+        ("lhs", ct.POINTER(ct.c_double)),
+        ("rhs", ct.POINTER(ct.c_double)),
+        ("c", ct.POINTER(ct.c_double)),
+        ("lbs", ct.POINTER(ct.c_double)),
+        ("ubs", ct.POINTER(ct.c_double)),
+        ("obj_offset", ct.c_double),
+    ]
+
+
+class PSLPSolution(ct.Structure):
+    _fields_ = [
+        ("x", ct.POINTER(ct.c_double)),
+        ("y", ct.POINTER(ct.c_double)),
+        ("z", ct.POINTER(ct.c_double)),
+        ("dim_x", ct.c_size_t),
+        ("dim_y", ct.c_size_t),
+    ]
+
+
+class PSLPStats(ct.Structure):
+    _fields_ = [
+        ("n_rows_original", ct.c_size_t),
+        ("n_cols_original", ct.c_size_t),
+        ("nnz_original", ct.c_size_t),
+        ("n_rows_reduced", ct.c_size_t),
+        ("n_cols_reduced", ct.c_size_t),
+        ("nnz_reduced", ct.c_size_t),
+        ("nnz_removed_trivial", ct.c_size_t),
+        ("nnz_removed_fast", ct.c_size_t),
+        ("nnz_removed_primal_propagation", ct.c_size_t),
+        ("nnz_removed_parallel_rows", ct.c_size_t),
+        ("nnz_removed_parallel_cols", ct.c_size_t),
+        ("time_init", ct.c_double),
+        ("time_fast_reductions", ct.c_double),
+        ("time_medium_reductions", ct.c_double),
+        ("time_ston_cols", ct.c_double),
+        ("time_dton_rows", ct.c_double),
+        ("time_primal_propagation", ct.c_double),
+        ("time_parallel_rows", ct.c_double),
+        ("time_parallel_cols", ct.c_double),
+        ("time_presolve", ct.c_double),
+        ("time_postsolve", ct.c_double),
+    ]
+
+
+class PSLPPresolver(ct.Structure):
+    _fields_ = [
+        ("stats", ct.POINTER(PSLPStats)),
+        ("stgs", ct.POINTER(PSLPSettings)),
+        ("prob", ct.c_void_p),
+        ("reduced_prob", ct.POINTER(PSLPPresolvedProblem)),
+        ("sol", ct.POINTER(PSLPSolution)),
+    ]
+
+
+PSLP_STATUS = {0: "unchanged", 1: "reduced", 2: "infeasible", 6: "unbounded_or_infeasible"}
+_double_p = ct.POINTER(ct.c_double)
+_int_p = ct.POINTER(ct.c_int)
+
+
+class PSLPLibrary:
+    def __init__(self, path=None):
+        self.path = str(path or os.environ.get("PSLP_LIB") or DEFAULT_PSLP_LIBRARY)
+        if not os.path.exists(self.path):
+            raise Unavailable(f"PSLP library {self.path} not found; run build_pslp.sh")
+        lib = self.lib = ct.CDLL(self.path)
+        lib.default_settings.restype = ct.POINTER(PSLPSettings)
+        lib.default_settings.argtypes = []
+        lib.free_settings.argtypes = [ct.POINTER(PSLPSettings)]
+        lib.free_settings.restype = None
+        lib.new_presolver.argtypes = [_double_p, _int_p, _int_p, ct.c_size_t, ct.c_size_t,
+                                      ct.c_size_t, _double_p, _double_p, _double_p, _double_p,
+                                      _double_p, ct.POINTER(PSLPSettings)]
+        lib.new_presolver.restype = ct.POINTER(PSLPPresolver)
+        lib.run_presolver.argtypes = [ct.POINTER(PSLPPresolver)]
+        lib.run_presolver.restype = ct.c_uint8
+        lib.free_presolver.argtypes = [ct.POINTER(PSLPPresolver)]
+        lib.free_presolver.restype = None
+        lib.free_presolver_reduced_problem.argtypes = [ct.POINTER(PSLPPresolver)]
+        lib.free_presolver_reduced_problem.restype = None
+        lib.postsolve.argtypes = [ct.POINTER(PSLPPresolver), _double_p, _double_p, _double_p]
+        lib.postsolve.restype = None
+
+
+def _dense(pointer, length, dtype=np.float64):
+    if length == 0:
+        return np.zeros(0, dtype=dtype)
+    return np.ctypeslib.as_array(pointer, shape=(length,)).astype(dtype, copy=True)
+
+
+def _nonempty(array):
+    """A pointer-safe copy: one dummy entry stands in for an empty array."""
+    array = np.ascontiguousarray(array, dtype=np.float64)
+    return array if array.size else np.zeros(1)
+
+
+# ---- presolve runs ------------------------------------------------------------------------
+
+
+class PresolveRun:
+    """The outcome of one presolve. ``status`` is one of reduced, unchanged, infeasible,
+    unbounded_or_infeasible. Subclasses implement postsolve and close."""
+
+    def __init__(self, name, model):
+        self.name = name
+        self.model = model
+        self.status = None
+        self.reduced = None
+        self.seconds = math.nan
+        self.internal_seconds = None
+        self.stats = {}
+
+    def postsolve(self, x, y, z):
+        raise NotImplementedError
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class IdentityRun(PresolveRun):
+    def __init__(self, model):
+        super().__init__("none", model)
+        self.status = "unchanged"
+        self.reduced = model
+        self.seconds = 0.0
+
+    def postsolve(self, x, y, z):
+        return x, y, z
+
+
+class PSLPRun(PresolveRun):
+    def __init__(self, library, model, settings):
+        super().__init__("pslp", model)
+        if not model.is_lp:
+            raise ValueError("PSLP takes LPs only")
+        A = canonical_csr(model.A)
+        if A.nnz > np.iinfo(np.int32).max:
+            raise ValueError("PSLP takes at most INT_MAX nonzeros")
+        self.library = library
+        self.settings = library.lib.default_settings()
+        for key, value in settings.items():
+            setattr(self.settings.contents, key, value)
+        arrays = [_nonempty(A.data), np.ascontiguousarray(A.indices, dtype=np.int32),
+                  np.ascontiguousarray(A.indptr, dtype=np.int32), _nonempty(model.row_lower),
+                  _nonempty(model.row_upper), _nonempty(model.col_lower),
+                  _nonempty(model.col_upper), _nonempty(model.c)]
+        if arrays[1].size == 0:
+            arrays[1] = np.zeros(1, dtype=np.int32)
+        Ax, Ai, Ap, lhs, rhs, lbs, ubs, c = arrays
+        self.handle = None
+        try:
+            self._run(library, model, A, Ax, Ai, Ap, lhs, rhs, lbs, ubs, c)
+        except Exception:
+            self.close()
+            raise
+
+    def _run(self, library, model, A, Ax, Ai, Ap, lhs, rhs, lbs, ubs, c):
+        start = time.perf_counter()
+        self.handle = library.lib.new_presolver(
+            Ax.ctypes.data_as(_double_p), Ai.ctypes.data_as(_int_p), Ap.ctypes.data_as(_int_p),
+            model.m, model.n, A.nnz, lhs.ctypes.data_as(_double_p),
+            rhs.ctypes.data_as(_double_p), lbs.ctypes.data_as(_double_p),
+            ubs.ctypes.data_as(_double_p), c.ctypes.data_as(_double_p), self.settings)
+        if not self.handle:
+            raise RuntimeError("new_presolver returned NULL")
+        code = int(library.lib.run_presolver(self.handle))
+        self.seconds = time.perf_counter() - start
+        self.status = PSLP_STATUS.get(code, f"code_{code}")
+        stats = self.handle.contents.stats.contents
+        self.stats = {name: getattr(stats, name) for name, _ in PSLPStats._fields_}
+        self.internal_seconds = stats.time_init + stats.time_presolve
+        if self.status in ("reduced", "unchanged"):
+            view = self.handle.contents.reduced_prob.contents
+            m, n, nnz = int(view.m), int(view.n), int(view.nnz)
+            if m and nnz:
+                A_red = sp.csr_matrix((_dense(view.Ax, nnz), _dense(view.Ai, nnz, np.int32),
+                                       _dense(view.Ap, m + 1, np.int64)), shape=(m, n))
+            else:
+                A_red = sp.csr_matrix((m, n))
+            self.reduced = Model(A=A_red, row_lower=_dense(view.lhs, m),
+                                 row_upper=_dense(view.rhs, m), col_lower=_dense(view.lbs, n),
+                                 col_upper=_dense(view.ubs, n), c=_dense(view.c, n),
+                                 c0=model.c0 + float(view.obj_offset), name=model.name)
+            library.lib.free_presolver_reduced_problem(self.handle)
+
+    def postsolve(self, x, y, z):
+        """Our (x, y, z) of the reduced model -> ours of the original (signs flipped
+        around PSLP's postsolve, see the module docstring)."""
+        x, y_pslp, z_pslp = _nonempty(x), _nonempty(-np.asarray(y)), _nonempty(-np.asarray(z))
+        self.library.lib.postsolve(self.handle, x.ctypes.data_as(_double_p),
+                                   y_pslp.ctypes.data_as(_double_p),
+                                   z_pslp.ctypes.data_as(_double_p))
+        sol = self.handle.contents.sol.contents
+        if int(sol.dim_x) != self.model.n or int(sol.dim_y) != self.model.m:
+            raise RuntimeError("PSLP solution has unexpected dimensions")
+        n, m = self.model.n, self.model.m
+        return _dense(sol.x, n), -_dense(sol.y, m), -_dense(sol.z, n)
+
+    def close(self):
+        if getattr(self, "handle", None):
+            self.library.lib.free_presolver(self.handle)
+            self.handle = None
+        if getattr(self, "settings", None):
+            self.library.lib.free_settings(self.settings)
+            self.settings = None
+
+
+V1_STATUS = {0: "unchanged", 1: "reduced", 2: "infeasible", 7: "unbounded_or_infeasible"}
+
+
+class PreFOSv1Run(PresolveRun):
+    def __init__(self, name, library, model, settings, dependent_rows, tolerance):
+        super().__init__(name, model)
+        self.tolerance = tolerance
+        self.presolver = prefos_v1.Presolver(library, model, settings, dependent_rows)
+        code = self.presolver.run()
+        # the library calls only (create + run), as for PSLP and PreFOS 2
+        self.seconds = self.presolver.create_seconds + self.presolver.run_seconds
+        self.status = V1_STATUS.get(code)
+        if self.status is None:
+            raise RuntimeError(f"prefos_run_presolve: {library.status_string(code)}")
+        stats = self.presolver.stats()
+        self.stats = {key: stats[key] for key in
+                      ("rows_reduced", "variables_reduced", "nnz_A_reduced",
+                       "presolve_total_milliseconds", "initialization_milliseconds")}
+        self.internal_seconds = stats["presolve_total_milliseconds"] / 1000.0
+        if self.status in ("reduced", "unchanged"):
+            self.reduced = self.presolver.reduced()
+            self.status = "unchanged" if self.reduced.size() == model.size() else "reduced"
+
+    def postsolve(self, x, y, z):
+        code, x, y, z = self.presolver.postsolve(x, y, z, self.tolerance)
+        if code != 0:
+            raise RuntimeError(f"prefos_postsolve_primal_dual: "
+                               f"{self.presolver.library.status_string(code)}")
+        return x, y, z
+
+    def close(self):
+        if getattr(self, "presolver", None):
+            self.presolver.close()
+
+
+V2_STATUS = {prefos2.Status.INFEASIBLE: "infeasible",
+             prefos2.Status.UNBOUNDED_OR_INFEASIBLE: "unbounded_or_infeasible"}
+
+
+class PreFOS2Run(PresolveRun):
+    def __init__(self, name, library, model, preset, options, tolerance):
+        super().__init__(name, model)
+        self.tolerance = tolerance
+        self.presolver = prefos2.Presolver(library, model, preset, options)
+        code = self.presolver.presolve()
+        self.seconds = self.presolver.create_seconds + self.presolver.presolve_seconds
+        if code == prefos2.Status.OK:
+            self.reduced = self.presolver.reduced()
+            self.presolver.release_reduced()
+            same = self.reduced.size() == model.size()
+            self.status = "unchanged" if same else "reduced"
+        elif code in V2_STATUS:
+            self.status = V2_STATUS[code]
+        else:
+            raise RuntimeError(f"prefos_presolve: {library.status_string(code)}")
+
+    def postsolve(self, x, y, z):
+        point = self.presolver.recover(x=x, y=y, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
+                                       tolerance=self.tolerance)
+        return point["x"], point["y"], point["z"]
+
+    def close(self):
+        if getattr(self, "presolver", None):
+            self.presolver.close()
+
+
+# ---- oracles ------------------------------------------------------------------------------
+
+
+class Oracle:
+    name = ""
+
+    def presolve(self, model):
+        raise NotImplementedError
+
+
+class NoPresolve(Oracle):
+    """The identity: the pipeline then audits the direct solve."""
+
+    name = "none"
+
+    def presolve(self, model):
+        return IdentityRun(model)
+
+
+class PSLPOracle(Oracle):
+    """PSLP with its default settings ('pslp'), or with relax_bounds ('pslp-relax',
+    PSLP's removal of row-implied bounds, the counterpart of an interior-point preset)."""
+
+    def __init__(self, path=None, name="pslp", **settings):
+        self.name = name
+        self.path = path
+        self.settings = {"verbose": False, **settings}
+        self.library = None
+
+    def presolve(self, model):
+        if self.library is None:
+            self.library = PSLPLibrary(self.path)
+        return PSLPRun(self.library, model, self.settings)
+
+
+class PreFOSv1Oracle(Oracle):
+    """PreFOS v1 with preset 'ipm' (propagated_bound_policy = 1) or 'fo' (defaults)."""
+
+    def __init__(self, preset="ipm", path=None, dependent_rows=False, tolerance=1e-6,
+                 **settings):
+        if preset not in ("ipm", "fo"):
+            raise ValueError("preset is 'ipm' or 'fo'")
+        self.name = f"v1-{preset}"
+        self.preset = preset
+        self.path = path or os.environ.get("PREFOS_V1_LIB") or prefos_v1.DEFAULT_LIBRARY
+        self.dependent_rows = dependent_rows
+        self.tolerance = tolerance
+        self.overrides = settings
+        self.library = None
+
+    def presolve(self, model):
+        if self.library is None:
+            if not os.path.exists(self.path):
+                raise Unavailable(f"PreFOS v1 library {self.path} not found")
+            self.library = prefos_v1.Library(self.path)
+        policy = (prefos_v1.POLICY_INTERIOR_POINT if self.preset == "ipm"
+                  else prefos_v1.POLICY_FIRST_ORDER)
+        settings = self.library.default_settings(policy, **self.overrides)
+        return PreFOSv1Run(self.name, self.library, model, settings, self.dependent_rows,
+                           self.tolerance)
+
+
+class PreFOS2Oracle(Oracle):
+    """PreFOS 2 with preset 'ipm' or 'fo'; Unavailable until the library has the API."""
+
+    def __init__(self, preset="ipm", path=None, options=None, tolerance=1e-7):
+        if preset not in ("ipm", "fo"):
+            raise ValueError("preset is 'ipm' or 'fo'")
+        self.name = f"prefos2-{preset}"
+        self.preset = prefos2.Preset.IPM if preset == "ipm" else prefos2.Preset.FIRST_ORDER
+        self.library = prefos2.Library(path)
+        self.options = options or {}
+        self.tolerance = tolerance
+
+    def presolve(self, model):
+        if not self.library.available:
+            raise Unavailable(self.library.reason())
+        return PreFOS2Run(self.name, self.library, model, self.preset, self.options,
+                          self.tolerance)
+
+
+ORACLE_NAMES = ("none", "pslp", "pslp-relax", "v1-ipm", "v1-fo", "prefos2-ipm", "prefos2-fo")
+
+
+def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance=1e-6,
+                prefos2_tolerance=1e-7):
+    if name == "none":
+        return NoPresolve()
+    if name == "pslp":
+        return PSLPOracle(pslp_lib)
+    if name == "pslp-relax":
+        return PSLPOracle(pslp_lib, name="pslp-relax", relax_bounds=True)
+    if name in ("v1-ipm", "v1-fo"):
+        return PreFOSv1Oracle(name[3:], v1_lib, tolerance=v1_tolerance)
+    if name in ("prefos2-ipm", "prefos2-fo"):
+        return PreFOS2Oracle(name[8:], prefos2_lib, tolerance=prefos2_tolerance)
+    raise ValueError(f"unknown presolver {name!r}; choose from {', '.join(ORACLE_NAMES)}")
+
+
+# ---- the pipeline -----------------------------------------------------------------------
+
+
+def _audit_fields(result):
+    return {f"audit_{key}": value for key, value in result.as_dict().items()}
+
+
+def run_pipeline(oracle, model, reference=None, solve_options=None, objective_tolerance=1e-6,
+                 audit_tolerance=1e-6):
+    """Presolve, solve the reduced model with HiGHS, postsolve, audit on the original.
+
+    ``reference`` is the record of the direct solve (oracle 'none'), or a dict with
+    ``status`` and ``objective``; without it the direct solve is run here. Returns a flat
+    record; ``outcome`` is pass, fail, error, unavailable or timeout. ``presolve_seconds``
+    is the wall time of the library calls that create the presolver and run it.
+    """
+    solve_options = solve_options or {}
+    record = {"model": model.name, "presolver": oracle.name, **model.size(),
+              "objective_tolerance": objective_tolerance, "audit_tolerance": audit_tolerance}
+    if reference is None and oracle.name != "none":
+        reference = run_pipeline(NoPresolve(), model, None, solve_options, objective_tolerance,
+                                 audit_tolerance)
+    if reference is not None:
+        record["reference_status"] = reference.get("reference_status", reference.get("status"))
+        record["reference_objective"] = reference.get("reference_objective",
+                                                      reference.get("objective"))
+    try:
+        run = oracle.presolve(model)
+    except Unavailable as error:
+        record.update(outcome="unavailable", error=str(error))
+        return record
+    except Exception as error:  # a presolver failure is a result, not a crash
+        record.update(outcome="error", error=f"presolve: {error!r}",
+                      traceback=traceback.format_exc(limit=4))
+        return record
+    with run:
+        record.update(presolve_status=run.status, presolve_seconds=run.seconds,
+                      presolve_internal_seconds=run.internal_seconds)
+        if run.status in ("infeasible", "unbounded_or_infeasible"):
+            agrees = record.get("reference_status") in INFEASIBLE_STATUSES
+            record.update(outcome="pass" if agrees else "fail",
+                          error=None if agrees else f"presolve says {run.status}")
+            return record
+        reduced = run.reduced
+        if reduced is None:
+            record.update(outcome="error", error=f"presolve status {run.status} without a model")
+            return record
+        record.update(reduced_rows=reduced.m, reduced_cols=reduced.n, reduced_nnz=reduced.nnz)
+        try:
+            solution = solve_highs(reduced, **solve_options)
+        except Exception as error:
+            record.update(outcome="error", error=f"reduced solve: {error!r}")
+            return record
+        record.update(reduced_solve_status=solution.status,
+                      reduced_solve_seconds=solution.seconds,
+                      reduced_solve_iterations=solution.iterations,
+                      reduced_objective=solution.objective)
+        if oracle.name == "none":
+            record.update(reference_status=solution.status,
+                          reference_objective=solution.objective if solution.optimal else None)
+        if solution.status != "optimal":
+            if solution.status == "time_limit":
+                record.update(outcome="timeout", error="reduced solve hit the time limit")
+            elif record.get("reference_status") == solution.status or (
+                    solution.status in INFEASIBLE_STATUSES
+                    and record.get("reference_status") in INFEASIBLE_STATUSES):
+                record.update(outcome="pass", error=None)
+            else:
+                record.update(outcome="fail", error=f"reduced solve: {solution.status}")
+            return record
+        try:
+            start = time.perf_counter()
+            x, y, z = run.postsolve(solution.x, solution.y, solution.z)
+            record["postsolve_seconds"] = time.perf_counter() - start
+        except Exception as error:
+            record.update(outcome="error", error=f"postsolve: {error!r}",
+                          traceback=traceback.format_exc(limit=4))
+            return record
+        result = audit(model, x, y, z)
+        record.update(_audit_fields(result))
+        recovered = model.objective(x)
+        reference_objective = record.get("reference_objective")
+        record.update(
+            recovered_objective=recovered,
+            objective_rel_diff=relative_difference(recovered, reference_objective),
+            reduced_objective_rel_diff=relative_difference(solution.objective,
+                                                           reference_objective),
+        )
+        problems = []
+        if not record["objective_rel_diff"] <= objective_tolerance:
+            problems.append(f"objective differs by {record['objective_rel_diff']:.2e}")
+        if not result.max_measure() <= audit_tolerance:
+            worst = max(result.measures().items(),
+                        key=lambda item: -1.0 if math.isnan(item[1]) else item[1])
+            problems.append(f"audit {worst[0]} = {worst[1]:.2e}")
+        record.update(outcome="fail" if problems else "pass",
+                      error="; ".join(problems) if problems else None)
+    return record
