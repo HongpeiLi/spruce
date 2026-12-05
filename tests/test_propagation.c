@@ -87,8 +87,11 @@ static int32_t proof_of(const Fixture *f, int64_t r)
 static PreFOSOptions *options_for(PreFOSPreset preset)
 {
     PreFOSOptions *o = prefos_options_create(preset);
-    const char *others[] = {"rule_dual_fixing", "rule_singleton_columns",
-                            "rule_doubleton_equations", "rule_parallel_rows",
+    const char *others[] = {"rule_dual_fixing",
+                            "rule_singleton_columns",
+                            "rule_singleton_inequalities",
+                            "rule_doubleton_equations",
+                            "rule_parallel_rows",
                             "rule_parallel_columns"};
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
         if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)

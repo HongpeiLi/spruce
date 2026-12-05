@@ -55,10 +55,16 @@ typedef enum
 PfStatus pf_drop_row(PfWorkspace *ws, int32_t i, PfDropReason why, int32_t proof,
                      double ratio);
 
-/* Eliminates column j through the equality row `row`: x_j = (b - sum_k a_k x_k) /
- * a_j. The finite bounds of x_j become sides of the row, or bounds of the other
- * column when the row has two entries. */
+/* Eliminates column j through the row `row`: x_j = (b - sum_k a_k x_k) / a_j, with b
+ * the side of an equality row, or the side of an inequality row that the cost of
+ * x_j, a singleton column, settles. The finite bounds of x_j that the row does not
+ * imply become sides of the row, or bounds of the other column when the row has two
+ * entries. */
 PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row);
+
+/* Whether the cost of column j, a linear singleton of the inequality row `row`,
+ * settles a side of the row for pf_substitute (the pivot test aside). */
+bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row);
 
 /* Merges parallel columns: column `drop` is `scale` times column `keep` in A and in
  * the cost; x_keep takes the role of x_keep + scale * x_drop. */

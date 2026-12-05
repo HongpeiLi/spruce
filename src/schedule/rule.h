@@ -46,4 +46,9 @@ typedef struct
 /* Every rule, in the order the rules of a level run. */
 const PfRule *const *pf_rules(int32_t *count);
 
+/* For rules on singleton columns: the candidate rows and the rows of the candidate
+ * columns that have one entry, each once, in increasing order. The caller frees
+ * `rows`. */
+PfStatus pf_rows_of_singletons(const PfContext *ctx, PfIntVec *rows);
+
 #endif

@@ -39,6 +39,7 @@ set(PREFOS_SOURCES
   src/rules/lp/redundant_rows.c
   src/rules/lp/relax_bounds.c
   src/rules/lp/singleton_columns.c
+  src/rules/lp/singleton_inequalities.c
   src/rules/lp/trivial.c
   src/rules/registry.c
   src/schedule/plan.c

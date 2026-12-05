@@ -3,9 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* substitute(j, row): eliminates column j through the equality row `row`,
+/* substitute(j, row): eliminates column j through the row `row`,
  *
  *     x_j = (b - sum_{k != j} a_k x_k) / a_j.
+ *
+ * b is the right-hand side of an equality row. An inequality row qualifies when x_j
+ * is a linear singleton column whose cost settles a side of the row (PSLP's free
+ * column singletons and equality-to-inequality case): moving a_j x_j against the
+ * sign of c_j / a_j lowers the cost, so if the row implies the bound of x_j that
+ * way, or that bound is infinite, some optimum has the row at its side that way,
+ * which becomes b. With c_j = 0 either way serves. The bounds of x_j that the row
+ * implies are then left out of what remains of the row (below).
  *
  * Every other row i of column j becomes row_i - (a_ij / a_j) row, its sides shifted
  * by -(a_ij / a_j) b, and the cost of x_j moves to the other columns of the row and
@@ -41,8 +49,11 @@
  * and the stationarity of x_j holds by construction. z_j is a normal to the bounds
  * of x_j at x_j because y' is one to the sides (or the bounds of x_k) that came from
  * them: y' > 0 puts s at b - a_j l_j when a_j > 0, that is x_j at l_j, where z_j <
- * 0. A Farkas certificate maps the same way without c_j, and its support value is
- * unchanged; a ray takes x_j = -sum_{k != j} a_k x_k / a_j. */
+ * 0. For an inequality row, the bound of x_j that b's way implies is left out, so
+ * what remains of the row bounds s only on the side of b (s >= b - a_j u_j when b is
+ * the lower side and a_j > 0), and y' and -c_j / a_j both have the sign of a
+ * multiplier at b. A Farkas certificate maps the same way without c_j, and its
+ * support value is unchanged; a ray takes x_j = -sum_{k != j} a_k x_k / a_j. */
 
 #include "primitives.h"
 
@@ -91,18 +102,27 @@ static SubRecord decode(const PfRecord *r)
 
 /* ---- Precondition ------------------------------------------------------- */
 
-/* The row must be a finite equality with x_j and another column; the pivot must be
- * a sizable part of the row, and when other rows receive the row, the substitution
- * coefficients a_k / a_j, which scale their entries, must not grow them too much. */
-static PfStatus check(const PfWorkspace *ws, int32_t j, int32_t row, double *pivot)
+/* The equation x_j is eliminated through, a_j x_j + s = b, and the bounds of x_j
+ * that what remains of the row carries. */
+typedef struct
 {
-    if (j < 0 || j >= ws->n || row < 0 || row >= ws->m || !pf_ws_col_live(ws, j) ||
-        !pf_col_linear(ws->col_tag[j]) || !pf_ws_row_live(ws, row) ||
-        !(ws->row_tag[row] & PF_ROW_EQ) || !pf_finite(ws->row_lo[row]) ||
-        pf_ws_row_len(ws, row) < 2)
-        return PF_REJECTED;
-    const double a = pf_matrix_get(&ws->A, row, j);
-    if (a == 0.0) return PF_REJECTED;
+    double pivot, rhs, lower, upper;
+} Equation;
+
+/* x_j and the row, without their numbers: both live, x_j linear and in the row with
+ * another column. */
+static bool eligible(const PfWorkspace *ws, int32_t j, int32_t row)
+{
+    return j >= 0 && j < ws->n && row >= 0 && row < ws->m && pf_ws_col_live(ws, j) &&
+           pf_col_linear(ws->col_tag[j]) && pf_ws_row_live(ws, row) &&
+           pf_ws_row_len(ws, row) >= 2;
+}
+
+/* The pivot must be a sizable part of the row, and when other rows receive the row,
+ * the substitution coefficients a_k / a_j, which scale their entries, must not grow
+ * them too much. */
+static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a)
+{
     const double *vals = pf_matrix_vals(&ws->A, row);
     double largest = 0.0, sum = 0.0;
     for (int64_t k = 0; k < pf_ws_row_len(ws, row); ++k)
@@ -110,11 +130,75 @@ static PfStatus check(const PfWorkspace *ws, int32_t j, int32_t row, double *piv
         largest = fmax(largest, fabs(vals[k]));
         sum += fabs(vals[k]);
     }
-    if (fabs(a) < ws->nm.pivot * largest) return PF_REJECTED;
-    if (pf_ws_col_len(ws, j) > 1 && sum - fabs(a) > ws->nm.growth * fabs(a))
-        return PF_REJECTED;
-    *pivot = a;
-    return PF_OK;
+    if (fabs(a) < ws->nm.pivot * largest) return false;
+    return pf_ws_col_len(ws, j) == 1 || sum - fabs(a) <= ws->nm.growth * fabs(a);
+}
+
+/* x_j, with coefficient a, a singleton column of the inequality row: sets b to the
+ * side of the row that some optimum reaches and leaves out the bounds of x_j that
+ * the row implies; false if the cost of x_j settles no side. */
+static bool inequality_side(const PfWorkspace *ws, int32_t j, int32_t row, double a,
+                            Equation *eq)
+{
+    const double lo = ws->row_lo[row], hi = ws->row_hi[row], c = ws->c[j];
+    const double rest_min = pf_ws_min_activity_without(ws, row, j, a);
+    const double rest_max = pf_ws_max_activity_without(ws, row, j, a);
+    /* The bounds of x_j the row implies: a x_j >= lo - rest_max, a x_j <= hi -
+     * rest_min. */
+    double lower = -PF_INF, upper = PF_INF;
+    if (pf_finite(lo) && pf_finite(rest_max))
+        *(a > 0.0 ? &lower : &upper) = (lo - rest_max) / a;
+    if (pf_finite(hi) && pf_finite(rest_min))
+        *(a > 0.0 ? &upper : &lower) = (hi - rest_min) / a;
+    const bool lower_free =
+        !pf_finite(ws->col_lo[j]) || pf_ge(lower, ws->col_lo[j], &ws->nm);
+    const bool upper_free =
+        !pf_finite(ws->col_hi[j]) || pf_le(upper, ws->col_hi[j], &ws->nm);
+    /* a x_j falls toward the lower side as x_j falls (a > 0) or rises (a < 0); the
+     * row meets that side first when the bound of x_j that way gives way. The cost
+     * pushes a x_j down when c / a > 0, up when c / a < 0. */
+    const bool falls = pf_finite(lo) && (a > 0.0 ? lower_free : upper_free);
+    const bool rises = pf_finite(hi) && (a > 0.0 ? upper_free : lower_free);
+    const int push = c == 0.0 ? 0 : (c > 0.0) == (a > 0.0) ? -1 : 1;
+    if (falls && push <= 0)
+        eq->rhs = lo;
+    else if (rises && push >= 0)
+        eq->rhs = hi;
+    else
+        return false;
+    if (lower_free) eq->lower = -PF_INF;
+    if (upper_free) eq->upper = PF_INF;
+    return true;
+}
+
+/* An equality row with a finite side, or an inequality row of which x_j is a
+ * singleton column whose cost settles a side. */
+static PfStatus check(const PfWorkspace *ws, int32_t j, int32_t row, Equation *eq)
+{
+    if (!eligible(ws, j, row)) return PF_REJECTED;
+    const double a = pf_matrix_get(&ws->A, row, j);
+    if (a == 0.0 || !pivot_ok(ws, j, row, a)) return PF_REJECTED;
+    eq->pivot = a;
+    eq->lower = ws->col_lo[j];
+    eq->upper = ws->col_hi[j];
+    if (ws->row_tag[row] & PF_ROW_EQ)
+    {
+        eq->rhs = ws->row_lo[row];
+        return pf_finite(eq->rhs) ? PF_OK : PF_REJECTED;
+    }
+    return pf_ws_col_len(ws, j) == 1 && inequality_side(ws, j, row, a, eq)
+               ? PF_OK
+               : PF_REJECTED;
+}
+
+bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row)
+{
+    if (!eligible(ws, j, row) || (ws->row_tag[row] & PF_ROW_EQ) ||
+        pf_ws_col_len(ws, j) != 1)
+        return false;
+    const double a = pf_matrix_get(&ws->A, row, j);
+    Equation eq = {a, 0.0, ws->col_lo[j], ws->col_hi[j]};
+    return a != 0.0 && inequality_side(ws, j, row, a, &eq);
 }
 
 /* The interval of s = b - a_j x_j over the bounds of x_j. */
@@ -135,9 +219,10 @@ static int32_t other_column(const PfWorkspace *ws, int32_t j, int32_t row)
     return cols[0] == j ? cols[1] : cols[0];
 }
 
-static int32_t mode_of(const PfWorkspace *ws, int32_t j, int32_t row)
+static int32_t mode_of(const PfWorkspace *ws, int32_t j, int32_t row,
+                       const Equation *eq)
 {
-    if (!pf_finite(ws->col_lo[j]) && !pf_finite(ws->col_hi[j])) return SUB_DROPPED;
+    if (!pf_finite(eq->lower) && !pf_finite(eq->upper)) return SUB_DROPPED;
     /* Members of cones keep free bounds; their row stays. */
     if (pf_ws_row_len(ws, row) == 2 &&
         !(ws->col_tag[other_column(ws, j, row)] & PF_COL_IN_CONE))
@@ -171,7 +256,7 @@ static PfStatus moved_bounds(const PfWorkspace *ws, int32_t k, double ak, double
 
 /* ---- Record, then apply ------------------------------------------------- */
 
-static void record(PfWorkspace *ws, int32_t j, int32_t row, double pivot,
+static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
                    int32_t mode, double lower, double upper)
 {
     PfTape *tape = ws->tape;
@@ -181,8 +266,8 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, double pivot,
     const int32_t k = mode == SUB_MOVED ? other_column(ws, j, row) : -1;
     const double l = k >= 0 ? ws->col_lo[k] : 0.0, u = k >= 0 ? ws->col_hi[k] : 0.0;
     pf_tape_begin(tape, PF_REC_SUBSTITUTE);
-    pf_tape_push(tape, j, pivot);
-    pf_tape_push(tape, row, ws->row_lo[row]);
+    pf_tape_push(tape, j, eq->pivot);
+    pf_tape_push(tape, row, eq->rhs);
     pf_tape_push(tape, mode, ws->c[j]);
     pf_tape_push(tape, k >= 0 && lower != l, l);
     pf_tape_push(tape, k >= 0 && upper != u, u);
@@ -196,8 +281,11 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, double pivot,
     pf_tape_end(tape);
 }
 
-/* Works from the record, whose arrays stay put while the matrices move. */
-static void apply(PfWorkspace *ws, const SubRecord *s, double lower, double upper)
+/* Works from the record, whose arrays stay put while the matrices move. [lo, hi] is
+ * the interval of s that the bounds of x_j give; [lower, upper] the bounds of x_k
+ * for SUB_MOVED. */
+static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
+                  double lower, double upper)
 {
     if (s->cost != 0.0)
     {
@@ -217,8 +305,6 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lower, double uppe
         if (pf_finite(ws->row_hi[i]))
             pf_ws_set_side(ws, i, PF_UPPER, ws->row_hi[i] + scale * s->rhs);
     }
-    double lo, hi;
-    remaining_sides(s->pivot, s->rhs, ws->col_lo[s->j], ws->col_hi[s->j], &lo, &hi);
     pf_ws_remove_cols(ws, &s->j, 1, PF_COL_SUBSTITUTED);
     if (s->mode == SUB_KEPT)
     {
@@ -237,26 +323,25 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lower, double uppe
 
 PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row)
 {
-    double pivot = 0.0, lower = 0.0, upper = 0.0;
-    PfStatus status = check(ws, j, row, &pivot);
+    Equation eq;
+    PfStatus status = check(ws, j, row, &eq);
     if (status != PF_OK) return status;
-    const int32_t mode = mode_of(ws, j, row);
+    double lo, hi, lower = 0.0, upper = 0.0;
+    remaining_sides(eq.pivot, eq.rhs, eq.lower, eq.upper, &lo, &hi);
+    const int32_t mode = mode_of(ws, j, row, &eq);
     if (mode == SUB_MOVED)
     {
         const int32_t k = other_column(ws, j, row);
-        double lo, hi;
-        remaining_sides(pivot, ws->row_lo[row], ws->col_lo[j], ws->col_hi[j], &lo,
-                        &hi);
         status = moved_bounds(ws, k, pf_matrix_get(&ws->A, row, k), lo, hi, &lower,
                               &upper);
         if (status != PF_OK) return status;
     }
     if (ws->tape->failed) return PF_NO_MEMORY;
-    record(ws, j, row, pivot, mode, lower, upper);
+    record(ws, j, row, &eq, mode, lower, upper);
     if (ws->tape->failed) return PF_NO_MEMORY;
     const PfRecord last = pf_tape_record(ws->tape, ws->tape->count - 1);
     const SubRecord s = decode(&last);
-    apply(ws, &s, lower, upper);
+    apply(ws, &s, lo, hi, lower, upper);
     return PF_OK;
 }
 

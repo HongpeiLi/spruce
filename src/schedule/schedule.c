@@ -6,6 +6,7 @@
 #include "schedule.h"
 #include "core/clock.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 /* A level makes progress when it removes this share of the nonzeros (PSLP's rule).
@@ -205,4 +206,34 @@ void pf_schedule_stats_free(PfScheduleStats *stats)
 {
     free(stats->rules);
     memset(stats, 0, sizeof(*stats));
+}
+
+static int compare_ids(const void *a, const void *b)
+{
+    const int32_t x = *(const int32_t *) a, y = *(const int32_t *) b;
+    return (x > y) - (x < y);
+}
+
+PfStatus pf_rows_of_singletons(const PfContext *ctx, PfIntVec *rows)
+{
+    const PfWorkspace *ws = ctx->ws;
+    rows->count = 0;
+    if (pf_int_reserve(rows, ctx->n_rows + ctx->n_cols) != PF_OK)
+        return PF_NO_MEMORY;
+    for (int64_t k = 0; k < ctx->n_cols; ++k)
+    {
+        const int32_t j = ctx->cols[k];
+        if (pf_ws_col_live(ws, j) && pf_ws_col_len(ws, j) == 1)
+            rows->data[rows->count++] = pf_matrix_cols(&ws->AT, j)[0];
+    }
+    for (int64_t k = 0; k < ctx->n_rows; ++k)
+        rows->data[rows->count++] = ctx->rows[k];
+    if (rows->count > 1)
+        qsort(rows->data, (size_t) rows->count, sizeof(int32_t), compare_ids);
+    int64_t kept = 0;
+    for (int64_t k = 0; k < rows->count; ++k)
+        if (kept == 0 || rows->data[k] != rows->data[kept - 1])
+            rows->data[kept++] = rows->data[k];
+    rows->count = kept;
+    return PF_OK;
 }

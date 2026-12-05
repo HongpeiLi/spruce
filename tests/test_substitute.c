@@ -512,6 +512,139 @@ static int rays(void)
     return 0;
 }
 
+/* ---- The primitive: inequality rows ------------------------------------- */
+
+/* The cost of x2 pushes the row to its lower side, which it meets before x2 >= -10;
+ * x2 <= 3 is left on the row as s = x0 + x1 >= -2.
+ *   min x0 + x1 + 2 x2  s.t.  1 <= x0 + x1 + x2 <= 5,
+ *   x0, x1 in [0, 2], x2 in [-10, 3]. */
+static int inequality_kept(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1};
+    const double rl[] = {1}, ru[] = {5}, cl[] = {0, 0, -10}, cu[] = {2, 2, 3};
+    const double c[] = {1, 1, 2};
+    test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute_settles_side(f.ws, 2, 0));
+    CHECK(pf_substitute(f.ws, 2, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(f.ws->live_rows == 1 && f.ws->row_lo[0] == -2.0 &&
+          f.ws->row_hi[0] > 1e300);
+    CHECK(f.ws->c[0] == -1.0 && f.ws->c[1] == -1.0 && f.ws->c0 == 2.0);
+    /* Reduced: min -x0 - x1 + 2 s.t. x0 + x1 >= -2: x = (2, 2), z = (1, 1). */
+    const double x[] = {2, 2}, y[] = {0}, z[] = {1, 1};
+    CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
+    CHECK(f.x[2] == -3.0 && f.y[0] == -2.0 && f.z[2] == 0.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* The row implies both bounds of x1, and its cost pushes -x1 up: the row goes at
+ * its upper side, x1 = x0 - 3.
+ *   min x1  s.t.  -2 <= x0 - x1 <= 3,  x0 in [0, 1], x1 in [-5, 5]. */
+static int inequality_dropped(void)
+{
+    Fixture f;
+    const double A[] = {1, -1};
+    const double rl[] = {-2}, ru[] = {3}, cl[] = {0, -5}, cu[] = {1, 5};
+    const double c[] = {0, 1};
+    test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 1, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(!pf_ws_row_live(f.ws, 0) && f.ws->c[0] == 1.0 && f.ws->c0 == -3.0);
+    /* Reduced: min x0 - 3: x0 = 0, z0 = -1. */
+    const double x[] = {0}, y[] = {0}, z[] = {-1};
+    CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
+    CHECK(f.x[1] == -3.0 && f.y[0] == 1.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Without a cost, x0 can take the row to its upper side, which it meets before x0
+ * <= 10; x0 >= 0 moves to x1 as x1 <= 4, where the optimum puts x1.
+ *   min -x1  s.t.  x0 + x1 <= 4,  x0 in [0, 10], x1 in [1, 5]. */
+static int inequality_moved(void)
+{
+    Fixture f;
+    const double A[] = {1, 1};
+    const double rl[] = {-INFINITY}, ru[] = {4}, cl[] = {0, 1}, cu[] = {10, 5};
+    const double c[] = {0, -1};
+    test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(!pf_ws_row_live(f.ws, 0) && f.ws->col_lo[1] == 1.0 &&
+          f.ws->col_hi[1] == 4.0);
+    /* Reduced: min -x1, x1 in [1, 4]: x1 = 4 with z1 = 1 on the moved bound. */
+    const double x[] = {4}, y[] = {0}, z[] = {1};
+    CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
+    CHECK(f.x[0] == 0.0 && f.y[0] == 1.0 && f.z[0] == -1.0 && f.z[1] == 0.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Certificates through an inequality row: x0 <= 4 - x1 moves to x1 <= 4, which
+ * contradicts x1 >= 5; and an improving ray of min -x0 s.t. x0 <= x1. */
+static int inequality_certificates(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 0, 1};
+    const double rl[] = {-INFINITY, 5}, ru[] = {4, INFINITY};
+    const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {0, 0};
+    test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0) == PF_OK && f.ws->col_hi[1] == 4.0);
+    /* Reduced: x1 >= 5 and x1 <= 4: y = -1 on the row, z = 1 on the moved bound. */
+    const double y[] = {-1}, z[] = {1};
+    CHECK(replay(&f, PREFOS_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
+    CHECK(test_support(&f.t.p, f.y, f.z) < -0.5 && f.y[0] == 1.0);
+    close_fixture(&f);
+    const double A2[] = {1, -1};
+    const double rl2[] = {-INFINITY}, ru2[] = {0}, cl2[] = {0, 0};
+    const double cu2[] = {INFINITY, INFINITY}, c2[] = {-1, 0};
+    test_problem(&f.t, 1, 2, A2, rl2, ru2, cl2, cu2, c2);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0) == PF_OK && f.ws->c[1] == -1.0);
+    /* Reduced: min -x1, x1 >= 0: the ray d1 = 1. */
+    const double d[] = {1};
+    double slope = 0.0;
+    CHECK(replay(&f, PREFOS_RAY, d, NULL, NULL) == PF_OK && f.x[0] == 1.0);
+    CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
+    close_fixture(&f);
+    return 0;
+}
+
+/*   row 0: x0 + x1 + x2 + x4 <= 4,   row 1: x1 + x3 >= 1,
+ *   x0, x1 in [0, 1], x2 in [0, 5], x3 in [0.5, 10], x4 >= 0 with a quadratic term,
+ *   c = (-1, 0, 1, 0, -1). */
+static int inequality_rejections(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1, 0, 1, 0, 1, 0, 1, 0};
+    const double rl[] = {-INFINITY, 1}, ru[] = {4, INFINITY};
+    const double cl[] = {0, 0, 0, 0.5, 0}, cu[] = {1, 1, 5, 10, INFINITY};
+    const double c[] = {-1, 0, 1, 0, -1};
+    test_problem(&f.t, 2, 5, A, rl, ru, cl, cu, c);
+    const double Q[25] = {[24] = 1.0};
+    test_quadratic(&f.t, Q);
+    CHECK(open_fixture(&f) == 0);
+    const Snapshot before = snapshot(&f);
+    CHECK(pf_substitute(f.ws, 2, 0) == PF_REJECTED); /* pushed to the side -inf */
+    CHECK(pf_substitute(f.ws, 0, 0) == PF_REJECTED); /* row implies x0 <= 4 only */
+    CHECK(pf_substitute(f.ws, 1, 0) == PF_REJECTED); /* x1 is in two rows */
+    CHECK(pf_substitute(f.ws, 3, 1) == PF_REJECTED); /* x3 >= 0.5 is not implied */
+    CHECK(pf_substitute(f.ws, 4, 0) == PF_REJECTED); /* x4 is quadratic */
+    CHECK(unchanged(&f, before));
+    for (int32_t j = 0; j < 5; ++j)
+        CHECK(!pf_substitute_settles_side(f.ws, j, j == 3 ? 1 : 0));
+    /* Pushed up instead, x2 reaches the upper side before x2 <= 5. */
+    pf_ws_add_cost(f.ws, 2, -2.0);
+    CHECK(pf_substitute_settles_side(f.ws, 2, 0));
+    CHECK(pf_substitute(f.ws, 2, 0) == PF_OK && pf_ws_check(f.ws));
+    close_fixture(&f);
+    return 0;
+}
+
 /* ---- The primitive: rejections ------------------------------------------ */
 
 /*   row 0: x0 + x1 + x2 = 3        row 2: 0.001 x0 + x1 + x3 = 1
@@ -595,6 +728,11 @@ int main(void)
 {
     int failures = 0;
     RUN(free_singleton, failures);
+    RUN(inequality_kept, failures);
+    RUN(inequality_dropped, failures);
+    RUN(inequality_moved, failures);
+    RUN(inequality_certificates, failures);
+    RUN(inequality_rejections, failures);
     RUN(singleton_at_bound, failures);
     RUN(singleton_inside, failures);
     RUN(singleton_negative_pivot, failures);

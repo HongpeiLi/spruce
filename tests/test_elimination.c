@@ -21,8 +21,9 @@
 static PreFOSOptions *elimination_alone(void)
 {
     static const char *const others[] = {
-        "rule_dual_fixing",   "rule_propagation",      "rule_redundant_rows",
-        "rule_parallel_rows", "rule_parallel_columns", "relax_bounds"};
+        "rule_dual_fixing",           "rule_propagation",      "rule_redundant_rows",
+        "rule_parallel_rows",         "rule_parallel_columns", "relax_bounds",
+        "rule_singleton_inequalities"};
     PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
         if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)
@@ -88,6 +89,39 @@ static int rule_singleton_columns(void)
     test_problem(&t, 2, 4, A, rl2, ru, cl, cu, c);
     p = presolve(&t, true);
     CHECK(p && prefos_reduced(p)->n == 4 && prefos_reduced(p)->A.nnz == 6);
+    prefos_free(p);
+    return 0;
+}
+
+/* The problem of rule_singleton_columns, with the singleton columns of
+ * inequalities: in x0 + x1 <= 4, which the substitutions leave, the cost of x0
+ * pushes the row to its upper side, which it meets before x0 <= 10. x0 goes with the
+ * row, x1 <= 4 moves to x1, and the cost of x1 fixes it at 0: nothing is left. */
+static int rule_singleton_inequalities(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 1, 0, 1, -1, 0, 1};
+    const double rl[] = {4, 1}, ru[] = {4, 1};
+    const double cl[] = {0, 0, 0, -INFINITY}, cu[] = {10, 10, INFINITY, INFINITY};
+    const double c[] = {1, 2, 1, 1};
+    test_problem(&t, 2, 4, A, rl, ru, cl, cu, c);
+    PreFOSOptions *o = elimination_alone();
+    PreFOSPresolver *p = NULL;
+    CHECK(o &&
+          prefos_options_set(o, "rule_singleton_inequalities", 1.0) == PREFOS_OK);
+    const PreFOSStatus created = prefos_create(&t.p, o, &p);
+    prefos_options_free(o);
+    CHECK(created == PREFOS_OK && prefos_presolve(p) == PREFOS_OK);
+    double steps = 0.0;
+    CHECK(prefos_stat(p, "singleton_inequalities.steps", &steps) == PREFOS_OK &&
+          steps == 1.0);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r->n == 0 && r->A.rows == 0 && r->c0 == 1.0);
+    const double none[1] = {0};
+    double x[4], y[2], z[4];
+    CHECK(recover_api(p, &t, none, none, none, x, y, z) < 1e-12);
+    CHECK(x[0] == 4.0 && x[1] == 0.0 && x[2] == 0.0 && x[3] == -3.0);
+    CHECK(y[0] == 0.0 && y[1] == -1.0);
     prefos_free(p);
     return 0;
 }
@@ -345,6 +379,7 @@ int main(void)
 {
     int failures = 0;
     RUN(rule_singleton_columns, failures);
+    RUN(rule_singleton_inequalities, failures);
     RUN(rule_implied_free, failures);
     RUN(rule_prefers_free, failures);
     RUN(rule_singleton_quadratic, failures);

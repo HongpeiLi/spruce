@@ -26,8 +26,6 @@
 
 #include "schedule/rule.h"
 
-#include <stdlib.h>
-
 static bool enabled(const PfOptions *o)
 {
     return o->rule_singleton_columns != 0.0;
@@ -125,34 +123,11 @@ static void plan_row(const PfContext *ctx, int32_t i)
     pf_plan_end(ctx->plans);
 }
 
-static int compare_ids(const void *a, const void *b)
-{
-    const int32_t x = *(const int32_t *) a, y = *(const int32_t *) b;
-    return (x > y) - (x < y);
-}
-
-/* The rows to look at, each once: those of the candidate singleton columns and the
- * candidate rows. */
 static void find(const PfContext *ctx)
 {
-    const PfWorkspace *ws = ctx->ws;
     PfIntVec rows = {0};
-    if (pf_int_reserve(&rows, ctx->n_rows + ctx->n_cols) != PF_OK)
-    {
-        ctx->plans->failed = true;
-        return;
-    }
-    for (int64_t k = 0; k < ctx->n_cols; ++k)
-    {
-        const int32_t j = ctx->cols[k];
-        if (pf_ws_col_live(ws, j) && pf_ws_col_len(ws, j) == 1)
-            rows.data[rows.count++] = pf_matrix_cols(&ws->AT, j)[0];
-    }
-    for (int64_t k = 0; k < ctx->n_rows; ++k) rows.data[rows.count++] = ctx->rows[k];
-    if (rows.count > 1)
-        qsort(rows.data, (size_t) rows.count, sizeof(int32_t), compare_ids);
-    for (int64_t k = 0; k < rows.count; ++k)
-        if (k == 0 || rows.data[k] != rows.data[k - 1]) plan_row(ctx, rows.data[k]);
+    if (pf_rows_of_singletons(ctx, &rows) != PF_OK) ctx->plans->failed = true;
+    for (int64_t k = 0; k < rows.count; ++k) plan_row(ctx, rows.data[k]);
     pf_int_free(&rows);
 }
 

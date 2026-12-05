@@ -7,17 +7,25 @@
 
 extern const PfRule pf_rule_fixed_columns, pf_rule_empty_rows, pf_rule_empty_columns,
     pf_rule_singleton_rows, pf_rule_dual_fixing, pf_rule_singleton_columns,
-    pf_rule_doubleton_equations, pf_rule_propagation, pf_rule_redundant_rows,
-    pf_rule_parallel_rows, pf_rule_parallel_columns, pf_rule_relax_bounds;
+    pf_rule_singleton_inequalities, pf_rule_doubleton_equations, pf_rule_propagation,
+    pf_rule_redundant_rows, pf_rule_parallel_rows, pf_rule_parallel_columns,
+    pf_rule_relax_bounds;
 
 /* Within a level, rules run in this order. */
 static const PfRule *const rules[] = {
-    &pf_rule_fixed_columns,       &pf_rule_empty_rows,
-    &pf_rule_empty_columns,       &pf_rule_singleton_rows,
-    &pf_rule_dual_fixing,         &pf_rule_singleton_columns,
-    &pf_rule_doubleton_equations, &pf_rule_propagation,
-    &pf_rule_redundant_rows,      &pf_rule_parallel_rows,
-    &pf_rule_parallel_columns,    &pf_rule_relax_bounds,
+    &pf_rule_fixed_columns,
+    &pf_rule_empty_rows,
+    &pf_rule_empty_columns,
+    &pf_rule_singleton_rows,
+    &pf_rule_dual_fixing,
+    &pf_rule_singleton_columns,
+    &pf_rule_singleton_inequalities,
+    &pf_rule_doubleton_equations,
+    &pf_rule_propagation,
+    &pf_rule_redundant_rows,
+    &pf_rule_parallel_rows,
+    &pf_rule_parallel_columns,
+    &pf_rule_relax_bounds,
 };
 
 const PfRule *const *pf_rules(int32_t *count)
