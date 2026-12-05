@@ -58,12 +58,17 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
 - **Plans.** One helper per primitive (`schedule/plan.h`). The committer applies the steps
   of a plan in order and stops the plan at the first rejected step. Order the steps so that
   each makes the next one valid (the bound before the drop of a singleton row).
-- **Scope.** LP rules act only on columns where `pf_col_linear(tag)` holds (not in a cone,
-  `Q`, `R` or `G`).
+- **Scope.** Rules that remove, substitute or merge columns, or argue from costs (dual
+  fixing), act only on columns where `pf_col_linear(tag)` holds (not in a cone, `Q`, `R`
+  or `G`). Rules that only tighten or relax bounds act on every column outside a direct
+  cone: a bound the rows imply holds whatever the objective, and the inverse of `bound`
+  moves a multiplier between the bound and its proof row without touching `x`.
 - **Infeasibility and unboundedness** are proved by primitives and proof steps (a bound
   crossing the other bound, `pf_plan_infeasible_row`, `pf_plan_unbounded_column`, an empty
   column with an improving infinite bound); a rule proposes the step that exposes them.
 - **Cost.** A rule should do work proportional to its candidates, not to the problem.
+- **Memory.** A rule that cannot allocate its scratch memory sets `ctx->plans->failed`
+  and returns; the schedule then stops with `PF_NO_MEMORY`.
 
 Register a new rule in `src/rules/registry.c` (the order within a level is the run order)
 and give it an option in `src/options/options.def`.
