@@ -86,6 +86,11 @@ void pf_plan_infeasible_row(PfPlans *plans, int32_t i)
     add(plans, (PfStep) {PF_STEP_INFEASIBLE_ROW, i, 0, 0, 0.0, 0.0});
 }
 
+void pf_plan_unbounded_column(PfPlans *plans, int32_t j)
+{
+    add(plans, (PfStep) {PF_STEP_UNBOUNDED_COLUMN, j, 0, 0, 0.0, 0.0});
+}
+
 void pf_plans_clear(PfPlans *plans)
 {
     plans->n_steps = plans->n_plans = 0;
@@ -119,6 +124,8 @@ PfStatus pf_step_apply(PfWorkspace *ws, const PfStep *s)
             return pf_fix_at_infinity(ws, s->a, (PfSide) s->b);
         case PF_STEP_INFEASIBLE_ROW:
             return pf_prove_infeasible_row(ws, s->a);
+        case PF_STEP_UNBOUNDED_COLUMN:
+            return pf_prove_unbounded_column(ws, s->a);
     }
     return PF_REJECTED;
 }
