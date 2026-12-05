@@ -66,7 +66,13 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
 - **Infeasibility and unboundedness** are proved by primitives and proof steps (a bound
   crossing the other bound, `pf_plan_infeasible_row`, `pf_plan_unbounded_column`, an empty
   column with an improving infinite bound); a rule proposes the step that exposes them.
-- **Cost.** A rule should do work proportional to its candidates, not to the problem.
+- **Cost.** TRIVIAL and FAST rules do work proportional to their candidates, not to
+  the problem: they run to a fixed point, over and over. MEDIUM rules may scan the
+  whole problem, because the schedule runs MEDIUM O(log nnz) times (each further
+  cycle must remove 5% of the nonzeros), and FINAL rules run once. A rule that scans
+  still skips a run without candidates, which has nothing new to find, and acts only
+  on what changed: parallel rows hash every row but propose only the groups that hold
+  a candidate.
 - **Memory.** A rule that cannot allocate its scratch memory sets `ctx->plans->failed`
   and returns; the schedule then stops with `PF_NO_MEMORY`.
 

@@ -21,7 +21,8 @@
  *     not compound along chains of removals.
  *
  * A fixed column keeps its bounds, and singleton rows, which the trivial rules turn
- * into bounds, prove nothing. One pass costs O(nnz) after sorting the columns. */
+ * into bounds, prove nothing. One pass costs O(nnz + m + n): a counting sort of the
+ * columns by length, then one scan of each column for both of its bounds. */
 
 #include "schedule/rule.h"
 
@@ -46,18 +47,13 @@ typedef struct
     int32_t *proved;
 } Relaxation;
 
+/* A row that implies a bound of x_j. */
 typedef struct
 {
+    int32_t row; /* -1: none */
     int64_t len;
-    int32_t col;
-} Order;
-
-static int shortest_first(const void *x, const void *y)
-{
-    const Order *a = x, *b = y;
-    if (a->len != b->len) return a->len < b->len ? -1 : 1;
-    return (a->col > b->col) - (a->col < b->col);
-}
+    double a; /* the coefficient of x_j in the row */
+} Proof;
 
 /* The contribution of column j with coefficient a, given the sides in `removed`. */
 static PfContribution contribution(const PfWorkspace *ws, int32_t j, double a,
@@ -99,26 +95,35 @@ static double implied(const Relaxation *r, int32_t i, int32_t j, double a,
     return (row_side - rest) / a;
 }
 
-/* The shortest row that implies the bound of x_j on `side` (the first on ties), or
- * -1. */
-static int32_t proof_row(const Relaxation *r, int32_t j, PfSide side)
+/* For each finite bound of x_j that no planned proof needs, the shortest row that
+ * implies it (the first on ties): proof[side], with row -1 when there is none. One
+ * scan serves both sides: removing one bound of x_j leaves what its rows imply for
+ * the other unchanged, since `implied` takes x_j out of the activities. */
+static void proof_rows(const Relaxation *r, int32_t j, Proof proof[2])
 {
     const PfWorkspace *ws = r->ws;
-    const double bound = side == PF_UPPER ? ws->col_hi[j] : ws->col_lo[j];
+    const double bound[2] = {ws->col_lo[j], ws->col_hi[j]};
+    bool wanted[2];
+    for (int s = PF_LOWER; s <= PF_UPPER; ++s)
+    {
+        proof[s].row = -1;
+        wanted[s] = pf_finite(bound[s]) && !(r->needed[j] & bit((PfSide) s));
+    }
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *vals = pf_matrix_vals(&ws->AT, j);
-    int32_t best = -1;
-    int64_t best_len = 0;
     for (int64_t k = 0; k < pf_ws_col_len(ws, j); ++k)
     {
         const int32_t i = rows[k];
         const int64_t len = pf_ws_row_len(ws, i);
-        if (len < 2 || (best >= 0 && len >= best_len)) continue;
-        const double v = implied(r, i, j, vals[k], side);
-        if (side == PF_UPPER ? pf_le(v, bound, &ws->nm) : pf_ge(v, bound, &ws->nm))
-            best = i, best_len = len;
+        for (int s = PF_LOWER; s <= PF_UPPER && len >= 2; ++s)
+        {
+            if (!wanted[s] || (proof[s].row >= 0 && len >= proof[s].len)) continue;
+            const double v = implied(r, i, j, vals[k], (PfSide) s);
+            if (s == PF_UPPER ? pf_le(v, bound[s], &ws->nm)
+                              : pf_ge(v, bound[s], &ws->nm))
+                proof[s] = (Proof) {i, len, vals[k]};
+        }
     }
-    return best;
 }
 
 /* Marks as needed the bound of column k that an activity of a row uses: the
@@ -151,17 +156,14 @@ static void hold(Relaxation *r, int32_t i, int32_t j, bool min_activity)
     }
 }
 
-/* Removes the bound of x_j on `side` if a row implies it. */
-static void try_remove(Relaxation *r, PfPlans *plans, int32_t j, PfSide side)
+/* Plans the removal of the bound of x_j on `side`, which `proof` implies, and
+ * counts it in the activities. */
+static void remove_bound(Relaxation *r, PfPlans *plans, int32_t j, PfSide side,
+                         Proof proof)
 {
     const PfWorkspace *ws = r->ws;
-    const double bound = side == PF_UPPER ? ws->col_hi[j] : ws->col_lo[j];
-    if (!pf_finite(bound) || (r->needed[j] & bit(side))) return;
-    const int32_t proof = proof_row(r, j, side);
-    if (proof < 0) return;
-    pf_plan_bound(plans, j, side, side == PF_UPPER ? PF_INF : -PF_INF, proof);
-    const double a = pf_matrix_get(&ws->A, proof, j);
-    hold(r, proof, j, (side == PF_UPPER) == (a > 0.0));
+    pf_plan_bound(plans, j, side, side == PF_UPPER ? PF_INF : -PF_INF, proof.row);
+    hold(r, proof.row, j, (side == PF_UPPER) == (proof.a > 0.0));
     const uint8_t before = r->removed[j], after = before | bit(side);
     r->removed[j] = after;
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
@@ -186,6 +188,30 @@ static bool enabled(const PfOptions *o)
     return o->relax_bounds != 0.0;
 }
 
+/* The relaxable candidates, shortest first and in increasing order on ties: a
+ * counting sort by length. Returns their number, or -1 without memory. */
+static int64_t shortest_first(const PfContext *ctx, int32_t *order)
+{
+    const PfWorkspace *ws = ctx->ws;
+    uint8_t *candidate = calloc((size_t) (ws->n > 0 ? ws->n : 1), 1);
+    int64_t *start = calloc((size_t) ws->m + 2, sizeof(int64_t)); /* by length */
+    int64_t count = -1;
+    if (candidate && start)
+    {
+        for (int64_t k = 0; k < ctx->n_cols; ++k)
+            candidate[ctx->cols[k]] = relaxable(ws, ctx->cols[k]);
+        for (int32_t j = 0; j < ws->n; ++j)
+            if (candidate[j]) ++start[pf_ws_col_len(ws, j) + 1];
+        for (int32_t len = 0; len <= ws->m; ++len) start[len + 1] += start[len];
+        count = start[ws->m + 1];
+        for (int32_t j = 0; j < ws->n; ++j)
+            if (candidate[j]) order[start[pf_ws_col_len(ws, j)]++] = j;
+    }
+    free(candidate);
+    free(start);
+    return count;
+}
+
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
@@ -193,24 +219,23 @@ static void find(const PfContext *ctx)
     const size_t n = (size_t) (ws->n > 0 ? ws->n : 1);
     Relaxation r = {ws, malloc(m * sizeof(PfActivity)), calloc(n, 1), calloc(n, 1),
                     calloc(2 * m, sizeof(int32_t))};
-    Order *order =
-        malloc((size_t) (ctx->n_cols > 0 ? ctx->n_cols : 1) * sizeof(Order));
-    if (!r.act || !r.removed || !r.needed || !r.proved || !order)
+    int32_t *order = malloc(n * sizeof(int32_t));
+    const int64_t count = r.act && r.removed && r.needed && r.proved && order
+                              ? shortest_first(ctx, order)
+                              : -1;
+    if (count < 0)
         ctx->plans->failed = true;
     else
-    {
         memcpy(r.act, ws->act, (size_t) ws->m * sizeof(PfActivity));
-        int64_t count = 0;
-        for (int64_t k = 0; k < ctx->n_cols; ++k)
-            if (relaxable(ws, ctx->cols[k]))
-                order[count++] =
-                    (Order) {pf_ws_col_len(ws, ctx->cols[k]), ctx->cols[k]};
-        qsort(order, (size_t) count, sizeof(Order), shortest_first);
-        for (int64_t k = 0; k < count; ++k)
-        {
-            try_remove(&r, ctx->plans, order[k].col, PF_UPPER);
-            try_remove(&r, ctx->plans, order[k].col, PF_LOWER);
-        }
+    for (int64_t k = 0; k < count; ++k)
+    {
+        const int32_t j = order[k];
+        Proof proof[2];
+        proof_rows(&r, j, proof);
+        if (proof[PF_UPPER].row >= 0)
+            remove_bound(&r, ctx->plans, j, PF_UPPER, proof[PF_UPPER]);
+        if (proof[PF_LOWER].row >= 0)
+            remove_bound(&r, ctx->plans, j, PF_LOWER, proof[PF_LOWER]);
     }
     free(r.act);
     free(r.removed);

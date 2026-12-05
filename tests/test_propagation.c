@@ -566,6 +566,28 @@ static int relax_needed(void)
     return 0;
 }
 
+/* Columns are visited shortest first, whatever their indices:
+ *   r0: x0 - x1 <= 0,  r1: x1 - x0 <= 0,  r2: x0 + x2 <= 5,  x in [0, 1].
+ * x0 = x1, so the bounds of one of them go. x1, with two entries, comes before x0,
+ * with three: the bounds of x1 go, through r1 and r0, and those of x0 stay. */
+static int relax_shortest_first(void)
+{
+    Fixture f;
+    const double A[] = {1, -1, 0, -1, 1, 0, 1, 0, 1};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY}, ru[] = {0, 0, 5};
+    const double cl[] = {0, 0, 0}, cu[] = {1, 1, 1}, c[] = {0, 0, 0};
+    test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 2 && f.tape.count == 2);
+    CHECK(isinf(f.ws->col_lo[1]) && isinf(f.ws->col_hi[1]));
+    CHECK(f.ws->col_lo[0] == 0.0 && f.ws->col_hi[0] == 1.0);
+    CHECK(f.ws->col_lo[2] == 0.0 && f.ws->col_hi[2] == 1.0);
+    CHECK(proof_of(&f, 0) == 1 && proof_of(&f, 1) == 0);
+    close_fixture(&f);
+    return 0;
+}
+
 /* min -x1  s.t.  x0 + x1 <= 1,  x in [0, 1]: the interior-point preset removes
  * both upper bounds, although x1 <= 1 is active at the optimum (0, 1). */
 static int relax_recovery(void)
@@ -608,6 +630,7 @@ int main(void)
     RUN(redundant_recovery, failures);
     RUN(relax_bounds, failures);
     RUN(relax_needed, failures);
+    RUN(relax_shortest_first, failures);
     RUN(relax_recovery, failures);
     return failures != 0;
 }
