@@ -6,6 +6,7 @@
 #include "core/maintain.h"
 #include "core/workspace.h"
 #include "primitives/tape.h"
+#include "schedule/rule.h"
 #include "support.h"
 #include "test.h"
 
@@ -172,29 +173,48 @@ static bool locks_recomputed(const PfWorkspace *ws)
     return true;
 }
 
-/* How often (kind, id) entered the change stream since `cursor`. */
-static int emitted(const PfChanges *log, int64_t cursor, PfChangeKind kind,
-                   int32_t id)
+/* Subscribes to each kind of change alone, subscriber k to kind k, and then to the
+ * kinds of each rule. */
+static void subscribe(PfWorkspace *ws)
 {
-    int count = 0;
-    for (int64_t k = cursor - log->base; k < log->count; ++k)
-        count += log->kind[k] == kind && log->id[k] == id;
-    return count;
+    for (int32_t kind = 0; kind < PF_CHANGE_KINDS; ++kind)
+        pf_changes_subscribe(&ws->changes, PF_CHANGE(kind));
+    int32_t n_rules;
+    const PfRule *const *rules = pf_rules(&n_rules);
+    for (int32_t r = 0; r < n_rules; ++r)
+        pf_changes_subscribe(&ws->changes, rules[r]->watches);
 }
 
-/* The events of a combination into row `target` whose changed columns are
- * `changed`, of which the first `structural` gained or lost their entry. */
-static bool combine_events(const PfWorkspace *ws, int64_t cursor, int32_t target,
-                           const int32_t *changed, int count, int structural)
+static bool same_ids(const PfIntVec *v, const int32_t *ids, int64_t count)
 {
-    for (int k = 0; k < count; ++k)
-        if (emitted(&ws->changes, cursor, PF_COL_LOCKS, changed[k]) != 1 ||
-            emitted(&ws->changes, cursor, PF_COL_SIZE, changed[k]) !=
-                (k < structural))
-            return false;
-    return emitted(&ws->changes, cursor, PF_ROW_COEFS, target) == 1 &&
-           emitted(&ws->changes, cursor, PF_ROW_SIZE, target) == 1 &&
-           emitted(&ws->changes, cursor, PF_ROW_ACTIVITY, target) == 1;
+    return v->count == count &&
+           (count == 0 ||
+            memcmp(v->data, ids, (size_t) count * sizeof(int32_t)) == 0);
+}
+
+/* What the subscribers to single kinds receive from a combination into row
+ * `target` whose changed columns are `changed`, in the order of the merge, of which
+ * the first `structural` gained or lost their entry: the target and these columns
+ * in the kinds they changed in, and nothing else. */
+static bool combine_events(PfWorkspace *ws, int32_t target, const int32_t *changed,
+                           int count, int structural)
+{
+    bool ok = true;
+    for (int32_t kind = 0; kind < PF_CHANGE_KINDS; ++kind)
+    {
+        PfIntVec rows = {0}, cols = {0};
+        pf_changes_take(&ws->changes, kind, &rows, &cols);
+        const bool row =
+            kind == PF_ROW_SIZE || kind == PF_ROW_COEFS || kind == PF_ROW_ACTIVITY;
+        ok = ok && same_ids(&rows, &target, row ? 1 : 0) &&
+             same_ids(&cols, changed,
+                      kind == PF_COL_LOCKS  ? count
+                      : kind == PF_COL_SIZE ? structural
+                                            : 0);
+        pf_int_free(&rows);
+        pf_int_free(&cols);
+    }
+    return ok;
 }
 
 /*   row 0:  x0 + 2 x1 + 3 x2 + x4 - x5 + 3 x6 + 0.3 x7 + 4 x9 <= 10   (target)
@@ -222,12 +242,11 @@ static void short_sources(TestProblem *t)
 }
 
 /* Checks after one combination entry by entry into row 0. */
-static int after_short(const PfWorkspace *ws, int64_t cursor, int32_t updates)
+static int after_short(const PfWorkspace *ws, int32_t updates)
 {
     CHECK(pf_ws_check(ws) && ws->failed == PF_OK);
     CHECK(activity_close(ws, 0, 1e-12) && ws->act[0].updates == updates);
     CHECK(locks_recomputed(ws));
-    CHECK(cursor < pf_changes_end(&ws->changes));
     return 0;
 }
 
@@ -238,59 +257,55 @@ static int combine_short(void)
     short_sources(&t);
     CHECK(open_fixture(&f, &t.p) == 0);
     PfWorkspace *ws = f.ws;
-    /* Row 0 - row 1: x0 goes and x8, which row 0 lacks, comes in. */
-    int64_t cursor = pf_changes_end(&ws->changes);
+    subscribe(ws);
+    /* Row 0 - row 1: x0 goes and x8, which row 0 lacks, comes in. The other columns
+     * of row 0 are not reported. */
     pf_ws_combine_by_entry(ws, 0, -1.0, 1, 0);
     const int32_t c1[] = {1, 2, 4, 5, 6, 7, 8, 9};
     const double v1[] = {2, 3, 1, -1, 3, 0.3, -2, 4};
-    CHECK(row_is(ws, 0, 8, c1, v1) && after_short(ws, cursor, 1) == 0);
+    CHECK(row_is(ws, 0, 8, c1, v1) && after_short(ws, 1) == 0);
     CHECK(pf_ws_col_len(ws, 0) == 1 && pf_ws_col_len(ws, 8) == 2);
     const int32_t changed1[] = {0, 8};
-    CHECK(combine_events(ws, cursor, 0, changed1, 2, 2));
-    CHECK(emitted(&ws->changes, cursor, PF_COL_LOCKS, 1) == 0); /* untouched */
+    CHECK(combine_events(ws, 0, changed1, 2, 2));
     /* Infinite contributions: x5 (huge upper bound, negative coefficient) to the
      * minimum, x2 and x8 (no lower bound, negative coefficient) to the maximum. */
     CHECK(ws->act[0].inf_min == 1 && ws->act[0].inf_max == 2);
     /* Row 0 - row 2: row 0 holds both columns; x1 goes and x2 cancels exactly. */
-    cursor = pf_changes_end(&ws->changes);
     pf_ws_combine_by_entry(ws, 0, -1.0, 2, 1);
     const int32_t c2[] = {4, 5, 6, 7, 8, 9};
     const double v2[] = {1, -1, 3, 0.3, -2, 4};
-    CHECK(row_is(ws, 0, 6, c2, v2) && after_short(ws, cursor, 2) == 0);
+    CHECK(row_is(ws, 0, 6, c2, v2) && after_short(ws, 2) == 0);
     CHECK(pf_ws_col_len(ws, 1) == 1 && pf_ws_col_len(ws, 2) == 1);
     const int32_t changed2[] = {1, 2};
-    CHECK(combine_events(ws, cursor, 0, changed2, 2, 2));
+    CHECK(combine_events(ws, 0, changed2, 2, 2));
     /* Row 0 + 3 row 3: x6 goes, 0.3 - 3 * 0.1 is rounding residue and goes too,
      * and the free column x3 comes in. */
     CHECK(0.3 + 3.0 * -0.1 != 0.0);
-    cursor = pf_changes_end(&ws->changes);
     pf_ws_combine_by_entry(ws, 0, 3.0, 3, 6);
     const int32_t c3[] = {3, 4, 5, 8, 9};
     const double v3[] = {3, 1, -1, -2, 4};
-    CHECK(row_is(ws, 0, 5, c3, v3) && after_short(ws, cursor, 3) == 0);
+    CHECK(row_is(ws, 0, 5, c3, v3) && after_short(ws, 3) == 0);
     CHECK(pf_ws_col_len(ws, 3) == 2 && pf_ws_col_len(ws, 6) == 1 &&
           pf_ws_col_len(ws, 7) == 1);
     const int32_t changed3[] = {3, 6, 7};
-    CHECK(combine_events(ws, cursor, 0, changed3, 3, 3));
+    CHECK(combine_events(ws, 0, changed3, 3, 3));
     CHECK(ws->act[0].inf_min == 2 && ws->act[0].inf_max == 2); /* x3 is free */
     /* Row 0 + 2 row 4: x5 cancels, and x9 goes although row 4 lacks it. */
-    cursor = pf_changes_end(&ws->changes);
     pf_ws_combine_by_entry(ws, 0, 2.0, 4, 9);
     const int32_t c4[] = {3, 4, 8};
     const double v4[] = {3, 1, -2};
-    CHECK(row_is(ws, 0, 3, c4, v4) && after_short(ws, cursor, 4) == 0);
+    CHECK(row_is(ws, 0, 3, c4, v4) && after_short(ws, 4) == 0);
     CHECK(pf_ws_col_len(ws, 5) == 1 && pf_ws_col_len(ws, 9) == 0);
     const int32_t changed4[] = {5, 9};
-    CHECK(combine_events(ws, cursor, 0, changed4, 2, 2));
+    CHECK(combine_events(ws, 0, changed4, 2, 2));
     /* Row 0 + 0.5 row 1, nothing eliminated: x0 comes back and x8 is updated in
      * place, which changes no size. */
-    cursor = pf_changes_end(&ws->changes);
     pf_ws_combine_by_entry(ws, 0, 0.5, 1, -1);
     const int32_t c5[] = {0, 3, 4, 8};
     const double v5[] = {0.5, 3, 1, -1};
-    CHECK(row_is(ws, 0, 4, c5, v5) && after_short(ws, cursor, 5) == 0);
+    CHECK(row_is(ws, 0, 4, c5, v5) && after_short(ws, 5) == 0);
     const int32_t changed5[] = {0, 8};
-    CHECK(combine_events(ws, cursor, 0, changed5, 2, 1));
+    CHECK(combine_events(ws, 0, changed5, 2, 1));
     close_fixture(&f);
     return 0;
 }
@@ -336,10 +351,26 @@ static bool same_matrix(const PfMatrix *a, const PfMatrix *b)
     return true;
 }
 
+/* Takes what subscriber s received in both workspaces: the same lines in the same
+ * order. */
+static bool same_received(PfWorkspace *a, PfWorkspace *b, int32_t s)
+{
+    PfIntVec rows_a = {0}, cols_a = {0}, rows_b = {0}, cols_b = {0};
+    pf_changes_take(&a->changes, s, &rows_a, &cols_a);
+    pf_changes_take(&b->changes, s, &rows_b, &cols_b);
+    const bool same = same_ids(&rows_a, rows_b.data, rows_b.count) &&
+                      same_ids(&cols_a, cols_b.data, cols_b.count);
+    pf_int_free(&rows_a);
+    pf_int_free(&cols_a);
+    pf_int_free(&rows_b);
+    pf_int_free(&cols_b);
+    return same;
+}
+
 /* Two workspaces that went through the same combinations, one entry by entry and
- * one by merges: the same A, A', locks and change stream, and activities that agree
- * with each other and with an exact recomputation. */
-static bool same_state(const PfWorkspace *entry, const PfWorkspace *merge)
+ * one by merges: the same A, A', locks and lines for every subscriber, and
+ * activities that agree with each other and with an exact recomputation. */
+static bool same_state(PfWorkspace *entry, PfWorkspace *merge)
 {
     if (entry->failed != PF_OK || merge->failed != PF_OK ||
         !same_matrix(&entry->A, &merge->A) || !same_matrix(&entry->AT, &merge->AT))
@@ -348,13 +379,9 @@ static bool same_state(const PfWorkspace *entry, const PfWorkspace *merge)
         if (entry->locks[j].up != merge->locks[j].up ||
             entry->locks[j].down != merge->locks[j].down)
             return false;
-    /* The streams start out unallocated, which memcmp must not see. */
-    const PfChanges *a = &entry->changes, *b = &merge->changes;
-    if (a->count != b->count || a->base != b->base ||
-        (a->count > 0 &&
-         (memcmp(a->kind, b->kind, (size_t) a->count) != 0 ||
-          memcmp(a->id, b->id, (size_t) a->count * sizeof(int32_t)) != 0)))
-        return false;
+    if (entry->changes.subscribers != merge->changes.subscribers) return false;
+    for (int32_t s = 0; s < entry->changes.subscribers; ++s)
+        if (!same_received(entry, merge, s)) return false;
     for (int32_t i = 0; i < entry->m; ++i)
     {
         const PfActivity x = entry->act[i], y = merge->act[i];
@@ -502,6 +529,8 @@ static int combine_paths_agree(void)
     Fixture entry, merge;
     CHECK(open_fixture(&entry, &r.p) == 0 && open_fixture(&merge, &r.p) == 0);
     PfWorkspace *a = entry.ws, *b = merge.ws;
+    subscribe(a);
+    subscribe(b);
     CHECK(same_state(a, b));
     int64_t moves = 0, repacks = 0, fills = 0, cancellations = 0;
     for (int step = 0; step < 600; ++step)
@@ -555,6 +584,8 @@ static int combine_repack(void)
     {
         Fixture entry, merge;
         CHECK(open_fixture(&entry, &t.p) == 0 && open_fixture(&merge, &t.p) == 0);
+        subscribe(entry.ws);
+        subscribe(merge.ws);
         const int64_t before = entry.ws->A.capacity;
         CHECK(pf_matrix_reserve(&entry.ws->A, 2, spare) == PF_OK &&
               pf_matrix_reserve(&merge.ws->A, 2, spare) == PF_OK);
@@ -575,29 +606,65 @@ static int combine_repack(void)
     return 0;
 }
 
-static int change_stream(void)
+/* A subscriber receives the lines that changed in the kinds it watches since it
+ * subscribed or last took them, each once, in the order of their first change. */
+static int subscriptions(void)
 {
     TestProblem t;
     Fixture f;
     sample(&t);
     CHECK(open_fixture(&f, &t.p) == 0);
     PfWorkspace *ws = f.ws;
-    const int64_t cursor = pf_changes_end(&ws->changes);
-    pf_ws_set_bound(ws, 0, PF_LOWER, 1.0);
+    pf_ws_set_bound(ws, 1, PF_UPPER, 5.0); /* before any subscriber */
+    const int32_t bounds =
+        pf_changes_subscribe(&ws->changes, PF_CHANGE(PF_COL_BOUNDS));
+    const int32_t activity =
+        pf_changes_subscribe(&ws->changes, PF_CHANGE(PF_ROW_ACTIVITY));
+    pf_ws_set_bound(ws, 0, PF_LOWER, 1.0); /* x0 is in rows 0 and 1, x3 in row 2 */
+    pf_ws_set_bound(ws, 3, PF_UPPER, 0.5);
     pf_ws_set_bound(ws, 0, PF_UPPER, 2.0);
     PfIntVec rows = {0}, cols = {0};
-    CHECK(pf_changes_collect(&ws->changes, cursor, PF_CHANGE(PF_COL_BOUNDS), &rows,
-                             &cols, ws->mark_row, ws->mark_col) == PF_OK);
-    CHECK(rows.count == 0 && cols.count == 1 && cols.data[0] == 0);
-    cols.count = 0;
-    CHECK(pf_changes_collect(&ws->changes, cursor, PF_CHANGE(PF_ROW_ACTIVITY), &rows,
-                             &cols, ws->mark_row, ws->mark_col) == PF_OK);
-    CHECK(rows.count == 2 && cols.count == 0); /* rows 0 and 1, each once */
-    pf_changes_truncate(&ws->changes, pf_changes_end(&ws->changes));
-    CHECK(ws->changes.count == 0);
+    pf_changes_take(&ws->changes, bounds, &rows, &cols);
+    const int32_t first[] = {0, 3};
+    CHECK(same_ids(&rows, NULL, 0) && same_ids(&cols, first, 2));
+    pf_changes_take(&ws->changes, activity, &rows, &cols);
+    const int32_t touched[] = {0, 1, 2};
+    CHECK(same_ids(&rows, touched, 3) && same_ids(&cols, NULL, 0));
+    /* Taken lines are pending again from their next change. */
+    pf_changes_take(&ws->changes, bounds, &rows, &cols);
+    CHECK(same_ids(&rows, NULL, 0) && same_ids(&cols, NULL, 0));
+    pf_ws_set_bound(ws, 3, PF_LOWER, 0.25);
+    pf_ws_set_bound(ws, 0, PF_LOWER, 1.5);
+    pf_changes_take(&ws->changes, bounds, &rows, &cols);
+    const int32_t again[] = {3, 0};
+    CHECK(same_ids(&cols, again, 2));
+    /* A generated row beyond the rows covered so far is covered when it changes. */
+    const int32_t sizes = pf_changes_subscribe(&ws->changes, PF_CHANGE(PF_ROW_SIZE));
+    pf_changes_emit(&ws->changes, PF_ROW_SIZE, 5000);
+    pf_changes_emit(&ws->changes, PF_ROW_SIZE, 1);
+    pf_changes_emit(&ws->changes, PF_ROW_SIZE, 5000);
+    pf_changes_take(&ws->changes, sizes, &rows, &cols);
+    const int32_t generated[] = {5000, 1};
+    CHECK(same_ids(&rows, generated, 2) && !ws->changes.failed);
     pf_int_free(&rows);
     pf_int_free(&cols);
     close_fixture(&f);
+    /* Every bit of the masks works, and one more subscriber is refused. */
+    PfChanges changes = {0};
+    for (int32_t s = 0; s < PF_MAX_SUBSCRIBERS; ++s)
+        CHECK(pf_changes_subscribe(&changes, PF_CHANGE(PF_COL_SIZE)) == s);
+    CHECK(pf_changes_subscribe(&changes, PF_CHANGE(PF_COL_SIZE)) == -1);
+    pf_changes_emit(&changes, PF_COL_SIZE, 7);
+    pf_changes_emit(&changes, PF_COL_SIZE, 7);
+    const int32_t seven[] = {7};
+    for (int32_t s = 0; s < PF_MAX_SUBSCRIBERS; ++s)
+    {
+        pf_changes_take(&changes, s, &rows, &cols);
+        CHECK(same_ids(&rows, NULL, 0) && same_ids(&cols, seven, 1));
+    }
+    pf_int_free(&rows);
+    pf_int_free(&cols);
+    pf_changes_free(&changes);
     return 0;
 }
 
@@ -639,7 +706,7 @@ int main(void)
     RUN(combine_dispatch, failures);
     RUN(combine_paths_agree, failures);
     RUN(combine_repack, failures);
-    RUN(change_stream, failures);
+    RUN(subscriptions, failures);
     RUN(model_validation, failures);
     return failures != 0;
 }

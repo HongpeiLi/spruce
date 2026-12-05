@@ -5,8 +5,10 @@
 
 /* Rules (design §8): detectors of reductions. A rule reads the workspace and
  * proposes plans; it never writes. The schedule hands it the rows and columns that
- * changed in the ways it watches since it last ran — every live row and column on
- * its first run — and commits its plans afterwards. */
+ * changed in the ways it watches since it last ran, each once, in the order of
+ * their first change — on its first run, every live row if it watches a kind of row
+ * change and every live column if it watches a kind of column change — and commits
+ * its plans afterwards. */
 
 #ifndef PF_RULE_H
 #define PF_RULE_H
@@ -38,7 +40,7 @@ typedef struct
 {
     const char *name;
     PfLevel level;
-    uint32_t watches; /* PF_CHANGE(kind) bits */
+    uint32_t watches; /* PF_CHANGE(kind) bits: the kinds it subscribes to */
     bool (*enabled)(const PfOptions *options);
     void (*find)(const PfContext *ctx);
 } PfRule;
