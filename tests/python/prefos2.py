@@ -125,7 +125,7 @@ class PreFOSProblem(ct.Structure):
 class PreFOSRequest(ct.Structure):
     _fields_ = [
         ("kind", ct.c_int),
-        ("face_normals", ct.c_bool),
+        ("face_normals", ct.c_int),
         ("tolerance", ct.c_double),
     ]
 
@@ -183,6 +183,10 @@ FUNCTIONS = {
     "prefos_evaluate": (ct.c_int, [_problem_p, ct.c_int, ct.POINTER(PreFOSPointView),
                                    ct.POINTER(PreFOSResiduals)]),
     "prefos_status_string": (ct.c_char_p, [ct.c_int]),
+    "prefos_version": (ct.c_int, []),
+    "prefos_stat": (ct.c_int, [ct.c_void_p, ct.c_char_p, ct.POINTER(ct.c_double)]),
+    "prefos_reduced_indices": (ct.c_int, [ct.c_void_p, ct.POINTER(ct.POINTER(ct.c_int32)),
+                                          ct.POINTER(ct.POINTER(ct.c_int32))]),
 }
 PRESOLVE_FUNCTIONS = ("prefos_options_create", "prefos_options_set", "prefos_options_free",
                       "prefos_create", "prefos_presolve", "prefos_reduced", "prefos_free",
@@ -482,8 +486,7 @@ def evaluate(library, model, kind=Recovery.PRIMAL_DUAL, x=None, y=None, z=None,
 class Presolver:
     """One PreFOS 2 presolve of a Model. Use as a context manager or call close().
 
-    Options are given by key (``prefos_options_set``); they stay alive until close()
-    because the header does not say whether prefos_create copies them.
+    Options are given by key (``prefos_options_set``); prefos_create copies them.
     """
 
     def __init__(self, library, model, preset=Preset.IPM, options=None):
@@ -534,6 +537,28 @@ class Presolver:
                               "g_rows": model.G.shape[0] if model.G is not None else None}
         return model
 
+    def stat(self, key):
+        """prefos_stat: a statistic of the last presolve, or None if unknown."""
+        if not self.library.has("prefos_stat"):
+            return None
+        value = ct.c_double()
+        status = self.library.call("prefos_stat", self.handle, key.encode(), ct.byref(value))
+        return value.value if status == Status.OK else None
+
+    def reduced_indices(self):
+        """Input column of each reduced column, input row (or -1) of each reduced row."""
+        self.library.require("prefos_reduced_indices")
+        if self.reduced_sizes is None:
+            raise RuntimeError("call reduced() first")
+        columns, rows = ct.POINTER(ct.c_int32)(), ct.POINTER(ct.c_int32)()
+        status = self.library.call("prefos_reduced_indices", self.handle, ct.byref(columns),
+                                   ct.byref(rows))
+        if status != Status.OK:
+            raise RuntimeError(f"prefos_reduced_indices: {self.library.status_string(status)}")
+        n, m = self.reduced_sizes["n"], self.reduced_sizes["m"]
+        return (np.ctypeslib.as_array(columns, (n,)).copy() if n else np.zeros(0, np.int32),
+                np.ctypeslib.as_array(rows, (m,)).copy() if m else np.zeros(0, np.int32))
+
     def release_reduced(self):
         if self.library.has("prefos_release_reduced"):
             self.library.call("prefos_release_reduced", self.handle)
@@ -551,7 +576,7 @@ class Presolver:
                            "affine_z": sizes["g_rows"]},
                           {"x": x, "y": y, "z": z, "affine_z": affine_z})
         original = _Points(PreFOSPoint, point_sizes(self.model, kind))
-        request = PreFOSRequest(int(kind), bool(face_normals), float(tolerance))
+        request = PreFOSRequest(int(kind), int(bool(face_normals)), float(tolerance))
         status = self.library.call("prefos_recover", self.handle, ct.byref(request),
                                    ct.byref(reduced.struct), ct.byref(original.struct))
         if status != Status.OK:

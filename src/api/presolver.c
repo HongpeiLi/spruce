@@ -33,6 +33,7 @@ struct PreFOSPresolver
     int32_t n_reduced, m_reduced;
     int64_t nnz_reduced;
     int32_t *col_of, *row_of; /* reduced index -> workspace index */
+    int32_t *row_origin;      /* reduced row -> input row, or -1 */
 };
 
 static PreFOSStatus public_status(PfStatus status)
@@ -91,7 +92,8 @@ static void clear_results(PreFOSPresolver *p)
     pf_schedule_stats_free(&p->stats);
     free(p->col_of);
     free(p->row_of);
-    p->col_of = p->row_of = NULL;
+    free(p->row_origin);
+    p->col_of = p->row_of = p->row_origin = NULL;
     p->presolved = false;
 }
 
@@ -117,6 +119,15 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
         return PF_NO_MEMORY;
     }
     pf_model_view(&p->reduced, &p->reduced_view, p->reduced_cones);
+    p->row_origin =
+        malloc((size_t) (p->reduced.m > 0 ? p->reduced.m : 1) * sizeof(int32_t));
+    if (!p->row_origin)
+    {
+        pf_model_free(&p->reduced);
+        return PF_NO_MEMORY;
+    }
+    for (int32_t r = 0; r < p->reduced.m; ++r)
+        p->row_origin[r] = p->row_of[r] < p->original.m ? p->row_of[r] : -1;
     p->rows = ws->m;
     p->n_reduced = p->reduced.n;
     p->m_reduced = p->reduced.m;
@@ -169,6 +180,20 @@ PreFOSStatus prefos_presolve(PreFOSPresolver *p)
 const PreFOSProblem *prefos_reduced(const PreFOSPresolver *p)
 {
     return p && p->has_reduced ? &p->reduced_view : NULL;
+}
+
+PreFOSStatus prefos_reduced_indices(const PreFOSPresolver *p,
+                                    const int32_t **columns, const int32_t **rows)
+{
+    if (!p || !p->presolved || !columns || !rows) return PREFOS_INVALID;
+    *columns = p->col_of;
+    *rows = p->row_origin;
+    return PREFOS_OK;
+}
+
+int prefos_version(void)
+{
+    return PREFOS_VERSION;
 }
 
 void prefos_free(PreFOSPresolver *p)

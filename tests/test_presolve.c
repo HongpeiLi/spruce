@@ -28,7 +28,7 @@ static int solved_by_presolve(void)
     CHECK(reduced && reduced->n == 0 && reduced->A.rows == 0 &&
           reduced->c0 == 0.0 - 1.0);
     double x[3], y[3], z[3];
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
+    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
     const PreFOSPointView none = {NULL, NULL, NULL, NULL};
     PreFOSPoint original = {x, y, z, NULL};
     CHECK(prefos_recover(p, &request, &none, &original) == PREFOS_OK);
@@ -68,10 +68,14 @@ static int reduced_core(void)
     const PreFOSPointView view = {xr, yr, zr, NULL};
     double x[4], y[4], z[4];
     PreFOSPoint original = {x, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
+    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
     CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
     CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
     CHECK(x[2] == 1.0 && x[3] == 0.5 && y[2] == -1.0 && y[3] == -3.0);
+    const int32_t *columns = NULL, *rows = NULL;
+    CHECK(prefos_reduced_indices(p, &columns, &rows) == PREFOS_OK);
+    CHECK(columns[0] == 0 && columns[1] == 1 && rows[0] == 0 && rows[1] == 1);
+    CHECK(prefos_version() == PREFOS_VERSION);
     prefos_release_reduced(p);
     CHECK(prefos_reduced(p) == NULL);
     CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
@@ -98,7 +102,7 @@ static int farkas(void)
     const PreFOSPointView view = {NULL, yr, zr, NULL};
     double y[3], z[3];
     PreFOSPoint original = {NULL, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_FARKAS, false, 1e-9};
+    const PreFOSRequest request = {PREFOS_FARKAS, 0, 1e-9};
     CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
     /* A'y + z = 0, and the support value -3 + 1 = -2 < 0 proves infeasibility. */
     CHECK(y[0] == -1.0 && y[1] == 1.0 && y[2] == 0.0);

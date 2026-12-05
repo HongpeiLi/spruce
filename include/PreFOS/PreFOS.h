@@ -35,10 +35,21 @@
 #define PREFOS_API
 #endif
 
+#define PREFOS_VERSION_MAJOR 2
+#define PREFOS_VERSION_MINOR 0
+#define PREFOS_VERSION_PATCH 0
+#define PREFOS_VERSION                                                              \
+    (10000 * PREFOS_VERSION_MAJOR + 100 * PREFOS_VERSION_MINOR +                    \
+     PREFOS_VERSION_PATCH)
+
 #ifdef __cplusplus
 extern "C"
 {
 #endif
+
+    /* PREFOS_VERSION of the library; compare with the header's to catch a mismatch.
+     */
+    PREFOS_API int prefos_version(void);
 
     typedef enum
     {
@@ -56,7 +67,9 @@ extern "C"
      * ------------------------------------------------------------------ */
 
     /* Compressed sparse rows. Columns within a row may come in any order; duplicates
-     * are invalid. rows = 0 denotes an absent matrix. */
+     * are invalid. A matrix with rows = 0 is absent: its other fields are then
+     * ignored and its pointers may be NULL. A present matrix has `cols` equal to the
+     * problem's n. */
     typedef struct
     {
         int32_t rows, cols;
@@ -90,8 +103,9 @@ extern "C"
 
     /* Bounds are given for every column; members of a direct cone other than the
      * nonnegative orthant must have bounds (-inf, inf). A nonnegative cone is
-     * equivalent to zero lower bounds and is treated as such. Q, R, D, cones, G and
-     * h are optional. */
+     * equivalent to zero lower bounds (its members keep their bounds, raised to
+     * zero). The number of constraints is A.rows. Q, R, D, cones, G and h are
+     * optional. */
     typedef struct
     {
         int32_t n;
@@ -134,8 +148,8 @@ extern "C"
 
     typedef struct PreFOSPresolver PreFOSPresolver;
 
-    /* Copies the problem; the caller's arrays are not retained. NULL options select
-     * the interior-point preset. */
+    /* Copies the problem and the options; nothing the caller passes is retained.
+     * NULL options select the interior-point preset. */
     PREFOS_API PreFOSStatus prefos_create(const PreFOSProblem *problem,
                                           const PreFOSOptions *options,
                                           PreFOSPresolver **presolver);
@@ -149,6 +163,14 @@ extern "C"
     /* Frees the reduced problem after the caller has copied it; recovery stays
      * available. */
     PREFOS_API void prefos_release_reduced(PreFOSPresolver *presolver);
+
+    /* Where the reduced problem comes from: columns[k] is the input column of
+     * reduced column k, rows[r] the input row of reduced row r or -1 for a row the
+     * presolve generated. Valid until the next prefos_presolve or prefos_free, also
+     * after prefos_release_reduced. */
+    PREFOS_API PreFOSStatus prefos_reduced_indices(const PreFOSPresolver *presolver,
+                                                   const int32_t **columns,
+                                                   const int32_t **rows);
 
     PREFOS_API void prefos_free(PreFOSPresolver *presolver);
 
@@ -167,9 +189,9 @@ extern "C"
     typedef struct
     {
         PreFOSRecovery kind;
-        bool face_normals; /* accept normals that are only valid on an exposed cone
-                              face */
-        double tolerance;  /* feasibility tolerance of the reduced point */
+        int face_normals; /* nonzero: accept normals valid only on an exposed cone
+                             face */
+        double tolerance; /* feasibility tolerance of the reduced point */
     } PreFOSRequest;
 
     /* A point of a problem in its own dimensions: x and z have n entries, y one per
@@ -186,6 +208,15 @@ extern "C"
         const double *x, *y, *z, *affine_z;
     } PreFOSPointView;
 
+    /* Maps a point of the reduced problem to the input problem.
+     *   PRIMAL:      reduced x        -> x
+     *   PRIMAL_DUAL: reduced x, y, z  -> x, y, z  (z carries the normals of bounds
+     * the presolve introduced; the returned z is recomputed from stationarity)
+     *   FARKAS:      reduced y, z     -> y, z
+     *   RAY:         reduced x        -> x
+     * affine_z is needed in and out for PRIMAL_DUAL and FARKAS when there are affine
+     * cones. Returns PREFOS_UNAVAILABLE when a reduction does not support the
+     * request, such as standard multipliers after a face reduction. */
     PREFOS_API PreFOSStatus prefos_recover(const PreFOSPresolver *presolver,
                                            const PreFOSRequest *request,
                                            const PreFOSPointView *reduced,
@@ -195,8 +226,11 @@ extern "C"
      * --------------------------------------------------------------------- */
 
     /* Optimality and certificate measures of a point on a problem. Every measure is
-     * relative (see docs/design.md, §10) and zero for an exact solution or
-     * certificate. */
+     * relative and zero for an exact solution or certificate; fields a kind does not
+     * use are zero. PRIMAL:      primal_objective, primal_residual PRIMAL_DUAL: all
+     * but certificate_value FARKAS:      dual_residual, dual_cone_residual,
+     * certificate_value RAY:         primal_residual, dual_residual (of the
+     * Hessian), certificate_value */
     typedef struct
     {
         double primal_objective;
