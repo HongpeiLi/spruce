@@ -614,6 +614,35 @@ static int inequality_certificates(void)
     return 0;
 }
 
+/* A free singleton column leaves nothing of its row, so its small pivot is not
+ * tested; recovery computes x0 from the row.
+ *   min 0.001 x0  s.t.  0.001 x0 + x1 + x2 = 1,  x1 + x2 <= 5,
+ *   x0 free, x1, x2 in [0, 10]. */
+static int free_small_pivot(void)
+{
+    Fixture f;
+    const double A[] = {0.001, 1, 1, 0, 1, 1};
+    const double rl[] = {1, -INFINITY}, ru[] = {1, 5};
+    const double cl[] = {-INFINITY, 0, 0}, cu[] = {INFINITY, 10, 10};
+    const double c[] = {0.001, 0, 0};
+    test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+    CHECK(f.ws->c[1] == -1.0 && f.ws->c[2] == -1.0 && f.ws->c0 == 1.0);
+    /* Reduced: min -x1 - x2 + 1 s.t. x1 + x2 <= 5: x = (5, 0), y = 1. */
+    const double x[] = {5, 0}, y[] = {1}, z[] = {0, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
+    CHECK(fabs(f.x[0] + 4000.0) < 1e-9 && f.y[0] == -1.0);
+    close_fixture(&f);
+    /* The same column in an inequality row, pushed to its lower side. */
+    const double rl2[] = {1, -INFINITY}, ru2[] = {3, 5};
+    test_problem(&f.t, 2, 3, A, rl2, ru2, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+    close_fixture(&f);
+    return 0;
+}
+
 /*   row 0: x0 + x1 + x2 + x4 <= 4,   row 1: x1 + x3 >= 1,
  *   x0, x1 in [0, 1], x2 in [0, 5], x3 in [0.5, 10], x4 >= 0 with a quadratic term,
  *   c = (-1, 0, 1, 0, -1). */
@@ -733,6 +762,7 @@ int main(void)
     RUN(inequality_moved, failures);
     RUN(inequality_certificates, failures);
     RUN(inequality_rejections, failures);
+    RUN(free_small_pivot, failures);
     RUN(singleton_at_bound, failures);
     RUN(singleton_inside, failures);
     RUN(singleton_negative_pivot, failures);

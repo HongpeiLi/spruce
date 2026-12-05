@@ -120,7 +120,9 @@ static bool eligible(const PfWorkspace *ws, int32_t j, int32_t row)
 
 /* The pivot must be a sizable part of the row, and when other rows receive the row,
  * the substitution coefficients a_k / a_j, which scale their entries, must not grow
- * them too much. */
+ * them too much. A small pivot would turn the tolerance of what remains of the row
+ * into a large violation of the bounds of x_j; free singleton columns are exempt
+ * (pf_free_singleton). */
 static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a)
 {
     const double *vals = pf_matrix_vals(&ws->A, row);
@@ -177,7 +179,8 @@ static PfStatus check(const PfWorkspace *ws, int32_t j, int32_t row, Equation *e
 {
     if (!eligible(ws, j, row)) return PF_REJECTED;
     const double a = pf_matrix_get(&ws->A, row, j);
-    if (a == 0.0 || !pivot_ok(ws, j, row, a)) return PF_REJECTED;
+    if (a == 0.0 || (!pf_free_singleton(ws, j) && !pivot_ok(ws, j, row, a)))
+        return PF_REJECTED;
     eq->pivot = a;
     eq->lower = ws->col_lo[j];
     eq->upper = ws->col_hi[j];

@@ -66,6 +66,15 @@ PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row);
  * settles a side of the row for pf_substitute (the pivot test aside). */
 bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row);
 
+/* A singleton column without finite bounds, whose pivot pf_substitute does not test:
+ * nothing of its row is left, no other row receives it, and x_j, computed from the
+ * row in recovery, has no bound that a small pivot could make it miss. */
+static inline bool pf_free_singleton(const PfWorkspace *ws, int32_t j)
+{
+    return pf_ws_col_len(ws, j) == 1 && !pf_finite(ws->col_lo[j]) &&
+           !pf_finite(ws->col_hi[j]);
+}
+
 /* Merges parallel columns: column `drop` is `scale` times column `keep` in A and in
  * the cost; x_keep takes the role of x_keep + scale * x_drop. */
 PfStatus pf_merge(PfWorkspace *ws, int32_t keep, int32_t drop, double scale);

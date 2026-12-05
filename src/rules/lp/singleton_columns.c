@@ -81,7 +81,7 @@ static int32_t choose(const PfWorkspace *ws, int32_t i, Remainder *best)
     {
         const int32_t j = cols[p];
         if (pf_ws_col_len(ws, j) != 1 || !pf_col_linear(ws->col_tag[j]) ||
-            fabs(vals[p]) < ws->nm.pivot * largest)
+            (!pf_free_singleton(ws, j) && fabs(vals[p]) < ws->nm.pivot * largest))
             continue;
         const Remainder r = remainder_of(ws, i, j, vals[p]);
         const int left = sides_left(&r),
