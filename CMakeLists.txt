@@ -15,6 +15,10 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(PREFOS_SOURCES
   src/core/matrix.c
+  src/verify/check.c
+  src/verify/cones.c
+  src/verify/eigen.c
+  src/verify/evaluate.c
 )
 
 # One set of objects builds the public library and the internal library the tests link.
@@ -59,7 +63,7 @@ if(PREFOS_BUILD_TESTING)
   if(NOT MSVC)
     target_link_libraries(prefos_internal PUBLIC m)
   endif()
-  foreach(name numerics matrix)
+  foreach(name numerics matrix cones evaluate)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)
