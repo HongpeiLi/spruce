@@ -318,8 +318,12 @@ PfStatus pf_matrix_replace_row(PfMatrix *A, int32_t row, int64_t length,
     if (pf_matrix_reserve(A, row, length) != PF_OK) return PF_NO_MEMORY;
     PfSpan *span = &A->span[row];
     A->nnz += length - (span->end - span->start);
-    memmove(A->col + span->start, cols, (size_t) length * sizeof(int32_t));
-    memmove(A->val + span->start, vals, (size_t) length * sizeof(double));
+    /* An emptied row may come with null arrays, which memmove must not see. */
+    if (length > 0)
+    {
+        memmove(A->col + span->start, cols, (size_t) length * sizeof(int32_t));
+        memmove(A->val + span->start, vals, (size_t) length * sizeof(double));
+    }
     span->end = span->start + length;
     return PF_OK;
 }
