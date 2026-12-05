@@ -1,0 +1,482 @@
+/*
+ * Copyright 2026 Hongpei Li
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* Parallel rows. The rule runs once on a small problem and its plans are
+ * committed as the schedule commits them; the reduced problem is solved by hand,
+ * and the recovered point must satisfy the KKT conditions of the original. The
+ * grouping it shares with parallel columns is checked at scale against a
+ * comparison of every pair, and both rules run end to end through the public
+ * interface. */
+
+#include "parallel_fixture.h"
+#include "rules/lp/parallel.h"
+
+/* ---- Parallel rows ------------------------------------------------------ */
+
+/*   min -x0 - 2 x1 + x2
+ *   row 0:          x0 +   x1 +   x2 <= 4
+ *   row 1:  -10 <= 2x0 + 2 x1 + 2 x2 <= 6      (row 0 = 0.5 row 1)
+ *   row 2:          x0        -   x2 >= -1
+ *   x in [0, 10]. Row 0 takes both sides of row 1, [-5, 3], and row 1 goes. */
+static int rows_positive_ratio(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1, 2, 2, 2, 1, 0, -1};
+    const double rl[] = {-INFINITY, -10, -1}, ru[] = {4, 6, INFINITY};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {-1, -2, 1};
+    test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 3 &&
+          out.rejected == 0);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 2 && !pf_ws_row_live(f.ws, 1));
+    CHECK(f.ws->row_lo[0] == -5.0 && f.ws->row_hi[0] == 3.0);
+    /* Reduced: x = (0, 3, 0) with row 0 at its upper side, y0 = 2; the multiplier
+     * returns to row 1, whose side it was: y1 = 0.5 * 2. */
+    const double x[] = {0, 3, 0}, y[] = {2, 0}, z[] = {-1, 0, -3};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.y[0] == 0.0 && f.y[1] == 1.0 && f.y[2] == 0.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/*   min -x0 + x1   s.t.   row 0: x0 - x1 >= -1,   row 1: -3 x0 + 3 x1 >= -6,
+ *   x in [0, 10]. Row 0 = -1/3 row 1, so the lower side of row 1 bounds row 0 from
+ *   above: x0 - x1 <= 2. */
+static int rows_negative_ratio(void)
+{
+    Fixture f;
+    const double A[] = {1, -1, -3, 3};
+    const double rl[] = {-1, -6}, ru[] = {INFINITY, INFINITY};
+    const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {-1, 1};
+    test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 2);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1);
+    CHECK(f.ws->row_lo[0] == -1.0 && fabs(f.ws->row_hi[0] - 2.0) < 1e-15);
+    /* Reduced: x = (2, 0), y0 = 1 at the upper side, which belongs to the lower
+     * side of row 1: y1 = -1/3. */
+    const double x[] = {2, 0}, y[] = {1}, z[] = {0, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.y[0] == 0.0 && fabs(f.y[1] + 1.0 / 3.0) < 1e-15);
+    close_fixture(&f);
+    return 0;
+}
+
+/*   min x0 + 2 x1 + 3 x2
+ *   row 0:   x0 +  x1 +  x2 <= 5
+ *   row 1:  2x0 + 2x1 + 2x2  = 4
+ *   row 2:   x0 -  x1        >= 0,    x in [0, 10].
+ * The equality stays although it comes second; row 0 goes without a side change.
+ */
+static int rows_equality_kept(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1, 2, 2, 2, 1, -1, 0};
+    const double rl[] = {-INFINITY, 4, 0}, ru[] = {5, 4, INFINITY};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 2, 3};
+    test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 1);
+    CHECK(pf_ws_check(f.ws) && !pf_ws_row_live(f.ws, 0) && pf_ws_row_live(f.ws, 1));
+    CHECK(f.ws->row_lo[1] == 4.0 && f.ws->row_hi[1] == 4.0 && f.tape.count == 1);
+    /* Reduced rows 1, 2: x = (2, 0, 0), y1 = -1/2. */
+    const double x[] = {2, 0, 0}, y[] = {-0.5, 0}, z[] = {0, -1, -2};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.y[0] == 0.0 && f.y[1] == -0.5);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Four parallel rows; row 0 = 0.5 row 1 = -row 2 = -1/3 row 3:
+ *   row 0:          x0 - x1 + x2 <= 10
+ *   row 1:  -4 <= 2x0 - 2x1 + 2x2           ->  row 0 >= -2
+ *   row 2:  -6 <= -x0 + x1 - x2             ->  row 0 <= 6
+ *   row 3:        -3x0 + 3x1 - 3x2 <= 30    ->  row 0 >= -10, looser than -2
+ * x in [0, 10], cost c. Row 0 ends as -2 <= x0 - x1 + x2 <= 6. */
+static int build_four_rows(Fixture *f, const double *c)
+{
+    const double A[] = {1, -1, 1, 2, -2, 2, -1, 1, -1, -3, 3, -3};
+    const double rl[] = {-INFINITY, -4, -6, -INFINITY};
+    const double ru[] = {10, INFINITY, INFINITY, 30};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10};
+    test_problem(&f->t, 4, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(f) == 0);
+    const Outcome out = run_rule(f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_OK && out.plans == 3 && out.steps == 5);
+    CHECK(pf_ws_check(f->ws) && f->ws->live_rows == 1);
+    CHECK(f->ws->row_lo[0] == -2.0 && f->ws->row_hi[0] == 6.0);
+    return 0;
+}
+
+static int rows_both_sides(void)
+{
+    Fixture f;
+    /* min -x0 + x1 + x2: x = (6, 0, 0) at the upper side, which came from row 2:
+     * y2 = -1. */
+    const double up[] = {-1, 1, 1};
+    CHECK(build_four_rows(&f, up) == 0);
+    const double x[] = {6, 0, 0}, y[] = {1}, z[] = {0, 0, -2};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.y[0] == 0.0 && f.y[1] == 0.0 && f.y[2] == -1.0 && f.y[3] == 0.0);
+    close_fixture(&f);
+    /* min x0 - x1 + x2: x = (0, 2, 0) at the lower side, from row 1: y1 = -0.5. */
+    const double down[] = {1, -1, 1};
+    CHECK(build_four_rows(&f, down) == 0);
+    const double x2[] = {0, 2, 0}, y2[] = {-1}, z2[] = {0, 0, 0};
+    CHECK(recover(&f, x2, y2, z2) < 1e-12);
+    CHECK(f.y[0] == 0.0 && f.y[1] == -0.5 && f.y[2] == 0.0 && f.y[3] == 0.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Parallel equalities: consistent ones merge, inconsistent ones prove
+ * infeasibility through the side they would lend each other. */
+static int rows_equalities(void)
+{
+    Fixture f;
+    const double A[] = {1, 2, 1, -2, -4, -2};
+    const double rl[] = {3, -6}, ru[] = {3, -6};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
+    test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    Outcome out = run_rule(&f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 1);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1 && pf_ws_row_live(f.ws, 0));
+    /* Reduced: min x0 + x1 + x2 s.t. x0 + 2 x1 + x2 = 3: x1 = 1.5, y0 = -1/2. */
+    const double x[] = {0, 1.5, 0}, y[] = {-0.5}, z[] = {-0.5, 0, -0.5};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    close_fixture(&f);
+    /* x0 + 2 x1 + x2 = 3 and -2 x0 - 4 x1 - 2 x2 = -5. */
+    const double ru2[] = {3, -5};
+    test_problem(&f.t, 2, 3, A, ru2, ru2, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    out = run_rule(&f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_INFEASIBLE);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Rows with one pattern that are not multiples: one differs plainly, one by a
+ * relative 1e-9, which hashes alike and must fail the exact comparison. */
+static int rows_not_parallel(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1, 1, 2, 1, 1, 1 + 1e-9, 1};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY}, ru[] = {4, 6, 5};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
+    test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_OK && out.plans == 0 && f.tape.count == 0);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 3);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Candidates: a group is found from any one of its rows, through the column it
+ * shares with the others, and a group without a candidate is left alone.
+ *   row 0:   x0 +  x1 <= 4      row 1:  3x0 + 3x1 <= 6       (row 0 = row 1 / 3)
+ *   row 2:   x0 -  x1 >= -1     row 3: -2x0 + 2x1 >= -1      (row 2 = -row 3 / 2)
+ */
+static int rows_candidates(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 3, 3, 1, -1, -2, 2};
+    const double rl[] = {-INFINITY, -INFINITY, -1, -1};
+    const double ru[] = {4, 6, INFINITY, INFINITY};
+    const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {1, 1};
+    test_problem(&f.t, 4, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    /* Row 2 alone: all four rows are hashed, only the group of row 2 acts; row 3
+     * >= -1 gives row 2 <= 0.5. */
+    const int32_t third[] = {2};
+    Outcome out = run_on(&f, &pf_rule_parallel_rows, third, 1, NULL, 0);
+    CHECK(out.status == PF_OK && out.plans == 1 && f.ws->live_rows == 3);
+    CHECK(!pf_ws_row_live(f.ws, 3) && f.ws->row_hi[2] == 0.5);
+    CHECK(f.ws->row_hi[0] == 4.0 && pf_ws_row_live(f.ws, 1));
+    const int32_t second[] = {1};
+    out = run_on(&f, &pf_rule_parallel_rows, second, 1, NULL, 0);
+    CHECK(out.status == PF_OK && out.plans == 1 && f.ws->live_rows == 2);
+    CHECK(!pf_ws_row_live(f.ws, 1) && fabs(f.ws->row_hi[0] - 2.0) < 1e-15);
+    const int32_t gone[] = {1, 0}; /* a removed candidate, and a lone row */
+    out = run_on(&f, &pf_rule_parallel_rows, gone, 2, NULL, 0);
+    CHECK(out.status == PF_OK && out.plans == 0 && pf_ws_check(f.ws));
+    close_fixture(&f);
+    return 0;
+}
+
+/* Sides within tolerance of each other. pf_side makes a row an equality when a new
+ * side comes within tolerance of the other one; the rule follows it, so that later
+ * rows of the group meet the side the kept row really has, and it proposes no side
+ * that would change nothing.
+ *   row 0:  5 <= x0 + x1 + x2 <= 10        row 1:  x0 + x1 + x2 <= 5 + 1e-9
+ *   row 2:       x0 + x1 + x2 <= 5 + 5e-10
+ *   row 3:  x0 - x1 = 1                    row 4:  2 x0 - 2 x1 <= 2 - 2e-10
+ * Row 1 closes row 0 at 5; rows 2 and 4 then go without a side change. */
+static int rows_snapping(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, 0, 2, -2, 0};
+    const double rl[] = {5, -INFINITY, -INFINITY, 1, -INFINITY};
+    const double ru[] = {10, 5 + 1e-9, 5 + 5e-10, 1, 2 - 2e-10};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
+    test_problem(&f.t, 5, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_OK && out.plans == 3 && out.steps == 4 &&
+          out.rejected == 0);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 2 && f.tape.count == 4);
+    CHECK(f.ws->row_lo[0] == 5.0 && f.ws->row_hi[0] == 5.0 &&
+          (f.ws->row_tag[0] & PF_ROW_EQ));
+    CHECK(f.ws->row_lo[3] == 1.0 && f.ws->row_hi[3] == 1.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* ---- Grouping at scale -------------------------------------------------- */
+
+enum
+{
+    MANY_LINES = 300, /* enough for the radix sort */
+    MANY_COLS = 8,
+    MANY_BASES = 40
+};
+
+typedef struct
+{
+    int64_t start[MANY_LINES + 1];
+    int32_t col[MANY_LINES * MANY_COLS];
+    double val[MANY_LINES * MANY_COLS], extra[MANY_LINES];
+} ManyLines;
+
+static uint32_t random_next(uint32_t *state)
+{
+    *state = *state * 1664525u + 1013904223u;
+    return *state >> 8;
+}
+
+/* Multiples of MANY_BASES lines with coefficients in {±1, ±2, ±3} and an extra
+ * coefficient. Line 50k has its last coefficient perturbed by a relative 1e-9 and
+ * line 50k + 1 is twice it; line 50k + 25 has its extra coefficient perturbed.
+ * Perturbed lines hash with their base but are no multiples of it. */
+static void many_lines(ManyLines *g)
+{
+    static const double multipliers[] = {1.0, -1.0, 2.0, -0.5, 3.0, 0.1};
+    int32_t len[MANY_BASES], cols[MANY_BASES][4];
+    double vals[MANY_BASES][4], extra[MANY_BASES];
+    uint32_t state = 12345u;
+    for (int b = 0; b < MANY_BASES; ++b)
+    {
+        len[b] = 1 + (int32_t) (random_next(&state) % 4);
+        int32_t c = (int32_t) (random_next(&state) % 2);
+        for (int k = 0; k < len[b];
+             ++k, c += 1 + (int32_t) (random_next(&state) % 2))
+        {
+            const uint32_t r = random_next(&state);
+            cols[b][k] = c;
+            vals[b][k] = (double) (1 + r % 3) * (r & 8 ? -1.0 : 1.0);
+        }
+        extra[b] = (double) (random_next(&state) % 3) - 1.0;
+    }
+    g->start[0] = 0;
+    for (int i = 0; i < MANY_LINES; ++i)
+    {
+        const int64_t at = g->start[i], prev = i > 0 ? g->start[i - 1] : 0;
+        if (i % 50 == 1)
+        {
+            for (int64_t k = 0; k < at - prev; ++k)
+            {
+                g->col[at + k] = g->col[prev + k];
+                g->val[at + k] = 2.0 * g->val[prev + k];
+            }
+            g->extra[i] = 2.0 * g->extra[i - 1];
+            g->start[i + 1] = at + (at - prev);
+            continue;
+        }
+        const int b = (int) (random_next(&state) % MANY_BASES);
+        const double m = multipliers[random_next(&state) % 6];
+        for (int k = 0; k < len[b]; ++k)
+        {
+            g->col[at + k] = cols[b][k];
+            g->val[at + k] = m * vals[b][k];
+        }
+        g->extra[i] = m * extra[b];
+        if (i % 50 == 0) g->val[at + len[b] - 1] *= 1.0 + 1e-9;
+        if (i % 50 == 25) g->extra[i] += 1e-9 * fabs(m);
+        g->start[i + 1] = at + len[b];
+    }
+}
+
+/* The groups of pf_parallel_groups are exactly the classes that comparing every
+ * pair of lines finds. */
+static int groups_many_lines(void)
+{
+    static ManyLines g;
+    many_lines(&g);
+    const PfNumerics nm = pf_numerics_default();
+    PfMatrix M;
+    CHECK(pf_matrix_from_csr(&M, MANY_LINES, MANY_COLS, g.start, g.col, g.val) ==
+          PF_OK);
+    int32_t lines[MANY_LINES], cls[MANY_LINES], size[MANY_LINES] = {0};
+    for (int32_t i = 0; i < MANY_LINES; ++i)
+    {
+        lines[i] = cls[i] = i;
+        for (int32_t j = 0; j < i && cls[i] == i; ++j)
+        {
+            const double ratio = pf_matrix_vals(&M, i)[0] / pf_matrix_vals(&M, j)[0];
+            if (pf_parallel_multiple(&M, i, j, ratio, &nm) &&
+                pf_proportional(g.extra[i], ratio, g.extra[j], &nm))
+                cls[i] = cls[j];
+        }
+        ++size[cls[i]];
+    }
+    int64_t classes = 0, members = 0;
+    for (int32_t c = 0; c < MANY_LINES; ++c)
+        if (size[c] >= 2)
+        {
+            ++classes;
+            members += size[c];
+        }
+    PfParallelGroups groups;
+    CHECK(pf_parallel_groups(&M, g.extra, lines, MANY_LINES, &nm, &groups) == PF_OK);
+    /* Each group lies in one class and covers members once; with as many groups
+     * and members as the classes have, every class is exactly one group. */
+    CHECK(classes >= 30 && groups.count == classes &&
+          groups.start[groups.count] == members);
+    for (int64_t k = 0; k < groups.count; ++k)
+    {
+        const int32_t *member = groups.member + groups.start[k];
+        const int64_t count = groups.start[k + 1] - groups.start[k];
+        CHECK(count >= 2);
+        for (int64_t t = 1; t < count; ++t)
+            CHECK(cls[member[t]] == cls[member[0]] && member[t] > member[t - 1]);
+    }
+    /* Perturbed lines found their own classes: line 50 with line 51. */
+    CHECK(cls[51] == cls[50] && cls[50] == 50);
+    pf_parallel_groups_free(&groups);
+    pf_matrix_destroy(&M);
+    return 0;
+}
+
+/* Being a multiple within tolerance is not transitive: (1, 1 + 1e-14) is a multiple
+ * of (1, 1) and of (1, 1 + 2e-14), which are no multiples of each other. A line
+ * still joins one group only, whichever order the three lines come in. */
+static int groups_tolerance_chain(void)
+{
+    const double ends[][3] = {{0.0, 2e-14, 1e-14}, {0.0, 1e-14, 2e-14}};
+    const int32_t expect[][2] = {{0, 2}, {0, 1}};
+    const PfNumerics nm = pf_numerics_default();
+    for (int k = 0; k < 2; ++k)
+    {
+        const int64_t start[] = {0, 2, 4, 6};
+        const int32_t col[] = {0, 1, 0, 1, 0, 1};
+        const double val[] = {1, 1 + ends[k][0], 1, 1 + ends[k][1],
+                              1, 1 + ends[k][2]};
+        const int32_t lines[] = {0, 1, 2};
+        PfMatrix M;
+        PfParallelGroups groups;
+        CHECK(pf_matrix_from_csr(&M, 3, 2, start, col, val) == PF_OK);
+        CHECK(pf_parallel_groups(&M, NULL, lines, 3, &nm, &groups) == PF_OK);
+        CHECK(groups.count == 1 && groups.start[1] == 2);
+        CHECK(groups.member[0] == expect[k][0] && groups.member[1] == expect[k][1]);
+        pf_parallel_groups_free(&groups);
+        pf_matrix_destroy(&M);
+    }
+    return 0;
+}
+
+/* ---- Through the public interface --------------------------------------- */
+
+/* Options that leave the trivial rules and the parallel rules alone. */
+static PreFOSOptions *parallel_only(void)
+{
+    static const char *const others[] = {
+        "rule_dual_fixing",     "rule_singleton_columns", "rule_doubleton_equations",
+        "rule_propagation",     "rule_redundant_rows",    "relax_bounds",
+        "remove_dependent_rows"};
+    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
+    for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
+        if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)
+        {
+            prefos_options_free(o);
+            return NULL;
+        }
+    return o;
+}
+
+/*   min -x0 - 2 x1 + x2
+ *   row 0:  x0 + 2 x1 + x2 <= 4
+ *   row 1: 2x0 + 4 x1 + 2x2 <= 6       (row 0 = 0.5 row 1: row 0 <= 3)
+ *   row 2:  x0 + 2 x1 - x2 >= -2
+ *   x0, x1 in [0, 2], x2 in [0, 5]. Column 1 = 2 column 0, cost -2 = 2 * -1. */
+static int presolve_parallel(void)
+{
+    TestProblem t;
+    const double A[] = {1, 2, 1, 2, 4, 2, 1, 2, -1};
+    const double rl[] = {-INFINITY, -INFINITY, -2}, ru[] = {4, 6, INFINITY};
+    const double cl[] = {0, 0, 0}, cu[] = {2, 2, 5}, c[] = {-1, -2, 1};
+    test_problem(&t, 3, 3, A, rl, ru, cl, cu, c);
+    PreFOSOptions *o = parallel_only();
+    PreFOSPresolver *p = NULL;
+    CHECK(o && prefos_create(&t.p, o, &p) == PREFOS_OK);
+    prefos_options_free(o);
+    CHECK(prefos_presolve(p) == PREFOS_OK);
+    const PreFOSProblem *reduced = prefos_reduced(p);
+    CHECK(reduced && reduced->n == 2 && reduced->A.rows == 2 && reduced->A.nnz == 4);
+    CHECK(reduced->col_upper[0] == 6.0 && reduced->row_upper[0] == 3.0);
+    /* Reduced: min -v + x2 s.t. v + x2 <= 3, v - x2 >= -2: v = 3, x2 = 0, y = (1,
+     * 0), z = (0, -2). */
+    const double xr[] = {3, 0}, yr[] = {1, 0}, zr[] = {0, -2};
+    const PreFOSPointView view = {xr, yr, zr, NULL};
+    double x[3], y[3], z[3];
+    PreFOSPoint original = {x, y, z, NULL};
+    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
+    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
+    CHECK(x[0] == 0.0 && x[1] == 1.5 && y[0] == 0.0 && y[1] == 0.5);
+    prefos_free(p);
+    return 0;
+}
+
+/* Parallel rows that contradict each other: equalities with different sides, and
+ * inequalities whose sides cross. */
+static int presolve_infeasible(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 1, 2, 2, 2};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
+    const double eq_lo[] = {1, 3}, eq_hi[] = {1, 3};
+    const double in_lo[] = {5, -INFINITY}, in_hi[] = {INFINITY, 8};
+    for (int k = 0; k < 2; ++k)
+    {
+        test_problem(&t, 2, 3, A, k ? in_lo : eq_lo, k ? in_hi : eq_hi, cl, cu, c);
+        PreFOSPresolver *p = NULL;
+        CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
+        CHECK(prefos_presolve(p) == PREFOS_INFEASIBLE && !prefos_reduced(p));
+        prefos_free(p);
+    }
+    return 0;
+}
+
+int main(void)
+{
+    int failures = 0;
+    RUN(rows_positive_ratio, failures);
+    RUN(rows_negative_ratio, failures);
+    RUN(rows_equality_kept, failures);
+    RUN(rows_both_sides, failures);
+    RUN(rows_equalities, failures);
+    RUN(rows_not_parallel, failures);
+    RUN(rows_candidates, failures);
+    RUN(rows_snapping, failures);
+    RUN(groups_many_lines, failures);
+    RUN(groups_tolerance_chain, failures);
+    RUN(presolve_parallel, failures);
+    RUN(presolve_infeasible, failures);
+    return failures != 0;
+}
