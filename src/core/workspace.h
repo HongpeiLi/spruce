@@ -72,6 +72,9 @@ typedef struct PfWorkspace
 
     int32_t live_rows, live_cols;
     uint8_t *mark_row, *mark_col; /* zeroed scratch, left zeroed */
+    /* Scratch row of pf_ws_combine_rows, kept so that a merge does not allocate. */
+    PfIntVec merge_cols;
+    PfDblVec merge_vals;
 } PfWorkspace;
 
 /* ---- Lifetime ----------------------------------------------------------- */
@@ -162,7 +165,8 @@ void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value);
 
 /* Row `target` += scale * row `source`, with the entry of column `eliminate` set to
  * zero exactly (scale is chosen to cancel it; pass -1 for none). Coefficients that
- * cancel to rounding residue are removed. The sides are left to the caller. */
+ * cancel to rounding residue are removed. The sides are left to the caller. A
+ * source much shorter than the target is applied in place, entry by entry. */
 void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate);
 

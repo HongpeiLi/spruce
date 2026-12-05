@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "core/maintain.h"
 #include "core/workspace.h"
 #include "primitives/tape.h"
 #include "support.h"
@@ -129,6 +130,451 @@ static int combine_rows(void)
     return 0;
 }
 
+/* ---- Combining entry by entry ------------------------------------------ */
+
+/* Row i holds exactly the entries (cols[k], vals[k]), compared bit for bit. */
+static bool row_is(const PfWorkspace *ws, int32_t i, int64_t len,
+                   const int32_t *cols, const double *vals)
+{
+    if (pf_ws_row_len(ws, i) != len) return false;
+    for (int64_t k = 0; k < len; ++k)
+        if (pf_matrix_cols(&ws->A, i)[k] != cols[k] ||
+            pf_matrix_vals(&ws->A, i)[k] != vals[k])
+            return false;
+    return true;
+}
+
+/* The activity of row i against an exact recomputation: the same infinite
+ * contributions, and finite parts within `tol` relative to their size. */
+static bool activity_close(const PfWorkspace *ws, int32_t i, double tol)
+{
+    const PfActivity have = ws->act[i], exact = pf_activity_exact(ws, i);
+    const double size = 1.0 + fabs(exact.min) + fabs(exact.max);
+    return have.inf_min == exact.inf_min && have.inf_max == exact.inf_max &&
+           fabs(have.min - exact.min) <= tol * size &&
+           fabs(have.max - exact.max) <= tol * size;
+}
+
+/* The locks recomputed from the rows of A. */
+static bool locks_recomputed(const PfWorkspace *ws)
+{
+    for (int32_t j = 0; j < ws->n; ++j)
+    {
+        PfLocks want = {0, 0};
+        for (int32_t i = 0; i < ws->m; ++i)
+        {
+            const double a = pf_matrix_get(&ws->A, i, j);
+            if (a != 0.0) pf_lock_update(&want, a, ws->row_tag[i], +1);
+        }
+        if (want.up != ws->locks[j].up || want.down != ws->locks[j].down)
+            return false;
+    }
+    return true;
+}
+
+/* How often (kind, id) entered the change stream since `cursor`. */
+static int emitted(const PfChanges *log, int64_t cursor, PfChangeKind kind,
+                   int32_t id)
+{
+    int count = 0;
+    for (int64_t k = cursor - log->base; k < log->count; ++k)
+        count += log->kind[k] == kind && log->id[k] == id;
+    return count;
+}
+
+/* The events of a combination into row `target` whose changed columns are
+ * `changed`, of which the first `structural` gained or lost their entry. */
+static bool combine_events(const PfWorkspace *ws, int64_t cursor, int32_t target,
+                           const int32_t *changed, int count, int structural)
+{
+    for (int k = 0; k < count; ++k)
+        if (emitted(&ws->changes, cursor, PF_COL_LOCKS, changed[k]) != 1 ||
+            emitted(&ws->changes, cursor, PF_COL_SIZE, changed[k]) !=
+                (k < structural))
+            return false;
+    return emitted(&ws->changes, cursor, PF_ROW_COEFS, target) == 1 &&
+           emitted(&ws->changes, cursor, PF_ROW_SIZE, target) == 1 &&
+           emitted(&ws->changes, cursor, PF_ROW_ACTIVITY, target) == 1;
+}
+
+/*   row 0:  x0 + 2 x1 + 3 x2 + x4 - x5 + 3 x6 + 0.3 x7 + 4 x9 <= 10   (target)
+ *   row 1:  x0 + 2 x8 = 3
+ *   row 2:  2 x1 + 3 x2 = 1
+ *   row 3:  x3 - x6 - 0.1 x7 in [-1, 1]
+ *   row 4:  0.5 x5 >= 0
+ * Bounds of every kind: finite, infinite on either side, free, and huge (x5). */
+static void short_sources(TestProblem *t)
+{
+    double A[5 * 10] = {0};
+    const int32_t cols0[] = {0, 1, 2, 4, 5, 6, 7, 9};
+    const double vals0[] = {1, 2, 3, 1, -1, 3, 0.3, 4};
+    for (int k = 0; k < 8; ++k) A[cols0[k]] = vals0[k];
+    A[10 + 0] = 1, A[10 + 8] = 2;
+    A[20 + 1] = 2, A[20 + 2] = 3;
+    A[30 + 3] = 1, A[30 + 6] = -1, A[30 + 7] = -0.1;
+    A[40 + 5] = 0.5;
+    const double row_lo[] = {-INFINITY, 3, 1, -1, 0},
+                 row_hi[] = {10, 3, 1, 1, INFINITY};
+    const double col_lo[] = {0, -1, 0, -INFINITY, -2, 0, 1, 0, -INFINITY, 0};
+    const double col_hi[] = {1, 2, INFINITY, INFINITY, 0, 1e9, 3, 4, 5, 10};
+    const double c[10] = {0};
+    test_problem(t, 5, 10, A, row_lo, row_hi, col_lo, col_hi, c);
+}
+
+/* Checks after one combination entry by entry into row 0. */
+static int after_short(const PfWorkspace *ws, int64_t cursor, int32_t updates)
+{
+    CHECK(pf_ws_check(ws) && ws->failed == PF_OK);
+    CHECK(activity_close(ws, 0, 1e-12) && ws->act[0].updates == updates);
+    CHECK(locks_recomputed(ws));
+    CHECK(cursor < pf_changes_end(&ws->changes));
+    return 0;
+}
+
+static int combine_short(void)
+{
+    TestProblem t;
+    Fixture f;
+    short_sources(&t);
+    CHECK(open_fixture(&f, &t.p) == 0);
+    PfWorkspace *ws = f.ws;
+    /* Row 0 - row 1: x0 goes and x8, which row 0 lacks, comes in. */
+    int64_t cursor = pf_changes_end(&ws->changes);
+    pf_ws_combine_by_entry(ws, 0, -1.0, 1, 0);
+    const int32_t c1[] = {1, 2, 4, 5, 6, 7, 8, 9};
+    const double v1[] = {2, 3, 1, -1, 3, 0.3, -2, 4};
+    CHECK(row_is(ws, 0, 8, c1, v1) && after_short(ws, cursor, 1) == 0);
+    CHECK(pf_ws_col_len(ws, 0) == 1 && pf_ws_col_len(ws, 8) == 2);
+    const int32_t changed1[] = {0, 8};
+    CHECK(combine_events(ws, cursor, 0, changed1, 2, 2));
+    CHECK(emitted(&ws->changes, cursor, PF_COL_LOCKS, 1) == 0); /* untouched */
+    /* Infinite contributions: x5 (huge upper bound, negative coefficient) to the
+     * minimum, x2 and x8 (no lower bound, negative coefficient) to the maximum. */
+    CHECK(ws->act[0].inf_min == 1 && ws->act[0].inf_max == 2);
+    /* Row 0 - row 2: row 0 holds both columns; x1 goes and x2 cancels exactly. */
+    cursor = pf_changes_end(&ws->changes);
+    pf_ws_combine_by_entry(ws, 0, -1.0, 2, 1);
+    const int32_t c2[] = {4, 5, 6, 7, 8, 9};
+    const double v2[] = {1, -1, 3, 0.3, -2, 4};
+    CHECK(row_is(ws, 0, 6, c2, v2) && after_short(ws, cursor, 2) == 0);
+    CHECK(pf_ws_col_len(ws, 1) == 1 && pf_ws_col_len(ws, 2) == 1);
+    const int32_t changed2[] = {1, 2};
+    CHECK(combine_events(ws, cursor, 0, changed2, 2, 2));
+    /* Row 0 + 3 row 3: x6 goes, 0.3 - 3 * 0.1 is rounding residue and goes too,
+     * and the free column x3 comes in. */
+    CHECK(0.3 + 3.0 * -0.1 != 0.0);
+    cursor = pf_changes_end(&ws->changes);
+    pf_ws_combine_by_entry(ws, 0, 3.0, 3, 6);
+    const int32_t c3[] = {3, 4, 5, 8, 9};
+    const double v3[] = {3, 1, -1, -2, 4};
+    CHECK(row_is(ws, 0, 5, c3, v3) && after_short(ws, cursor, 3) == 0);
+    CHECK(pf_ws_col_len(ws, 3) == 2 && pf_ws_col_len(ws, 6) == 1 &&
+          pf_ws_col_len(ws, 7) == 1);
+    const int32_t changed3[] = {3, 6, 7};
+    CHECK(combine_events(ws, cursor, 0, changed3, 3, 3));
+    CHECK(ws->act[0].inf_min == 2 && ws->act[0].inf_max == 2); /* x3 is free */
+    /* Row 0 + 2 row 4: x5 cancels, and x9 goes although row 4 lacks it. */
+    cursor = pf_changes_end(&ws->changes);
+    pf_ws_combine_by_entry(ws, 0, 2.0, 4, 9);
+    const int32_t c4[] = {3, 4, 8};
+    const double v4[] = {3, 1, -2};
+    CHECK(row_is(ws, 0, 3, c4, v4) && after_short(ws, cursor, 4) == 0);
+    CHECK(pf_ws_col_len(ws, 5) == 1 && pf_ws_col_len(ws, 9) == 0);
+    const int32_t changed4[] = {5, 9};
+    CHECK(combine_events(ws, cursor, 0, changed4, 2, 2));
+    /* Row 0 + 0.5 row 1, nothing eliminated: x0 comes back and x8 is updated in
+     * place, which changes no size. */
+    cursor = pf_changes_end(&ws->changes);
+    pf_ws_combine_by_entry(ws, 0, 0.5, 1, -1);
+    const int32_t c5[] = {0, 3, 4, 8};
+    const double v5[] = {0.5, 3, 1, -1};
+    CHECK(row_is(ws, 0, 4, c5, v5) && after_short(ws, cursor, 5) == 0);
+    const int32_t changed5[] = {0, 8};
+    CHECK(combine_events(ws, cursor, 0, changed5, 2, 1));
+    close_fixture(&f);
+    return 0;
+}
+
+/* pf_ws_combine_rows goes entry by entry for a short source and merges otherwise;
+ * a merge leaves the activity exact, with no pending updates. */
+static int combine_dispatch(void)
+{
+    TestProblem t;
+    Fixture f;
+    short_sources(&t);
+    CHECK(open_fixture(&f, &t.p) == 0);
+    PfWorkspace *ws = f.ws;
+    pf_ws_combine_rows(ws, 0, -1.0, 1, 0);
+    CHECK(pf_ws_check(ws) && ws->act[0].updates == 1);
+    /* A row combined with itself is merged: row 2 doubles. */
+    pf_ws_combine_rows(ws, 2, 1.0, 2, -1);
+    CHECK(pf_ws_check(ws) && ws->act[2].updates == 0);
+    CHECK(pf_matrix_get(&ws->A, 2, 1) == 4.0 && pf_matrix_get(&ws->A, 2, 2) == 6.0);
+    /* Row 1 (now x0 + 2 x8) receives the eight entries of row 0: a merge. */
+    pf_ws_combine_rows(ws, 1, 1.0, 0, -1);
+    CHECK(pf_ws_check(ws) && ws->act[1].updates == 0 && pf_ws_row_len(ws, 1) == 8);
+    close_fixture(&f);
+    return 0;
+}
+
+/* ---- Both ways of combining agree --------------------------------------- */
+
+/* The same entries in two matrices, bit for bit. */
+static bool same_matrix(const PfMatrix *a, const PfMatrix *b)
+{
+    if (a->rows != b->rows || a->nnz != b->nnz) return false;
+    for (int32_t i = 0; i < a->rows; ++i)
+    {
+        const size_t len = (size_t) pf_matrix_len(a, i);
+        if (pf_matrix_len(b, i) != (int64_t) len) return false;
+        if (len > 0 && (memcmp(pf_matrix_cols(a, i), pf_matrix_cols(b, i),
+                               len * sizeof(int32_t)) != 0 ||
+                        memcmp(pf_matrix_vals(a, i), pf_matrix_vals(b, i),
+                               len * sizeof(double)) != 0))
+            return false;
+    }
+    return true;
+}
+
+/* Two workspaces that went through the same combinations, one entry by entry and
+ * one by merges: the same A, A', locks and change stream, and activities that agree
+ * with each other and with an exact recomputation. */
+static bool same_state(const PfWorkspace *entry, const PfWorkspace *merge)
+{
+    if (entry->failed != PF_OK || merge->failed != PF_OK ||
+        !same_matrix(&entry->A, &merge->A) || !same_matrix(&entry->AT, &merge->AT))
+        return false;
+    for (int32_t j = 0; j < entry->n; ++j)
+        if (entry->locks[j].up != merge->locks[j].up ||
+            entry->locks[j].down != merge->locks[j].down)
+            return false;
+    /* The streams start out unallocated, which memcmp must not see. */
+    const PfChanges *a = &entry->changes, *b = &merge->changes;
+    if (a->count != b->count || a->base != b->base ||
+        (a->count > 0 &&
+         (memcmp(a->kind, b->kind, (size_t) a->count) != 0 ||
+          memcmp(a->id, b->id, (size_t) a->count * sizeof(int32_t)) != 0)))
+        return false;
+    for (int32_t i = 0; i < entry->m; ++i)
+    {
+        const PfActivity x = entry->act[i], y = merge->act[i];
+        const double size = 1.0 + fabs(y.min) + fabs(y.max);
+        if (x.inf_min != y.inf_min || x.inf_max != y.inf_max ||
+            fabs(x.min - y.min) > 1e-9 * size || fabs(x.max - y.max) > 1e-9 * size ||
+            !activity_close(entry, i, 1e-9) || !activity_close(merge, i, 1e-9))
+            return false;
+    }
+    return true;
+}
+
+static uint64_t next_random(uint64_t *state)
+{
+    *state ^= *state >> 12;
+    *state ^= *state << 25;
+    *state ^= *state >> 27;
+    return *state * 2685821657736338717ull;
+}
+
+static int32_t random_below(uint64_t *state, int32_t bound)
+{
+    return (int32_t) (next_random(state) % (uint64_t) bound);
+}
+
+/* Coefficients that cancel exactly (integers, halves) or to rounding residue
+ * (0.1, 0.3, 0.7). */
+static double random_value(uint64_t *state)
+{
+    static const double table[] = {1,   -1,   2,   -2,   3,   -0.5, 0.25,
+                                   0.1, -0.1, 0.3, -0.3, 0.7, 1.5,  -4};
+    const int32_t count = (int32_t) (sizeof(table) / sizeof(table[0]));
+    const int32_t k = random_below(state, count + 2);
+    if (k < count) return table[k];
+    return (k == count ? 1.0 : -1.0) *
+           (0.05 + (double) random_below(state, 1000) / 200);
+}
+
+enum
+{
+    RP_ROWS = 40,
+    RP_COLS = 30
+};
+
+/* A random problem: rows of 1 to 16 entries, sides and bounds of every kind,
+ * including huge bounds. */
+typedef struct
+{
+    int64_t start[RP_ROWS + 1];
+    int32_t col[RP_ROWS * RP_COLS];
+    double val[RP_ROWS * RP_COLS];
+    double row_lo[RP_ROWS], row_hi[RP_ROWS], col_lo[RP_COLS], col_hi[RP_COLS],
+        c[RP_COLS];
+    PreFOSProblem p;
+} RandomProblem;
+
+static void random_problem(RandomProblem *r, uint64_t *state)
+{
+    memset(r, 0, sizeof(*r));
+    for (int32_t i = 0; i < RP_ROWS; ++i)
+    {
+        const int32_t len = 1 + random_below(state, i % 4 == 0 ? 16 : 4);
+        uint8_t used[RP_COLS] = {0};
+        r->start[i + 1] = r->start[i];
+        for (int32_t k = 0; k < len; ++k)
+        {
+            const int32_t j = random_below(state, RP_COLS);
+            if (used[j]) continue;
+            used[j] = 1;
+            r->col[r->start[i + 1]] = j;
+            r->val[r->start[i + 1]++] = random_value(state);
+        }
+        const double b = (double) random_below(state, 11) - 5.0;
+        const int32_t kind = random_below(state, 5);
+        r->row_lo[i] = kind == 1 || kind == 4 ? -INFINITY : b;
+        r->row_hi[i] = kind == 2 || kind == 4 ? INFINITY : kind == 3 ? b + 2.0 : b;
+    }
+    for (int32_t j = 0; j < RP_COLS; ++j)
+    {
+        const double lo = -(double) random_below(state, 4);
+        const double hi = (double) random_below(state, 5) + 0.5;
+        const int32_t kind = random_below(state, 6);
+        r->col_lo[j] = kind == 1 || kind == 3 ? -INFINITY : kind == 4 ? -1e9 : lo;
+        r->col_hi[j] = kind == 2 || kind == 3 ? INFINITY : kind == 5 ? 1e9 : hi;
+    }
+    r->p.n = RP_COLS;
+    r->p.A = (PreFOSSparse) {RP_ROWS,  RP_COLS, r->start[RP_ROWS],
+                             r->start, r->col,  r->val};
+    r->p.row_lower = r->row_lo;
+    r->p.row_upper = r->row_hi;
+    r->p.col_lower = r->col_lo;
+    r->p.col_upper = r->col_hi;
+    r->p.c = r->c;
+}
+
+typedef struct
+{
+    int32_t target, source, eliminate;
+    double scale;
+} Combination;
+
+/* A random combination, in one of four forms: a substitution (the source's column
+ * eliminated from a target that holds it), a cancellation without elimination, a
+ * plain sum, and the elimination of a column the source lacks. Ratios are kept
+ * small so that coefficients stay at the scale of the input. */
+static Combination random_combination(const PfWorkspace *ws, uint64_t *state)
+{
+    static const double scales[] = {1, -1, 2, -2, 0.5, -0.5, 3};
+    Combination c = {random_below(state, ws->m), random_below(state, ws->m), -1,
+                     scales[random_below(state, 7)]};
+    while (c.source == c.target) c.source = random_below(state, ws->m);
+    const int32_t form = random_below(state, 4);
+    const int64_t ls = pf_ws_row_len(ws, c.source);
+    if ((form == 0 || form == 1) && ls > 0)
+    {
+        const int32_t k = random_below(state, (int32_t) ls);
+        const int32_t j = pf_matrix_cols(&ws->A, c.source)[k];
+        const double a = pf_matrix_vals(&ws->A, c.source)[k];
+        const int64_t lj = pf_ws_col_len(ws, j);
+        const int32_t i =
+            pf_matrix_cols(&ws->AT, j)[random_below(state, (int32_t) lj)];
+        const double ratio = -pf_matrix_get(&ws->A, i, j) / a;
+        if (i != c.source && fabs(ratio) <= 4.0)
+        {
+            c.target = i;
+            c.scale = ratio;
+            c.eliminate = form == 0 ? j : -1;
+        }
+    }
+    else if (form == 3 && pf_ws_row_len(ws, c.target) > 0)
+    {
+        const int32_t j = pf_matrix_cols(&ws->A, c.target)[0];
+        if (pf_matrix_find(&ws->A, c.source, j) < 0) c.eliminate = j;
+    }
+    return c;
+}
+
+/* Random combinations (fixed seed) applied to two copies of a random problem, one
+ * entry by entry and one by merges, must leave them in the same state. */
+static int combine_paths_agree(void)
+{
+    uint64_t state = 0x9e3779b97f4a7c15ull;
+    RandomProblem r;
+    random_problem(&r, &state);
+    Fixture entry, merge;
+    CHECK(open_fixture(&entry, &r.p) == 0 && open_fixture(&merge, &r.p) == 0);
+    PfWorkspace *a = entry.ws, *b = merge.ws;
+    CHECK(same_state(a, b));
+    int64_t moves = 0, repacks = 0, fills = 0, cancellations = 0;
+    for (int step = 0; step < 600; ++step)
+    {
+        const Combination c = random_combination(a, &state);
+        const int64_t start = a->A.span[c.target].start, capacity = a->A.capacity;
+        /* Cancellations to count: shared columns whose combination is zero. */
+        for (int64_t k = 0; k < pf_ws_row_len(a, c.source); ++k)
+        {
+            const int32_t j = pf_matrix_cols(&a->A, c.source)[k];
+            const double old = pf_matrix_get(&a->A, c.target, j);
+            cancellations +=
+                j != c.eliminate && old != 0.0 &&
+                pf_combine(old, c.scale, pf_matrix_vals(&a->A, c.source)[k],
+                           &a->nm) == 0.0;
+            fills += old == 0.0 && j != c.eliminate;
+        }
+        pf_ws_combine_by_entry(a, c.target, c.scale, c.source, c.eliminate);
+        pf_ws_combine_by_merge(b, c.target, c.scale, c.source, c.eliminate);
+        moves += a->A.span[c.target].start != start;
+        repacks += a->A.capacity != capacity;
+        CHECK(same_state(a, b));
+        CHECK(pf_ws_check(a) && pf_ws_check(b));
+        CHECK(c.eliminate < 0 || pf_matrix_get(&a->A, c.target, c.eliminate) == 0.0);
+    }
+    /* The combinations went through every case. */
+    CHECK(moves > 0 && repacks > 0 && fills > 0 && cancellations > 0);
+    close_fixture(&entry);
+    close_fixture(&merge);
+    return 0;
+}
+
+/* The storage of A is repacked by an insertion halfway through a combination entry
+ * by entry, which moves the source row: the rest of it must be read from its new
+ * place. Growing a spare row first leaves less and less free storage, until the
+ * combination itself runs out. */
+static int combine_repack(void)
+{
+    /* Row 0 (x0) receives the eight other entries of row 1; row 2 is spare. */
+    double A[3 * 12] = {0};
+    A[0] = 1.0;
+    for (int j = 0; j < 9; ++j) A[12 + j] = j + 1.0;
+    A[24 + 11] = 1.0;
+    const double row_lo[] = {-INFINITY, 1, 0}, row_hi[] = {1, 1, INFINITY};
+    double col_lo[12], col_hi[12], c[12] = {0};
+    for (int j = 0; j < 12; ++j) col_lo[j] = -1.0, col_hi[j] = j;
+    TestProblem t;
+    test_problem(&t, 3, 12, A, row_lo, row_hi, col_lo, col_hi, c);
+    bool repacked = false;
+    for (int64_t spare = 2; spare < 256 && !repacked; ++spare)
+    {
+        Fixture entry, merge;
+        CHECK(open_fixture(&entry, &t.p) == 0 && open_fixture(&merge, &t.p) == 0);
+        const int64_t before = entry.ws->A.capacity;
+        CHECK(pf_matrix_reserve(&entry.ws->A, 2, spare) == PF_OK &&
+              pf_matrix_reserve(&merge.ws->A, 2, spare) == PF_OK);
+        const int64_t capacity = entry.ws->A.capacity;
+        if (capacity == before)
+        {
+            pf_ws_combine_by_entry(entry.ws, 0, -1.0, 1, 0);
+            pf_ws_combine_by_merge(merge.ws, 0, -1.0, 1, 0);
+            repacked = entry.ws->A.capacity != capacity;
+            CHECK(same_state(entry.ws, merge.ws) && pf_ws_check(entry.ws));
+            CHECK(pf_ws_row_len(entry.ws, 0) == 8 &&
+                  pf_ws_row_len(entry.ws, 1) == 9);
+        }
+        close_fixture(&entry);
+        close_fixture(&merge);
+    }
+    CHECK(repacked);
+    return 0;
+}
+
 static int change_stream(void)
 {
     TestProblem t;
@@ -189,6 +635,10 @@ int main(void)
     RUN(construction, failures);
     RUN(maintenance, failures);
     RUN(combine_rows, failures);
+    RUN(combine_short, failures);
+    RUN(combine_dispatch, failures);
+    RUN(combine_paths_agree, failures);
+    RUN(combine_repack, failures);
     RUN(change_stream, failures);
     RUN(model_validation, failures);
     return failures != 0;

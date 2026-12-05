@@ -142,6 +142,8 @@ void pf_ws_destroy(PfWorkspace *ws)
     free(ws->locks);
     free(ws->mark_row);
     free(ws->mark_col);
+    pf_int_free(&ws->merge_cols);
+    pf_dbl_free(&ws->merge_vals);
     free(ws);
 }
 

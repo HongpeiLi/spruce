@@ -245,10 +245,10 @@ void pf_matrix_destroy(PfMatrix *A)
 
 /* ---- Reading ------------------------------------------------------------ */
 
-/* First position in the row whose column is >= col. */
-static int64_t lower_bound(const PfMatrix *A, int32_t row, int32_t col)
+/* First position from `lo` to the end of the row whose column is >= col. */
+static int64_t lower_bound(const PfMatrix *A, int32_t row, int64_t lo, int32_t col)
 {
-    int64_t lo = A->span[row].start, hi = A->span[row].end;
+    int64_t hi = A->span[row].end;
     while (lo < hi)
     {
         const int64_t mid = lo + (hi - lo) / 2;
@@ -262,8 +262,14 @@ static int64_t lower_bound(const PfMatrix *A, int32_t row, int32_t col)
 
 int64_t pf_matrix_find(const PfMatrix *A, int32_t row, int32_t col)
 {
-    const int64_t p = lower_bound(A, row, col);
+    const int64_t p = lower_bound(A, row, A->span[row].start, col);
     return p < A->span[row].end && A->col[p] == col ? p : -1;
+}
+
+int64_t pf_matrix_search(const PfMatrix *A, int32_t row, int64_t from, int32_t col)
+{
+    const int64_t start = A->span[row].start;
+    return lower_bound(A, row, start + from, col) - start;
 }
 
 double pf_matrix_get(const PfMatrix *A, int32_t row, int32_t col)
@@ -274,21 +280,15 @@ double pf_matrix_get(const PfMatrix *A, int32_t row, int32_t col)
 
 /* ---- Writing ------------------------------------------------------------ */
 
-PfStatus pf_matrix_set(PfMatrix *A, int32_t row, int32_t col, double value)
+PfStatus pf_matrix_insert_at(PfMatrix *A, int32_t row, int64_t offset, int32_t col,
+                             double value)
 {
     if (value == 0.0 || !isfinite(value) || col < 0 || col >= A->cols)
         return PF_INVALID;
-    int64_t p = lower_bound(A, row, col);
-    if (p < A->span[row].end && A->col[p] == col)
-    {
-        A->val[p] = value;
-        return PF_OK;
-    }
-    const int64_t offset = p - A->span[row].start;
     if (pf_matrix_reserve(A, row, pf_matrix_len(A, row) + 1) != PF_OK)
         return PF_NO_MEMORY;
     PfSpan *span = &A->span[row];
-    p = span->start + offset;
+    const int64_t p = span->start + offset;
     const size_t tail = (size_t) (span->end - p);
     memmove(A->col + p + 1, A->col + p, tail * sizeof(int32_t));
     memmove(A->val + p + 1, A->val + p, tail * sizeof(double));
@@ -299,16 +299,35 @@ PfStatus pf_matrix_set(PfMatrix *A, int32_t row, int32_t col, double value)
     return PF_OK;
 }
 
-bool pf_matrix_remove(PfMatrix *A, int32_t row, int32_t col)
+void pf_matrix_remove_at(PfMatrix *A, int32_t row, int64_t offset)
 {
-    const int64_t p = pf_matrix_find(A, row, col);
-    if (p < 0) return false;
     PfSpan *span = &A->span[row];
+    const int64_t p = span->start + offset;
     const size_t tail = (size_t) (span->end - p - 1);
     memmove(A->col + p, A->col + p + 1, tail * sizeof(int32_t));
     memmove(A->val + p, A->val + p + 1, tail * sizeof(double));
     --span->end;
     --A->nnz;
+}
+
+PfStatus pf_matrix_set(PfMatrix *A, int32_t row, int32_t col, double value)
+{
+    if (value == 0.0 || !isfinite(value) || col < 0 || col >= A->cols)
+        return PF_INVALID;
+    const int64_t p = lower_bound(A, row, A->span[row].start, col);
+    if (p < A->span[row].end && A->col[p] == col)
+    {
+        A->val[p] = value;
+        return PF_OK;
+    }
+    return pf_matrix_insert_at(A, row, p - A->span[row].start, col, value);
+}
+
+bool pf_matrix_remove(PfMatrix *A, int32_t row, int32_t col)
+{
+    const int64_t p = pf_matrix_find(A, row, col);
+    if (p < 0) return false;
+    pf_matrix_remove_at(A, row, p - A->span[row].start);
     return true;
 }
 

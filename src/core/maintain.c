@@ -175,15 +175,14 @@ void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value)
     }
 }
 
-/* One entry of the combined row: its column, and its coefficient before and after.
- */
-static void combine_entry(PfWorkspace *ws, int32_t target, int32_t col, double old,
-                          double new_value, PfIntVec *cols, PfDblVec *vals)
+/* Sources up to this length may be combined entry by entry (see by_entry). */
+#define PF_COMBINE_BY_ENTRY 32
+
+/* Entry (target, col) went from `old` to `new_value`, either of them possibly zero:
+ * the locks and A' follow, and the column is reported. */
+static void column_changed(PfWorkspace *ws, int32_t target, int32_t col, double old,
+                           double new_value)
 {
-    if (new_value != 0.0 &&
-        (pf_int_push(cols, col) != PF_OK || pf_dbl_push(vals, new_value) != PF_OK))
-        ws->failed = PF_NO_MEMORY;
-    if (old == new_value) return;
     if (old != 0.0) pf_lock_update(&ws->locks[col], old, ws->row_tag[target], -1);
     if (new_value != 0.0)
     {
@@ -198,13 +197,98 @@ static void combine_entry(PfWorkspace *ws, int32_t target, int32_t col, double o
         pf_changes_emit(&ws->changes, PF_COL_SIZE, col);
 }
 
-void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
-                        int32_t source, int32_t eliminate)
+/* Entry (target, col) += scale * added, or zero for the eliminated column. The
+ * search for it starts at offset `from` of the target; returns where the search for
+ * the next, larger column starts. */
+static int64_t combine_entry(PfWorkspace *ws, int32_t target, int32_t col,
+                             double added, double scale, bool eliminated,
+                             int64_t from)
 {
-    PfIntVec cols = {0};
-    PfDblVec vals = {0};
+    PfMatrix *A = &ws->A;
+    const int64_t offset = pf_matrix_search(A, target, from, col);
+    const int64_t p = A->span[target].start + offset;
+    const bool present = p < A->span[target].end && A->col[p] == col;
+    const double old = present ? A->val[p] : 0.0;
+    const double new_value =
+        eliminated ? 0.0 : pf_combine(old, scale, added, &ws->nm);
+    if (old == new_value) return offset + present;
+    if (new_value == 0.0)
+        pf_matrix_remove_at(A, target, offset);
+    else if (present)
+        A->val[p] = new_value;
+    else if (pf_matrix_insert_at(A, target, offset, col, new_value) != PF_OK)
+    {
+        ws->failed = PF_NO_MEMORY;
+        return offset;
+    }
+    const double lo = ws->col_lo[col], hi = ws->col_hi[col];
+    const PfColTag tag = ws->col_tag[col];
+    if (old != 0.0)
+        activity_add(&ws->act[target], pf_contribution(old, lo, hi, tag), -1);
+    if (new_value != 0.0)
+        activity_add(&ws->act[target], pf_contribution(new_value, lo, hi, tag), +1);
+    column_changed(ws, target, col, old, new_value);
+    return new_value == 0.0 ? offset : offset + 1;
+}
+
+void pf_ws_combine_by_entry(PfWorkspace *ws, int32_t target, double scale,
+                            int32_t source, int32_t eliminate)
+{
+    const PfMatrix *A = &ws->A;
+    const int64_t ls = pf_matrix_len(A, source);
+    /* The eliminated column goes even when the source lacks it. It is visited in
+     * its place among the source's columns, so that the columns reach the change
+     * stream in the order of the merge. */
+    bool lone = eliminate >= 0 && pf_matrix_find(A, source, eliminate) < 0;
+    int64_t from = 0;
+    for (int64_t q = 0; q < ls || lone;)
+    {
+        /* Read through the span: an insertion into the target may move the
+         * storage. */
+        const int64_t at = A->span[source].start + q;
+        if (lone && (q == ls || eliminate < A->col[at]))
+        {
+            from = combine_entry(ws, target, eliminate, 0.0, scale, true, from);
+            lone = false;
+            continue;
+        }
+        const int32_t col = A->col[at];
+        from = combine_entry(ws, target, col, A->val[at], scale, col == eliminate,
+                             from);
+        ++q;
+    }
+    pf_changes_emit(&ws->changes, PF_ROW_COEFS, target);
+    pf_changes_emit(&ws->changes, PF_ROW_SIZE, target);
+    activity_changed(ws, target);
+}
+
+/* One entry of the merged row, before and after. */
+static void merge_entry(PfWorkspace *ws, int32_t target, int32_t col, double old,
+                        double new_value)
+{
+    if (new_value != 0.0)
+    {
+        ws->merge_cols.data[ws->merge_cols.count++] = col;
+        ws->merge_vals.data[ws->merge_vals.count++] = new_value;
+    }
+    if (old != new_value) column_changed(ws, target, col, old, new_value);
+}
+
+void pf_ws_combine_by_merge(PfWorkspace *ws, int32_t target, double scale,
+                            int32_t source, int32_t eliminate)
+{
+    PfIntVec *cols = &ws->merge_cols;
+    PfDblVec *vals = &ws->merge_vals;
     const int64_t lt = pf_matrix_len(&ws->A, target),
                   ls = pf_matrix_len(&ws->A, source);
+    /* Room for the longest merged row up front: the loop below then cannot fail. */
+    if (pf_int_reserve(cols, lt + ls) != PF_OK ||
+        pf_dbl_reserve(vals, lt + ls) != PF_OK)
+    {
+        ws->failed = PF_NO_MEMORY;
+        return;
+    }
+    cols->count = vals->count = 0;
     const int32_t *ct = pf_matrix_cols(&ws->A, target),
                   *cs = pf_matrix_cols(&ws->A, source);
     const double *vt = pf_matrix_vals(&ws->A, target),
@@ -217,17 +301,39 @@ void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
         const double added = q < ls && cs[q] == col ? vs[q++] : 0.0;
         const double combined =
             col == eliminate ? 0.0 : pf_combine(old, scale, added, &ws->nm);
-        combine_entry(ws, target, col, old, combined, &cols, &vals);
+        merge_entry(ws, target, col, old, combined);
     }
-    if (pf_matrix_replace_row(&ws->A, target, cols.count, cols.data, vals.data) !=
+    if (pf_matrix_replace_row(&ws->A, target, cols->count, cols->data, vals->data) !=
         PF_OK)
         ws->failed = PF_NO_MEMORY;
     pf_ws_refresh_activity(ws, target);
     pf_changes_emit(&ws->changes, PF_ROW_COEFS, target);
     pf_changes_emit(&ws->changes, PF_ROW_SIZE, target);
     pf_changes_emit(&ws->changes, PF_ROW_ACTIVITY, target);
-    pf_int_free(&cols);
-    pf_dbl_free(&vals);
+}
+
+/* Whether combining entry by entry pays. Only the source's columns can change, and
+ * a changed entry costs the same either way (A', locks, change stream). Entry by
+ * entry adds a binary search of the target per source entry, and a bulk move of the
+ * target's tail per entry gained or lost; the merge adds a step and an exact
+ * activity term per target entry. Measured on rows that gain and lose entries as in
+ * a substitution, the two break even near lt = 2 ls, and entry by entry is ahead
+ * beyond (3x at ls = 2, lt = 64). Only the bulk moves grow with ls * lt; with up to
+ * 32 source entries, entry by entry stays under a quarter of the merge on long
+ * targets (measured to 65536 entries), so the cap keeps it ahead at any length. */
+static bool by_entry(int64_t ls, int64_t lt)
+{
+    return ls <= PF_COMBINE_BY_ENTRY && 2 * ls <= lt;
+}
+
+void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
+                        int32_t source, int32_t eliminate)
+{
+    if (source != target &&
+        by_entry(pf_matrix_len(&ws->A, source), pf_matrix_len(&ws->A, target)))
+        pf_ws_combine_by_entry(ws, target, scale, source, eliminate);
+    else
+        pf_ws_combine_by_merge(ws, target, scale, source, eliminate);
 }
 
 /* ---- Removal ------------------------------------------------------------ */
