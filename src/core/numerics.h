@@ -45,7 +45,7 @@ static inline PfNumerics pf_numerics_default(void)
     nm.feasibility = 1e-7;
     nm.zero = 1e-12;
     nm.cancellation = 64.0 * DBL_EPSILON;
-    nm.huge = 1e15;
+    nm.huge = 1e8;
     nm.pivot = 1e-2;
     nm.growth = 64.0;
     nm.gain_abs = 1e-3;
