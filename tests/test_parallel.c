@@ -178,8 +178,8 @@ static int rows_not_parallel(void)
     return 0;
 }
 
-/* Candidates: a group is found from any one of its rows, through the column it
- * shares with the others, and a group without a candidate is left alone.
+/* Candidates: a group is found from any one of its rows, and a group without a
+ * candidate is left alone; without a live candidate nothing is found.
  *   row 0:   x0 +  x1 <= 4      row 1:  3x0 + 3x1 <= 6       (row 0 = row 1 / 3)
  *   row 2:   x0 -  x1 >= -1     row 3: -2x0 + 2x1 >= -1      (row 2 = -row 3 / 2)
  */
@@ -206,6 +206,9 @@ static int rows_candidates(void)
     const int32_t gone[] = {1, 0}; /* a removed candidate, and a lone row */
     out = run_on(&f, &pf_rule_parallel_rows, gone, 2, NULL, 0);
     CHECK(out.status == PF_OK && out.plans == 0 && pf_ws_check(f.ws));
+    const int32_t removed[] = {3, 1};
+    out = run_on(&f, &pf_rule_parallel_rows, removed, 2, NULL, 0);
+    CHECK(out.status == PF_OK && out.plans == 0 && f.ws->live_rows == 2);
     close_fixture(&f);
     return 0;
 }
@@ -313,7 +316,7 @@ static void many_lines(ManyLines *g)
 }
 
 /* The groups of pf_parallel_groups are exactly the classes that comparing every
- * pair of lines finds. */
+ * pair of lines finds, in increasing order of their leaders. */
 static int groups_many_lines(void)
 {
     static ManyLines g;
@@ -343,7 +346,8 @@ static int groups_many_lines(void)
             members += size[c];
         }
     PfParallelGroups groups;
-    CHECK(pf_parallel_groups(&M, g.extra, lines, MANY_LINES, &nm, &groups) == PF_OK);
+    CHECK(pf_parallel_groups(&M, g.extra, lines, MANY_LINES, NULL, &nm, &groups) ==
+          PF_OK);
     /* Each group lies in one class and covers members once; with as many groups
      * and members as the classes have, every class is exactly one group. */
     CHECK(classes >= 30 && groups.count == classes &&
@@ -352,13 +356,56 @@ static int groups_many_lines(void)
     {
         const int32_t *member = groups.member + groups.start[k];
         const int64_t count = groups.start[k + 1] - groups.start[k];
-        CHECK(count >= 2);
+        CHECK(count >= 2 &&
+              (k == 0 || member[0] > groups.member[groups.start[k - 1]]));
         for (int64_t t = 1; t < count; ++t)
             CHECK(cls[member[t]] == cls[member[0]] && member[t] > member[t - 1]);
     }
     /* Perturbed lines found their own classes: line 50 with line 51. */
     CHECK(cls[51] == cls[50] && cls[50] == 50);
     pf_parallel_groups_free(&groups);
+    pf_matrix_destroy(&M);
+    return 0;
+}
+
+/* With marks, exactly the groups that hold a marked line, the same as without
+ * marks and in the same order. */
+static int groups_marked(void)
+{
+    static ManyLines g;
+    many_lines(&g);
+    const PfNumerics nm = pf_numerics_default();
+    PfMatrix M;
+    CHECK(pf_matrix_from_csr(&M, MANY_LINES, MANY_COLS, g.start, g.col, g.val) ==
+          PF_OK);
+    int32_t lines[MANY_LINES];
+    uint8_t marked[MANY_LINES];
+    for (int32_t i = 0; i < MANY_LINES; ++i)
+    {
+        lines[i] = i;
+        marked[i] = i % 7 == 3;
+    }
+    PfParallelGroups all, some;
+    CHECK(pf_parallel_groups(&M, g.extra, lines, MANY_LINES, NULL, &nm, &all) ==
+          PF_OK);
+    CHECK(pf_parallel_groups(&M, g.extra, lines, MANY_LINES, marked, &nm, &some) ==
+          PF_OK);
+    int64_t s = 0;
+    for (int64_t k = 0; k < all.count; ++k)
+    {
+        const int32_t *member = all.member + all.start[k];
+        const int64_t count = all.start[k + 1] - all.start[k];
+        bool held = false;
+        for (int64_t t = 0; t < count; ++t) held = held || marked[member[t]];
+        if (!held) continue;
+        CHECK(s < some.count && some.start[s + 1] - some.start[s] == count);
+        for (int64_t t = 0; t < count; ++t)
+            CHECK(some.member[some.start[s] + t] == member[t]);
+        ++s;
+    }
+    CHECK(s == some.count && s > 0 && s < all.count);
+    pf_parallel_groups_free(&all);
+    pf_parallel_groups_free(&some);
     pf_matrix_destroy(&M);
     return 0;
 }
@@ -381,7 +428,7 @@ static int groups_tolerance_chain(void)
         PfMatrix M;
         PfParallelGroups groups;
         CHECK(pf_matrix_from_csr(&M, 3, 2, start, col, val) == PF_OK);
-        CHECK(pf_parallel_groups(&M, NULL, lines, 3, &nm, &groups) == PF_OK);
+        CHECK(pf_parallel_groups(&M, NULL, lines, 3, NULL, &nm, &groups) == PF_OK);
         CHECK(groups.count == 1 && groups.start[1] == 2);
         CHECK(groups.member[0] == expect[k][0] && groups.member[1] == expect[k][1]);
         pf_parallel_groups_free(&groups);
@@ -475,6 +522,7 @@ int main(void)
     RUN(rows_candidates, failures);
     RUN(rows_snapping, failures);
     RUN(groups_many_lines, failures);
+    RUN(groups_marked, failures);
     RUN(groups_tolerance_chain, failures);
     RUN(presolve_parallel, failures);
     RUN(presolve_infeasible, failures);

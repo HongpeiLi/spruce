@@ -55,32 +55,14 @@ static void propose(const PfContext *ctx, const int32_t *cols, int64_t size)
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
-    uint8_t *mark = calloc((size_t) (ws->n > 0 ? ws->n : 1), 1);
-    PfIntVec cols = {0};
-    PfParallelGroups groups = {0};
-    PfStatus status = mark ? PF_OK : PF_NO_MEMORY;
-    if (status == PF_OK)
-        status = pf_parallel_lines(ws, &ws->AT, &ws->A, ctx->cols, ctx->n_cols,
-                                   column_eligible, mark, &cols);
-    if (status == PF_OK)
-        status = pf_parallel_groups(&ws->AT, ws->c, cols.data, cols.count, &ws->nm,
-                                    &groups);
-    /* Groups without a candidate were seen, unchanged, on an earlier run. */
-    for (int64_t g = 0; status == PF_OK && g < groups.count; ++g)
-    {
-        const int32_t *members = groups.member + groups.start[g];
-        const int64_t size = groups.start[g + 1] - groups.start[g];
-        for (int64_t t = 0; t < size; ++t)
-            if (mark[members[t]] == PF_PARALLEL_CANDIDATE)
-            {
-                propose(ctx, members, size);
-                break;
-            }
-    }
-    if (status != PF_OK) ctx->plans->failed = true;
+    PfParallelGroups groups;
+    if (pf_parallel_find(ws, &ws->AT, ws->c, ctx->cols, ctx->n_cols, column_eligible,
+                         &groups) != PF_OK)
+        ctx->plans->failed = true;
+    for (int64_t g = 0; g < groups.count; ++g)
+        propose(ctx, groups.member + groups.start[g],
+                groups.start[g + 1] - groups.start[g]);
     pf_parallel_groups_free(&groups);
-    pf_int_free(&cols);
-    free(mark);
 }
 
 const PfRule pf_rule_parallel_columns = {
