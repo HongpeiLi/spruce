@@ -374,9 +374,8 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
 }
 
 /* The objective along x_j = e_0 + e'x, from the record: c_k += (c_j + q_jj e_0) e_k
- * over the row, c_l += e_0 q_l over q, and c0 += c_j e_0 + q_jj e_0^2 / 2; then Q,
- * R and h_R.
- */
+ * over the row, c_l += e_0 q_l over q, c0 += c_j e_0 + q_jj e_0^2 / 2; then Q, R
+ * and h_R. */
 static void rewrite_objective(PfWorkspace *ws, const SubRecord *s)
 {
     const double e0 = s->rhs / s->pivot;
