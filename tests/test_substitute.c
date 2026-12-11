@@ -224,8 +224,7 @@ static int doubleton_case(const DoubletonCase *d, double s)
     CHECK(pf_substitute(f.ws, 0, 0) == PF_OK);
     CHECK(pf_ws_check(f.ws) && !pf_ws_row_live(f.ws, 0) && f.ws->live_cols == 2);
     CHECK(f.ws->col_lo[1] == d->lower && f.ws->col_hi[1] == d->upper);
-    CHECK(pf_matrix_get(&f.ws->A, 1, 1) == 0.5 &&
-          pf_matrix_get(&f.ws->A, 1, 2) == 1.0);
+    CHECK(pf_ws_coef(f.ws, 1, 1) == 0.5 && pf_ws_coef(f.ws, 1, 2) == 1.0);
     CHECK(f.ws->row_hi[1] == 2.0 && f.ws->c[1] == d->c1 + 0.5 && f.ws->c0 == 1.0);
     CHECK(recover(&f, d->x, d->y, d->z) < 1e-12 && f.reduced_kkt < 1e-12);
     CHECK(f.x[0] == d->x0 && f.y[0] == s * d->y0);
@@ -269,12 +268,10 @@ static int several_rows(void)
     CHECK(f.ws->row_lo[0] == 2.0 && f.ws->row_hi[0] == 6.0);
     /* row 1 - 2 row 0: -x1 - 2 x2 - 2 x3 <= -4;  row 2 - row 0: -x1 - x2 - 2 x3 >=
      * -6 */
-    CHECK(pf_matrix_get(&f.ws->A, 1, 1) == -1.0 &&
-          pf_matrix_get(&f.ws->A, 1, 2) == -2.0);
-    CHECK(pf_matrix_get(&f.ws->A, 1, 3) == -2.0 && f.ws->row_hi[1] == -4.0);
-    CHECK(pf_matrix_get(&f.ws->A, 2, 1) == -1.0 &&
-          pf_matrix_get(&f.ws->A, 2, 2) == -1.0);
-    CHECK(pf_matrix_get(&f.ws->A, 2, 3) == -2.0 && f.ws->row_lo[2] == -6.0);
+    CHECK(pf_ws_coef(f.ws, 1, 1) == -1.0 && pf_ws_coef(f.ws, 1, 2) == -2.0);
+    CHECK(pf_ws_coef(f.ws, 1, 3) == -2.0 && f.ws->row_hi[1] == -4.0);
+    CHECK(pf_ws_coef(f.ws, 2, 1) == -1.0 && pf_ws_coef(f.ws, 2, 2) == -1.0);
+    CHECK(pf_ws_coef(f.ws, 2, 3) == -2.0 && f.ws->row_lo[2] == -6.0);
     CHECK(f.ws->c[1] == 2.0 && f.ws->c[2] == 3.0 && f.ws->c[3] == 2.0);
     CHECK(f.ws->c0 == -6.0 && pf_ws_col_len(f.ws, 1) == 3);
     /* Reduced: min 2 x1 + 3 x2 + 2 x3 - 6: x = (0, 0, 2) with row 0 on its lower
@@ -458,8 +455,7 @@ static int farkas_dropped(void)
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_substitute(f.ws, 0, 0) == PF_OK);
     CHECK(pf_ws_check(f.ws) && !pf_ws_row_live(f.ws, 0));
-    CHECK(pf_matrix_get(&f.ws->A, 1, 1) == 1.0 &&
-          pf_matrix_get(&f.ws->A, 2, 1) == 1.0);
+    CHECK(pf_ws_coef(f.ws, 1, 1) == 1.0 && pf_ws_coef(f.ws, 2, 1) == 1.0);
     /* Reduced: x1 + x2 >= 4, x1 <= 1, x2 <= 2. */
     const double y[] = {-1, 1}, z[] = {0, 1};
     CHECK(replay(&f, PREFOS_FARKAS, NULL, y, z) == PF_OK);

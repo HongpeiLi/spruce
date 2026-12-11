@@ -70,7 +70,7 @@ static void record(PfWorkspace *ws, int32_t j, double value)
         pf_tape_push(tape, pf_matrix_cols(&ws->AT, j)[k],
                      pf_matrix_vals(&ws->AT, j)[k]);
     const bool quadratic = ws->Q.rows > 0;
-    const double qjj = quadratic ? pf_matrix_get(&ws->Q, j, j) : 0.0;
+    const double qjj = quadratic ? pf_ws_quad(ws, j, j) : 0.0;
     const int64_t partners = quadratic ? pf_matrix_len(&ws->Q, j) - (qjj != 0.0) : 0;
     pf_tape_push(tape, (int32_t) partners, qjj);
     for (int64_t k = 0; quadratic && k < pf_matrix_len(&ws->Q, j); ++k)

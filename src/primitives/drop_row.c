@@ -31,14 +31,9 @@ static PfStatus check_redundant(const PfWorkspace *ws, int32_t i)
 static PfStatus check_parallel(const PfWorkspace *ws, int32_t i, int32_t p,
                                double ratio)
 {
-    if (p < 0 || p >= ws->m || p == i || !pf_ws_row_live(ws, p) || ratio == 0.0 ||
-        !pf_finite(ratio) || pf_ws_row_len(ws, i) != pf_ws_row_len(ws, p))
+    if (p < 0 || p >= ws->m || p == i || !pf_ws_row_live(ws, p) ||
+        !pf_matrix_multiple(&ws->A, i, p, ratio, ws->scatter, &ws->nm))
         return PF_REJECTED;
-    const int32_t *ci = pf_matrix_cols(&ws->A, i), *cp = pf_matrix_cols(&ws->A, p);
-    const double *vi = pf_matrix_vals(&ws->A, i), *vp = pf_matrix_vals(&ws->A, p);
-    for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
-        if (ci[k] != cp[k] || !pf_proportional(vi[k], ratio, vp[k], &ws->nm))
-            return PF_REJECTED;
     const double lo = ratio * (ratio > 0.0 ? ws->row_lo[p] : ws->row_hi[p]);
     const double hi = ratio * (ratio > 0.0 ? ws->row_hi[p] : ws->row_lo[p]);
     const bool lower =

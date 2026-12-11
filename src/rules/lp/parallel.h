@@ -23,17 +23,18 @@ typedef struct
     int64_t count;   /* number of groups */
 } PfParallelGroups;
 
-/* Line i of M is `ratio` times line p: same pattern, and every pair of coefficients
- * passes pf_proportional, as the primitives check it. */
-bool pf_parallel_multiple(const PfMatrix *M, int32_t i, int32_t p, double ratio,
-                          const PfNumerics *nm);
+/* The coefficient of the smallest column of a nonempty line. Lines are unsorted;
+ * this one coefficient, the same entry in every multiple of the line, scales its
+ * hash and gives the ratios between its multiples. */
+double pf_parallel_pivot(const PfMatrix *M, int32_t line);
 
 /* Groups the given lines of M (nonempty, in increasing order) that are multiples of
  * each other. With `extra`, extra[line] counts as one more coefficient, which must
  * follow the same ratio (the cost of a column). With `marked` (M->rows bytes), only
  * the groups that hold a marked line are returned. Lines are hashed after scaling
- * (see parallel_rows.c), sorted by hash, and lines with equal hashes compared with
- * pf_parallel_multiple against the leader of each group. */
+ * by their pivots (see parallel_rows.c), sorted by hash, and lines with equal
+ * hashes compared, as the primitives compare them, with the leader of each group,
+ * scattered: a line is ratio times the leader, the ratio of their pivots. */
 PfStatus pf_parallel_groups(const PfMatrix *M, const double *extra,
                             const int32_t *lines, int64_t count,
                             const uint8_t *marked, const PfNumerics *nm,

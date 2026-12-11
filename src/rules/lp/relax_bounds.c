@@ -96,7 +96,7 @@ static double implied(const Relaxation *r, int32_t i, int32_t j, double a,
 }
 
 /* For each finite bound of x_j that no planned proof needs, the shortest row that
- * implies it (the first on ties): proof[side], with row -1 when there is none. One
+ * implies it (the lowest on ties): proof[side], with row -1 when there is none. One
  * scan serves both sides: removing one bound of x_j leaves what its rows imply for
  * the other unchanged, since `implied` takes x_j out of the activities. */
 static void proof_rows(const Relaxation *r, int32_t j, Proof proof[2])
@@ -117,7 +117,10 @@ static void proof_rows(const Relaxation *r, int32_t j, Proof proof[2])
         const int64_t len = pf_ws_row_len(ws, i);
         for (int s = PF_LOWER; s <= PF_UPPER && len >= 2; ++s)
         {
-            if (!wanted[s] || (proof[s].row >= 0 && len >= proof[s].len)) continue;
+            if (!wanted[s] ||
+                (proof[s].row >= 0 &&
+                 (len > proof[s].len || (len == proof[s].len && i > proof[s].row))))
+                continue;
             const double v = implied(r, i, j, vals[k], (PfSide) s);
             if (s == PF_UPPER ? pf_le(v, bound[s], &ws->nm)
                               : pf_ge(v, bound[s], &ws->nm))
@@ -151,7 +154,7 @@ static void hold(Relaxation *r, int32_t i, int32_t j, bool min_activity)
     else if (*state > 0 && *state - 1 != j)
     {
         const int32_t first = *state - 1;
-        need(r, first, pf_matrix_get(&ws->A, i, first), min_activity);
+        need(r, first, pf_ws_coef(ws, i, first), min_activity);
         *state = -1;
     }
 }

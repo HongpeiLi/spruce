@@ -58,7 +58,7 @@ PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
     if (!pf_ws_col_live(ws, j) || (ws->col_tag[j] & PF_COL_IN_CONE) || proof < 0 ||
         proof >= ws->m || !pf_ws_row_live(ws, proof))
         return PF_REJECTED;
-    const double a = pf_matrix_get(&ws->A, proof, j);
+    const double a = pf_ws_coef(ws, proof, j);
     if (a == 0.0) return PF_REJECTED;
     const double current = side == PF_LOWER ? ws->col_lo[j] : ws->col_hi[j];
     const double other = side == PF_LOWER ? ws->col_hi[j] : ws->col_lo[j];

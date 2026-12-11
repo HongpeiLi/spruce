@@ -187,6 +187,54 @@ static int parallel_rows(void)
     return 0;
 }
 
+/* Removes entry (i, j) and puts it back: it comes last in its row and its column. */
+static void move_last(PfWorkspace *ws, int32_t i, int32_t j)
+{
+    const double a = pf_ws_coef(ws, i, j);
+    pf_ws_set_coef(ws, i, j, 0.0);
+    pf_ws_set_coef(ws, i, j, a);
+}
+
+/* Lines whose entries maintenance left out of order: side, drop_row and merge
+ * compare them through a position map, which accepts multiples whatever the order
+ * of their entries, rejects the rest, and comes back clean (pf_ws_check).
+ *   min x0 + 2 x1
+ *   row 0:   x0 + 2 x1 + 3 x2 <= 6
+ *   row 1:  2x0 + 4 x1 + 6 x2 <= 10     (2 x row 0, entries reversed)
+ *   row 2:  2x0 + 4 x1 + 7 x2 <= 10     (not a multiple)
+ *   x in [0, 10]. Without row 1, column 1 is 2 x column 0, in A and in the cost. */
+static int unsorted_lines(void)
+{
+    Fixture f;
+    const double A[] = {1, 2, 3, 2, 4, 6, 2, 4, 7};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY}, ru[] = {6, 10, 10};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 2, 0};
+    test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    move_last(f.ws, 1, 0);
+    move_last(f.ws, 2, 0);
+    const int32_t *row1 = pf_matrix_cols(&f.ws->A, 1);
+    CHECK(pf_ws_check(f.ws) && row1[0] == 2 && row1[1] == 1 && row1[2] == 0);
+    CHECK(pf_side(f.ws, 0, PF_UPPER, 5.0, 2, 0.5) == PF_REJECTED);
+    CHECK(pf_side(f.ws, 0, PF_UPPER, 5.0, 1, 0.25) == PF_REJECTED);
+    CHECK(pf_side(f.ws, 0, PF_UPPER, 5.0, 1, 0.5) == PF_OK);
+    CHECK(pf_drop_row(f.ws, 2, PF_DROP_PARALLEL, 0, 2.0) == PF_REJECTED);
+    CHECK(pf_drop_row(f.ws, 1, PF_DROP_PARALLEL, 0, 2.0) == PF_OK);
+    move_last(f.ws, 0, 1); /* column 1 holds rows 2, 0 */
+    CHECK(pf_matrix_cols(&f.ws->AT, 1)[0] == 2 &&
+          pf_matrix_cols(&f.ws->AT, 0)[0] == 0);
+    CHECK(pf_merge(f.ws, 0, 1, 3.0) == PF_REJECTED);
+    CHECK(pf_merge(f.ws, 0, 2, 3.0) == PF_REJECTED);
+    CHECK(pf_merge(f.ws, 0, 1, 2.0) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 2 && f.ws->live_cols == 2);
+    CHECK(f.ws->col_hi[0] == 30.0 && f.ws->row_hi[0] == 5.0);
+    /* Reduced: min v s.t. v + 3 x2 <= 5, 2 v + 7 x2 <= 10: v = x2 = 0, z_v = -1. */
+    const double x[] = {0, 0}, y[] = {0, 0}, z[] = {-1, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    close_fixture(&f);
+    return 0;
+}
+
 /* A redundant side and a bound implied by a row are removed.
  * min x0 + x1  s.t.  -10 <= x0 + x1 <= 5,  x0 in [0, 2],  x1 in [0, 2]. */
 static int relaxations(void)
@@ -305,6 +353,7 @@ int main(void)
     RUN(fix_unbounded_column, failures);
     RUN(singleton_row, failures);
     RUN(parallel_rows, failures);
+    RUN(unsorted_lines, failures);
     RUN(relaxations, failures);
     RUN(quadratic_fix, failures);
     RUN(dual_fix_bounds, failures);

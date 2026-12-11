@@ -44,16 +44,7 @@
 static bool columns_parallel(const PfWorkspace *ws, int32_t keep, int32_t drop,
                              double scale)
 {
-    const int64_t len = pf_ws_col_len(ws, keep);
-    if (len != pf_ws_col_len(ws, drop)) return false;
-    const int32_t *rk = pf_matrix_cols(&ws->AT, keep);
-    const int32_t *rd = pf_matrix_cols(&ws->AT, drop);
-    const double *vk = pf_matrix_vals(&ws->AT, keep);
-    const double *vd = pf_matrix_vals(&ws->AT, drop);
-    for (int64_t k = 0; k < len; ++k)
-        if (rk[k] != rd[k] || !pf_proportional(vd[k], scale, vk[k], &ws->nm))
-            return false;
-    return true;
+    return pf_matrix_multiple(&ws->AT, drop, keep, scale, ws->scatter, &ws->nm);
 }
 
 /* A box the inverse can split: nonempty, infinite only at the ends that may be. */

@@ -38,17 +38,17 @@ static bool column_eligible(const PfWorkspace *ws, int32_t j)
 }
 
 /* The leader stays. The grouping compared every member with it exactly as pf_merge
- * compares the columns, with this ratio, entries and cost alike. */
+ * compares the columns, with this ratio of their pivots, entries and cost alike. */
 static void propose(const PfContext *ctx, const int32_t *cols, int64_t size)
 {
     const PfWorkspace *ws = ctx->ws;
     const int32_t keep = cols[0];
+    const double pivot = pf_parallel_pivot(&ws->AT, keep);
     for (int64_t t = 1; t < size; ++t)
     {
         const int32_t drop = cols[t];
-        const double scale =
-            pf_matrix_vals(&ws->AT, drop)[0] / pf_matrix_vals(&ws->AT, keep)[0];
-        pf_plan_merge(ctx->plans, keep, drop, scale);
+        pf_plan_merge(ctx->plans, keep, drop,
+                      pf_parallel_pivot(&ws->AT, drop) / pivot);
     }
 }
 

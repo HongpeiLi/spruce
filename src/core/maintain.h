@@ -17,7 +17,8 @@
     (PF_COL_LOWER_INF | PF_COL_UPPER_INF | PF_COL_LOWER_HUGE | PF_COL_UPPER_HUGE)
 
 /* Incremental updates an activity accepts before it is recomputed exactly: as many
- * as its row has entries, and at least this many. */
+ * as its row has entries, and at least this many. An update is the change of one
+ * entry's contribution. */
 #define PF_ACTIVITY_REFRESH 64
 
 static inline PfRowTag pf_row_tags(double lo, double hi)
@@ -58,14 +59,11 @@ static inline void pf_lock_update(PfLocks *locks, double a, PfRowTag tag,
 
 PfActivity pf_activity_exact(const PfWorkspace *ws, int32_t i);
 
-/* The two ways of pf_ws_combine_rows, which picks one from the lengths of the rows;
- * exposed for the tests that compare them. Both keep its contract and give the same
- * entries, locks and reports. Entry by entry (source != target) updates only
- * the source's columns in place and keeps the activity incrementally; the merge
- * rebuilds the row and recomputes the activity exactly. */
-void pf_ws_combine_by_entry(PfWorkspace *ws, int32_t target, double scale,
-                            int32_t source, int32_t eliminate);
-void pf_ws_combine_by_merge(PfWorkspace *ws, int32_t target, double scale,
-                            int32_t source, int32_t eliminate);
+/* pf_ws_combine_rows with the target's entries found through a position map over
+ * the target (by_map) or through the shorter of the target and each column; it
+ * picks the cheaper way. Both visit the same entries in the same order and leave
+ * the same state; exposed for the tests that compare them. */
+void pf_ws_combine_with(PfWorkspace *ws, int32_t target, double scale,
+                        int32_t source, int32_t eliminate, bool by_map);
 
 #endif

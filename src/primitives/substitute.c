@@ -180,7 +180,7 @@ static bool inequality_side(const PfWorkspace *ws, int32_t j, int32_t row, doubl
 static PfStatus check(const PfWorkspace *ws, int32_t j, int32_t row, Equation *eq)
 {
     if (!eligible(ws, j, row)) return PF_REJECTED;
-    const double a = pf_matrix_get(&ws->A, row, j);
+    const double a = pf_ws_coef(ws, row, j);
     if (a == 0.0 || (!pf_free_singleton(ws, j) && !pivot_ok(ws, j, row, a)))
         return PF_REJECTED;
     eq->pivot = a;
@@ -201,7 +201,7 @@ bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row)
     if (!eligible(ws, j, row) || (ws->row_tag[row] & PF_ROW_EQ) ||
         pf_ws_col_len(ws, j) != 1)
         return false;
-    const double a = pf_matrix_get(&ws->A, row, j);
+    const double a = pf_ws_coef(ws, row, j);
     Equation eq = {a, 0.0, ws->col_lo[j], ws->col_hi[j]};
     return a != 0.0 && inequality_side(ws, j, row, a, &eq);
 }
@@ -335,8 +335,7 @@ PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row)
     if (mode == SUB_MOVED)
     {
         const int32_t k = other_column(ws, j, row);
-        status = moved_bounds(ws, k, pf_matrix_get(&ws->A, row, k), lo, hi, &lower,
-                              &upper);
+        status = moved_bounds(ws, k, pf_ws_coef(ws, row, k), lo, hi, &lower, &upper);
         if (status != PF_OK) return status;
     }
     if (ws->tape->failed) return PF_NO_MEMORY;

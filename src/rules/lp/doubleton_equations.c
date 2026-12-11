@@ -10,7 +10,8 @@
  * and pass the pivot and growth tests of the primitive. Among those, the column with
  * fewer entries goes: its fill is its entries in rows without the other column, and
  * since the rows the two columns share count for both, the shorter column always
- * fills less (a singleton column fills nothing). Ties go to the larger pivot.
+ * fills less (a singleton column fills nothing). Ties go to the larger pivot, then
+ * to the lower column, whatever the order of the row's entries.
  *
  * Candidates: rows whose size, sides or coefficients changed. A doubleton whose two
  * columns are non-linear is tried again when the row changes, not when a column
@@ -49,10 +50,12 @@ static void find(const PfContext *ctx)
         if (!first_ok && !second_ok) continue;
         const int64_t first_len = pf_ws_col_len(ws, cols[0]);
         const int64_t second_len = pf_ws_col_len(ws, cols[1]);
+        const double first_pivot = fabs(vals[0]), second_pivot = fabs(vals[1]);
         const bool first =
-            first_ok &&
-            (!second_ok || first_len < second_len ||
-             (first_len == second_len && fabs(vals[0]) >= fabs(vals[1])));
+            first_ok && (!second_ok || first_len < second_len ||
+                         (first_len == second_len &&
+                          (first_pivot > second_pivot ||
+                           (first_pivot == second_pivot && cols[0] < cols[1]))));
         pf_plan_substitute(ctx->plans, first ? cols[0] : cols[1], i);
     }
 }
