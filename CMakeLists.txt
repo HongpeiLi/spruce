@@ -42,6 +42,7 @@ set(PREFOS_SOURCES
   src/rules/lp/singleton_columns.c
   src/rules/lp/singleton_inequalities.c
   src/rules/lp/trivial.c
+  src/rules/qp/dependent_rows.c
   src/rules/registry.c
   src/schedule/plan.c
   src/schedule/schedule.c
@@ -94,7 +95,7 @@ if(PREFOS_BUILD_TESTING)
     target_link_libraries(prefos_internal PUBLIC m)
   endif()
   foreach(name numerics matrix workspace primitives snapshot presolve dual_fixing cones
-               evaluate parallel merge substitute elimination propagation)
+               evaluate parallel merge substitute elimination propagation dependent)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

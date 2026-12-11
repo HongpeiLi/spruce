@@ -66,8 +66,8 @@ static PfStatus apply_rule(Fixture *f, const PfRule *rule)
     for (int64_t p = 0; p < f->plans.n_plans; ++p)
         for (int64_t s = 0; s < f->plans.plans[p].count; ++s)
         {
-            const PfStep *step = &f->plans.steps[f->plans.plans[p].first + s];
-            const PfStatus status = pf_step_apply(f->ws, step);
+            const PfStatus status =
+                pf_step_apply(f->ws, &f->plans, f->plans.plans[p].first + s);
             if (status == PF_REJECTED) break;
             if (status != PF_OK) return status;
         }

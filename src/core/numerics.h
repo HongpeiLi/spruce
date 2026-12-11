@@ -36,7 +36,10 @@ typedef struct
     double growth;   /* elimination: sum of |substitution coefficients| <= growth */
     double gain_abs; /* a finite bound must improve by more than both gains */
     double gain_rel;
-    bool strict; /* tests: no tolerance-based model changes */
+    double dependency; /* dependent rows: residual of a combination of rows, relative
+                          to its largest term */
+    double weight;     /* dependent rows: largest |weight| of the combination */
+    bool strict;       /* tests: no tolerance-based model changes */
 } PfNumerics;
 
 static inline PfNumerics pf_numerics_default(void)
@@ -50,6 +53,8 @@ static inline PfNumerics pf_numerics_default(void)
     nm.growth = 64.0;
     nm.gain_abs = 1e-3;
     nm.gain_rel = 1e-2;
+    nm.dependency = 1e-9;
+    nm.weight = 1e3;
     nm.strict = false;
     return nm;
 }

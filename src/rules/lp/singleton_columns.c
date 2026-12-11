@@ -117,7 +117,7 @@ static void plan_row(const PfContext *ctx, int32_t i)
     pf_plan_begin(ctx->plans);
     pf_plan_substitute(ctx->plans, j, i);
     if (stays && r.lower_implied && r.upper_implied)
-        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, -1, 0.0);
+        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, NULL);
     else if (stays && pf_finite(r.lo) && r.lower_implied)
         pf_plan_side(ctx->plans, i, PF_LOWER, -PF_INF, -1, 0.0);
     else if (stays && pf_finite(r.hi) && r.upper_implied)
