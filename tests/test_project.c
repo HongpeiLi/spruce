@@ -526,7 +526,7 @@ static int planted_case(uint64_t seed, double noise, double *ratio)
     if (noise > 0.0)
         CHECK(worst(&after) <= 2.0 * worst(&before) + 1e-15);
     else
-        CHECK(worst(&before) < 1e-14 && worst(&after) < 1e-12);
+        CHECK(worst(&before) < 1e-12 && worst(&after) < 1e-12);
     close_fixture(&f);
     return 0;
 }

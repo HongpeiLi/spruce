@@ -86,12 +86,13 @@ static bool bounds_below(const Source *s)
     return pf_finite(s->a > 0.0 ? s->lo : s->hi);
 }
 
-/* Whether two sources make a generated row: one bounds x_j on a side where the
- * other bounds it on the opposite one. */
-static bool paired(const Source *s, const Source *t)
+/* The sides of x_j a source bounds: 0 above only, 1 below only, 2 both, -1 none.
+ * Two sources make a generated row when one bounds x_j on a side where the other
+ * bounds it on the opposite one. */
+static int side_class(const Source *s)
 {
-    return (bounds_above(s) && bounds_below(t)) ||
-           (bounds_below(s) && bounds_above(t));
+    const bool up = bounds_above(s), down = bounds_below(s);
+    return up && down ? 2 : up ? 0 : down ? 1 : -1;
 }
 
 /* Row q + w row p (p = -1: the box), with its sides; its entries are the `len`
@@ -144,19 +145,17 @@ static PfStatus gather_sources(const PfWorkspace *ws, int32_t j, Projection *pr)
     return PF_OK;
 }
 
-/* The pairs that make a generated row, counted by the sides the sources bound. */
+/* The pairs that make a generated row, counted by class. */
 static int64_t count_pairs(const Projection *pr)
 {
-    int64_t above = 0, below = 0, both = 0;
+    int64_t count[3] = {0, 0, 0};
     for (int32_t s = 0; s < pr->n_sources; ++s)
     {
-        const bool up = bounds_above(&pr->source[s]),
-                   down = bounds_below(&pr->source[s]);
-        both += up && down;
-        above += up && !down;
-        below += down && !up;
+        const int class = side_class(&pr->source[s]);
+        if (class >= 0) ++count[class];
     }
-    return above * below + both * (above + below) + both * (both - 1) / 2;
+    return count[0] * count[1] + count[2] * (count[0] + count[1]) +
+           count[2] * (count[2] - 1) / 2;
 }
 
 /* ---- Generated rows ----------------------------------------------------- */
@@ -247,43 +246,75 @@ static PfStatus keep(Projection *pr, Generated g)
     return PF_OK;
 }
 
-/* The rows the projection generates, those the bounds imply left out, within the
- * limits on rows and fill. */
+/* The row that sources s < t generate, unless the bounds imply it; rejected when it
+ * passes the limits on rows and fill. The box comes last, so only T can be the box.
+ */
+static PfStatus generate_pair(const PfWorkspace *ws, int32_t j, int32_t s, int32_t t,
+                              int64_t max_fill, int32_t max_rows, Projection *pr,
+                              int64_t *entries)
+{
+    const Source *S = &pr->source[s], *T = &pr->source[t];
+    const bool t_pivot = T->row < 0 || fabs(T->a) >= fabs(S->a);
+    const Source *Q = t_pivot ? S : T, *P = t_pivot ? T : S;
+    const double w = -Q->a / P->a;
+    Generated g = {Q->row,
+                   P->row,
+                   w,
+                   Q->lo + (w > 0.0 ? w * P->lo : w * P->hi),
+                   Q->hi + (w > 0.0 ? w * P->hi : w * P->lo),
+                   pr->col.count,
+                   0};
+    g.len = combine(ws, j, Q->row, w, P->row, pr);
+    if (g.len < 0) return PF_NO_MEMORY;
+    if (implied(ws, pr->col.data + g.start, pr->val.data + g.start, g.len, g.lo,
+                g.hi))
+    {
+        pr->col.count = pr->val.count = g.start;
+        return PF_OK;
+    }
+    if (keep(pr, g) != PF_OK) return PF_NO_MEMORY;
+    *entries += g.len;
+    return pr->n_generated > (int64_t) pr->rows + max_rows ||
+                   *entries - pr->removed > max_fill
+               ? PF_REJECTED
+               : PF_OK;
+}
+
+static PfStatus generate_ordered(const PfWorkspace *ws, int32_t j, int32_t s,
+                                 int32_t t, int64_t max_fill, int32_t max_rows,
+                                 Projection *pr, int64_t *entries)
+{
+    return generate_pair(ws, j, s < t ? s : t, s < t ? t : s, max_fill, max_rows, pr,
+                         entries);
+}
+
+/* The rows the projection generates, pair by pair of the sources that bound x_j on
+ * opposite sides, in O(sources + pairs): the sources sorted by class, then above
+ * only with below only, both with either, and both with both. */
 static PfStatus generate(const PfWorkspace *ws, int32_t j, int64_t max_fill,
                          int32_t max_rows, Projection *pr)
 {
+    int32_t *order = malloc((size_t) pr->n_sources * sizeof(int32_t));
+    if (!order) return PF_NO_MEMORY;
+    int32_t count = 0, ends[3];
+    for (int class = 0; class < 3; ++class)
+    {
+        for (int32_t s = 0; s < pr->n_sources; ++s)
+            if (side_class(&pr->source[s]) == class) order[count++] = s;
+        ends[class] = count;
+    }
     int64_t entries = 0;
-    for (int32_t s = 0; s < pr->n_sources; ++s)
-        for (int32_t t = s + 1; t < pr->n_sources; ++t)
-        {
-            const Source *S = &pr->source[s], *T = &pr->source[t];
-            if (!paired(S, T)) continue;
-            /* The box comes last, so only T can be the box. */
-            const bool t_pivot = T->row < 0 || fabs(T->a) >= fabs(S->a);
-            const Source *Q = t_pivot ? S : T, *P = t_pivot ? T : S;
-            const double w = -Q->a / P->a;
-            Generated g = {Q->row,
-                           P->row,
-                           w,
-                           Q->lo + (w > 0.0 ? w * P->lo : w * P->hi),
-                           Q->hi + (w > 0.0 ? w * P->hi : w * P->lo),
-                           pr->col.count,
-                           0};
-            g.len = combine(ws, j, Q->row, w, P->row, pr);
-            if (g.len < 0) return PF_NO_MEMORY;
-            if (implied(ws, pr->col.data + g.start, pr->val.data + g.start, g.len,
-                        g.lo, g.hi))
-            {
-                pr->col.count = pr->val.count = g.start;
-                continue;
-            }
-            if (keep(pr, g) != PF_OK) return PF_NO_MEMORY;
-            entries += g.len;
-            if (pr->n_generated > (int64_t) pr->rows + max_rows ||
-                entries - pr->removed > max_fill)
-                return PF_REJECTED;
-        }
-    return PF_OK;
+    PfStatus status = PF_OK;
+    for (int32_t a = 0; a < ends[0] && status == PF_OK; ++a)
+        for (int32_t b = ends[0]; b < ends[1] && status == PF_OK; ++b)
+            status = generate_ordered(ws, j, order[a], order[b], max_fill, max_rows,
+                                      pr, &entries);
+    for (int32_t r = ends[1]; r < ends[2] && status == PF_OK; ++r)
+        for (int32_t o = 0; o < r && status == PF_OK; ++o)
+            status = generate_ordered(ws, j, order[r], order[o], max_fill, max_rows,
+                                      pr, &entries);
+    free(order);
+    return status;
 }
 
 /* ---- Record, then apply ------------------------------------------------- */
