@@ -8,8 +8,11 @@
 # excludes (QFORPLAN, QGFRDXPN, VALUES, EXDATA) are not listed. Original .QPS bytes;
 # load_mps reads them through an .mps symlink. Sizes as loaded: 2 to 652k nonzeros
 # nnz(A) + nnz(Q, upper triangle) (BOYD1 largest; HiGHS drops BOYD1's 243k explicit zeros
-# and the |a| <= 1e-9 entries of HUES-MOD, HUESTIS, KSIP and LASER's Q). All are
-# minimizations. Solve QPs with Clarabel (run_corpus.py --qp-solver clarabel, the default).
+# and the |a| <= 1e-9 entries of HUES-MOD, HUESTIS, KSIP and LASER's Q, which moves the
+# optimum of HUES-MOD and HUESTIS by 6.5e-6 relative). DPKLO1 names its RHS set like a
+# row; load_mps reads it with HiGHS' fixed-format parser (models.mps_set_name_clash). All
+# are minimizations. Solve QPs with Clarabel (run_corpus.py --qp-solver clarabel, the
+# default).
 /projects/p53143/tqd3850/datasets/maros-meszaros/qps/AUG2D.QPS
 /projects/p53143/tqd3850/datasets/maros-meszaros/qps/AUG2DC.QPS
 /projects/p53143/tqd3850/datasets/maros-meszaros/qps/AUG2DCQP.QPS

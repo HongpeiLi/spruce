@@ -27,7 +27,7 @@ LPs only and is `unavailable` on QPs.
 | `prefos2.py` | ctypes binding of `include/PreFOS/PreFOS.h`: structures, enums, prototypes; `Problem` (Model -> `PreFOSProblem`, arrays kept alive), `read_problem` (back to numpy/scipy), `Presolver` (create, presolve, reduced, release, recover, free), `evaluate` |
 | `prefos_v1.py` | ctypes binding of PreFOS v1 (the oracle), layouts copied from PreFOS-general/tests and its header |
 | `oracles.py` | PSLP binding; oracles `none`, `pslp`, `pslp-relax`, `v1-ipm`, `v1-fo`, `prefos2-ipm`, `prefos2-fo`; `run_pipeline` |
-| `models.py` | `Model` (the PreFOS 2 problem form; `size()` with nnz(Q) of the upper triangle), MPS loading through HiGHS (also `.QPS` and `.qps.gz` names, through an `.mps` symlink), seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
+| `models.py` | `Model` (the PreFOS 2 problem form; `size()` with nnz(Q) of the upper triangle), MPS loading through HiGHS (also `.QPS` and `.qps.gz` names, through an `.mps` symlink; the fixed-format parser when an RHS or RANGES set is named like a row, which HiGHS' free-format parser misreads), seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
 | `solve.py` | HiGHS (LP, QP) and Clarabel (QP, cones) solves returning `x, y, z` in the PreFOS 2 convention; `solve_model` picks the solver |
 | `audit.py` | numpy KKT measures, independent of the C library (definitions in its docstring) |
 | `run_corpus.py` | corpus CLI: JSON lines per (model, presolver), Markdown summary, child process per model |

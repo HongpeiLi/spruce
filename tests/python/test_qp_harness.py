@@ -311,6 +311,51 @@ class QPSFileNames(unittest.TestCase):
                              ["B.QPS", "a.mps", "c.qps.gz", "d.mps.gz"])
 
 
+def fixed_field(name, row, value):
+    """One fixed-format MPS data line: fields at columns 5-12, 15-22 and 25-36."""
+    return f"{'':4}{name:>8}{'':2}{row:>8}{'':2}{value:>12}\n"
+
+
+class MPSSetNameClash(unittest.TestCase):
+    """An RHS set named like a row (DPKLO1 names its RHS set "1"): HiGHS' free-format
+    parser reads the sides wrong, the fixed-format one right."""
+
+    TEXT = ("NAME          CLASH\nROWS\n N  obj\n E         1\n E         2\nCOLUMNS\n"
+            + fixed_field("x", "1", "1.0") + fixed_field("x", "obj", "1.0")
+            + fixed_field("y", "1", "1.0") + fixed_field("y", "2", "1.0")
+            + fixed_field("y", "obj", "2.0")
+            + "RHS\n" + fixed_field("1", "1", "3.0") + fixed_field("1", "2", "1.0")
+            + "BOUNDS\n FR        0         x\n FR        0         y\n"
+            + "QUADOBJ\n" + fixed_field("x", "x", "1.0") + fixed_field("y", "y", "1.0")
+            + "ENDATA\n")
+
+    def test_sides(self):
+        from models import mps_set_name_clash
+
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("clash.mps", "CLASH.QPS", "clash.qps.gz"):
+                path = Path(directory) / name
+                if name.endswith(".gz"):
+                    with gzip.open(path, "wt") as handle:
+                        handle.write(self.TEXT)
+                else:
+                    path.write_text(self.TEXT)
+                self.assertTrue(mps_set_name_clash(path))
+                model = load_mps(path)
+                np.testing.assert_array_equal(model.row_lower, [3.0, 1.0])
+                np.testing.assert_array_equal(model.row_upper, [3.0, 1.0])
+                np.testing.assert_array_equal(model.Q.toarray(), np.eye(2))
+                solution = solve_model(model)
+                np.testing.assert_allclose(solution.x, [2.0, 1.0], atol=1e-8)
+            renamed = Path(directory) / "plain.mps"
+            renamed.write_text(self.TEXT.replace(fixed_field("1", "1", "3.0"),
+                                                 fixed_field("RHS", "1", "3.0"))
+                               .replace(fixed_field("1", "2", "1.0"),
+                                        fixed_field("RHS", "2", "1.0")))
+            self.assertFalse(mps_set_name_clash(renamed))
+            np.testing.assert_array_equal(load_mps(renamed).row_lower, [3.0, 1.0])
+
+
 class CorpusRunnerOnQPs(unittest.TestCase):
     def run_cli(self, *extra):
         with tempfile.TemporaryDirectory() as directory:
