@@ -13,6 +13,7 @@
 #include "certificates.h"
 #include "primitives/primitives.h"
 #include "recover/recover.h"
+#include "schedule/rule.h"
 #include "test.h"
 
 #include <stdlib.h>
@@ -544,6 +545,66 @@ static int planted(void)
     return 0;
 }
 
+/* ---- The rule's screening ----------------------------------------------- */
+
+extern const PfRule pf_rule_projection;
+
+/* The columns the rule proposes on its first run, in order, under a preset. */
+static int64_t proposed(Fixture *f, PreFOSPreset preset, int32_t *cols)
+{
+    PfOptions options;
+    pf_options_preset(&options, preset);
+    int32_t rows[T_MAX], all[T_MAX];
+    int64_t n_rows = 0, n_cols = 0, count = 0;
+    for (int32_t i = 0; i < f->ws->m; ++i) rows[n_rows++] = i;
+    for (int32_t j = 0; j < f->ws->n; ++j) all[n_cols++] = j;
+    PfPlans plans = {0};
+    const PfContext ctx = {f->ws, &options, rows, all, n_rows, n_cols, &plans};
+    pf_rule_projection.find(&ctx);
+    for (int64_t s = 0; s < plans.n_steps; ++s)
+        if (plans.steps[s].kind == PF_STEP_PROJECT) cols[count++] = plans.steps[s].a;
+    pf_plans_free(&plans);
+    return count;
+}
+
+/* Three zero-cost free columns; the others have a cost.
+ *   x9:  row 0 holds x0..x8 and x9 (above), rows 1, 2 hold x0, x1 and -x9 (below):
+ *        the long row would be copied into both pairs; its rows differ by 16
+ *        entries, more than the 14 removed, so x9 is left out.
+ *   x10: rows 3 (above) and 4 (below): one pair, E = -2.
+ *   x11: rows 5 to 7 above, 8 and 9 below: six pairs for five rows, E = 2; only
+ *        the first-order preset may add the row. */
+static int rule_screen(void)
+{
+    Fixture f;
+    double A[10 * 12] = {0};
+    for (int32_t k = 0; k <= 9; ++k) A[0 * 12 + k] = 1.0;
+    A[1 * 12 + 0] = 1, A[1 * 12 + 9] = -1;
+    A[2 * 12 + 1] = 1, A[2 * 12 + 9] = -1;
+    A[3 * 12 + 2] = 1, A[3 * 12 + 10] = 1;
+    A[4 * 12 + 3] = 1, A[4 * 12 + 10] = -1;
+    for (int32_t i = 5; i <= 7; ++i) A[i * 12 + 4] = 1, A[i * 12 + 11] = 1;
+    for (int32_t i = 8; i <= 9; ++i) A[i * 12 + 5] = 1, A[i * 12 + 11] = -1;
+    double rl[10], ru[10], cl[12], cu[12], c[12];
+    for (int32_t i = 0; i < 10; ++i) rl[i] = -INFINITY, ru[i] = 1.0 + i;
+    for (int32_t j = 0; j < 12; ++j)
+    {
+        cl[j] = j < 9 ? 0.0 : -INFINITY;
+        cu[j] = j < 9 ? 1.0 : INFINITY;
+        c[j] = j < 9 ? 1.0 : 0.0;
+    }
+    test_problem(&f.t, 10, 12, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX];
+    CHECK(proposed(&f, PREFOS_PRESET_IPM, cols) == 1 && cols[0] == 10);
+    CHECK(proposed(&f, PREFOS_PRESET_FIRST_ORDER, cols) == 2 && cols[0] == 10 &&
+          cols[1] == 11);
+    /* x9 is left out by the screen only: the primitive rejects it on its count. */
+    CHECK(pf_project(f.ws, 9, 0, ANY, ANY) == PF_REJECTED);
+    close_fixture(&f);
+    return 0;
+}
+
 /* ---- The rule, through the public interface ----------------------------- */
 
 /* x2, free and of zero cost, links two inequality rows; no other rule removes it.
@@ -606,6 +667,7 @@ int main(void)
     RUN(ray, failures);
     RUN(chained, failures);
     RUN(planted, failures);
+    RUN(rule_screen, failures);
     RUN(rule_through_api, failures);
     return failures != 0;
 }
