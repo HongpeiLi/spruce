@@ -478,14 +478,24 @@ static int hs51_presolved(void)
     return 0;
 }
 
+enum PlantedForm
+{
+    PLANTED_Q,          /* Q = H */
+    PLANTED_FACTOR,     /* Q = I, R = F, D > 0 */
+    PLANTED_INDEFINITE, /* Q = sI, R = F, D of both signs */
+};
+
 /* Random QPs with a planted KKT point: 10 free columns, a positive definite Hessian
- * H = I + F'DF, and 6 equality rows, two of them doubletons. In the Q form, Q = H is
+ * H = Q + F'DF, and 6 equality rows, two of them doubletons. In the Q form, Q = H is
  * dense, so every substitution finds its pairs of Q present and the limit of zero
  * holds; in the factor form, R = F carries the substitutions and h_R their
  * constants, and Q = I refuses the substitutions whose e e' block would fill it.
- * The reduced problem keeps equality rows and free columns, solved by a dense KKT
- * system, and the recovered point must be the planted one. */
-static void planted(TestProblem *t, uint64_t seed, bool factor, double *x_star)
+ * With D of both signs, Q = sI and s exceeds by one the Gershgorin bound of F'|D-|F,
+ * so H stays positive definite. The reduced problem keeps equality rows and free
+ * columns, solved by a dense KKT system, and the recovered point must be the
+ * planted one. */
+static void planted(TestProblem *t, uint64_t seed, enum PlantedForm form,
+                    double *x_star)
 {
     enum
     {
@@ -504,14 +514,29 @@ static void planted(TestProblem *t, uint64_t seed, bool factor, double *x_star)
     }
     for (int k = 0; k < N * N; ++k)
         if (next(&state) % 4 == 0) F[k] = pick(&state, values, 6);
-    /* H = I + F'DF: in Q, or as Q = I and the factor term R = F (its first F_ROWS
+    /* H = sI + F'DF: in Q, or as Q = sI and the factor term R = F (its first F_ROWS
      * rows), D. */
-    static const double D[F_ROWS] = {1, 2, 0.5, 1, 3};
+    static const double positive[F_ROWS] = {1, 2, 0.5, 1, 3};
+    static const double mixed[F_ROWS] = {1, -0.5, 0.5, -2, 3};
+    const bool factor = form != PLANTED_Q;
+    const double *D = form == PLANTED_INDEFINITE ? mixed : positive;
     const int f_rows = factor ? F_ROWS : N;
-    double H[N * N] = {0};
+    double s = 1.0, H[N * N] = {0};
+    for (int i = 0; i < N && form == PLANTED_INDEFINITE; ++i)
+    {
+        double row = 0.0;
+        for (int j = 0; j < N; ++j)
+        {
+            double entry = 0.0;
+            for (int r = 0; r < F_ROWS; ++r)
+                if (D[r] < 0.0) entry -= F[r * N + i] * D[r] * F[r * N + j];
+            row += fabs(entry);
+        }
+        s = row + 1.0 > s ? row + 1.0 : s;
+    }
     for (int i = 0; i < N; ++i)
     {
-        Q[i * N + i] = H[i * N + i] = 1.0;
+        Q[i * N + i] = H[i * N + i] = s;
         for (int j = 0; j < N; ++j)
             for (int r = 0; r < f_rows; ++r)
                 H[i * N + j] += F[r * N + i] * (factor ? D[r] : 1.0) * F[r * N + j];
@@ -549,7 +574,7 @@ static int planted_qps(void)
         {
             TestProblem t;
             double x_star[T_MAX], x[T_MAX];
-            planted(&t, seed, false, x_star);
+            planted(&t, seed, PLANTED_Q, x_star);
             int32_t cols = -1;
             CHECK(presolve_and_recover(&t.p, (PreFOSPreset) preset, x, &cols) <
                   1e-9);
@@ -657,7 +682,7 @@ static int factor_substitution(void)
     return 0;
 }
 
-static int planted_factor_qps(void)
+static int planted_factor(enum PlantedForm form)
 {
     int reduced = 0;
     for (uint64_t seed = 1; seed <= 30; ++seed)
@@ -665,7 +690,7 @@ static int planted_factor_qps(void)
         {
             TestProblem t;
             double x_star[T_MAX], x[T_MAX];
-            planted(&t, seed, true, x_star);
+            planted(&t, seed, form, x_star);
             int32_t cols = -1;
             CHECK(presolve_and_recover(&t.p, (PreFOSPreset) preset, x, &cols) <
                   1e-9);
@@ -674,6 +699,17 @@ static int planted_factor_qps(void)
         }
     CHECK(reduced >= 40);
     return 0;
+}
+
+static int planted_factor_qps(void)
+{
+    return planted_factor(PLANTED_FACTOR);
+}
+
+/* D of both signs: no reduction reads its sign. */
+static int planted_indefinite_qps(void)
+{
+    return planted_factor(PLANTED_INDEFINITE);
 }
 
 int main(void)
@@ -691,5 +727,6 @@ int main(void)
     RUN(factor_offset, failures);
     RUN(factor_substitution, failures);
     RUN(planted_factor_qps, failures);
+    RUN(planted_indefinite_qps, failures);
     return failures != 0;
 }

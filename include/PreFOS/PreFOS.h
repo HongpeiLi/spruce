@@ -116,7 +116,7 @@ extern "C"
         double c0;
         PreFOSSparse Q;  /* n x n, symmetric, given by its upper triangle */
         PreFOSSparse R;  /* k x n */
-        const double *D; /* k nonnegative weights */
+        const double *D; /* k finite weights of either sign */
         int32_t n_cones;
         const PreFOSCone *cones;
         PreFOSSparse G; /* rows grouped by affine cone, in the order of `affine` */

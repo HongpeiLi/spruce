@@ -158,7 +158,7 @@ static PfStatus copy_objective(PfModel *model, const PreFOSProblem *p)
     {
         if (!p->D) return PF_INVALID;
         for (int32_t r = 0; r < model->R.rows; ++r)
-            if (!(p->D[r] >= 0.0) || !isfinite(p->D[r])) return PF_INVALID;
+            if (!isfinite(p->D[r])) return PF_INVALID;
         model->D = copy_doubles(p->D, model->R.rows);
         if (!model->D) return PF_NO_MEMORY;
     }

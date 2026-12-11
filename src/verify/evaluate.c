@@ -138,7 +138,7 @@ static void hessian_multiply(PfVerifyWork *w, const double *v, const double *rv,
 }
 
 /* The magnitude of the terms of (H v)_j through both products:
- * sum_k |Q_jk v_k| + sum_i |R_ij| D_i sum_k |R_ik v_k|, given the inner sums. */
+ * sum_k |Q_jk v_k| + sum_i |R_ij| |D_i| sum_k |R_ik v_k|, given the inner sums. */
 static void hessian_magnitude(const PfVerifyWork *w, const double *v,
                               const double *rv_mag, double *out)
 {
@@ -153,7 +153,7 @@ static void hessian_magnitude(const PfVerifyWork *w, const double *v,
         }
     for (int32_t i = 0; i < p->R.rows; ++i)
         for (int64_t q = p->R.row_start[i]; q < p->R.row_start[i + 1]; ++q)
-            out[p->R.col[q]] += fabs(p->R.val[q]) * (p->D[i] * rv_mag[i]);
+            out[p->R.col[q]] += fabs(p->R.val[q]) * (fabs(p->D[i]) * rv_mag[i]);
 }
 
 /* x'Hx = x'Qx + (Rx)'D(Rx) from the upper triangle of Q, given rx = R x. */

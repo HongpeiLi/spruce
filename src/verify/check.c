@@ -108,7 +108,7 @@ bool pf_verify_check_problem(const PreFOSProblem *p, int32_t *mark)
     if (!sparse_valid(&p->R, n, false, mark)) return false;
     if (p->R.rows > 0 && !p->D) return false;
     for (int32_t i = 0; i < p->R.rows; ++i)
-        if (!(p->D[i] >= 0.0) || !isfinite(p->D[i])) return false;
+        if (!isfinite(p->D[i])) return false;
     if (!sparse_valid(&p->G, n, false, mark) || !affine_cones_valid(p)) return false;
     return direct_cones_valid(p, mark);
 }

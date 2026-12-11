@@ -641,10 +641,11 @@ static int invalid_problem(void)
     bad.A = sparse_of(2, 3, start, lp_col, nan_val);
     CHECK(rejected(&bad));
 
-    /* Q below its diagonal, Q not square, R without D, negative D. */
+    /* Q below its diagonal, Q not square, R without D, D not finite; a negative D is
+     * valid. */
     const int64_t q_start[] = {0, 0, 1, 1}, r_start[] = {0, 1};
     const int32_t q_col[] = {0}, r_col[] = {2};
-    const double one[] = {1.0}, minus[] = {-1.0};
+    const double one[] = {1.0}, minus[] = {-1.0}, inf[] = {INFINITY};
     bad = p;
     bad.Q = sparse_of(3, 3, q_start, q_col, one);
     CHECK(rejected(&bad));
@@ -653,8 +654,10 @@ static int invalid_problem(void)
     bad = p;
     bad.R = sparse_of(1, 3, r_start, r_col, one);
     CHECK(rejected(&bad));
-    bad.D = minus;
+    bad.D = inf;
     CHECK(rejected(&bad));
+    bad.D = minus;
+    CHECK(!rejected(&bad));
     bad.D = one;
     CHECK(!rejected(&bad));
 
