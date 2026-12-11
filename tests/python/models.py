@@ -171,6 +171,11 @@ class Model:
         return self.A.nnz
 
     @property
+    def nnz_q(self):
+        """Nonzeros of Q's upper triangle (diagonal included), as the libraries store it."""
+        return int(sp.triu(self.Q).nnz) if self.Q is not None else 0
+
+    @property
     def is_lp(self):
         return self.Q is None and self.R is None and not self.cones and self.G is None
 
@@ -179,7 +184,11 @@ class Model:
         return not self.is_lp and not self.cones and self.G is None
 
     def size(self):
-        return {"rows": int(self.m), "cols": int(self.n), "nnz": int(self.nnz)}
+        """rows, cols, nnz (of A), nnz_q (upper triangle of Q) and nnz_total = nnz + nnz_q,
+        the measure reduced sizes are ranked by."""
+        nnz, nnz_q = int(self.nnz), self.nnz_q
+        return {"rows": int(self.m), "cols": int(self.n), "nnz": nnz, "nnz_q": nnz_q,
+                "nnz_total": nnz + nnz_q}
 
     # ---- objective ------------------------------------------------------------------
 
@@ -221,14 +230,81 @@ class Model:
 
 def model_name(path):
     name = Path(path).name
-    for suffix in (".gz", ".bz2", ".mps", ".MPS", ".lp"):
+    for suffix in (".gz", ".bz2", ".mps", ".MPS", ".qps", ".QPS", ".lp"):
         if name.endswith(suffix):
             name = name[: -len(suffix)]
     return name
 
 
+def mps_set_name_clash(path):
+    """Whether an RHS or RANGES line of an MPS file names a set that is also a row name.
+
+    HiGHS' free-format parser then takes the set name as omitted and reads the line's
+    first pair as (row, value): DPKLO1 (Maros-Meszaros) names its RHS set "1", a row
+    name, and is read with wrong sides. Its fixed-format parser reads such files right.
+    """
+    import gzip
+
+    opener = gzip.open if str(path).lower().endswith(".gz") else open
+    rows, section = set(), None
+    with opener(path, "rt", errors="replace") as handle:
+        for line in handle:
+            if not line.strip() or line.startswith("*"):
+                continue
+            if not line[0].isspace():
+                section = line.split(maxsplit=1)[0].upper()
+                if section == "ENDATA":
+                    break
+            elif section == "ROWS":
+                parts = line.split()
+                if len(parts) >= 2:
+                    rows.add(parts[1])
+            elif section in ("RHS", "RANGES"):
+                parts = line.split()
+                if len(parts) % 2 == 1 and parts[0] in rows:
+                    return True
+    return False
+
+
+def read_highs_model(highs, path):
+    """``highs.readModel`` for MPS files under any name, read right.
+
+    HiGHS picks its reader from the file name (.mps, .lp, .ems, each optionally followed by
+    .gz). Other MPS names -- Maros-Meszaros' .QPS, QPLIB's .qps.gz -- are read through a
+    symlink named .mps or .mps.gz in a temporary directory. A file whose RHS or RANGES set
+    name is also a row name (mps_set_name_clash) is read with HiGHS' fixed-format parser,
+    and with the free-format one only if that fails. Returns the HiGHS status.
+    """
+    import tempfile
+
+    import highspy
+
+    path = Path(path)
+    lower = path.name.lower()
+    compressed = lower.endswith(".gz")
+    stem = lower[:-3] if compressed else lower
+
+    def read(target):
+        is_mps = not stem.endswith((".lp", ".ems"))
+        if is_mps and mps_set_name_clash(path):
+            highs.setOptionValue("mps_parser_type_free", False)
+            status = highs.readModel(str(target))
+            highs.setOptionValue("mps_parser_type_free", True)
+            if status != highspy.HighsStatus.kError:
+                return status
+        return highs.readModel(str(target))
+
+    if stem.endswith((".mps", ".lp", ".ems")):
+        return read(path)
+    with tempfile.TemporaryDirectory(prefix="prefos-harness-") as directory:
+        link = Path(directory) / ("model.mps.gz" if compressed else "model.mps")
+        link.symlink_to(path.resolve())
+        return read(link)
+
+
 def load_mps(path, name=None):
-    """Read an MPS file (.mps or .mps.gz) with HiGHS into a minimization Model.
+    """Read an MPS file (.mps, .qps, .QPS, optionally .gz) with HiGHS into a minimization
+    Model.
 
     A maximization model is negated (see the module docstring); integrality markers are
     dropped; a quadratic objective (QUADOBJ/QMATRIX) becomes ``Q``.
@@ -238,7 +314,7 @@ def load_mps(path, name=None):
     path = Path(path)
     highs = highspy.Highs()
     highs.setOptionValue("output_flag", False)
-    status = highs.readModel(str(path))
+    status = read_highs_model(highs, path)
     if status == highspy.HighsStatus.kError:
         raise RuntimeError(f"HiGHS could not read {path}")
     highs_model = highs.getModel()

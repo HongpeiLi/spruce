@@ -7,10 +7,13 @@ PresolveRun with the presolve status, the reduced Model, timings, and ``postsolv
 z)`` mapping a reduced primal-dual point to the original model, both in the PreFOS 2 sign
 convention (see solve.py). run_pipeline then does
 
-    presolve -> solve the reduced LP with HiGHS -> postsolve -> audit on the original
+    presolve -> solve the reduced model (solve.solve_model: HiGHS for LPs, Clarabel or
+    HiGHS for QPs) -> postsolve -> audit on the original
     -> compare the recovered objective with the direct solve
 
 and returns one flat record (a dict ready for JSON).
+
+PSLP takes LPs only; on any other model its oracle is unavailable.
 
 PSLP (include/PSLP/PSLP_API.h at /projects/p53143/tqd3850/prefos-research/upstream/PSLP,
 built by build_pslp.sh into /scratch/tqd3850/prefos-v2/pslp/libPSLP.so, or env PSLP_LIB)
@@ -43,11 +46,17 @@ import prefos2
 import prefos_v1
 from audit import audit, relative_difference
 from models import Model, canonical_csr
-from solve import solve_highs
+from solve import solve_model
 
 DEFAULT_PSLP_LIBRARY = "/scratch/tqd3850/prefos-v2/pslp/libPSLP.so"
 INFEASIBLE_STATUSES = ("infeasible", "unbounded", "infeasible_or_unbounded",
                        "unbounded_or_infeasible")
+
+
+def solved(status):
+    """Whether a solve status settles the model: optimal, or proven infeasible or
+    unbounded. Anything else (error, iteration_limit, time_limit, ...) leaves it unsolved."""
+    return status == "optimal" or status in INFEASIBLE_STATUSES
 
 
 class Unavailable(RuntimeError):
@@ -390,6 +399,9 @@ class PSLPOracle(Oracle):
         self.library = None
 
     def presolve(self, model):
+        if not model.is_lp:
+            raise Unavailable("PSLP takes LPs only; this model has a quadratic objective "
+                              "or cones")
         if self.library is None:
             self.library = PSLPLibrary(self.path)
         return PSLPRun(self.library, model, self.settings)
@@ -468,12 +480,19 @@ def _audit_fields(result):
 
 def run_pipeline(oracle, model, reference=None, solve_options=None, objective_tolerance=1e-6,
                  audit_tolerance=1e-6):
-    """Presolve, solve the reduced model with HiGHS, postsolve, audit on the original.
+    """Presolve, solve the reduced model, postsolve, audit on the original.
 
     ``reference`` is the record of the direct solve (oracle 'none'), or a dict with
-    ``status`` and ``objective``; without it the direct solve is run here. Returns a flat
-    record; ``outcome`` is pass, fail, error, unavailable or timeout. ``presolve_seconds``
-    is the wall time of the library calls that create the presolver and run it.
+    ``status`` and ``objective``; without it the direct solve is run here.
+    ``solve_options`` go to solve.solve_model (``qp_solver``, ``time_limit``, ``threads``,
+    HiGHS' ``solver``, ...). ``presolve_seconds`` is the wall time of the library calls
+    that create the presolver and run it.
+
+    Returns a flat record whose ``outcome`` is pass, fail, error, unavailable, timeout or
+    unsolved. 'unsolved' means there is nothing to compare with: the reference solve ended
+    without settling the model (an error, an iteration or time limit; see oracles.solved),
+    and the presolver's own result does not show a failure either. A recovered point that
+    fails the audit is a 'fail' with or without a reference.
     """
     solve_options = solve_options or {}
     record = {"model": model.name, "presolver": oracle.name, **model.size(),
@@ -498,34 +517,48 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
         record.update(presolve_status=run.status, presolve_seconds=run.seconds,
                       presolve_internal_seconds=run.internal_seconds)
         if run.status in ("infeasible", "unbounded_or_infeasible"):
-            agrees = record.get("reference_status") in INFEASIBLE_STATUSES
-            record.update(outcome="pass" if agrees else "fail",
-                          error=None if agrees else f"presolve says {run.status}")
+            reference_status = record.get("reference_status")
+            if reference_status in INFEASIBLE_STATUSES:
+                record.update(outcome="pass", error=None)
+            elif not solved(reference_status):
+                record.update(outcome="unsolved", error=f"presolve says {run.status}; "
+                              f"reference unsolved ({reference_status})")
+            else:
+                record.update(outcome="fail", error=f"presolve says {run.status}")
             return record
         reduced = run.reduced
         if reduced is None:
             record.update(outcome="error", error=f"presolve status {run.status} without a model")
             return record
-        record.update(reduced_rows=reduced.m, reduced_cols=reduced.n, reduced_nnz=reduced.nnz)
+        record.update({f"reduced_{key}": value for key, value in reduced.size().items()})
         try:
-            solution = solve_highs(reduced, **solve_options)
+            solution = solve_model(reduced, **solve_options)
         except Exception as error:
             record.update(outcome="error", error=f"reduced solve: {error!r}")
             return record
         record.update(reduced_solve_status=solution.status,
                       reduced_solve_seconds=solution.seconds,
                       reduced_solve_iterations=solution.iterations,
-                      reduced_objective=solution.objective)
+                      reduced_objective=solution.objective,
+                      reduced_solver=solution.solver,
+                      reduced_solve_detail=solution.detail)
         if oracle.name == "none":
             record.update(reference_status=solution.status,
                           reference_objective=solution.objective if solution.optimal else None)
+        reference_status = record.get("reference_status")
         if solution.status != "optimal":
-            if solution.status == "time_limit":
+            if oracle.name == "none" and not solved(solution.status):
+                record.update(outcome="unsolved",
+                              error=f"reference solve: {solution.status} ({solution.detail})")
+            elif solution.status == "time_limit":
                 record.update(outcome="timeout", error="reduced solve hit the time limit")
-            elif record.get("reference_status") == solution.status or (
-                    solution.status in INFEASIBLE_STATUSES
-                    and record.get("reference_status") in INFEASIBLE_STATUSES):
+            elif (solution.status in INFEASIBLE_STATUSES
+                  and reference_status in INFEASIBLE_STATUSES):
                 record.update(outcome="pass", error=None)
+            elif not solved(reference_status):
+                record.update(outcome="unsolved",
+                              error=f"reduced solve: {solution.status}; "
+                              f"reference unsolved ({reference_status})")
             else:
                 record.update(outcome="fail", error=f"reduced solve: {solution.status}")
             return record
@@ -548,12 +581,17 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
                                                            reference_objective),
         )
         problems = []
-        if not record["objective_rel_diff"] <= objective_tolerance:
+        if solved(reference_status) and not record["objective_rel_diff"] <= objective_tolerance:
             problems.append(f"objective differs by {record['objective_rel_diff']:.2e}")
         if not result.max_measure() <= audit_tolerance:
             worst = max(result.measures().items(),
                         key=lambda item: -1.0 if math.isnan(item[1]) else item[1])
             problems.append(f"audit {worst[0]} = {worst[1]:.2e}")
-        record.update(outcome="fail" if problems else "pass",
-                      error="; ".join(problems) if problems else None)
+        if problems:
+            record.update(outcome="fail", error="; ".join(problems))
+        elif not solved(reference_status):
+            record.update(outcome="unsolved", error=f"reference unsolved ({reference_status}); "
+                          "the recovered point passes the audit")
+        else:
+            record.update(outcome="pass", error=None)
     return record

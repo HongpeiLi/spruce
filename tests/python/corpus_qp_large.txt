@@ -1,0 +1,16 @@
+# Copyright 2026 Hongpei Li
+# SPDX-License-Identifier: Apache-2.0
+#
+# Large QPs from /home/tqd3850/PreFOS/QPLIB_42_qps.zip (in /projects/p53143/tqd3850/datasets/qplib):
+# twod and bdry3 (the zip's "additional" MPS models) and QPLIB 8547 and 9008 (DCL), 5e6 to
+# 2e7 nonzeros, each with a diagonal Q, continuous variables and linear equality
+# constraints (checked as for corpus_qp_qplib.txt). Sizes below are counted in the files.
+# Presolve alone (v1 and PreFOS 2, both presets) takes at most 8 s and 4 GB per model on
+# nebula; one direct Clarabel solve of twod, the smallest, was stopped unfinished after
+# 2 h 05 min at 39 GB. The 2026-12-11 baseline therefore has presolve-only sizes for these
+# (/projects/p53143/tqd3850/prefos-v2-qp-baseline/large-presolve-only); a full run needs a
+# dedicated node with that memory, one model per process.
+/projects/p53143/tqd3850/datasets/qplib/twod.mps.gz  # additional 524560x530884 nnz(A) 5043755 Q entries 12881 (diagonal)
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8547.qps.gz  # DCL 1001000x1003001 nnz(A) 6001000 Q entries 2001 (diagonal)
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_9008.qps.gz  # DCL 989604x1009306 nnz(A) 9634086 Q entries 19604 (diagonal)
+/projects/p53143/tqd3850/datasets/qplib/bdry3.mps.gz  # additional 4001998x4003997 nnz(A) 19991999 Q entries 1002001 (diagonal)

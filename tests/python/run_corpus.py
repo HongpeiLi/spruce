@@ -3,11 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run presolvers over a list of models and record sizes, times and correctness.
 
-For each model: the original size, the direct HiGHS solve (presolver 'none', the
+For each model: the original size, the direct solve (presolver 'none', the
 reference), and for each presolver the reduced size, the presolve time, the agreement of
 the recovered objective with the reference, and the audit of the recovered point on the
 original model (oracles.run_pipeline). One JSON record per (model, presolver) goes to
---out; a Markdown summary goes to --summary and stdout.
+--out; a Markdown summary goes to --summary and stdout. Sizes count nnz(A) and nnz(Q)
+(upper triangle) and are ranked by their sum. LPs are solved with HiGHS; models with a
+quadratic objective with Clarabel (--qp-solver clarabel, the default) or HiGHS.
 
 Each model runs in a child process with a wall-clock limit (--model-timeout), so a hang
 or a crash inside a C library is recorded (outcome 'timeout' or 'crash') and the run goes
@@ -18,6 +20,7 @@ Examples:
     python run_corpus.py --list corpus_smoke.txt --out /scratch/$USER/smoke.jsonl
     python run_corpus.py --list corpus_regression.txt --shard-index 3 --shard-count 8 ...
     python run_corpus.py --summarize results-*.jsonl
+    python run_corpus.py --summarize results-*.jsonl --compare v1-ipm:prefos2-ipm
 """
 
 from __future__ import annotations
@@ -76,7 +79,9 @@ def worker(args):
     model = load_mps(args.model)
     load_seconds = time.perf_counter() - start
     reference = json.loads(args.reference_json) if args.reference_json else None
-    solve_options = {"time_limit": args.solve_time_limit, "threads": args.threads}
+    solve_options = {"time_limit": args.solve_time_limit, "threads": args.threads,
+                     "qp_solver": args.qp_solver,
+                     "clarabel_tolerance": args.clarabel_tolerance}
     if args.highs_solver:
         solve_options["solver"] = args.highs_solver
     for name in args.presolvers.split(","):
@@ -101,6 +106,8 @@ def worker(args):
 def _worker_command(args, model, presolvers, reference):
     command = [sys.executable, str(Path(__file__).resolve()), "--worker", "--model", str(model),
                "--presolvers", ",".join(presolvers), "--threads", str(args.threads),
+               "--qp-solver", args.qp_solver,
+               "--clarabel-tolerance", repr(args.clarabel_tolerance),
                "--objective-tolerance", repr(args.objective_tolerance),
                "--audit-tolerance", repr(args.audit_tolerance),
                "--v1-tolerance", repr(args.v1_tolerance),
@@ -137,7 +144,9 @@ def _tail(text, lines=15):
 
 def run_model(args, model_path, presolvers, write):
     """Run one model through the presolvers in child processes; write each record."""
-    name = Path(model_path).name.replace(".mps.gz", "").replace(".mps", "")
+    from models import model_name
+
+    name = model_name(model_path)  # as load_mps names the model
     remaining = list(presolvers)
     reference = None
     while remaining:
@@ -197,25 +206,41 @@ def _fmt(value, spec):
     return format(value, spec)
 
 
+def _total(record, prefix=""):
+    """nnz(A) + nnz(Q) of a record (``prefix`` 'reduced_' for the reduced model); records
+    written before nnz_q was recorded count nnz(A) only."""
+    total = record.get(f"{prefix}nnz_total")
+    if total is None and record.get(f"{prefix}nnz") is not None:
+        total = record[f"{prefix}nnz"] + (record.get(f"{prefix}nnz_q") or 0)
+    return total
+
+
 def _size(record, prefix=""):
+    """rows x cols (nnz(A)), or (nnz(A)+nnz(Q)) when the original model has a Q."""
     rows, cols, nnz = (record.get(f"{prefix}rows"), record.get(f"{prefix}cols"),
                        record.get(f"{prefix}nnz"))
     if rows is None:
         return "-"
+    if record.get("nnz_q"):
+        return f"{rows}x{cols} ({nnz}+{record.get(f'{prefix}nnz_q', '?')})"
     return f"{rows}x{cols} ({nnz})"
 
 
-def summarize(records, presolvers=None):
-    """Markdown: one row per model (sizes, times, objective agreement, audit), then one
-    aggregate row per presolver."""
-    by_model = {}
-    order = []
+def _group(records):
+    by_model, order = {}, []
     for record in records:
         key = record["model"]
         if key not in by_model:
             by_model[key] = {}
             order.append(key)
         by_model[key][record["presolver"]] = record
+    return by_model, order
+
+
+def summarize(records, presolvers=None):
+    """Markdown: one row per model (sizes, times, objective agreement, audit), then one
+    aggregate row per presolver. Size ratios are of nnz(A) + nnz(Q)."""
+    by_model, order = _group(records)
     if presolvers is None:
         presolvers = []
         for record in records:
@@ -241,28 +266,75 @@ def summarize(records, presolvers=None):
                     _fmt(r.get("objective_rel_diff"), ".1e"),
                     _fmt(r.get("audit_max_measure"), ".1e"), r.get("outcome", "?")]
         lines.append("| " + " | ".join(row) + " |")
-    lines += ["", "| presolver | pass | fail | error | timeout/crash | unavailable | "
-              "mean reduced/original nnz | total reduced/original nnz | total presolve s | "
-              "max audit | max dobj |",
-              "|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines += ["", "| presolver | pass | fail | error | unsolved | timeout/crash | unavailable | "
+              "mean reduced/original nnz(A+Q) | total reduced/original nnz(A+Q) | "
+              "total presolve s | max audit | max dobj |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for p in presolvers:
         recs = [g[p] for g in by_model.values() if p in g]
         count = lambda *names: sum(1 for r in recs if r.get("outcome") in names)
-        sized = [r for r in recs if r.get("reduced_nnz") is not None and r.get("nnz")]
-        mean_ratio = (sum(r["reduced_nnz"] / r["nnz"] for r in sized) / len(sized)
+        sized = [r for r in recs if _total(r, "reduced_") is not None and _total(r)]
+        mean_ratio = (sum(_total(r, "reduced_") / _total(r) for r in sized) / len(sized)
                       if sized else None)
-        total_ratio = (sum(r["reduced_nnz"] for r in sized) / sum(r["nnz"] for r in sized)
+        total_ratio = (sum(_total(r, "reduced_") for r in sized) / sum(_total(r) for r in sized)
                        if sized else None)
         times = [r["presolve_seconds"] for r in recs if r.get("presolve_seconds") is not None]
         audits = [r["audit_max_measure"] for r in recs if r.get("audit_max_measure") is not None]
         dobj = [r["objective_rel_diff"] for r in recs if r.get("objective_rel_diff") is not None]
         lines.append("| " + " | ".join([
             p, str(count("pass")), str(count("fail")), str(count("error")),
-            str(count("timeout", "crash")), str(count("unavailable")), _fmt(mean_ratio, ".3f"),
-            _fmt(total_ratio, ".3f"),
+            str(count("unsolved")), str(count("timeout", "crash")), str(count("unavailable")),
+            _fmt(mean_ratio, ".3f"), _fmt(total_ratio, ".3f"),
             _fmt(sum(times) if times else None, ".2f"),
             _fmt(max(audits) if audits else None, ".1e"),
             _fmt(max(dobj) if dobj else None, ".1e")]) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def compare(records, base, other):
+    """Markdown comparison of two presolvers' reduced sizes per model: rows, cols, nnz(A),
+    nnz(Q), their total, outcome and presolve time, and other's total minus base's. Ends
+    with the models where ``other`` is larger in total (the M2 acceptance asks for none)."""
+    by_model, order = _group(records)
+    header = ["model", "original rows", "cols", "nnz(A)", "nnz(Q)", "total"]
+    for p in (base, other):
+        header += [f"{p} rows", "cols", "nnz(A)", "nnz(Q)", "total", "outcome", "time s"]
+    header.append(f"{other} - {base} total")
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    smaller = equal = larger = 0
+    larger_models = []
+    for key in order:
+        group = by_model[key]
+        if base not in group and other not in group:
+            continue
+        anyrec = next(iter(group.values()))
+        row = [key] + [_fmt(anyrec.get(k), "d") for k in ("rows", "cols", "nnz", "nnz_q")]
+        row.append(_fmt(_total(anyrec), "d"))
+        totals = []
+        for p in (base, other):
+            r = group.get(p, {})
+            total = _total(r, "reduced_")
+            totals.append(total)
+            row += [_fmt(r.get(f"reduced_{k}"), "d") for k in ("rows", "cols", "nnz", "nnz_q")]
+            row += [_fmt(total, "d"), r.get("outcome", "-"),
+                    _fmt(r.get("presolve_seconds"), ".3f")]
+        if None in totals:
+            row.append("-")
+        else:
+            difference = totals[1] - totals[0]
+            row.append(f"{difference:+d}")
+            if difference < 0:
+                smaller += 1
+            elif difference == 0:
+                equal += 1
+            else:
+                larger += 1
+                larger_models.append(f"{key} ({difference:+d})")
+        lines.append("| " + " | ".join(row) + " |")
+    lines += ["", f"{other} against {base}, total nnz(A)+nnz(Q): smaller on {smaller}, "
+              f"equal on {equal}, larger on {larger} models."]
+    if larger_models:
+        lines.append(f"Larger: {', '.join(larger_models)}.")
     return "\n".join(lines) + "\n"
 
 
@@ -293,12 +365,21 @@ def main(argv=None):
     parser.add_argument("--summary", help="write the Markdown summary here too")
     parser.add_argument("--summarize", nargs="+", metavar="JSONL",
                         help="only print the summary of existing results")
+    parser.add_argument("--compare", action="append", default=[], metavar="BASE:OTHER",
+                        help="also print a size comparison of two presolvers, e.g. "
+                        "v1-ipm:prefos2-ipm (repeatable)")
     parser.add_argument("--solve-time-limit", type=float, default=600.0,
                         help="HiGHS time limit per solve, seconds")
     parser.add_argument("--model-timeout", type=float, default=3600.0,
                         help="wall-clock limit per child process, seconds")
     parser.add_argument("--threads", type=int, default=1, help="HiGHS threads")
     parser.add_argument("--highs-solver", help="HiGHS 'solver' option (default: choose)")
+    parser.add_argument("--qp-solver", choices=("clarabel", "highs"), default="clarabel",
+                        help="solver for models with a quadratic objective (default "
+                        "clarabel; LPs always go to HiGHS)")
+    parser.add_argument("--clarabel-tolerance", type=float, default=1e-12,
+                        help="Clarabel's gap and feasibility tolerances in its first attempt "
+                        "(solve.solve_clarabel_qp)")
     parser.add_argument("--objective-tolerance", type=float, default=1e-6)
     parser.add_argument("--audit-tolerance", type=float, default=1e-6)
     parser.add_argument("--v1-tolerance", type=float, default=1e-6,
@@ -317,8 +398,16 @@ def main(argv=None):
 
     if args.worker:
         return worker(args)
+    comparisons = []
+    for pair in args.compare:
+        if pair.count(":") != 1:
+            parser.error(f"--compare takes BASE:OTHER, not {pair!r}")
+        comparisons.append(tuple(pair.split(":")))
     if args.summarize:
-        print(summarize(read_records(args.summarize)), end="")
+        records = read_records(args.summarize)
+        print(summarize(records), end="")
+        for base, other in comparisons:
+            print("\n" + compare(records, base, other), end="")
         return 0
 
     from models import read_model_list
@@ -350,6 +439,8 @@ def main(argv=None):
         if record.get("reduced_nnz") is not None:
             bits.append(f"{record.get('reduced_rows')}x{record.get('reduced_cols')}"
                         f" nnz {record.get('reduced_nnz')}")
+            if record.get("nnz_q"):
+                bits.append(f"nnz(Q) {record.get('reduced_nnz_q')}")
         if record.get("presolve_seconds") is not None:
             bits.append(f"{record['presolve_seconds']:.3f}s")
         if record.get("audit_max_measure") is not None:
@@ -364,6 +455,8 @@ def main(argv=None):
     if out:
         out.close()
     summary = summarize(records, presolvers)
+    for base, other in comparisons:
+        summary += "\n" + compare(records, base, other)
     if args.summary:
         Path(args.summary).write_text(summary)
     print(summary, end="")
