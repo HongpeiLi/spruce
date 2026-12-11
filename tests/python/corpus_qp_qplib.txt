@@ -1,0 +1,27 @@
+# Copyright 2026 Hongpei Li
+# SPDX-License-Identifier: Apache-2.0
+#
+# QPLIB: the 17 instances with continuous variables, linear (or no) constraints and a
+# quadratic objective, up to about 2e6 nonzeros nnz(A) + nnz(Q, upper triangle), from
+# /home/tqd3850/PreFOS/QPLIB_42_qps.zip (copied to /projects/p53143/tqd3850/datasets/qplib,
+# see its README.txt). QPLIB codes: D/C = convex objective (D: diagonal Q), C = continuous
+# variables, L = linear constraints, B = box constraints only. Checked per file: no
+# integer markers or integer bound types, no QCMATRIX/QSECTION, a QUADOBJ section. Ordered
+# by size; all minimizations. The four larger ones are in corpus_qp_large.txt.
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_9002.qps.gz  # DCL 1649x2890 nnz(A) 9690 nnz(Q) 2798
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8938.qps.gz  # DCL 11999x4001 nnz(A) 27997 nnz(Q) 4000
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8616.qps.gz  # DCL 10404x13870 nnz(A) 27740 nnz(Q) 13870
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8991.qps.gz  # CCB 0x14400 nnz(A) 0 nnz(Q) 42960
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8792.qps.gz  # CCB 0x15129 nnz(A) 0 nnz(Q) 45141
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8559.qps.gz  # CCL 5000x10000 nnz(A) 14998 nnz(Q) 39984
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8567.qps.gz  # CCL 7500x10000 nnz(A) 22497 nnz(Q) 39984
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8785.qps.gz  # DCL 11362x10399 nnz(A) 52624 nnz(Q) 10399
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8515.qps.gz  # CCL 8002x16002 nnz(A) 40003 nnz(Q) 24002
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8845.qps.gz  # CCL 777x1546 nnz(A) 10247 nnz(Q) 58114
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8906.qps.gz  # CCL 838x5223 nnz(A) 15558 nnz(Q) 56975
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8495.qps.gz  # DCL 8000x27543 nnz(A) 50286 nnz(Q) 22743
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8790.qps.gz  # CCB 0x39204 nnz(A) 0 nnz(Q) 117216
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_10034.qps.gz  # DCL 40200x40400 nnz(A) 239603 nnz(Q) 401
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8602.qps.gz  # DCL 52983x34552 nnz(A) 208335 nnz(Q) 34552
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_10038.qps.gz  # DCL 160400x160800 nnz(A) 959203 nnz(Q) 801
+/projects/p53143/tqd3850/datasets/qplib/QPLIB_8500.qps.gz  # DCL 250498x250997 nnz(A) 1247999 nnz(Q) 63001

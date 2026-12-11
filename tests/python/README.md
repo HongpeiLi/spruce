@@ -9,13 +9,16 @@ Differential tests and corpus benchmarks for PreFOS 2 against two reference pres
 PSLP and PreFOS v1. Every presolver runs the same pipeline
 
 ```
-presolve -> solve the reduced LP with HiGHS -> postsolve -> audit on the original model
-         -> compare the recovered objective with a direct HiGHS solve
+presolve -> solve the reduced model -> postsolve -> audit on the original model
+         -> compare the recovered objective with a direct solve of the original
 ```
 
-which is what milestone M1 asks for (docs/design.md §17: reduced sizes match PSLP's and
-recovered solutions pass the audit). PreFOS 2 is picked up automatically once its library
-exports the presolve API; until then its records say `unavailable`.
+LPs are solved with HiGHS; models with a quadratic objective with Clarabel (default) or
+HiGHS (`--qp-solver`). This is what milestones M1 and M2 ask for (docs/design.md §17: M1,
+reduced LP sizes match PSLP's; M2, reduced nnz(A) + nnz(Q) on QP sets no larger than
+PreFOS v1's; recovered solutions pass the audit). PreFOS 2 is picked up automatically once
+its library exports the presolve API; until then its records say `unavailable`. PSLP takes
+LPs only and is `unavailable` on QPs.
 
 ## Files
 
@@ -24,13 +27,14 @@ exports the presolve API; until then its records say `unavailable`.
 | `prefos2.py` | ctypes binding of `include/PreFOS/PreFOS.h`: structures, enums, prototypes; `Problem` (Model -> `PreFOSProblem`, arrays kept alive), `read_problem` (back to numpy/scipy), `Presolver` (create, presolve, reduced, release, recover, free), `evaluate` |
 | `prefos_v1.py` | ctypes binding of PreFOS v1 (the oracle), layouts copied from PreFOS-general/tests and its header |
 | `oracles.py` | PSLP binding; oracles `none`, `pslp`, `pslp-relax`, `v1-ipm`, `v1-fo`, `prefos2-ipm`, `prefos2-fo`; `run_pipeline` |
-| `models.py` | `Model` (the PreFOS 2 problem form), MPS loading through HiGHS, seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
-| `solve.py` | HiGHS (LP, QP) and Clarabel (QP, cones) solves returning `x, y, z` in the PreFOS 2 convention |
+| `models.py` | `Model` (the PreFOS 2 problem form; `size()` with nnz(Q) of the upper triangle), MPS loading through HiGHS (also `.QPS` and `.qps.gz` names, through an `.mps` symlink), seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
+| `solve.py` | HiGHS (LP, QP) and Clarabel (QP, cones) solves returning `x, y, z` in the PreFOS 2 convention; `solve_model` picks the solver |
 | `audit.py` | numpy KKT measures, independent of the C library (definitions in its docstring) |
 | `run_corpus.py` | corpus CLI: JSON lines per (model, presolver), Markdown summary, child process per model |
 | `run_corpus.sbatch` | Slurm array job for corpus-wide runs |
 | `build_pslp.sh` | builds upstream PSLP into `/scratch/tqd3850/prefos-v2/pslp/libPSLP.so` |
-| `corpus_smoke.txt`, `corpus_regression.txt` | model lists (one path per line, `#` comments) |
+| `corpus_smoke.txt`, `corpus_regression.txt` | LP model lists (one path per line, `#` comments) |
+| `corpus_qp_mm.txt`, `corpus_qp_qplib.txt`, `corpus_qp_large.txt` | QP lists: Maros-Meszaros (134), QPLIB up to about 2e6 nonzeros (17), four QPLIB models of 5e6 to 2e7 nonzeros |
 | `header_probe.py` | header parser and `sizeof`/`offsetof` probe used by the layout tests |
 | `test_*.py` | unit tests (`unittest`) |
 
@@ -85,10 +89,34 @@ $PY tests/python/run_corpus.py --summarize /scratch/$USER/prefos-v2/runs/corpus_
 ```
 
 Options: `--presolvers` (default `none,pslp,v1-ipm,v1-fo,prefos2-ipm,prefos2-fo`; `none` always
-runs first, it is the reference), `--solve-time-limit` (HiGHS, per solve), `--model-timeout`
-(wall clock per child process), `--threads` (HiGHS, default 1), `--objective-tolerance` and
-`--audit-tolerance` (default 1e-6 each), `--shard-index/--shard-count`, `--models` for ad hoc
-paths.
+runs first, it is the reference), `--solve-time-limit` (per solve), `--model-timeout`
+(wall clock per child process), `--threads` (HiGHS and Clarabel, default 1),
+`--qp-solver` (`clarabel`, the default, or `highs`; LPs always go to HiGHS),
+`--clarabel-tolerance` (default 1e-12), `--objective-tolerance` and `--audit-tolerance`
+(default 1e-6 each), `--shard-index/--shard-count`, `--models` for ad hoc paths,
+`--compare BASE:OTHER` (repeatable; also with `--summarize`) for a per-model size table of
+two presolvers.
+
+### QPs
+
+The QP lists are `corpus_qp_mm.txt` (Maros-Meszaros, 134 models, up to 6.5e5 nonzeros),
+`corpus_qp_qplib.txt` (17 QPLIB models up to 1.3e6) and `corpus_qp_large.txt` (twod, QPLIB
+8547 and 9008, bdry3: 5e6 to 2e7). PSLP does not take QPs, so leave it out; M2 compares
+PreFOS 2 with v1:
+
+```sh
+$PY tests/python/run_corpus.py --list tests/python/corpus_qp_qplib.txt \
+    --presolvers none,v1-ipm,v1-fo,prefos2-ipm,prefos2-fo \
+    --compare v1-ipm:prefos2-ipm --compare v1-fo:prefos2-fo --out ... --summary ...
+```
+
+QPs are solved with Clarabel (`solve.solve_clarabel_qp`): tolerance 1e-12, retried without
+equilibration and then at Clarabel's default 1e-8 while Clarabel reports neither Solved nor
+an infeasibility certificate (`reduced_solve_detail` lists the attempts). HiGHS 1.15
+(`--qp-solver highs`) solves QPs with its active-set method only: slow on large models,
+loose duals, and no solve when the null space exceeds 4000 columns. Clarabel does not reach
+the 1e-6 audit on every model either; see the baseline in
+`/projects/p53143/tqd3850/prefos-v2-qp-baseline/` for which ones.
 
 Each model runs in a child process; a hang or crash in a C library becomes a `timeout` or
 `crash` record (with the stderr tail) and the remaining presolvers continue in a new child.
@@ -99,21 +127,31 @@ One JSON object per line and (model, presolver). Main fields:
 
 | Field | Meaning |
 |---|---|
-| `outcome` | `pass`, `fail` (ran, but the objective or audit is off), `error`, `unavailable`, `timeout`, `crash` |
+| `outcome` | `pass`, `fail` (ran, but the objective or audit is off), `error`, `unsolved` (no reference to compare with, see below), `unavailable`, `timeout`, `crash` |
 | `error` | why it is not a pass |
-| `rows`, `cols`, `nnz` | original size |
-| `reference_status`, `reference_objective` | direct HiGHS solve |
+| `rows`, `cols`, `nnz`, `nnz_q`, `nnz_total` | original size: nnz(A), nnz(Q) of the upper triangle, their sum |
+| `reference_status`, `reference_objective` | direct solve |
 | `presolve_status` | `reduced`, `unchanged`, `infeasible`, `unbounded_or_infeasible` |
 | `presolve_seconds` | wall time of create + presolve (`presolve_internal_seconds`: the library's own timer, PSLP and v1) |
-| `reduced_rows`, `reduced_cols`, `reduced_nnz` | reduced size |
-| `reduced_solve_status`, `reduced_solve_seconds`, `reduced_objective` | HiGHS on the reduced model |
+| `reduced_rows`, `reduced_cols`, `reduced_nnz`, `reduced_nnz_q`, `reduced_nnz_total` | reduced size |
+| `reduced_solve_status`, `reduced_solve_seconds`, `reduced_objective` | solve of the reduced model (for `none`: the direct solve) |
+| `reduced_solver`, `reduced_solve_detail` | `highs` or `clarabel`, and the solver's own status (Clarabel: every attempt) |
 | `postsolve_seconds` | |
 | `recovered_objective`, `objective_rel_diff` | original objective at the recovered x; `abs(diff) / max(1, abs(reference))` |
 | `audit_*` | audit of the recovered point on the original model; `audit_max_measure` is the largest relative measure |
 
 A presolver that proves infeasibility or unboundedness passes when the direct solve agrees.
-The summary has one row per model (sizes, time, objective agreement, audit, outcome per
-presolver) and one aggregate row per presolver.
+A direct solve that ends neither optimal nor with a proof of infeasibility or unboundedness
+(an error, an iteration or time limit) leaves the model *unsolved*: its `none` record says
+`unsolved`, and so does every presolver record that cannot be judged without it. A
+recovered point that fails the audit is still a `fail`; one that passes it is `unsolved`
+(the objective cannot be compared). Two failed solves never make a pass.
+
+The summary has one row per model (sizes as `rows x cols (nnz(A)+nnz(Q))`, time, objective
+agreement, audit, outcome per presolver) and one aggregate row per presolver; size ratios
+are of nnz(A) + nnz(Q). `--compare v1-ipm:prefos2-ipm` adds rows, cols, nnz(A), nnz(Q), total,
+outcome and presolve time of both per model, and lists the models where the second is
+larger in total.
 
 ## Conventions
 

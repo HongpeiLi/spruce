@@ -26,6 +26,12 @@ test_solve_signs.py (LPs and QPs, models built in memory and read from MPS).
 Clarabel (min 1/2 x'Px + q'x, Ax + s = b, s in K, duals z in K*, Px + q + A'z = 0) is
 used as an independent solver for QPs and cones; each Clarabel row block maps to our
 normals as documented in solve_clarabel.
+
+solve_model picks the solver: HiGHS for LPs, and for models with a quadratic objective
+Clarabel (``qp_solver='clarabel'``, the default; solve_clarabel_qp) or HiGHS
+(``qp_solver='highs'``). HiGHS 1.15 solves every QP with its active-set method, which is
+slow on large models, stops at loose dual tolerances and gives up when the null space
+exceeds 4000 columns.
 """
 
 from __future__ import annotations
@@ -37,7 +43,36 @@ from dataclasses import dataclass, field
 import numpy as np
 import scipy.sparse as sp
 
-from models import load_mps, to_highs_model
+from models import load_mps, read_highs_model, to_highs_model
+
+QP_SOLVERS = ("clarabel", "highs")
+CLARABEL_STATUS = {
+    "Solved": "optimal",
+    "AlmostSolved": "optimal",  # reduced accuracy; the audit decides (detail says so)
+    "PrimalInfeasible": "infeasible",
+    "AlmostPrimalInfeasible": "infeasible",
+    "DualInfeasible": "unbounded",
+    "AlmostDualInfeasible": "unbounded",
+    "MaxIterations": "iteration_limit",
+    "MaxTime": "time_limit",
+}
+# solve_clarabel_qp: Clarabel at the requested tolerance, then the same without
+# equilibration, until one attempt ends Solved, with a certificate or at the time limit;
+# only if neither produced a point (Solved or AlmostSolved) once more at Clarabel's default
+# tolerance 1e-8. Surveyed on the 151 Maros-Meszaros and QPLIB models (audit <= 1e-6 of the
+# direct solve): 1e-9 alone 129, 1e-12 alone 134, this policy 140 (combining the runs of
+# each setting, the 1e-9 run standing in for 1e-8). Equilibration off rescues
+# models where Clarabel stalls (BOYD1, BOYD2, QSIERRA, QISRAEL, QPLIB 8515); the default
+# tolerance one where 1e-12 cannot progress (QPLIB 8792). It is not run after an
+# AlmostSolved point: on LISWET2 its Solved point is worse than AlmostSolved at 1e-12.
+CLARABEL_ATTEMPTS = (("", {}), ("equilibration off", {"equilibrate_enable": False}))
+CLARABEL_FALLBACK = ("tolerance 1e-8", 1e-8)
+CLARABEL_FINAL = ("Solved", "PrimalInfeasible", "DualInfeasible", "MaxTime")
+# Which attempt is kept (lowest rank, then the earliest). A certificate after an
+# AlmostSolved point does not replace it: the point can be audited, the certificate not
+# (without equilibration Clarabel calls the feasible QSHELL primal infeasible).
+CLARABEL_RANK = {"Solved": 0, "AlmostSolved": 1, "PrimalInfeasible": 2, "DualInfeasible": 2,
+                 "AlmostPrimalInfeasible": 3, "AlmostDualInfeasible": 3}
 
 
 @dataclass
@@ -164,7 +199,7 @@ def solve_highs_file(path, *, time_limit=None, threads=1, solver=None, presolve=
 
     highs = highspy.Highs()
     _apply_options(highs, time_limit, threads, solver, presolve, options)
-    if highs.readModel(str(path)) == highspy.HighsStatus.kError:
+    if read_highs_model(highs, path) == highspy.HighsStatus.kError:
         return Solution(status="error", solver="highs", detail=f"cannot read {path}")
     lp = highs.getLp()
     if any(kind != highspy.HighsVarType.kContinuous for kind in lp.integrality_):
@@ -181,6 +216,61 @@ def solve_mps(path, **kwargs):
     return model, solve_highs(model, **kwargs)
 
 
+def solve_model(model, *, qp_solver="clarabel", time_limit=None, threads=1, solver=None,
+                presolve=None, options=None, clarabel_tolerance=1e-12):
+    """Solve an LP or QP Model: HiGHS for an LP; for a model with a quadratic objective
+    Clarabel (``qp_solver='clarabel'``, solve_clarabel_qp) or HiGHS (``qp_solver='highs'``).
+    ``solver``, ``presolve`` and ``options`` are HiGHS options; ``Solution.solver`` names
+    the solver that ran."""
+    if qp_solver not in QP_SOLVERS:
+        raise ValueError(f"qp_solver is one of {', '.join(QP_SOLVERS)}, not {qp_solver!r}")
+    if model.is_lp or qp_solver == "highs":
+        return solve_highs(model, time_limit=time_limit, threads=threads, solver=solver,
+                           presolve=presolve, options=options)
+    return solve_clarabel_qp(model, tolerance=clarabel_tolerance, time_limit=time_limit,
+                             threads=threads)
+
+
+def solve_clarabel_qp(model, *, tolerance=1e-12, time_limit=None, threads=None):
+    """Clarabel at ``tolerance``, retried as CLARABEL_ATTEMPTS and CLARABEL_FALLBACK say.
+    The best attempt is kept (CLARABEL_RANK: Solved, AlmostSolved, certificates,
+    almost-certificates, failures; the earlier among equals). ``time_limit`` bounds all
+    attempts together. After a retry ``detail`` lists the attempts ("AlmostSolved ->
+    Solved (equilibration off)", "; kept 1" when an earlier one is kept); ``seconds`` and
+    ``iterations`` count all attempts."""
+    start = time.perf_counter()
+    best, kept, tried, iterations = None, 0, [], 0
+
+    def attempt(label, attempt_tolerance, overrides):
+        nonlocal best, kept, iterations
+        remaining = None
+        if time_limit is not None:
+            remaining = time_limit - (time.perf_counter() - start)
+            if tried and remaining <= 0:
+                return False
+        solution = solve_clarabel(model, tolerance=attempt_tolerance, time_limit=remaining,
+                                  threads=threads, overrides=overrides)
+        iterations += solution.iterations
+        tried.append(solution.detail + (f" ({label})" if label else ""))
+        if best is None or (CLARABEL_RANK.get(solution.detail, 4)
+                            < CLARABEL_RANK.get(best.detail, 4)):
+            best, kept = solution, len(tried)
+        return solution.detail not in CLARABEL_FINAL
+
+    for label, overrides in CLARABEL_ATTEMPTS:
+        if not attempt(label, tolerance, overrides):
+            break
+    else:
+        if best.detail not in CLARABEL_RANK:  # no point and no certificate
+            attempt(CLARABEL_FALLBACK[0], CLARABEL_FALLBACK[1], {})
+    if len(tried) > 1:
+        best.detail = " -> ".join(tried) + (f"; kept {kept}" if kept < len(tried) else "")
+    best.info["attempts"] = tried
+    best.seconds = time.perf_counter() - start
+    best.iterations = iterations
+    return best
+
+
 # ---- Clarabel ---------------------------------------------------------------------------
 
 
@@ -192,9 +282,16 @@ def _rsoc_matrix(dim):
     return T
 
 
-def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None):
+def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None, threads=None,
+                   overrides=None):
     """Solve an LP, QP or conic Model (SOC, RSOC, PSD, nonnegative; direct and affine)
     with Clarabel; x, y, z, affine_z in the PreFOS 2 convention.
+
+    Status: Solved and AlmostSolved (reduced accuracy, kept in ``detail``) are 'optimal',
+    the (almost) infeasibility certificates 'infeasible' and 'unbounded', MaxIterations
+    'iteration_limit', MaxTime 'time_limit', anything else (NumericalError,
+    InsufficientProgress) 'error'. ``threads`` sets Clarabel's max_threads; ``overrides``
+    is a dict of further Clarabel settings (applied last).
 
     Row blocks of the Clarabel problem and the normals they give, with w the Clarabel dual
     of the block (w in K*):
@@ -285,19 +382,16 @@ def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None):
     settings.max_iter = max_iter
     if time_limit is not None:
         settings.time_limit = float(time_limit)
+    if threads is not None:
+        settings.max_threads = int(threads)
+    for key, value in (overrides or {}).items():
+        setattr(settings, key, value)
     start_time = time.perf_counter()
     solver = clarabel.DefaultSolver(P, model.c, big, b, cones, settings)
     result = solver.solve()
     seconds = time.perf_counter() - start_time
-    status_text = str(result.status)
-    if "Solved" in status_text:
-        status = "optimal"
-    elif "PrimalInfeasible" in status_text:
-        status = "infeasible"
-    elif "DualInfeasible" in status_text:
-        status = "unbounded"
-    else:
-        status = "error"
+    status_text = str(result.status).rsplit(".", 1)[-1]
+    status = CLARABEL_STATUS.get(status_text, "error")
     out = Solution(status=status, seconds=seconds, iterations=int(result.iterations),
                    solver="clarabel", detail=status_text)
     if status != "optimal":

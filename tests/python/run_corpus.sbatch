@@ -9,11 +9,14 @@
 #   sbatch tests/python/run_corpus.sbatch                  # regression corpus, 8 shards
 #   CORPUS=tests/python/corpus_smoke.txt sbatch --array=0 tests/python/run_corpus.sbatch
 #   PRESOLVERS=none,pslp,prefos2-ipm,prefos2-fo sbatch tests/python/run_corpus.sbatch
+#   CORPUS=tests/python/corpus_qp_mm.txt PRESOLVERS=none,v1-ipm,v1-fo,prefos2-ipm,prefos2-fo \
+#       sbatch tests/python/run_corpus.sbatch              # QPs: Clarabel unless QP_SOLVER=highs
 #
 # Afterwards:  python tests/python/run_corpus.py --summarize $OUT/shard-*.jsonl
 #
 # Environment knobs: HARNESS (tests/python of a checkout), PY, CORPUS, OUT, PRESOLVERS,
-# SOLVE_TIME_LIMIT, MODEL_TIMEOUT, HIGHS_THREADS, PREFOS2_LIB, PSLP_LIB, PREFOS_V1_LIB.
+# SOLVE_TIME_LIMIT, MODEL_TIMEOUT, HIGHS_THREADS, QP_SOLVER, PREFOS2_LIB, PSLP_LIB,
+# PREFOS_V1_LIB.
 #SBATCH --account=p53143
 #SBATCH --partition=short
 #SBATCH --job-name=prefos2-corpus
@@ -55,4 +58,5 @@ srun --ntasks=1 --cpus-per-task="${SLURM_CPUS_PER_TASK:-4}" \
     --solve-time-limit "${SOLVE_TIME_LIMIT:-900}" \
     --model-timeout "${MODEL_TIMEOUT:-2700}" \
     --threads "${HIGHS_THREADS:-1}" \
+    --qp-solver "${QP_SOLVER:-clarabel}" \
     --out "$OUT/shard-$INDEX.jsonl" --summary "$OUT/shard-$INDEX.md"
