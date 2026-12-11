@@ -9,13 +9,14 @@
  *
  * Candidates are the columns whose entries, cost, locks or bounds changed, and the
  * columns of the rows whose size or sides changed, since the rule last ran: what
- * makes a column eligible or its projection smaller. One pass over a candidate's
+ * makes a column eligible or its projection smaller. A pass over a candidate's
  * column classes its rows by the sides of x_j they bound, which gives the number of
- * pairs of rows that make a generated row, and judges the row each of them makes
- * with the bounds of x_j (row S without x_j) through the maintained activities, as
- * the primitive will. With the pairs with the bounds that are not implied, this
- * gives the rows P the projection generates unless a pair of rows is implied, and
- * the fill if no generated row cancelled, shared a column or were implied,
+ * pairs of rows that make a generated row; for a column these leave in, a second
+ * pass judges the row each row makes with the bounds of x_j (the row without x_j)
+ * through the maintained activities, as the primitive will. With the pairs with
+ * the bounds that are not implied, this gives the rows P the projection generates
+ * unless a pair of rows is implied, and the fill if no generated row cancelled,
+ * shared a column or were implied,
  *
  *     E = sum over the pairs (|S| + |T| - 2) - sum over the rows |S|,
  *
