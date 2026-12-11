@@ -81,7 +81,38 @@ static bool box_pair_implied(const PfWorkspace *ws, int32_t i, int32_t j, double
             pf_le(pf_ws_max_activity_without(ws, i, j, a), hi, &ws->nm));
 }
 
-/* Screens column j: eligible, and within the row policy. */
+/* The pairs with the bounds of x_j of the rows of column j: their number, those the
+ * bounds of the other columns do not imply, the entries these keep, and the work. */
+typedef struct
+{
+    int64_t pairs, kept, fill, work;
+} BoxPairs;
+
+static BoxPairs box_pairs(const PfWorkspace *ws, int32_t j)
+{
+    const bool lower = pf_finite(ws->col_lo[j]), upper = pf_finite(ws->col_hi[j]);
+    BoxPairs box = {0, 0, 0, 0};
+    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const double *a = pf_matrix_vals(&ws->AT, j);
+    for (int64_t r = 0; (lower || upper) && r < pf_ws_col_len(ws, j); ++r)
+    {
+        const int32_t i = rows[r];
+        const bool above = pf_finite(a[r] > 0.0 ? ws->row_hi[i] : ws->row_lo[i]),
+                   below = pf_finite(a[r] > 0.0 ? ws->row_lo[i] : ws->row_hi[i]);
+        if (!(above && lower) && !(below && upper)) continue;
+        const int64_t length = pf_ws_row_len(ws, i);
+        ++box.pairs;
+        box.work += length + 1;
+        if (box_pair_implied(ws, i, j, a[r])) continue;
+        ++box.kept;
+        box.fill += length - 1;
+    }
+    return box;
+}
+
+/* Screens column j: eligible, and within the row policy. One pass over the column
+ * classes its rows; the pairs with the bounds of x_j, which take the activities of
+ * the rows, are judged only for a column the pairs of rows leave in. */
 static bool screen(const PfWorkspace *ws, int32_t j, double rows_per_row,
                    Candidate *out)
 {
@@ -92,9 +123,8 @@ static bool screen(const PfWorkspace *ws, int32_t j, double rows_per_row,
     if (k == 0) return false;
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *a = pf_matrix_vals(&ws->AT, j);
-    const bool lower = pf_finite(ws->col_lo[j]), upper = pf_finite(ws->col_hi[j]);
     Classes c = {{0, 0, 0}, {0, 0, 0}};
-    int64_t removed = 0, box_pairs = 0, box_kept = 0, box_fill = 0, box_work = 0;
+    int64_t removed = 0;
     for (int64_t r = 0; r < k; ++r)
     {
         const int32_t i = rows[r];
@@ -103,43 +133,38 @@ static bool screen(const PfWorkspace *ws, int32_t j, double rows_per_row,
         const bool above = pf_finite(a[r] > 0.0 ? ws->row_hi[i] : ws->row_lo[i]),
                    below = pf_finite(a[r] > 0.0 ? ws->row_lo[i] : ws->row_hi[i]);
         removed += length;
-        if (above || below)
-        {
-            const int class = above && below ? 2 : above ? 0 : 1;
-            ++c.count[class];
-            c.length[class] += length;
-        }
-        if (!(above && lower) && !(below && upper)) continue;
-        ++box_pairs;
-        box_work += length + 1;
-        if (box_pair_implied(ws, i, j, a[r])) continue;
-        ++box_kept;
-        box_fill += length - 1;
+        if (!above && !below) continue;
+        const int class = above && below ? 2 : above ? 0 : 1;
+        ++c.count[class];
+        c.length[class] += length;
     }
     const int64_t na = c.count[0], nb = c.count[1], nr = c.count[2];
     const int64_t la = c.length[0], lb = c.length[1], lr = c.length[2];
     const int64_t row_pairs = na * nb + nr * (na + nb) + nr * (nr - 1) / 2;
-    /* sum over the pairs of rows of |S| + |T| */
-    const int64_t touched = nb * la + na * lb + (na + nb) * lr + nr * (la + lb) +
-                            (nr > 0 ? (nr - 1) * lr : 0);
     const double allowed = rows_per_row * (double) k;
     const int64_t max_rows =
         allowed < (double) INT32_MAX ? (int64_t) allowed : INT32_MAX;
-    /* The pairs the primitive may combine: those screened, with room for the
-     * projections committed before it in the run, which may give x_j new rows. */
-    const int64_t pairs = 2 * (row_pairs + box_pairs) + 8;
-    if (row_pairs + box_kept > k + max_rows || pairs > INT32_MAX) return false;
     /* A row of a pair keeps the entries the other lacks, at least ||S| - |T||, and
      * a sum over the pairs of two classes is at least the difference of their
      * sums. */
     const int64_t apart = nb * la - na * lb,
                   inside = (na + nb) * lr - nr * (la + lb);
-    if ((apart > 0 ? apart : -apart) + (inside > 0 ? inside : -inside) + box_fill >
-        removed)
+    const int64_t differ =
+        (apart > 0 ? apart : -apart) + (inside > 0 ? inside : -inside);
+    if (row_pairs > k + max_rows || differ > removed) return false;
+    const BoxPairs box = box_pairs(ws, j);
+    /* The pairs the primitive may combine: those screened, with room for the
+     * projections committed before it in the run, which may give x_j new rows. */
+    const int64_t pairs = 2 * (row_pairs + box.pairs) + 8;
+    if (row_pairs + box.kept > k + max_rows || differ + box.fill > removed ||
+        pairs > INT32_MAX)
         return false;
+    /* sum over the pairs of rows of |S| + |T| */
+    const int64_t touched = nb * la + na * lb + (na + nb) * lr + nr * (la + lb) +
+                            (nr > 0 ? (nr - 1) * lr : 0);
     *out = (Candidate) {j, (int32_t) max_rows, (int32_t) pairs,
-                        touched - 2 * row_pairs + box_fill - removed,
-                        touched + box_work};
+                        touched - 2 * row_pairs + box.fill - removed,
+                        touched + box.work};
     return true;
 }
 
@@ -184,10 +209,15 @@ static void find(const PfContext *ctx)
         free(list);
         return;
     }
-    int64_t count = 0;
+    int64_t count = 0, live = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
+    {
+        live += pf_ws_col_live(ws, ctx->cols[k]);
         consider(ws, ctx->cols[k], rows_per_row, mark, list, &count);
-    for (int64_t k = 0; k < ctx->n_rows; ++k)
+    }
+    /* The columns of the changed rows, unless every live column is a candidate
+     * already, as on the first run (the lists hold no line twice). */
+    for (int64_t k = 0; k < ctx->n_rows && live < ws->live_cols; ++k)
     {
         const int32_t i = ctx->rows[k];
         if (!pf_ws_row_live(ws, i)) continue;
