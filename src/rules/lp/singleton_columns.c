@@ -3,16 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Singleton columns (PSLP's StonCols): linear columns with one entry.
+/* Singleton columns (PSLP's StonCols): substitutable columns with one entry.
  *
  * In an equality row the column is substituted through the row (pf_substitute): the
  * row keeps the column's finite bounds as sides, moves them to the other column of a
- * doubleton, or disappears when the column is free. When the column is implied free
- * from one side (the row and the bounds of its other columns imply that bound), the
- * activity of what is left of the row implies the side that bound becomes, and the
- * same plan relaxes it; a row whose two sides are implied is dropped. This is PSLP's
- * equality-to-inequality and deleted-row outcome. One column per row: after the
- * first substitution the row is gone or no longer an equality.
+ * doubleton, or disappears when the column is free. A column of Q or R takes its
+ * row into them (design §7); the fill limit is zero (design §8), so a column of Q
+ * goes only where its row's columns already share most of their quadratic terms,
+ * and the columns outside the quadratic terms, which always go, come first. When the
+ * column is implied free from one side (the row and the bounds of its other columns
+ * imply that bound), the activity of what is left of the row implies the side that
+ * bound becomes, and the same plan relaxes it; a row whose two sides are implied is
+ * dropped. This is PSLP's equality-to-inequality and deleted-row outcome. One column
+ * per row: after the first substitution the row is gone or no longer an equality.
  *
  * Skipped: singleton columns in inequality rows. When such a column is implied free,
  * PSLP makes the row an equality at the side the column's cost pushes it to and then
@@ -20,9 +23,9 @@
  * The cases without such an argument (a column whose cost and locks let it move to a
  * bound or to infinity) belong to dual fixing.
  *
- * Candidates: columns whose size changed or that became linear (a column that leaves
- * Q reports a change of locks), and rows whose sides or coefficients changed (a row
- * becomes an equality, or loses the largest entry, which pivots are measured by). */
+ * Candidates: columns whose size or quadratic terms changed (reported as a change of
+ * locks), and rows whose sides or coefficients changed (a row becomes an equality,
+ * or loses the largest entry, which pivots are measured by). */
 
 #include "schedule/rule.h"
 
@@ -66,35 +69,66 @@ static int sides_left(const Remainder *r)
     return !r->lower_implied + !r->upper_implied;
 }
 
-/* The singleton column of equality row i to substitute, or -1: among the linear
- * ones whose pivot pf_substitute accepts, the one that leaves the fewest sides, then
- * the one with the largest pivot, then the lowest. */
-static int32_t choose(const PfWorkspace *ws, int32_t i, Remainder *best)
+/* A candidate's place in the choice: fewer sides left first, then a column outside
+ * the quadratic terms, then the larger pivot, then the lower column. */
+typedef struct
+{
+    int left, quadratic;
+    double pivot;
+    int32_t j;
+} Rank;
+
+static bool before(Rank a, Rank b)
+{
+    if (a.left != b.left) return a.left < b.left;
+    if (a.quadratic != b.quadratic) return a.quadratic < b.quadratic;
+    if (a.pivot != b.pivot) return a.pivot > b.pivot;
+    return a.j < b.j;
+}
+
+/* Whether pf_substitute accepts x_j, with coefficient a, as the pivot of a row with
+ * the largest entry `largest` and the sum of entries `sum`: a sizable part of the
+ * row, which, when Q or R receives it, the substitution must not grow too much. */
+static bool pivot_acceptable(const PfWorkspace *ws, int32_t j, double a,
+                             double largest, double sum)
+{
+    if (pf_free_singleton(ws, j)) return true;
+    if (fabs(a) < ws->nm.pivot * largest) return false;
+    return !pf_col_quadratic(ws->col_tag[j]) ||
+           sum - fabs(a) <= ws->nm.growth * fabs(a);
+}
+
+/* The singleton column of equality row i to substitute, or -1: the first by Rank
+ * among the substitutable ones whose pivot pf_substitute accepts, outside Q if
+ * `outside_q`. */
+static int32_t choose(const PfWorkspace *ws, int32_t i, bool outside_q,
+                      Remainder *best)
 {
     const int64_t len = pf_ws_row_len(ws, i);
     const int32_t *cols = pf_matrix_cols(&ws->A, i);
     const double *vals = pf_matrix_vals(&ws->A, i);
-    double largest = 0.0, pivot = 0.0;
-    for (int64_t p = 0; p < len; ++p) largest = pf_max(largest, fabs(vals[p]));
-    int32_t chosen = -1;
+    double largest = 0.0, sum = 0.0;
+    for (int64_t p = 0; p < len; ++p)
+    {
+        largest = pf_max(largest, fabs(vals[p]));
+        sum += fabs(vals[p]);
+    }
+    Rank chosen = {3, 1, 0.0, -1};
     for (int64_t p = 0; p < len; ++p)
     {
         const int32_t j = cols[p];
-        if (pf_ws_col_len(ws, j) != 1 || !pf_col_linear(ws->col_tag[j]) ||
-            (!pf_free_singleton(ws, j) && fabs(vals[p]) < ws->nm.pivot * largest))
+        if (pf_ws_col_len(ws, j) != 1 || !pf_col_substitutable(ws->col_tag[j]) ||
+            (outside_q && (ws->col_tag[j] & PF_COL_IN_Q)) ||
+            !pivot_acceptable(ws, j, vals[p], largest, sum))
             continue;
         const Remainder r = remainder_of(ws, i, j, vals[p]);
-        const int left = sides_left(&r),
-                  best_left = chosen < 0 ? 3 : sides_left(best);
-        if (left > best_left ||
-            (left == best_left &&
-             (fabs(vals[p]) < pivot || (fabs(vals[p]) == pivot && j > chosen))))
-            continue;
-        chosen = j;
-        pivot = fabs(vals[p]);
+        const Rank rank = {sides_left(&r), pf_col_quadratic(ws->col_tag[j]),
+                           fabs(vals[p]), j};
+        if (chosen.j >= 0 && !before(rank, chosen)) continue;
+        chosen = rank;
         *best = r;
     }
-    return chosen;
+    return chosen.j;
 }
 
 /* Whether row i outlives the substitution of x_j (pf_substitute's SUB_KEPT). */
@@ -106,23 +140,37 @@ static bool row_stays(const PfWorkspace *ws, int32_t i, int32_t j)
     return ws->col_tag[cols[0] == j ? cols[1] : cols[0]] & PF_COL_IN_CONE;
 }
 
+/* Substitutes x_j through row i and relaxes or drops what is left of the row as
+ * far as the remainder r allows. */
+static void plan_substitution(const PfContext *ctx, int32_t i, int32_t j,
+                              const Remainder *r)
+{
+    const bool stays = row_stays(ctx->ws, i, j);
+    pf_plan_begin(ctx->plans);
+    pf_plan_substitute(ctx->plans, j, i, 0);
+    if (stays && r->lower_implied && r->upper_implied)
+        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, NULL);
+    else if (stays && pf_finite(r->lo) && r->lower_implied)
+        pf_plan_side(ctx->plans, i, PF_LOWER, -PF_INF, -1, 0.0);
+    else if (stays && pf_finite(r->hi) && r->upper_implied)
+        pf_plan_side(ctx->plans, i, PF_UPPER, PF_INF, -1, 0.0);
+    pf_plan_end(ctx->plans);
+}
+
+/* The chosen column, and, when it is in Q, whose fill may refuse it, the best
+ * column outside Q in a second plan: a committed first plan leaves the row gone or
+ * no longer an equality, which the second finds. */
 static void plan_row(const PfContext *ctx, int32_t i)
 {
     const PfWorkspace *ws = ctx->ws;
     if (!is_equality(ws, i) || pf_ws_row_len(ws, i) < 2) return;
     Remainder r;
-    const int32_t j = choose(ws, i, &r);
+    const int32_t j = choose(ws, i, false, &r);
     if (j < 0) return;
-    const bool stays = row_stays(ws, i, j);
-    pf_plan_begin(ctx->plans);
-    pf_plan_substitute(ctx->plans, j, i, 0);
-    if (stays && r.lower_implied && r.upper_implied)
-        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, NULL);
-    else if (stays && pf_finite(r.lo) && r.lower_implied)
-        pf_plan_side(ctx->plans, i, PF_LOWER, -PF_INF, -1, 0.0);
-    else if (stays && pf_finite(r.hi) && r.upper_implied)
-        pf_plan_side(ctx->plans, i, PF_UPPER, PF_INF, -1, 0.0);
-    pf_plan_end(ctx->plans);
+    plan_substitution(ctx, i, j, &r);
+    if (!(ws->col_tag[j] & PF_COL_IN_Q)) return;
+    const int32_t k = choose(ws, i, true, &r);
+    if (k >= 0) plan_substitution(ctx, i, k, &r);
 }
 
 static void find(const PfContext *ctx)

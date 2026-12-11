@@ -43,13 +43,21 @@ static PfStatus check_dual(const PfWorkspace *ws, int32_t j, double value)
     return down || up ? PF_OK : PF_REJECTED;
 }
 
-/* An empty column sits at the bound its cost prefers; if that bound is infinite, the
- * objective decreases without limit wherever the rest of the problem is feasible. */
+/* An empty column minimizes q_jj x^2 / 2 + c_j x over its bounds: with q_jj > 0 at
+ * -c_j / q_jj, clipped to them; without Q at the bound its cost prefers, and if that
+ * bound is infinite, the objective decreases without limit wherever the rest of the
+ * problem is feasible. A negative q_jj, a concave term, is left alone. */
 static PfStatus check_empty(const PfWorkspace *ws, int32_t j, double *value)
 {
-    if (!pf_col_linear(ws->col_tag[j]) || pf_ws_col_len(ws, j) > 0)
-        return PF_REJECTED;
+    if (!pf_empty_column(ws, j)) return PF_REJECTED;
     const double c = ws->c[j], lo = ws->col_lo[j], hi = ws->col_hi[j];
+    if (!pf_col_linear(ws->col_tag[j]))
+    {
+        const double q = pf_matrix_vals(&ws->Q, j)[0];
+        if (!(q > 0.0)) return PF_REJECTED;
+        *value = pf_min(pf_max(-c / q, lo), hi);
+        return pf_finite(*value) ? PF_OK : PF_REJECTED;
+    }
     if (c > 0.0)
         *value = lo;
     else if (c < 0.0)

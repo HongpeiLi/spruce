@@ -55,6 +55,9 @@ const PfRule pf_rule_empty_rows = {"empty_rows", PF_TRIVIAL, PF_CHANGE(PF_ROW_SI
 
 /* ---- Empty columns ------------------------------------------------------ */
 
+/* Columns in no row whose objective term is their own (pf_empty_column): a change
+ * of size or of quadratic terms (reported as locks) can make one. */
+
 static bool empty_columns_enabled(const PfOptions *o)
 {
     return o->rule_empty_columns != 0.0;
@@ -66,8 +69,7 @@ static void find_empty_columns(const PfContext *ctx)
     for (int64_t k = 0; k < ctx->n_cols; ++k)
     {
         const int32_t j = ctx->cols[k];
-        if (pf_ws_col_live(ws, j) && pf_col_linear(ws->col_tag[j]) &&
-            pf_ws_col_len(ws, j) == 0)
+        if (pf_ws_col_live(ws, j) && pf_empty_column(ws, j))
             pf_plan_fix(ctx->plans, j, 0.0, PF_FIX_EMPTY); /* fix picks the value */
     }
 }

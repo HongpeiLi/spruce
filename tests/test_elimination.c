@@ -188,10 +188,12 @@ static int rule_prefers_free(void)
     return 0;
 }
 
-/* A quadratic singleton column is not substituted, even where it would take its row
- * along; the linear one is.
+/* A quadratic singleton column is substituted where nnz(A) + nnz(Q) does not grow:
  *   min ½ x0² + x1 + x2  s.t.  x0 + x1 + x2 = 4,  x2 + x3 <= 3,
- *   x0 free, x1, x2 in [0, 10], x3 in [0, 1]. */
+ *   x0 in [l0, u0], x1, x2 in [0, 10], x3 in [0, 1].
+ * Free, x0 takes row 0 along (A loses 3 entries) and gives Q the block of e = (-1,
+ * -1) over (x1, x2) for its diagonal (Q gains 2): fill -1. Bounded, x0 would leave
+ * row 0 behind with one entry less: fill +1, refused, and x1 goes instead. */
 static int rule_singleton_quadratic(void)
 {
     TestProblem t;
@@ -205,12 +207,24 @@ static int rule_singleton_quadratic(void)
     PreFOSPresolver *p = presolve(&t, true);
     CHECK(p != NULL);
     const PreFOSProblem *r = prefos_reduced(p);
+    /* Reduced: min ½ (x1 + x2)² - 3 x1 - 3 x2 + 8 s.t. x2 + x3 <= 3. */
+    CHECK(r->n == 3 && r->A.rows == 1 && r->Q.nnz == 3 && r->c0 == 8.0);
+    CHECK(r->c[0] == -3.0 && r->c[1] == -3.0 && r->c[2] == 0.0);
+    const double xr[] = {3, 0, 0}, yr[] = {0}, zr[] = {0, 0, 0};
+    double x[4], y[2], z[4];
+    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    CHECK(x[0] == 1.0 && y[0] == -1.0);
+    prefos_free(p);
+    t.col_lo[0] = -10;
+    t.col_hi[0] = 10;
+    p = presolve(&t, true);
+    CHECK(p != NULL);
+    r = prefos_reduced(p);
     /* Reduced: min ½ x0² - x0 + 4 s.t. -6 <= x0 + x2 <= 4, x2 + x3 <= 3. */
     CHECK(r->n == 3 && r->A.rows == 2 && r->c[0] == -1.0 && r->c[1] == 0.0);
     CHECK(r->row_lower[0] == -6.0 && r->row_upper[0] == 4.0);
-    const double xr[] = {1, 1, 0.5}, yr[] = {0, 0}, zr[] = {0, 0, 0};
-    double x[4], y[2], z[4];
-    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    const double xb[] = {1, 1, 0.5}, yb[] = {0, 0};
+    CHECK(recover_api(p, &t, xb, yb, zr, x, y, z) < 1e-12);
     CHECK(x[1] == 2.0 && y[0] == -1.0);
     prefos_free(p);
     return 0;

@@ -313,6 +313,243 @@ static int gradient_dual(void)
     return 0;
 }
 
+/* ---- Through the presolver -------------------------------------------- */
+
+/* Solves M v = r in place for an n x n row-major M, with partial pivoting; false if
+ * M is singular. */
+static bool dense_solve(int n, double *M, double *r)
+{
+    for (int k = 0; k < n; ++k)
+    {
+        int best = k;
+        for (int i = k + 1; i < n; ++i)
+            if (fabs(M[i * n + k]) > fabs(M[best * n + k])) best = i;
+        if (fabs(M[best * n + k]) < 1e-12) return false;
+        for (int j = 0; j < n; ++j)
+        {
+            const double t = M[k * n + j];
+            M[k * n + j] = M[best * n + j];
+            M[best * n + j] = t;
+        }
+        const double t = r[k];
+        r[k] = r[best];
+        r[best] = t;
+        for (int i = k + 1; i < n; ++i)
+        {
+            const double f = M[i * n + k] / M[k * n + k];
+            for (int j = k; j < n; ++j) M[i * n + j] -= f * M[k * n + j];
+            r[i] -= f * r[k];
+        }
+    }
+    for (int k = n - 1; k >= 0; --k)
+    {
+        for (int j = k + 1; j < n; ++j) r[k] -= M[k * n + j] * r[j];
+        r[k] /= M[k * n + k];
+    }
+    return true;
+}
+
+/* The KKT point of a reduced problem whose rows are equalities and whose columns
+ * are free: [H A'; A 0] (x, y) = (-c, b), with H = Q + R'DR. */
+static bool solve_reduced(const PreFOSProblem *p, double *x, double *y)
+{
+    enum
+    {
+        K = 2 * T_MAX
+    };
+    const int n = p->n, m = p->A.rows, size = n + m;
+    double M[K * K] = {0}, r[K] = {0};
+    if (size > K) return false;
+    for (int32_t i = 0; i < p->Q.rows; ++i)
+        for (int64_t k = p->Q.row_start[i]; k < p->Q.row_start[i + 1]; ++k)
+        {
+            const int32_t j = p->Q.col[k];
+            M[i * size + j] += p->Q.val[k];
+            if (j != i) M[j * size + i] += p->Q.val[k];
+        }
+    for (int32_t t = 0; t < p->R.rows; ++t)
+        for (int64_t a = p->R.row_start[t]; a < p->R.row_start[t + 1]; ++a)
+            for (int64_t b = p->R.row_start[t]; b < p->R.row_start[t + 1]; ++b)
+                M[p->R.col[a] * size + p->R.col[b]] +=
+                    p->R.val[a] * p->D[t] * p->R.val[b];
+    for (int32_t i = 0; i < m; ++i)
+    {
+        if (p->row_lower[i] != p->row_upper[i]) return false;
+        for (int64_t k = p->A.row_start[i]; k < p->A.row_start[i + 1]; ++k)
+        {
+            M[(n + i) * size + p->A.col[k]] = p->A.val[k];
+            M[p->A.col[k] * size + n + i] = p->A.val[k];
+        }
+        r[n + i] = p->row_lower[i];
+    }
+    for (int32_t j = 0; j < n; ++j)
+    {
+        if (isfinite(p->col_lower[j]) || isfinite(p->col_upper[j])) return false;
+        r[j] = -p->c[j];
+    }
+    if (!dense_solve(size, M, r)) return false;
+    memcpy(x, r, (size_t) n * sizeof(double));
+    memcpy(y, r + n, (size_t) m * sizeof(double));
+    return true;
+}
+
+/* Presolves, solves the reduced problem (equality rows, free columns), recovers a
+ * primal-dual point and measures it on the original problem with the library's
+ * own evaluation. Returns the largest measure, or infinity. */
+static double presolve_and_recover(const PreFOSProblem *problem, PreFOSPreset preset,
+                                   double *x, int32_t *reduced_cols)
+{
+    PreFOSOptions *o = prefos_options_create(preset);
+    PreFOSPresolver *p = NULL;
+    double worst = INFINITY;
+    if (!o || prefos_create(problem, o, &p) != PREFOS_OK ||
+        prefos_presolve(p) != PREFOS_OK)
+        goto done;
+    const PreFOSProblem *reduced = prefos_reduced(p);
+    double xr[T_MAX], yr[T_MAX], zr[T_MAX] = {0};
+    if (!solve_reduced(reduced, xr, yr)) goto done;
+    *reduced_cols = reduced->n;
+    double y[T_MAX], z[T_MAX];
+    const PreFOSPointView view = {xr, yr, zr, NULL};
+    PreFOSPoint original = {x, y, z, NULL};
+    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
+    if (prefos_recover(p, &request, &view, &original) != PREFOS_OK) goto done;
+    const PreFOSPointView point = {x, y, z, NULL};
+    PreFOSResiduals res;
+    if (prefos_evaluate(problem, PREFOS_PRIMAL_DUAL, &point, &res) != PREFOS_OK)
+        goto done;
+    worst = fmax(fmax(res.primal_residual, res.dual_residual),
+                 fmax(res.dual_cone_residual, res.complementarity));
+    worst = fmax(worst, res.objective_gap);
+done:
+    prefos_free(p);
+    prefos_options_free(o);
+    return worst;
+}
+
+/* HS51 through the rules: the doubleton and singleton substitutions leave two
+ * columns, no row, and three entries of Q, as PreFOS v1 does. */
+static int hs51_presolved(void)
+{
+    TestProblem t;
+    hs51(&t);
+    for (int preset = 0; preset < 2; ++preset)
+    {
+        PreFOSOptions *o = prefos_options_create((PreFOSPreset) preset);
+        PreFOSPresolver *p = NULL;
+        CHECK(prefos_create(&t.p, o, &p) == PREFOS_OK);
+        prefos_options_free(o);
+        CHECK(prefos_presolve(p) == PREFOS_OK);
+        const PreFOSProblem *reduced = prefos_reduced(p);
+        CHECK(reduced->n == 2 && reduced->A.rows == 0 && reduced->Q.nnz == 3);
+        prefos_free(p);
+        double x[T_MAX];
+        int32_t cols = -1;
+        CHECK(presolve_and_recover(&t.p, (PreFOSPreset) preset, x, &cols) < 1e-9);
+        for (int32_t j = 0; j < 5; ++j) CHECK(fabs(x[j] - 1.0) < 1e-9);
+    }
+    return 0;
+}
+
+/* Random QPs with a planted KKT point: 10 free columns, a dense positive definite
+ * Q = F'F + I, and 6 equality rows, two of them doubletons. Q is dense, so every
+ * substitution finds its pairs of Q present and the limit of zero holds; the
+ * reduced problem keeps equality rows and free columns, solved by a dense KKT
+ * system, and the recovered point must be the planted one. */
+static void planted(TestProblem *t, uint64_t seed, double *x_star)
+{
+    enum
+    {
+        M = 6,
+        N = 10
+    };
+    static const double values[] = {1, -1, 2, -2, 0.5, -0.5, 3};
+    uint64_t state = seed * 0x9e3779b97f4a7c15u + 7;
+    double A[M * N] = {0}, F[N * N] = {0}, Q[N * N] = {0}, y[M], b[M];
+    for (int i = 0; i < M; ++i)
+    {
+        const int width = i < 2 ? 2 : 3 + (int) (next(&state) % 2);
+        for (int k = 0; k < width; ++k)
+            A[i * N + (int) (next(&state) % N)] = pick(&state, values, 7);
+    }
+    for (int k = 0; k < N * N; ++k)
+        if (next(&state) % 4 == 0) F[k] = pick(&state, values, 6);
+    for (int i = 0; i < N; ++i)
+    {
+        Q[i * N + i] = 1.0;
+        for (int j = 0; j < N; ++j)
+            for (int r = 0; r < N; ++r) Q[i * N + j] += F[r * N + i] * F[r * N + j];
+    }
+    double cl[N], cu[N], c[N];
+    for (int j = 0; j < N; ++j)
+    {
+        x_star[j] = pick(&state, values, 7);
+        cl[j] = -INFINITY;
+        cu[j] = INFINITY;
+    }
+    for (int i = 0; i < M; ++i)
+    {
+        y[i] = pick(&state, values, 7);
+        b[i] = 0.0;
+        for (int j = 0; j < N; ++j) b[i] += A[i * N + j] * x_star[j];
+    }
+    for (int j = 0; j < N; ++j)
+    {
+        c[j] = 0.0;
+        for (int k = 0; k < N; ++k) c[j] -= Q[j * N + k] * x_star[k];
+        for (int i = 0; i < M; ++i) c[j] -= A[i * N + j] * y[i];
+    }
+    test_problem(t, M, N, A, b, b, cl, cu, c);
+    test_quadratic(t, Q);
+}
+
+static int planted_qps(void)
+{
+    int reduced = 0;
+    for (uint64_t seed = 1; seed <= 30; ++seed)
+        for (int preset = 0; preset < 2; ++preset)
+        {
+            TestProblem t;
+            double x_star[T_MAX], x[T_MAX];
+            planted(&t, seed, x_star);
+            int32_t cols = -1;
+            CHECK(presolve_and_recover(&t.p, (PreFOSPreset) preset, x, &cols) <
+                  1e-9);
+            for (int32_t j = 0; j < t.p.n; ++j) CHECK(fabs(x[j] - x_star[j]) < 1e-8);
+            reduced += cols < t.p.n;
+        }
+    CHECK(reduced >= 40);
+    return 0;
+}
+
+/* Columns in no row with only a diagonal term go to the minimizer of q x^2 / 2 + c x
+ * over their bounds: x0 to -c / q = 2 inside [0, 5], x1 to its bound 0 (-c / q =
+ * -5). x2 >= 1 is a singleton row. Everything goes; c0 = (4 - 8) + 0 + 1. */
+static int empty_quadratic(void)
+{
+    TestProblem t;
+    const double A[] = {0, 0, 1};
+    const double rl[] = {1}, ru[] = {INFINITY};
+    const double cl[] = {0, 0, 0}, cu[] = {5, 3, 10}, c[] = {-4, 10, 1};
+    test_problem(&t, 1, 3, A, rl, ru, cl, cu, c);
+    const double Q[] = {2, 0, 0, 0, 2, 0, 0, 0, 0};
+    test_quadratic(&t, Q);
+    PreFOSPresolver *p = NULL;
+    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
+    CHECK(prefos_presolve(p) == PREFOS_OK);
+    const PreFOSProblem *reduced = prefos_reduced(p);
+    CHECK(reduced->n == 0 && reduced->A.rows == 0 && reduced->c0 == -3.0);
+    double x[3], y[1], z[3];
+    const PreFOSPointView none = {NULL, NULL, NULL, NULL};
+    PreFOSPoint original = {x, y, z, NULL};
+    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
+    CHECK(prefos_recover(p, &request, &none, &original) == PREFOS_OK);
+    CHECK(x[0] == 2.0 && x[1] == 0.0 && x[2] == 1.0);
+    CHECK(z[0] == 0.0 && z[1] == -10.0 && test_kkt(&t.p, x, y, z) == 0.0);
+    prefos_free(p);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -321,5 +558,8 @@ int main(void)
     RUN(fill_exact, failures);
     RUN(cancellation, failures);
     RUN(gradient_dual, failures);
+    RUN(hs51_presolved, failures);
+    RUN(planted_qps, failures);
+    RUN(empty_quadratic, failures);
     return failures != 0;
 }

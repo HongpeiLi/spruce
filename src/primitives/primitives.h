@@ -27,8 +27,21 @@ typedef enum
     PF_FIX_BOUNDS, /* the bounds of the column coincide */
     PF_FIX_DUAL,   /* nothing stops the column from moving to the bound its cost
                       prefers */
-    PF_FIX_EMPTY   /* the column appears in no row: its best bound, or zero */
+    PF_FIX_EMPTY   /* an empty column (pf_empty_column): the minimizer of its
+                      objective term over its bounds */
 } PfFixReason;
+
+/* A column in no row whose objective is its own (design §7): linear, or with its
+ * diagonal as its one entry of Q and in no other term. Its value minimizes q_jj x^2
+ * / 2 + c_j x over its bounds: the best bound, or zero, for a linear column. */
+static inline bool pf_empty_column(const PfWorkspace *ws, int32_t j)
+{
+    const PfColTag tag = ws->col_tag[j];
+    if (pf_ws_col_len(ws, j) > 0) return false;
+    if (pf_col_linear(tag)) return true;
+    return !(tag & (PF_COL_IN_CONE | PF_COL_IN_R | PF_COL_IN_G)) &&
+           pf_matrix_len(&ws->Q, j) == 1 && pf_matrix_cols(&ws->Q, j)[0] == j;
+}
 
 /* x_j := value. */
 PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why);

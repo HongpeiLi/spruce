@@ -253,8 +253,9 @@ static int unbounded(void)
 }
 
 /* A column of Q is not linear: min ½ x0² + 5 x0 + x1 s.t. x0 + x1 <= 10, x0 free,
- * x1 in [0, 10]. Treated as linear, x0 would prove the problem unbounded; it is
- * kept, and x1 goes down to 0. Reduced: min ½ x0² + 5 x0, x0 <= 10: x0 = -5. */
+ * x1 in [0, 10]. Treated as linear, x0 would prove the problem unbounded. x1 goes
+ * down to 0, the row becomes x0 <= 10, and x0, in no row and with its diagonal its
+ * only quadratic term, goes to the minimizer -5 of ½ x0² + 5 x0. */
 static int quadratic_skipped(void)
 {
     TestProblem t;
@@ -267,9 +268,8 @@ static int quadratic_skipped(void)
     PreFOSPresolver *p = presolved(&t);
     CHECK(p != NULL);
     const PreFOSProblem *r = prefos_reduced(p);
-    CHECK(r->n == 1 && r->c[0] == 5.0 && r->Q.nnz == 1);
-    const double xr[] = {-5}, zr[] = {0};
-    const PreFOSPointView view = {xr, NULL, zr, NULL};
+    CHECK(r->n == 0 && r->c0 == -12.5);
+    const PreFOSPointView view = {NULL, NULL, NULL, NULL};
     double x[2], y[1], z[2];
     PreFOSPoint original = {x, y, z, NULL};
     const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
