@@ -144,7 +144,9 @@ def _tail(text, lines=15):
 
 def run_model(args, model_path, presolvers, write):
     """Run one model through the presolvers in child processes; write each record."""
-    name = Path(model_path).name.replace(".mps.gz", "").replace(".mps", "")
+    from models import model_name
+
+    name = model_name(model_path)  # as load_mps names the model
     remaining = list(presolvers)
     reference = None
     while remaining:

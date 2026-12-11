@@ -380,6 +380,11 @@ class CorpusRunnerOnQPs(unittest.TestCase):
         self.assertIn(records["v1-fo"]["outcome"], ("pass", "unavailable"))
         self.assertIn("v1-fo against none, total nnz(A)+nnz(Q)", summary)
 
+    def test_timeout_record_named_like_the_model(self):
+        records, _ = self.run_cli("--model-timeout", "0.01")
+        self.assertEqual(records["none"]["outcome"], "timeout")
+        self.assertEqual(records["none"]["model"], "planted")
+
     def test_highs_for_qps(self):
         records, _ = self.run_cli("--qp-solver", "highs")
         self.assertEqual(records["none"]["reduced_solver"], "highs")
