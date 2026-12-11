@@ -79,9 +79,9 @@ void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why,
     add(plans, (PfStep) {PF_STEP_DROP_ROW, i, (int32_t) why, count, 0.0, 0.0, data});
 }
 
-void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row)
+void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limit)
 {
-    add(plans, (PfStep) {PF_STEP_SUBSTITUTE, j, row, 0, 0.0, 0.0, 0});
+    add(plans, (PfStep) {PF_STEP_SUBSTITUTE, j, row, fill_limit, 0.0, 0.0, 0});
 }
 
 void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale)
@@ -153,7 +153,7 @@ PfStatus pf_step_apply(PfWorkspace *ws, const PfPlans *plans, int64_t step)
                                proof.count > 0 ? &proof : NULL);
         }
         case PF_STEP_SUBSTITUTE:
-            return pf_substitute(ws, s->a, s->b);
+            return pf_substitute(ws, s->a, s->b, s->c);
         case PF_STEP_MERGE:
             return pf_merge(ws, s->a, s->b, s->x);
         case PF_STEP_FIX_AT_INFINITY:

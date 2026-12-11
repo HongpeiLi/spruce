@@ -69,7 +69,8 @@ void pf_plan_side(PfPlans *plans, int32_t i, PfSide side, double value,
 /* The rows and weights of `proof`, if any, are copied into the payload. */
 void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why,
                       const PfCombination *proof);
-void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row);
+/* fill_limit: the most nnz(A) + nnz(upper triangle of Q) may grow (design §8). */
+void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limit);
 void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale);
 void pf_plan_fix_at_infinity(PfPlans *plans, int32_t j, PfSide side);
 void pf_plan_infeasible_row(PfPlans *plans, int32_t i);

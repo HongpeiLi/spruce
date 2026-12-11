@@ -6,15 +6,18 @@
 /* fix(j, v): x_j := v.
  *
  * Record: (j, v) (rows of column j, c_j) (i, a_ij)... (quadratic partners, Q_jj) (k,
- * Q_jk)... The column and its objective terms are kept as they were at the time of
- * fixing, so the inverse can evaluate the stationarity of column j. They are copied,
- * not shared through a snapshot (tape.h): the column leaves the problem here, so no
- * later record could need it as it is.
+ * Q_jk)... (t, R_tj)... to the end. The column and its objective terms are kept as
+ * they were at the time of fixing, so the inverse can evaluate the stationarity of
+ * column j. They are copied, not shared through a snapshot (tape.h): the column
+ * leaves the problem here, so no later record could need it as it is.
  *
  * Forward, in one pass: a_ij v leaves the sides of each row i, v enters the costs of
- * the quadratic partners and c0, and the column leaves the problem. Its bounds are
- * not set to v first: the removal takes out of the activities whatever the current
- * bounds contribute. */
+ * the quadratic partners and c0, v r the offsets h_R (design §7), and the column
+ * leaves the problem. Its bounds are not set to v first: the removal takes out of
+ * the activities whatever the current bounds contribute.
+ *
+ * Inverse. z_j from the stationarity of column j, with the gradient c_j + Q_jj v +
+ * q'x + r'w, w = D(Rx + h_R) (recover.h). */
 
 #include "primitives.h"
 
@@ -43,13 +46,21 @@ static PfStatus check_dual(const PfWorkspace *ws, int32_t j, double value)
     return down || up ? PF_OK : PF_REJECTED;
 }
 
-/* An empty column sits at the bound its cost prefers; if that bound is infinite, the
- * objective decreases without limit wherever the rest of the problem is feasible. */
+/* An empty column minimizes q_jj x^2 / 2 + c_j x over its bounds: with q_jj > 0 at
+ * -c_j / q_jj, clipped to them; without Q at the bound its cost prefers, and if that
+ * bound is infinite, the objective decreases without limit wherever the rest of the
+ * problem is feasible. A negative q_jj, a concave term, is left alone. */
 static PfStatus check_empty(const PfWorkspace *ws, int32_t j, double *value)
 {
-    if (!pf_col_linear(ws->col_tag[j]) || pf_ws_col_len(ws, j) > 0)
-        return PF_REJECTED;
+    if (!pf_empty_column(ws, j)) return PF_REJECTED;
     const double c = ws->c[j], lo = ws->col_lo[j], hi = ws->col_hi[j];
+    if (!pf_col_linear(ws->col_tag[j]))
+    {
+        const double q = pf_matrix_vals(&ws->Q, j)[0];
+        if (!(q > 0.0)) return PF_REJECTED;
+        *value = pf_min(pf_max(-c / q, lo), hi);
+        return pf_finite(*value) ? PF_OK : PF_REJECTED;
+    }
     if (c > 0.0)
         *value = lo;
     else if (c < 0.0)
@@ -77,15 +88,16 @@ static void record(PfWorkspace *ws, int32_t j, double value)
         if (pf_matrix_cols(&ws->Q, j)[k] != j)
             pf_tape_push(tape, pf_matrix_cols(&ws->Q, j)[k],
                          pf_matrix_vals(&ws->Q, j)[k]);
+    for (int64_t k = 0; ws->R.rows > 0 && k < pf_matrix_len(&ws->RT, j); ++k)
+        pf_tape_push(tape, pf_matrix_cols(&ws->RT, j)[k],
+                     pf_matrix_vals(&ws->RT, j)[k]);
     pf_tape_end(tape);
 }
 
 PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why)
 {
-    /* Columns of cones and of carried terms keep their place until those terms are
-     * presolved. */
-    if (!pf_ws_col_live(ws, j) ||
-        (ws->col_tag[j] & (PF_COL_IN_CONE | PF_COL_IN_R | PF_COL_IN_G)))
+    /* Columns of cones and of G keep their place until those are presolved. */
+    if (!pf_ws_col_live(ws, j) || (ws->col_tag[j] & (PF_COL_IN_CONE | PF_COL_IN_G)))
         return PF_REJECTED;
     PfStatus status = why == PF_FIX_BOUNDS ? check_bounds(ws, j, &value)
                       : why == PF_FIX_DUAL ? check_dual(ws, j, value)
@@ -107,6 +119,7 @@ PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why)
             pf_ws_add_cost(ws, partner, q * value);
     }
     ws->c0 += ws->c[j] * value + 0.5 * qjj * value * value;
+    pf_ws_fold_factor(ws, j, value);
     pf_ws_remove_col(ws, j, PF_COL_FIXED);
     return PF_OK;
 }
@@ -117,9 +130,9 @@ typedef struct
 {
     int32_t j;
     double value, cost, qjj;
-    int64_t rows, partners;
-    const int32_t *row, *partner;
-    const double *a, *q;
+    int64_t rows, partners, factor_rows;
+    const int32_t *row, *partner, *factor_row;
+    const double *a, *q, *r;
 } FixRecord;
 
 static FixRecord decode(const PfRecord *r)
@@ -136,6 +149,9 @@ static FixRecord decode(const PfRecord *r)
     f.qjj = r->val[at];
     f.partner = r->idx + at + 1;
     f.q = r->val + at + 1;
+    f.factor_rows = r->len - (at + 1 + f.partners);
+    f.factor_row = f.partner + f.partners;
+    f.r = f.q + f.partners;
     return f;
 }
 
@@ -152,12 +168,13 @@ static double row_term(const FixRecord *f, const double *y)
     return sum;
 }
 
-/* z_j from the stationarity of column j: c_j + (Qx)_j + a_j'y + z_j = 0. */
+/* z_j from the stationarity of column j: c_j + (Qx)_j + r'w + a_j'y + z_j = 0. */
 static void undo_dual(const PfRecord *record, PfRecoverState *s)
 {
     const FixRecord f = decode(record);
     double gradient = f.cost + f.qjj * f.value;
     for (int64_t k = 0; k < f.partners; ++k) gradient += f.q[k] * s->x[f.partner[k]];
+    gradient += pf_factor_gradient(s, f.factor_rows, f.factor_row, f.r);
     s->z[f.j] = -(gradient + row_term(&f, s->y));
 }
 

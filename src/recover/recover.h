@@ -16,6 +16,12 @@
  * request. */
 PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals);
 
+/* w = D(Rx + h) over the rows of R, for a point x numbered as R's columns: what the
+ * inverses of fix and substitute take the gradient of the factor term from
+ * (PfRecoverState). */
+void pf_factor_point(const PfCsr *R, const double *D, const double *h,
+                     const double *x, double *w);
+
 /* z from stationarity on the original problem: z = -(grad f(x) + A'y + G'affine_z),
  * or for a Farkas certificate z = -(A'y + G'affine_z). */
 void pf_derive_z(const PfModel *model, PreFOSRecovery kind, const double *x,

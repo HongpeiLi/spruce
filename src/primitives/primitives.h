@@ -27,8 +27,21 @@ typedef enum
     PF_FIX_BOUNDS, /* the bounds of the column coincide */
     PF_FIX_DUAL,   /* nothing stops the column from moving to the bound its cost
                       prefers */
-    PF_FIX_EMPTY   /* the column appears in no row: its best bound, or zero */
+    PF_FIX_EMPTY   /* an empty column (pf_empty_column): the minimizer of its
+                      objective term over its bounds */
 } PfFixReason;
+
+/* A column in no row whose objective is its own (design §7): linear, or with its
+ * diagonal as its one entry of Q and in no other term. Its value minimizes q_jj x^2
+ * / 2 + c_j x over its bounds: the best bound, or zero, for a linear column. */
+static inline bool pf_empty_column(const PfWorkspace *ws, int32_t j)
+{
+    const PfColTag tag = ws->col_tag[j];
+    if (pf_ws_col_len(ws, j) > 0) return false;
+    if (pf_col_linear(tag)) return true;
+    return !(tag & (PF_COL_IN_CONE | PF_COL_IN_R | PF_COL_IN_G)) &&
+           pf_matrix_len(&ws->Q, j) == 1 && pf_matrix_cols(&ws->Q, j)[0] == j;
+}
 
 /* x_j := value. */
 PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why);
@@ -73,22 +86,45 @@ PfStatus pf_drop_row(PfWorkspace *ws, int32_t i, PfDropReason why,
 
 /* Eliminates column j through the row `row`: x_j = (b - sum_k a_k x_k) / a_j, with b
  * the side of an equality row, or the side of an inequality row that the cost of
- * x_j, a singleton column, settles. The finite bounds of x_j that the row does not
- * imply become sides of the row, or bounds of the other column when the row has two
- * entries. */
-PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row);
+ * x_j, a linear singleton column, settles. The finite bounds of x_j that the row
+ * does not imply become sides of the row, or bounds of the other column when the
+ * row has two entries; the objective is rewritten along x_j (design §7). Rejected
+ * when nnz(A) + nnz(upper triangle of Q) would grow by more than `fill_limit`. */
+PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
 
 /* Whether the cost of column j, a linear singleton of the inequality row `row`,
  * settles a side of the row for pf_substitute (the pivot test aside). */
 bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row);
 
-/* A singleton column without finite bounds, whose pivot pf_substitute does not test:
- * nothing of its row is left, no other row receives it, and x_j, computed from the
- * row in recovery, has no bound that a small pivot could make it miss. */
+/* A singleton column without finite bounds outside the quadratic terms, whose pivot
+ * pf_substitute does not test: nothing of its row is left, no other row, nor Q or R,
+ * receives it, and x_j, computed from the row in recovery, has no bound that a small
+ * pivot could make it miss. */
 static inline bool pf_free_singleton(const PfWorkspace *ws, int32_t j)
 {
     return pf_ws_col_len(ws, j) == 1 && !pf_finite(ws->col_lo[j]) &&
-           !pf_finite(ws->col_hi[j]);
+           !pf_finite(ws->col_hi[j]) && !pf_col_quadratic(ws->col_tag[j]);
+}
+
+/* Whether x_j, with coefficient a, is an acceptable pivot of a row whose entries
+ * reach `largest` in magnitude (x_j included) and whose other entries sum to
+ * `others` in magnitude. The pivot must be a sizable part of the row; when other
+ * rows receive the row, the substitution coefficients a_k / a_j, which scale their
+ * entries, must sum to at most `growth`; and when Q or R receives it, the reduced
+ * Hessian T'HT, T = [I; e'], whose entries grow by up to (1 + max |a_k / a_j|)^2
+ * times the largest they combine, must stay within `growth` too. A free singleton
+ * column outside the quadratic terms needs none of it (pf_free_singleton). */
+static inline bool pf_substitution_pivot(const PfWorkspace *ws, int32_t j, double a,
+                                         double largest, double others)
+{
+    if (pf_free_singleton(ws, j)) return true;
+    const double pivot = fabs(a);
+    if (pivot < ws->nm.pivot * largest) return false;
+    const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
+    if ((pf_ws_col_len(ws, j) > 1 || quadratic) && others > ws->nm.growth * pivot)
+        return false;
+    const double spread = 1.0 + largest / pivot;
+    return !quadratic || spread * spread <= ws->nm.growth;
 }
 
 /* Merges parallel columns: column `drop` is `scale` times column `keep` in A and in
@@ -124,13 +160,26 @@ PfStatus pf_prove_unbounded_column(const PfWorkspace *ws, int32_t j);
 /* ---- Recovery ----------------------------------------------------------- */
 
 /* The point being recovered, in the workspace's index space: x and z over the
- * columns, y over the rows including generated ones. */
+ * columns, y over the rows including generated ones. w = D(Rx + h_R) over the rows
+ * of R, which fixing and substitution keep the same at every stage (design §7): the
+ * part of the gradient that the factor term gives a column r of R is r'w. NULL
+ * without R. */
 typedef struct
 {
     PreFOSRecovery kind;
     double tolerance;
     double *x, *y, *z;
+    const double *w;
 } PfRecoverState;
+
+/* r'w for a column of R with the `count` entries (row, r); zero without R. */
+static inline double pf_factor_gradient(const PfRecoverState *s, int64_t count,
+                                        const int32_t *row, const double *r)
+{
+    double sum = 0.0;
+    for (int64_t k = 0; s->w && k < count; ++k) sum += r[k] * s->w[row[k]];
+    return sum;
+}
 
 typedef void (*PfUndo)(const PfRecord *record, PfRecoverState *state);
 

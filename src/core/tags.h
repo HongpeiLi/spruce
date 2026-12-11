@@ -48,10 +48,27 @@ static inline bool pf_col_active(PfColTag tag)
     return !(tag & PF_COL_INACTIVE);
 }
 
-/* A column the LP rules may treat as an independent scalar. */
+/* A column whose gradient is its constant cost (design §6.2): the rules that argue
+ * from costs (dual fixing, fix_at_infinity, the singleton columns whose cost settles
+ * a side) and the merge of parallel columns take only these. */
 static inline bool pf_col_linear(PfColTag tag)
 {
     return !(tag & (PF_COL_IN_CONE | PF_COL_IN_Q | PF_COL_IN_R | PF_COL_IN_G));
+}
+
+/* A column that an affine expression may replace (design §6.2): substitution
+ * rewrites Q and R with it. Members of direct cones keep their place, and so do the
+ * columns of G, which is carried as given until the affine cones join the
+ * workspace. */
+static inline bool pf_col_substitutable(PfColTag tag)
+{
+    return !(tag & (PF_COL_IN_CONE | PF_COL_IN_G));
+}
+
+/* A column in a quadratic term: a substitution of it writes its row into Q or R. */
+static inline bool pf_col_quadratic(PfColTag tag)
+{
+    return (tag & (PF_COL_IN_Q | PF_COL_IN_R)) != 0;
 }
 
 /* A bound usable in activities: finite and not huge. */

@@ -69,11 +69,16 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
   each makes the next one valid (the bound before the drop of a singleton row). A proof of
   variable length, such as the rows and weights of a combination (`PfCombination`), is
   copied by its helper into the payload of the plans, so the rule may reuse its arrays.
-- **Scope.** Rules that remove, substitute or merge columns, or argue from costs (dual
-  fixing), act only on columns where `pf_col_linear(tag)` holds (not in a cone, `Q`, `R`
-  or `G`). Rules that only tighten or relax bounds act on every column outside a direct
-  cone: a bound the rows imply holds whatever the objective, and the inverse of `bound`
-  moves a multiplier between the bound and its proof row without touching `x`.
+- **Scope.** Rules that argue from costs (dual fixing, `fix_at_infinity`, the singleton
+  columns whose cost settles a side) or merge columns act only on columns where
+  `pf_col_linear(tag)` holds (not in a cone, `Q`, `R` or `G`): their gradient is their
+  cost. Rules that substitute a column through an equality take the columns where
+  `pf_col_substitutable(tag)` holds (not in a direct cone): the substitution rewrites the
+  quadratic terms, and the fill limit of the plan, zero for every rule so far, keeps it
+  from growing the problem (design §8). Rules that only tighten or relax bounds act on
+  every column outside a direct cone: a bound the rows imply holds whatever the
+  objective, and the inverse of `bound` moves a multiplier between the bound and its
+  proof row without touching `x`.
 - **Infeasibility and unboundedness** are proved by primitives and proof steps (a bound
   crossing the other bound, `pf_plan_infeasible_row`, `pf_plan_unbounded_column`, an empty
   column with an improving infinite bound); a rule proposes the step that exposes them.

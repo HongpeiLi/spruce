@@ -6,6 +6,7 @@
 #include "schedule.h"
 #include "core/clock.h"
 
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -59,7 +60,8 @@ static PfStatus gather(PfRun *run, int32_t r)
     return run->subscriber[r] < 0 ? PF_NO_MEMORY : status;
 }
 
-/* Applies the plans in order; the first rejected step ends its plan. */
+/* Applies the plans in order; the first rejected step ends its plan. Debug builds
+ * check the invariants of the workspace (design §6.4) after every committed step. */
 static PfStatus commit(PfRun *run, PfRuleStats *stats, int64_t *committed)
 {
     for (int64_t p = 0; p < run->plans.n_plans; ++p)
@@ -74,6 +76,7 @@ static PfStatus commit(PfRun *run, PfRuleStats *stats, int64_t *committed)
                 break;
             }
             if (status != PF_OK) return status;
+            assert(pf_ws_check(run->ws));
             ++stats->steps;
             ++*committed;
         }
