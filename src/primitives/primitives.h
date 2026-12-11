@@ -100,6 +100,16 @@ PfStatus pf_merge(PfWorkspace *ws, int32_t keep, int32_t drop, double scale);
  * with it. */
 PfStatus pf_fix_at_infinity(PfWorkspace *ws, int32_t j, PfSide side);
 
+/* Projects column j out of the problem (Fourier–Motzkin): x_j is linear, its cost
+ * zero within nm.zero, and its rows are inequalities. Its rows go, and each pair of
+ * them (or of a row and the bounds of x_j) that bounds x_j on opposite sides
+ * becomes one generated row, unless the bounds of its columns imply it. Rejected
+ * when the change of nnz(A) would exceed max_fill, the rows generated would exceed
+ * the rows removed by more than max_rows, or more than max_pairs pairs would be
+ * combined (project.c). */
+PfStatus pf_project(PfWorkspace *ws, int32_t j, int64_t max_fill, int32_t max_rows,
+                    int32_t max_pairs);
+
 /* ---- Proofs ------------------------------------------------------------- */
 
 /* Returns PF_INFEASIBLE when the activity of row i cannot meet its sides,

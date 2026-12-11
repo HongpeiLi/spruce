@@ -206,13 +206,19 @@ PfStatus pf_matrix_add_rows(PfMatrix *M, PfMatrix *T, int32_t count, int32_t *fi
 {
     if (count < 0 || M->rows > INT32_MAX - count || T->cols > INT32_MAX - count)
         return PF_INVALID;
-    PfSpan *span =
-        realloc(M->span, (size_t) (M->rows + count > 0 ? M->rows + count : 1) *
-                             sizeof(PfSpan));
-    if (!span) return PF_NO_MEMORY;
-    M->span = span;
+    const int32_t rows = M->rows + count;
+    if (rows > (M->spans > M->rows ? M->spans : M->rows))
+    {
+        int64_t spans = 2 * (int64_t) M->rows;
+        if (spans < rows) spans = rows;
+        if (spans > INT32_MAX) spans = INT32_MAX;
+        PfSpan *span = realloc(M->span, (size_t) spans * sizeof(PfSpan));
+        if (!span) return PF_NO_MEMORY;
+        M->span = span;
+        M->spans = (int32_t) spans;
+    }
     for (int32_t k = 0; k < count; ++k)
-        span[M->rows + k] = (PfSpan) {M->used, M->used, M->used};
+        M->span[M->rows + k] = (PfSpan) {M->used, M->used, M->used};
     if (first) *first = M->rows;
     M->rows += count;
     T->cols += count;

@@ -92,7 +92,8 @@ static PreFOSOptions *options_for(PreFOSPreset preset)
                             "rule_singleton_inequalities",
                             "rule_doubleton_equations",
                             "rule_parallel_rows",
-                            "rule_parallel_columns"};
+                            "rule_parallel_columns",
+                            "rule_projection"};
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
         if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)
         {

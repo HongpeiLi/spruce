@@ -20,10 +20,14 @@
  * problem, so that the reduced problems are those solved here. */
 static PreFOSOptions *elimination_alone(void)
 {
-    static const char *const others[] = {
-        "rule_dual_fixing",           "rule_propagation",      "rule_redundant_rows",
-        "rule_parallel_rows",         "rule_parallel_columns", "relax_bounds",
-        "rule_singleton_inequalities"};
+    static const char *const others[] = {"rule_dual_fixing",
+                                         "rule_propagation",
+                                         "rule_redundant_rows",
+                                         "rule_parallel_rows",
+                                         "rule_parallel_columns",
+                                         "relax_bounds",
+                                         "rule_singleton_inequalities",
+                                         "rule_projection"};
     PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
         if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)

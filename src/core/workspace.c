@@ -89,7 +89,7 @@ PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics 
     if (!ws) return PF_NO_MEMORY;
     ws->nm = *nm;
     ws->n = ws->live_cols = model->n;
-    ws->m = ws->m_input = ws->live_rows = model->m;
+    ws->m = ws->m_input = ws->live_rows = ws->row_capacity = model->m;
     ws->c0 = model->c0;
     ws->carried = model;
     ws->tape = tape;

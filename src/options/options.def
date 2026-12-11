@@ -15,6 +15,8 @@ PF_OPTION(expose_new_bounds, 0, 1, 0, 1,
           "propagation may give an infinite bound a finite value")
 PF_OPTION(remove_dependent_rows, 1, 0, 0, 1, "remove linearly dependent equality rows")
 PF_OPTION(relax_bounds, 1, 0, 0, 1, "remove bounds that the rows imply")
+PF_OPTION(projection_rows, 0, 1, 0, INFINITY,
+          "rows a projection may add per row it removes; nonzeros never grow")
 PF_OPTION(verbose, 0, 0, 0, 2, "0 quiet, 1 summary, 2 every round")
 
 /* Rules: 1 runs the rule, 0 skips it. */
@@ -30,3 +32,4 @@ PF_OPTION(rule_propagation, 1, 1, 0, 1, "tighten bounds from row activities")
 PF_OPTION(rule_redundant_rows, 1, 1, 0, 1, "drop rows and sides the bounds imply")
 PF_OPTION(rule_parallel_rows, 1, 1, 0, 1, "merge rows that are multiples of each other")
 PF_OPTION(rule_parallel_columns, 1, 1, 0, 1, "merge columns that are multiples of each other")
+PF_OPTION(rule_projection, 1, 1, 0, 1, "project out zero-cost columns of inequality rows (Fourier-Motzkin)")
