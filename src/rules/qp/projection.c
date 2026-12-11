@@ -31,9 +31,10 @@
  * Rows: option projection_rows, the rows a projection may add per row it removes.
  * The interior-point preset adds none; the first-order preset may add as many rows
  * as it removes. A candidate whose P exceeds the rows removed and those allowed is
- * left out. Every plan passes a fill limit of zero, the row limit, and the number
- * of pairs as screened; the primitive counts exactly at commit, after the
- * projections before it, and rejects a column that those changed for the worse.
+ * left out. Every plan passes a fill limit of zero, the row limit, and twice the
+ * pairs as screened, and eight, as a bound of its work; the primitive counts
+ * exactly at commit, after the projections before it in the run, which may have
+ * given the column new rows.
  *
  * Work: one pass over each candidate column, and for each proposed column the
  * pairs the primitive combines, sum over the pairs (|S| + |T|), up to
@@ -124,7 +125,9 @@ static bool screen(const PfWorkspace *ws, int32_t j, double rows_per_row,
     const double allowed = rows_per_row * (double) k;
     const int64_t max_rows =
         allowed < (double) INT32_MAX ? (int64_t) allowed : INT32_MAX;
-    const int64_t pairs = row_pairs + box_pairs;
+    /* The pairs the primitive may combine: those screened, with room for the
+     * projections committed before it in the run, which may give x_j new rows. */
+    const int64_t pairs = 2 * (row_pairs + box_pairs) + 8;
     if (row_pairs + box_kept > k + max_rows || pairs > INT32_MAX) return false;
     /* A row of a pair keeps the entries the other lacks, at least ||S| - |T||, and
      * a sum over the pairs of two classes is at least the difference of their
