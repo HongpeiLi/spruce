@@ -34,6 +34,7 @@ typedef enum
     PF_REC_ADD_ROWS,
     PF_REC_RESTRICT_CONE,
     PF_REC_SPLIT_CONE,
+    PF_REC_PROJECT,
     PF_RECORD_KINDS
 } PfRecordKind;
 

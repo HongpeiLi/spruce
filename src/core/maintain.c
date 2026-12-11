@@ -12,6 +12,7 @@
 
 #include "maintain.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- Activities --------------------------------------------------------- */
@@ -365,4 +366,72 @@ void pf_ws_remove_row(PfWorkspace *ws, int32_t i)
     memset(&ws->act[i], 0, sizeof(PfActivity));
     --ws->live_rows;
     pf_changes_emit(&ws->changes, PF_ROW_REMOVED, i);
+}
+
+/* ---- Generated rows ----------------------------------------------------- */
+
+/* Room for row ws->m in the row vectors and in the position map, which covers the
+ * rows as well as the columns. The room doubles; a realloc that fails leaves its
+ * vector as it was. */
+static bool room_for_row(PfWorkspace *ws)
+{
+    if (ws->m < ws->row_capacity) return true;
+    if (ws->m == INT32_MAX) return false;
+    int64_t want = ws->m < 512 ? 1024 : 2 * (int64_t) ws->m;
+    if (want > INT32_MAX) want = INT32_MAX;
+    const size_t rows = (size_t) want;
+    double *lo = realloc(ws->row_lo, rows * sizeof(double));
+    if (lo) ws->row_lo = lo;
+    double *hi = realloc(ws->row_hi, rows * sizeof(double));
+    if (hi) ws->row_hi = hi;
+    PfRowTag *tag = realloc(ws->row_tag, rows * sizeof(PfRowTag));
+    if (tag) ws->row_tag = tag;
+    PfActivity *act = realloc(ws->act, rows * sizeof(PfActivity));
+    if (act) ws->act = act;
+    if (!lo || !hi || !tag || !act) return false;
+    const int32_t lines = ws->n > ws->row_capacity ? ws->n : ws->row_capacity;
+    const int32_t wider = ws->n > (int32_t) want ? ws->n : (int32_t) want;
+    if (wider > lines)
+    {
+        int32_t *scatter = realloc(ws->scatter, (size_t) wider * sizeof(int32_t));
+        if (!scatter) return false;
+        for (int32_t k = lines; k < wider; ++k) scatter[k] = -1;
+        ws->scatter = scatter;
+    }
+    ws->row_capacity = (int32_t) want;
+    return true;
+}
+
+int32_t pf_ws_add_row(PfWorkspace *ws, double lo, double hi, int64_t len,
+                      const int32_t *cols, const double *vals)
+{
+    int32_t i = -1;
+    if (!room_for_row(ws) || pf_matrix_add_rows(&ws->A, &ws->AT, 1, &i) != PF_OK)
+    {
+        ws->failed = PF_NO_MEMORY;
+        return -1;
+    }
+    ws->m = i + 1;
+    ++ws->live_rows;
+    ws->row_lo[i] = lo;
+    ws->row_hi[i] = hi;
+    ws->row_tag[i] = (PfRowTag) (pf_row_tags(lo, hi) | PF_ROW_GENERATED);
+    if (pf_matrix_reserve(&ws->A, i, len) != PF_OK) ws->failed = PF_NO_MEMORY;
+    for (int64_t k = 0; k < len && !ws->failed; ++k)
+    {
+        if (pf_matrix_insert(&ws->A, &ws->AT, i, cols[k], vals[k]) != PF_OK)
+        {
+            ws->failed = PF_NO_MEMORY;
+            break;
+        }
+        pf_lock_update(&ws->locks[cols[k]], vals[k], ws->row_tag[i], +1);
+        pf_changes_emit(&ws->changes, PF_COL_SIZE, cols[k]);
+        pf_changes_emit(&ws->changes, PF_COL_LOCKS, cols[k]);
+    }
+    ws->act[i] = pf_activity_exact(ws, i);
+    pf_changes_emit(&ws->changes, PF_ROW_SIZE, i);
+    pf_changes_emit(&ws->changes, PF_ROW_COEFS, i);
+    pf_changes_emit(&ws->changes, PF_ROW_SIDES, i);
+    pf_changes_emit(&ws->changes, PF_ROW_ACTIVITY, i);
+    return i;
 }

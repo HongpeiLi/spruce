@@ -6,7 +6,7 @@
 #include "primitives.h"
 
 extern const PfRecordOps pf_fix_ops, pf_fix_at_infinity_ops, pf_bound_ops,
-    pf_side_ops, pf_drop_row_ops, pf_substitute_ops, pf_merge_ops;
+    pf_side_ops, pf_drop_row_ops, pf_substitute_ops, pf_merge_ops, pf_project_ops;
 
 /* Kinds without an implementation yet never reach the tape; refusing them keeps the
  * capability check honest if one ever does. */
@@ -22,6 +22,7 @@ const PfRecordOps *pf_record_ops(PfRecordKind kind)
         [PF_REC_DROP_ROW] = &pf_drop_row_ops,
         [PF_REC_SUBSTITUTE] = &pf_substitute_ops,
         [PF_REC_MERGE] = &pf_merge_ops,
+        [PF_REC_PROJECT] = &pf_project_ops,
     };
     return (unsigned) kind < PF_RECORD_KINDS && table[kind] ? table[kind]
                                                             : &unsupported;

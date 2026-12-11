@@ -41,6 +41,7 @@ typedef struct
         used; /* storage handed out to rows, including slack and abandoned room */
     int64_t capacity; /* storage allocated */
     PfSpan *span;     /* [rows] */
+    int32_t spans;    /* spans allocated by pf_matrix_add_rows; 0: rows */
     int32_t *col;     /* [capacity] */
     double *val;      /* [capacity] */
     int32_t *twin;    /* [capacity]: offset of each entry's twin in its line */
@@ -136,7 +137,8 @@ static inline void pf_matrix_update(PfMatrix *M, PfMatrix *T, int64_t p,
 }
 
 /* Appends empty rows to M, and as many columns to T; returns the index of the
- * first. */
+ * first. The spans at least double when they grow, so that rows appended one at a
+ * time cost amortized constant time. */
 PfStatus pf_matrix_add_rows(PfMatrix *M, PfMatrix *T, int32_t count, int32_t *first);
 
 /* ---- Scattering --------------------------------------------------------- */
