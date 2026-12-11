@@ -63,6 +63,18 @@ PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals)
     return PF_OK;
 }
 
+void pf_factor_point(const PfCsr *R, const double *D, const double *h,
+                     const double *x, double *w)
+{
+    for (int32_t t = 0; t < R->rows; ++t)
+    {
+        double rx = h[t];
+        for (int64_t k = R->row_start[t]; k < R->row_start[t + 1]; ++k)
+            rx += R->val[k] * x[R->col[k]];
+        w[t] = D[t] * rx;
+    }
+}
+
 /* out += M' u for a CSR matrix M. */
 static void add_transposed(const PfCsr *M, const double *u, double *out)
 {

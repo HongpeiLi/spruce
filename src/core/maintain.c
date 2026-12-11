@@ -359,6 +359,17 @@ static void remove_from_q(PfWorkspace *ws, int32_t j)
     pf_matrix_clear_row(&ws->Q, j);
 }
 
+/* R loses column j. Its rows are not watched, and the other columns keep their
+ * terms. */
+static void remove_from_factor(PfWorkspace *ws, int32_t j)
+{
+    if (ws->R.rows == 0) return;
+    const PfSpan span = ws->RT.span[j];
+    for (int64_t q = span.start; q < span.end; ++q)
+        pf_matrix_remove_twin(&ws->RT, &ws->R, q);
+    pf_matrix_clear_row(&ws->RT, j);
+}
+
 void pf_ws_remove_col(PfWorkspace *ws, int32_t j, PfColTag why)
 {
     if (!pf_ws_col_live(ws, j)) return;
@@ -375,6 +386,7 @@ void pf_ws_remove_col(PfWorkspace *ws, int32_t j, PfColTag why)
         pf_changes_emit(&ws->changes, PF_ROW_COEFS, i);
     }
     remove_from_q(ws, j);
+    remove_from_factor(ws, j);
     pf_matrix_clear_row(&ws->AT, j);
     ws->col_tag[j] |= why;
     --ws->live_cols;

@@ -42,8 +42,9 @@ static void close_fixture(Fixture *f)
 }
 
 /* Places a primal-dual point of the current workspace, in reduced numbering, at its
- * workspace indices, replays the tape and derives z; returns the KKT violation of
- * the recovered point on the original problem. */
+ * workspace indices, replays the tape, with w = D(Rx + h_R) from the reduced point,
+ * and derives z; returns the KKT violation of the recovered point on the original
+ * problem. */
 static double recover(Fixture *f, const double *x, const double *y, const double *z)
 {
     PfModel reduced;
@@ -58,7 +59,11 @@ static double recover(Fixture *f, const double *x, const double *y, const double
         f->z[col_of[k]] = z[k];
     }
     for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    PfRecoverState state = {PREFOS_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
+    double w[T_MAX];
+    if (reduced.R.rows > 0)
+        pf_factor_point(&reduced.R, f->model.D, f->ws->h_R, x, w);
+    PfRecoverState state = {PREFOS_PRIMAL_DUAL,           1e-9, f->x, f->y, f->z,
+                            reduced.R.rows > 0 ? w : NULL};
     const PfStatus status = pf_replay(&f->tape, &state, false);
     pf_derive_z(&f->model, PREFOS_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
     pf_model_free(&reduced);
@@ -451,17 +456,20 @@ static int hs51_presolved(void)
     return 0;
 }
 
-/* Random QPs with a planted KKT point: 10 free columns, a dense positive definite
- * Q = F'F + I, and 6 equality rows, two of them doubletons. Q is dense, so every
- * substitution finds its pairs of Q present and the limit of zero holds; the
- * reduced problem keeps equality rows and free columns, solved by a dense KKT
+/* Random QPs with a planted KKT point: 10 free columns, a positive definite Hessian
+ * H = I + F'DF, and 6 equality rows, two of them doubletons. In the Q form, Q = H is
+ * dense, so every substitution finds its pairs of Q present and the limit of zero
+ * holds; in the factor form, R = F carries the substitutions and h_R their
+ * constants, and Q = I refuses the substitutions whose e e' block would fill it.
+ * The reduced problem keeps equality rows and free columns, solved by a dense KKT
  * system, and the recovered point must be the planted one. */
-static void planted(TestProblem *t, uint64_t seed, double *x_star)
+static void planted(TestProblem *t, uint64_t seed, bool factor, double *x_star)
 {
     enum
     {
         M = 6,
-        N = 10
+        N = 10,
+        F_ROWS = 5
     };
     static const double values[] = {1, -1, 2, -2, 0.5, -0.5, 3};
     uint64_t state = seed * 0x9e3779b97f4a7c15u + 7;
@@ -474,12 +482,19 @@ static void planted(TestProblem *t, uint64_t seed, double *x_star)
     }
     for (int k = 0; k < N * N; ++k)
         if (next(&state) % 4 == 0) F[k] = pick(&state, values, 6);
+    /* H = I + F'DF: in Q, or as Q = I and the factor term R = F (its first F_ROWS
+     * rows), D. */
+    static const double D[F_ROWS] = {1, 2, 0.5, 1, 3};
+    const int f_rows = factor ? F_ROWS : N;
+    double H[N * N] = {0};
     for (int i = 0; i < N; ++i)
     {
-        Q[i * N + i] = 1.0;
+        Q[i * N + i] = H[i * N + i] = 1.0;
         for (int j = 0; j < N; ++j)
-            for (int r = 0; r < N; ++r) Q[i * N + j] += F[r * N + i] * F[r * N + j];
+            for (int r = 0; r < f_rows; ++r)
+                H[i * N + j] += F[r * N + i] * (factor ? D[r] : 1.0) * F[r * N + j];
     }
+    if (!factor) memcpy(Q, H, sizeof(H));
     double cl[N], cu[N], c[N];
     for (int j = 0; j < N; ++j)
     {
@@ -496,11 +511,12 @@ static void planted(TestProblem *t, uint64_t seed, double *x_star)
     for (int j = 0; j < N; ++j)
     {
         c[j] = 0.0;
-        for (int k = 0; k < N; ++k) c[j] -= Q[j * N + k] * x_star[k];
+        for (int k = 0; k < N; ++k) c[j] -= H[j * N + k] * x_star[k];
         for (int i = 0; i < M; ++i) c[j] -= A[i * N + j] * y[i];
     }
     test_problem(t, M, N, A, b, b, cl, cu, c);
     test_quadratic(t, Q);
+    if (factor) test_factor(t, F_ROWS, F, D);
 }
 
 static int planted_qps(void)
@@ -511,7 +527,7 @@ static int planted_qps(void)
         {
             TestProblem t;
             double x_star[T_MAX], x[T_MAX];
-            planted(&t, seed, x_star);
+            planted(&t, seed, false, x_star);
             int32_t cols = -1;
             CHECK(presolve_and_recover(&t.p, (PreFOSPreset) preset, x, &cols) <
                   1e-9);
@@ -550,6 +566,94 @@ static int empty_quadratic(void)
     return 0;
 }
 
+/* ---- The factor term ---------------------------------------------------- */
+
+/*   min (Rx)'D(Rx) / 2 + x0 + x1 + x2,  R = [1 1 0; 0 1 2],  D = (2, 1),
+ * x0, x2 free, x1 = 3. Fixing x1 puts 3 r = (3, 3) into h_R; emission folds it:
+ * c += R'D h = (6, 6) over x0, x2, c0 += 3 + (2 * 9 + 9) / 2. Reduced: min x0^2 +
+ * 2 x2^2 + 7 x0 + 7 x2 + 16.5, at x0 = -3.5, x2 = -1.75. */
+static int factor_offset(void)
+{
+    Fixture f;
+    const double A[] = {1, 0, 1};
+    const double rl[] = {-INFINITY}, ru[] = {INFINITY};
+    const double cl[] = {-INFINITY, 3, -INFINITY}, cu[] = {INFINITY, 3, INFINITY};
+    const double c[] = {1, 1, 1};
+    test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
+    const double R[] = {1, 1, 0, 0, 1, 2}, D[] = {2, 1};
+    test_factor(&f.t, 2, R, D);
+    CHECK(open_fixture(&f) == 0);
+    CHECK((f.ws->col_tag[1] & PF_COL_IN_R) && !pf_col_linear(f.ws->col_tag[0]));
+    CHECK(pf_fix(f.ws, 1, 3.0, PF_FIX_BOUNDS) == PF_OK && pf_ws_check(f.ws));
+    CHECK(f.ws->h_R[0] == 3.0 && f.ws->h_R[1] == 3.0 && f.ws->R.nnz == 2);
+    PfModel reduced;
+    int32_t *col_of, *row_of;
+    CHECK(pf_ws_emit(f.ws, &reduced, &col_of, &row_of) == PF_OK);
+    CHECK(reduced.n == 2 && reduced.R.rows == 2 && reduced.R.nnz == 2);
+    CHECK(reduced.R.val[0] == 1.0 && reduced.R.col[1] == 1 &&
+          reduced.R.val[1] == 2.0);
+    CHECK(reduced.c[0] == 7.0 && reduced.c[1] == 7.0 && reduced.c0 == 16.5);
+    CHECK(reduced.D[0] == 2.0 && reduced.D[1] == 1.0);
+    pf_model_free(&reduced);
+    free(col_of);
+    free(row_of);
+    /* The free row is kept; its multiplier is zero. z1 = -(1 + r'w), with w = D(Rx
+     * + h) = (2 (-3.5 + 3), -3.5 + 3) = (-1, -0.5). */
+    const double x[] = {-3.5, -1.75}, y[] = {0}, z[] = {0, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.x[1] == 3.0 && f.z[1] == 0.5);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Substitution through a column of R: x0 - x1 = 1 with R = [1 0 1; 2 1 0], D = 1,
+ * x free, c = (0, 0, 1). x0 = 1 + x1: R += r e' with r = (1, 2), e = (1 over x1):
+ * R = [1 1; 3 0] over (x1, x2), h_R = e_0 r = (1, 2). The fill limit of zero holds:
+ * A loses the row; R, which grows by one entry, does not count. Reduced: min ((x1 +
+ * x2 + 1)^2 + (3 x1 + 2)^2) / 2 + x2, at x1 = -5/9, x2 = -13/9. */
+static int factor_substitution(void)
+{
+    Fixture f;
+    const double A[] = {1, -1, 0};
+    const double rl[] = {1}, ru[] = {1};
+    const double cl[] = {-INFINITY, -INFINITY, -INFINITY};
+    const double cu[] = {INFINITY, INFINITY, INFINITY}, c[] = {0, 0, 1};
+    test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
+    const double R[] = {1, 0, 1, 2, 1, 0}, D[] = {1, 1};
+    test_factor(&f.t, 2, R, D);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(f.ws->R.nnz == 3 && f.ws->h_R[0] == 1.0 && f.ws->h_R[1] == 2.0);
+    const PfMatrix *Rw = &f.ws->R;
+    CHECK(pf_matrix_find(Rw, &f.ws->RT, 0, 1) >= 0 && pf_matrix_len(Rw, 1) == 1);
+    CHECK(Rw->val[pf_matrix_find(Rw, &f.ws->RT, 1, 1)] == 3.0);
+    CHECK((f.ws->col_tag[1] & PF_COL_IN_R) && f.ws->c0 == 0.0);
+    const double x[] = {-5.0 / 9.0, -13.0 / 9.0}, none[] = {0, 0};
+    CHECK(recover(&f, x, none, none) < 1e-12);
+    CHECK(fabs(f.x[0] - 4.0 / 9.0) < 1e-15 && fabs(f.y[0] - 1.0 / 3.0) < 1e-12);
+    close_fixture(&f);
+    return 0;
+}
+
+static int planted_factor_qps(void)
+{
+    int reduced = 0;
+    for (uint64_t seed = 1; seed <= 30; ++seed)
+        for (int preset = 0; preset < 2; ++preset)
+        {
+            TestProblem t;
+            double x_star[T_MAX], x[T_MAX];
+            planted(&t, seed, true, x_star);
+            int32_t cols = -1;
+            CHECK(presolve_and_recover(&t.p, (PreFOSPreset) preset, x, &cols) <
+                  1e-9);
+            for (int32_t j = 0; j < t.p.n; ++j) CHECK(fabs(x[j] - x_star[j]) < 1e-8);
+            reduced += cols < t.p.n;
+        }
+    CHECK(reduced >= 40);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -561,5 +665,8 @@ int main(void)
     RUN(hs51_presolved, failures);
     RUN(planted_qps, failures);
     RUN(empty_quadratic, failures);
+    RUN(factor_offset, failures);
+    RUN(factor_substitution, failures);
+    RUN(planted_factor_qps, failures);
     return failures != 0;
 }

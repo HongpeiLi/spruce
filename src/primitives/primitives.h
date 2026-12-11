@@ -129,13 +129,26 @@ PfStatus pf_prove_unbounded_column(const PfWorkspace *ws, int32_t j);
 /* ---- Recovery ----------------------------------------------------------- */
 
 /* The point being recovered, in the workspace's index space: x and z over the
- * columns, y over the rows including generated ones. */
+ * columns, y over the rows including generated ones. w = D(Rx + h_R) over the rows
+ * of R, which fixing and substitution keep the same at every stage (design §7): the
+ * part of the gradient that the factor term gives a column r of R is r'w. NULL
+ * without R. */
 typedef struct
 {
     PreFOSRecovery kind;
     double tolerance;
     double *x, *y, *z;
+    const double *w;
 } PfRecoverState;
+
+/* r'w for a column of R with the `count` entries (row, r); zero without R. */
+static inline double pf_factor_gradient(const PfRecoverState *s, int64_t count,
+                                        const int32_t *row, const double *r)
+{
+    double sum = 0.0;
+    for (int64_t k = 0; s->w && k < count; ++k) sum += r[k] * s->w[row[k]];
+    return sum;
+}
 
 typedef void (*PfUndo)(const PfRecord *record, PfRecoverState *state);
 

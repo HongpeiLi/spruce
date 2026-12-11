@@ -3,24 +3,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The maintenance of Q under a substitution x_j = e_0 + e'x (design §6.5, §7):
+/* The maintenance of the quadratic terms under a substitution x_j = e_0 + e'x
+ * (design §6.5, §7).
  *
- *     Q += e q' + q e' + qjj e e',
+ * Q += e q' + q e' + qjj e e', with q column j of Q off the diagonal. Entry (k, l)
+ * changes by e_k q_l + q_k e_l + qjj e_k e_l, so only the pairs with k in supp(e)
+ * and l in supp(e) ∪ supp(q) change. Each pair is visited once, from row k of Q,
+ * which is scattered into the position map: the pairs of supp(e) x supp(e) from the
+ * earlier of their two columns in e, the others from their column in e. The twin of
+ * each changed entry, in row l, follows in constant time. Counting the fill and
+ * applying the update walk the same pairs with the same arithmetic, so the count is
+ * exact.
  *
- * with q column j of Q off the diagonal. Entry (k, l) changes by e_k q_l + q_k e_l
- * + qjj e_k e_l, so only the pairs with k in supp(e) and l in supp(e) ∪ supp(q)
- * change. Each pair is visited once, from row k of Q, which is scattered into the
- * position map: the pairs of supp(e) x supp(e) from the earlier of their two columns
- * in e, the others from their column in e. The twin of each changed entry, in row l,
- * follows in constant time. Counting the fill and applying the update walk the same
- * pairs with the same arithmetic, so the count is exact. */
+ * R += r e' and h_R += e_0 r, with r column j of R: each row of R that holds x_j
+ * combines with the row of the substitution, as the rows of A do. Fill in R is not
+ * counted (design §8). */
 
 #include "maintain.h"
 
 /* Prepares the scratch: qe[t], the entry of q in the column of e's entry t; eq, the
  * entries of e with a nonzero qe; only, the entries of q whose column e lacks. One
  * pass over q through the position map. */
-static PfStatus prepare(PfWorkspace *ws, const PfQuadUpdate *u)
+static PfStatus prepare(PfWorkspace *ws, const PfSubstitution *u)
 {
     if (pf_dbl_reserve(&ws->quad_qe, u->ne) != PF_OK ||
         pf_int_reserve(&ws->quad_eq, u->ne) != PF_OK ||
@@ -104,7 +108,7 @@ static int32_t pair(PfWorkspace *ws, int32_t k, int32_t l, double t1, double t2,
 /* The pairs of row k, the column of e's entry t: those of supp(e) from t on (only
  * the entries with a q when neither qjj nor q_k contributes), then those of q
  * outside e. */
-static int64_t walk_row(PfWorkspace *ws, const PfQuadUpdate *u, int64_t t,
+static int64_t walk_row(PfWorkspace *ws, const PfSubstitution *u, int64_t t,
                         bool apply)
 {
     const double *qe = ws->quad_qe.data;
@@ -136,7 +140,7 @@ static int64_t walk_row(PfWorkspace *ws, const PfQuadUpdate *u, int64_t t,
 /* Walks the rows of supp(e). Counting, it stops once the change is sure to exceed
  * `budget`: each pair still to come removes at most one entry, one of the rows still
  * to come. */
-static int64_t walk(PfWorkspace *ws, const PfQuadUpdate *u, bool apply,
+static int64_t walk(PfWorkspace *ws, const PfSubstitution *u, bool apply,
                     int64_t budget)
 {
     if (prepare(ws, u) != PF_OK)
@@ -160,14 +164,79 @@ static int64_t walk(PfWorkspace *ws, const PfQuadUpdate *u, bool apply,
     return fill;
 }
 
-int64_t pf_ws_quad_fill(PfWorkspace *ws, const PfQuadUpdate *u, int64_t budget)
+int64_t pf_ws_quad_fill(PfWorkspace *ws, const PfSubstitution *u, int64_t budget)
 {
     if (ws->Q.rows == 0 || (u->qjj == 0.0 && u->nq == 0)) return 0;
     return walk(ws, u, false, budget);
 }
 
-void pf_ws_update_quad(PfWorkspace *ws, const PfQuadUpdate *u)
+void pf_ws_update_quad(PfWorkspace *ws, const PfSubstitution *u)
 {
     if (ws->Q.rows == 0 || (u->qjj == 0.0 && u->nq == 0)) return;
     walk(ws, u, true, 0);
+}
+
+/* ---- The factor term ---------------------------------------------------- */
+
+/* Marks that column k's entries of R changed, and keeps its tag. */
+static void factor_changed(PfWorkspace *ws, int32_t k)
+{
+    if (pf_matrix_len(&ws->RT, k) > 0)
+        ws->col_tag[k] |= PF_COL_IN_R;
+    else
+        ws->col_tag[k] &= (PfColTag) ~PF_COL_IN_R;
+    pf_changes_emit(&ws->changes, PF_COL_LOCKS, k);
+}
+
+/* Row t of R += scale * (the row of the substitution, x_j left out), in one pass
+ * through the position map, with the cancellation of a combination of rows. */
+static void factor_row(PfWorkspace *ws, const PfSubstitution *u, int32_t t,
+                       double scale)
+{
+    PfMatrix *R = &ws->R, *RT = &ws->RT;
+    int32_t *map = ws->scatter;
+    pf_matrix_scatter(R, t, map);
+    for (int64_t s = 0; s < u->ne && !ws->failed; ++s)
+    {
+        const int32_t k = u->col_e[s], at = k == u->j ? -1 : map[k];
+        if (k == u->j) continue;
+        const double old = at >= 0 ? R->val[R->span[t].start + at] : 0.0;
+        const double value = pf_combine(old, scale, u->a[s], &ws->nm);
+        if (value == old) continue;
+        if (value == 0.0)
+        {
+            map[R->col[R->span[t].end - 1]] = at;
+            map[k] = -1;
+            pf_matrix_remove(R, RT, t, R->span[t].start + at);
+        }
+        else if (at >= 0)
+            pf_matrix_update(R, RT, R->span[t].start + at, value);
+        else if (pf_matrix_insert(R, RT, t, k, value) != PF_OK)
+            ws->failed = PF_NO_MEMORY;
+        else
+            map[k] = (int32_t) (pf_matrix_len(R, t) - 1);
+        factor_changed(ws, k);
+    }
+    pf_matrix_gather(R, t, map);
+}
+
+void pf_ws_update_factor(PfWorkspace *ws, const PfSubstitution *u)
+{
+    if (ws->R.rows == 0) return;
+    const double e0 = u->rhs / u->pivot;
+    for (int64_t p = 0; p < u->nr; ++p)
+    {
+        const int32_t t = u->row_r[p];
+        factor_row(ws, u, t, -u->r[p] / u->pivot);
+        if (e0 != 0.0) ws->h_R[t] = pf_combine(ws->h_R[t], u->r[p], e0, &ws->nm);
+    }
+}
+
+void pf_ws_fold_factor(PfWorkspace *ws, int32_t j, double value)
+{
+    if (ws->R.rows == 0 || value == 0.0) return;
+    const int32_t *rows = pf_matrix_cols(&ws->RT, j);
+    const double *r = pf_matrix_vals(&ws->RT, j);
+    for (int64_t p = 0; p < pf_matrix_len(&ws->RT, j); ++p)
+        ws->h_R[rows[p]] = pf_combine(ws->h_R[rows[p]], value, r[p], &ws->nm);
 }

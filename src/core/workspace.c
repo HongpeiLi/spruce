@@ -45,14 +45,14 @@ static PfStatus allocate_vectors(PfWorkspace *ws, const PfModel *model)
                : PF_NO_MEMORY;
 }
 
-/* Bound tags, then the columns in the factor term, an affine cone or a direct cone,
- * which are left to their own rules. */
+/* Bound tags, then the columns in the factor term, an affine cone, a direct cone or
+ * Q. */
 static void tag_columns(PfWorkspace *ws, const PfModel *model)
 {
     for (int32_t j = 0; j < ws->n; ++j)
         ws->col_tag[j] = pf_col_bound_tags(ws->col_lo[j], ws->col_hi[j], &ws->nm);
-    for (int64_t k = 0; k < model->R.nnz; ++k)
-        ws->col_tag[model->R.col[k]] |= PF_COL_IN_R;
+    for (int32_t j = 0; j < ws->RT.rows; ++j)
+        if (pf_matrix_len(&ws->RT, j) > 0) ws->col_tag[j] |= PF_COL_IN_R;
     for (int64_t k = 0; k < model->G.nnz; ++k)
         ws->col_tag[model->G.col[k]] |= PF_COL_IN_G;
     for (int32_t c = 0; c < model->n_cones; ++c)
@@ -75,6 +75,17 @@ static void derive_rows(PfWorkspace *ws)
             pf_lock_update(&ws->locks[cols[k]], vals[k], tag, +1);
         ws->act[i] = pf_activity_exact(ws, i);
     }
+}
+
+/* R row by row, R' its transpose, and zero offsets. */
+static PfStatus create_factor(PfWorkspace *ws, const PfModel *model)
+{
+    const PfCsr *R = &model->R;
+    PfStatus status =
+        pf_matrix_from_csr(&ws->R, R->rows, model->n, R->row_start, R->col, R->val);
+    if (status == PF_OK) status = pf_matrix_transpose(&ws->R, &ws->RT);
+    ws->h_R = zalloc(R->rows, sizeof(double));
+    return status == PF_OK && !ws->h_R ? PF_NO_MEMORY : status;
 }
 
 /* The model holds the input validated and sorted, so creation copies A row by row
@@ -102,6 +113,7 @@ PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics 
         status =
             pf_matrix_from_upper(&ws->Q, model->Q.rows > 0 ? model->n : 0,
                                  model->Q.row_start, model->Q.col, model->Q.val);
+    if (status == PF_OK && model->R.rows > 0) status = create_factor(ws, model);
     if (status != PF_OK) return status;
     tag_columns(ws, model);
     derive_rows(ws);
@@ -114,6 +126,9 @@ void pf_ws_destroy(PfWorkspace *ws)
     pf_matrix_destroy(&ws->A);
     pf_matrix_destroy(&ws->AT);
     pf_matrix_destroy(&ws->Q);
+    pf_matrix_destroy(&ws->R);
+    pf_matrix_destroy(&ws->RT);
+    free(ws->h_R);
     pf_changes_free(&ws->changes);
     free(ws->row_lo);
     free(ws->row_hi);
@@ -167,14 +182,40 @@ static PfStatus emit_cones(const PfCone *in, int32_t count, const int32_t *col_m
     return PF_OK;
 }
 
+/* R with its columns renumbered, every row kept, and D; the offsets fold into the
+ * objective, (Rx + h)'D(Rx + h) / 2 = (Rx)'D(Rx) / 2 + (R'D h)'x + h'D h / 2, so
+ * that the reduced problem has the input's form. */
+static PfStatus emit_factor(const PfWorkspace *ws, const int32_t *col_map,
+                            PfModel *out)
+{
+    const int32_t rows = ws->R.rows;
+    int32_t *row_of = malloc((size_t) rows * sizeof(int32_t));
+    if (!row_of) return PF_NO_MEMORY;
+    for (int32_t t = 0; t < rows; ++t) row_of[t] = t;
+    PfStatus status =
+        pf_matrix_to_csr(&ws->R, row_of, rows, col_map, out->n, false, &out->R);
+    free(row_of);
+    if (status != PF_OK) return status;
+    const double *D = ws->carried->D;
+    if (!(out->D = copy_doubles(D, rows))) return PF_NO_MEMORY;
+    for (int32_t t = 0; t < rows; ++t)
+    {
+        const double h = ws->h_R[t];
+        if (h == 0.0) continue;
+        for (int64_t k = out->R.row_start[t]; k < out->R.row_start[t + 1]; ++k)
+            out->c[out->R.col[k]] += out->R.val[k] * D[t] * h;
+        out->c0 += 0.5 * D[t] * h * h;
+    }
+    return PF_OK;
+}
+
 static PfStatus emit_carried_data(const PfWorkspace *ws, const int32_t *col_map,
                                   PfModel *out)
 {
     const PfModel *carried = ws->carried;
-    PfStatus status = emit_carried(&carried->R, col_map, out->n, &out->R);
-    if (status == PF_OK && carried->R.rows > 0)
-        status = (out->D = copy_doubles(carried->D, carried->R.rows)) ? PF_OK
-                                                                      : PF_NO_MEMORY;
+    PfStatus status = PF_OK;
+    out->R = (PfCsr) {0, out->n, 0, NULL, NULL, NULL};
+    if (ws->R.rows > 0) status = emit_factor(ws, col_map, out);
     if (status == PF_OK)
         status = emit_carried(&carried->G, col_map, out->n, &out->G);
     if (status == PF_OK && carried->G.rows > 0)
@@ -256,13 +297,14 @@ static bool activity_matches(const PfWorkspace *ws, int32_t i)
            fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
 }
 
-/* A, A' and Q hold valid storage, and every entry its twin. The scratch map is
- * clean. */
+/* A, A', Q, R and R' hold valid storage, and every entry its twin. The scratch map
+ * is clean. */
 static bool storage_valid(const PfWorkspace *ws)
 {
     if (!pf_matrix_check(&ws->A) || !pf_matrix_check(&ws->AT) ||
         !pf_matrix_check(&ws->Q) || !pf_matrix_twins(&ws->A, &ws->AT) ||
-        !pf_matrix_twins(&ws->Q, &ws->Q))
+        !pf_matrix_twins(&ws->Q, &ws->Q) || !pf_matrix_check(&ws->R) ||
+        !pf_matrix_check(&ws->RT) || !pf_matrix_twins(&ws->R, &ws->RT))
         return false;
     const int32_t lines = ws->n > ws->m ? ws->n : ws->m;
     for (int32_t k = 0; k < lines; ++k)
@@ -270,13 +312,15 @@ static bool storage_valid(const PfWorkspace *ws)
     return true;
 }
 
-/* A removed column has left Q, and a live one is tagged as in Q when it has entries
- * there. */
+/* A removed column has left Q and R, and a live one is tagged as in Q or R when it
+ * has entries there. */
 static bool quad_tagged(const PfWorkspace *ws, int32_t j)
 {
-    const int64_t len = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
-    if (!pf_ws_col_live(ws, j)) return len == 0;
-    return (len > 0) == ((ws->col_tag[j] & PF_COL_IN_Q) != 0);
+    const int64_t q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
+    const int64_t r = ws->RT.rows > 0 ? pf_matrix_len(&ws->RT, j) : 0;
+    if (!pf_ws_col_live(ws, j)) return q == 0 && r == 0;
+    return (q > 0) == ((ws->col_tag[j] & PF_COL_IN_Q) != 0) &&
+           (r > 0) == ((ws->col_tag[j] & PF_COL_IN_R) != 0);
 }
 
 bool pf_ws_check(const PfWorkspace *ws)

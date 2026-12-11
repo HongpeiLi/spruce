@@ -18,10 +18,11 @@
 
 typedef struct
 {
-    int64_t start[T_MAX + 1], q_start[T_MAX + 1];
-    int32_t col[T_MAX * T_MAX], q_col[T_MAX * T_MAX];
-    double val[T_MAX * T_MAX], q_val[T_MAX * T_MAX];
+    int64_t start[T_MAX + 1], q_start[T_MAX + 1], r_start[T_MAX + 1];
+    int32_t col[T_MAX * T_MAX], q_col[T_MAX * T_MAX], r_col[T_MAX * T_MAX];
+    double val[T_MAX * T_MAX], q_val[T_MAX * T_MAX], r_val[T_MAX * T_MAX];
     double row_lo[T_MAX], row_hi[T_MAX], col_lo[T_MAX], col_hi[T_MAX], c[T_MAX];
+    double D[T_MAX];
     PreFOSProblem p;
 } TestProblem;
 
@@ -74,14 +75,26 @@ static inline void test_quadratic(TestProblem *t, const double *Q)
     t->p.Q = (PreFOSSparse) {n, n, t->q_start[n], t->q_start, t->q_col, t->q_val};
 }
 
+/* Adds (Rx)'D(Rx) / 2 with R given densely, `rows` x n. */
+static inline void test_factor(TestProblem *t, int32_t rows, const double *R,
+                               const double *D)
+{
+    const int32_t n = t->p.n;
+    test_csr(rows, n, R, t->r_start, t->r_col, t->r_val);
+    memcpy(t->D, D, (size_t) rows * sizeof(double));
+    t->p.R =
+        (PreFOSSparse) {rows, n, t->r_start[rows], t->r_start, t->r_col, t->r_val};
+    t->p.D = t->D;
+}
+
 static inline double test_distance(double v, double lo, double hi)
 {
     return v < lo ? lo - v : v > hi ? v - hi : 0.0;
 }
 
 /* The largest violation of primal feasibility, stationarity, sign and
- * complementarity of (x, y, z) for an LP or QP without cones, in the convention of
- * PreFOS.h. */
+ * complementarity of (x, y, z) for an LP or QP (Q, R and D) without cones, in the
+ * convention of PreFOS.h. */
 static inline double test_kkt(const PreFOSProblem *p, const double *x,
                               const double *y, const double *z)
 {
@@ -95,6 +108,14 @@ static inline double test_kkt(const PreFOSProblem *p, const double *x,
             gradient[i] += p->Q.val[k] * x[j];
             if (j != i) gradient[j] += p->Q.val[k] * x[i];
         }
+    for (int32_t r = 0; r < p->R.rows; ++r)
+    {
+        double rx = 0.0;
+        for (int64_t k = p->R.row_start[r]; k < p->R.row_start[r + 1]; ++k)
+            rx += p->R.val[k] * x[p->R.col[k]];
+        for (int64_t k = p->R.row_start[r]; k < p->R.row_start[r + 1]; ++k)
+            gradient[p->R.col[k]] += p->R.val[k] * p->D[r] * rx;
+    }
     for (int32_t i = 0; i < m; ++i)
     {
         double ax = 0.0;

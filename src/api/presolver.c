@@ -34,6 +34,11 @@ struct PreFOSPresolver
     int64_t nnz_reduced;
     int32_t *col_of, *row_of; /* reduced index -> workspace index */
     int32_t *row_origin;      /* reduced row -> input row, or -1 */
+    /* R of the reduced problem and the final offsets h_R, which recovery takes w =
+     * D(Rx + h_R) from (design §7); kept apart from the reduced problem, which the
+     * caller may release. */
+    PfCsr factor;
+    double *offset;
 };
 
 static PreFOSStatus public_status(PfStatus status)
@@ -94,6 +99,9 @@ static void clear_results(PreFOSPresolver *p)
     free(p->row_of);
     free(p->row_origin);
     p->col_of = p->row_of = p->row_origin = NULL;
+    pf_csr_destroy(&p->factor);
+    free(p->offset);
+    p->offset = NULL;
     p->presolved = false;
 }
 
@@ -105,6 +113,17 @@ static PfStatus check_intervals(const PfModel *model, const PfNumerics *nm)
     for (int32_t i = 0; i < model->m; ++i)
         if (pf_gt(model->row_lo[i], model->row_hi[i], nm)) return PF_INFEASIBLE;
     return PF_OK;
+}
+
+/* A copy of the reduced R and of the final offsets, for recovery. */
+static PfStatus keep_factor(PreFOSPresolver *p, const PfWorkspace *ws)
+{
+    const PfCsr *R = &p->reduced.R;
+    if (R->rows == 0) return PF_OK;
+    p->offset = malloc((size_t) R->rows * sizeof(double));
+    if (!p->offset) return PF_NO_MEMORY;
+    memcpy(p->offset, ws->h_R, (size_t) R->rows * sizeof(double));
+    return pf_csr_copy(&p->factor, R->rows, R->cols, R->row_start, R->col, R->val);
 }
 
 static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
@@ -130,6 +149,15 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
     }
     for (int32_t r = 0; r < p->reduced.m; ++r)
         p->row_origin[r] = p->row_of[r] < p->original.m ? p->row_of[r] : -1;
+    if (keep_factor(p, ws) != PF_OK)
+    {
+        free(p->row_origin);
+        free(p->reduced_cones);
+        p->row_origin = NULL;
+        p->reduced_cones = NULL;
+        pf_model_free(&p->reduced);
+        return PF_NO_MEMORY;
+    }
     p->rows = ws->m;
     p->n_reduced = p->reduced.n;
     p->m_reduced = p->reduced.m;
@@ -239,15 +267,18 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
     double *x = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
     double *y = calloc((size_t) (p->rows > 0 ? p->rows : 1), sizeof(double));
     double *z = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
+    const bool factor = request->kind == PREFOS_PRIMAL_DUAL && p->factor.rows > 0;
+    double *w = factor ? malloc((size_t) p->factor.rows * sizeof(double)) : NULL;
     PreFOSStatus status = PREFOS_NO_MEMORY;
-    if (!x || !y || !z) goto done;
+    if (!x || !y || !z || (factor && !w)) goto done;
+    if (factor) pf_factor_point(&p->factor, p->original.D, p->offset, in->x, w);
     for (int32_t k = 0; k < p->n_reduced; ++k)
     {
         if (in->x) x[p->col_of[k]] = in->x[k];
         if (in->z) z[p->col_of[k]] = in->z[k];
     }
     for (int32_t r = 0; in->y && r < p->m_reduced; ++r) y[p->row_of[r]] = in->y[r];
-    PfRecoverState state = {request->kind, request->tolerance, x, y, z};
+    PfRecoverState state = {request->kind, request->tolerance, x, y, z, w};
     status = PREFOS_UNAVAILABLE;
     if (pf_replay(&p->tape, &state, request->face_normals) != PF_OK) goto done;
     /* Affine cones are carried unchanged, so their multipliers are too. */
@@ -268,6 +299,7 @@ done:
     free(x);
     free(y);
     free(z);
+    free(w);
     return status;
 }
 
