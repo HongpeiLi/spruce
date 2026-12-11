@@ -125,6 +125,9 @@ void pf_ws_destroy(PfWorkspace *ws)
     free(ws->act);
     free(ws->locks);
     free(ws->scatter);
+    pf_dbl_free(&ws->quad_qe);
+    pf_int_free(&ws->quad_eq);
+    pf_int_free(&ws->quad_only);
     free(ws);
 }
 
@@ -267,6 +270,15 @@ static bool storage_valid(const PfWorkspace *ws)
     return true;
 }
 
+/* A removed column has left Q, and a live one is tagged as in Q when it has entries
+ * there. */
+static bool quad_tagged(const PfWorkspace *ws, int32_t j)
+{
+    const int64_t len = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
+    if (!pf_ws_col_live(ws, j)) return len == 0;
+    return (len > 0) == ((ws->col_tag[j] & PF_COL_IN_Q) != 0);
+}
+
 bool pf_ws_check(const PfWorkspace *ws)
 {
     if (!storage_valid(ws)) return false;
@@ -288,7 +300,8 @@ bool pf_ws_check(const PfWorkspace *ws)
     for (int32_t j = 0; j < ws->n && ok; ++j)
         ok = (pf_ws_col_live(ws, j) || pf_matrix_len(&ws->AT, j) == 0) &&
              (!pf_ws_col_live(ws, j) || (locks[j].up == ws->locks[j].up &&
-                                         locks[j].down == ws->locks[j].down));
+                                         locks[j].down == ws->locks[j].down)) &&
+             quad_tagged(ws, j);
     free(locks);
     return ok;
 }

@@ -45,7 +45,7 @@ static void plan_row(const PfContext *ctx, int32_t i)
             (pf_free_singleton(ws, cols[p]) ||
              fabs(vals[p]) >= ws->nm.pivot * largest) &&
             pf_substitute_settles_side(ws, cols[p], i))
-            pf_plan_substitute(ctx->plans, cols[p], i);
+            pf_plan_substitute(ctx->plans, cols[p], i, 0);
 }
 
 static void find(const PfContext *ctx)

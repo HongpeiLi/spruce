@@ -115,7 +115,7 @@ static void plan_row(const PfContext *ctx, int32_t i)
     if (j < 0) return;
     const bool stays = row_stays(ws, i, j);
     pf_plan_begin(ctx->plans);
-    pf_plan_substitute(ctx->plans, j, i);
+    pf_plan_substitute(ctx->plans, j, i, 0);
     if (stays && r.lower_implied && r.upper_implied)
         pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, NULL);
     else if (stays && pf_finite(r.lo) && r.lower_implied)

@@ -56,7 +56,7 @@ static void find(const PfContext *ctx)
                          (first_len == second_len &&
                           (first_pivot > second_pivot ||
                            (first_pivot == second_pivot && cols[0] < cols[1]))));
-        pf_plan_substitute(ctx->plans, first ? cols[0] : cols[1], i);
+        pf_plan_substitute(ctx->plans, first ? cols[0] : cols[1], i, 0);
     }
 }
 

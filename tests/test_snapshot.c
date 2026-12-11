@@ -142,7 +142,7 @@ static int new_snapshot_after_change(void)
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_bound(f.ws, 0, PF_UPPER, 4.0, 0) == PF_OK);
     CHECK(pf_bound(f.ws, 2, PF_LOWER, 1.0, 2) == PF_OK);
-    CHECK(pf_substitute(f.ws, 1, 1) == PF_OK);
+    CHECK(pf_substitute(f.ws, 1, 1, 0) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.tape.snapshots.count == 2);
     CHECK(pf_bound(f.ws, 0, PF_UPPER, 3.0, 0) == PF_OK);
     CHECK(f.tape.count == 4 && f.tape.snapshots.count == 3);
@@ -209,10 +209,10 @@ static int rewritten_row(void)
     test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_bound(f.ws, 0, PF_UPPER, 4.0, 0) == PF_OK);
-    CHECK(pf_substitute(f.ws, 2, 0) == PF_OK);
+    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.tape.count == 2 && f.tape.snapshots.count == 1);
     const PfRecord sub = pf_tape_record(&f.tape, 1);
-    CHECK(sub.kind == PF_REC_SUBSTITUTE && sub.len == 8);
+    CHECK(sub.kind == PF_REC_SUBSTITUTE && sub.len == 10); /* header, x0 and x1 */
     CHECK(line_of(&f, 0, 3).len == 3 && coef_in(line_of(&f, 0, 3), 2) == 1.0);
     CHECK(f.ws->c[0] == -4.0 && f.ws->c[1] == -3.0 && f.ws->row_lo[0] == -6.0);
     const double x[] = {4, 0}, y[] = {3}, z[] = {1, 0};

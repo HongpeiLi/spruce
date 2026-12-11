@@ -19,6 +19,7 @@ set(PREFOS_SOURCES
   src/core/maintain.c
   src/core/matrix.c
   src/core/model.c
+  src/core/quadratic.c
   src/core/workspace.c
   src/options/options.c
   src/primitives/bound.c
@@ -95,7 +96,8 @@ if(PREFOS_BUILD_TESTING)
     target_link_libraries(prefos_internal PUBLIC m)
   endif()
   foreach(name numerics matrix workspace primitives snapshot presolve dual_fixing cones
-               evaluate parallel merge substitute elimination propagation dependent)
+               evaluate parallel merge substitute elimination propagation dependent
+               quadratic)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

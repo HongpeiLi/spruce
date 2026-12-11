@@ -304,10 +304,45 @@ void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
                        by_map(ws, target, source));
 }
 
+/* The entry of column `col` in the target, as combine_entry finds it. */
+static double target_entry(const Combination *c, int32_t col)
+{
+    const PfWorkspace *ws = c->ws;
+    if (c->map)
+    {
+        const int32_t k = c->map[col];
+        return k >= 0 ? ws->A.val[ws->A.span[c->target].start + k] : 0.0;
+    }
+    return pf_ws_coef(ws, c->target, col);
+}
+
+int64_t pf_ws_combine_fill(PfWorkspace *ws, int32_t target, double scale,
+                           int32_t source, int32_t eliminate)
+{
+    Combination c = {ws, target, scale,
+                     by_map(ws, target, source) ? ws->scatter : NULL, 0};
+    if (c.map) pf_matrix_scatter(&ws->A, target, c.map);
+    const int32_t *cols = pf_matrix_cols(&ws->A, source);
+    const double *vals = pf_matrix_vals(&ws->A, source);
+    int64_t fill = 0;
+    bool eliminated = false;
+    for (int64_t q = 0; q < pf_ws_row_len(ws, source); ++q)
+    {
+        const double old = target_entry(&c, cols[q]);
+        const double value =
+            cols[q] == eliminate ? 0.0 : pf_combine(old, scale, vals[q], &ws->nm);
+        eliminated = eliminated || cols[q] == eliminate;
+        fill += (value != 0.0) - (old != 0.0);
+    }
+    if (eliminate >= 0 && !eliminated) fill -= target_entry(&c, eliminate) != 0.0;
+    if (c.map) pf_matrix_gather(&ws->A, target, c.map);
+    return fill;
+}
+
 /* ---- Removal ------------------------------------------------------------ */
 
-/* Q loses the row and the column of column j; a partner left without quadratic
- * terms becomes eligible for the linear rules. */
+/* Q loses the row and the column of column j. Each partner's quadratic terms change
+ * (a change of locks, design §6.3); one left without them becomes linear. */
 static void remove_from_q(PfWorkspace *ws, int32_t j)
 {
     if (ws->Q.rows == 0) return;
@@ -318,10 +353,8 @@ static void remove_from_q(PfWorkspace *ws, int32_t j)
         if (partner == j) continue;
         pf_matrix_remove_twin(&ws->Q, &ws->Q, p);
         if (pf_matrix_len(&ws->Q, partner) == 0)
-        {
             ws->col_tag[partner] &= (PfColTag) ~PF_COL_IN_Q;
-            pf_changes_emit(&ws->changes, PF_COL_LOCKS, partner);
-        }
+        pf_changes_emit(&ws->changes, PF_COL_LOCKS, partner);
     }
     pf_matrix_clear_row(&ws->Q, j);
 }

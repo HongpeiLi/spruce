@@ -74,6 +74,10 @@ typedef struct PfWorkspace
     /* A position map over the columns or the rows (pf_matrix_scatter), all -1
      * between uses: the scratch of the maintenance functions and the primitives. */
     int32_t *scatter; /* [max(n, m)] */
+    /* Scratch of the update of Q (quadratic.c): per column of e its entry of q, the
+     * columns of e with such an entry, and the entries of q outside e. */
+    PfDblVec quad_qe;
+    PfIntVec quad_eq, quad_only;
 } PfWorkspace;
 
 /* ---- Lifetime ----------------------------------------------------------- */
@@ -194,6 +198,36 @@ void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value);
  * when that costs less, through the shorter of the target and its column. */
 void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate);
+
+/* The change of the length of row `target` that pf_ws_combine_rows would make with
+ * the same arguments: the same lookups and the same cancellation, and no writes. */
+int64_t pf_ws_combine_fill(PfWorkspace *ws, int32_t target, double scale,
+                           int32_t source, int32_t eliminate);
+
+/* What a substitution x_j = e_0 + e'x does to Q (design §7, quadratic terms): e_k =
+ * -a_k / pivot over the `ne` entries (col_e, a) of its row, q the `nq` entries
+ * (col_q, q) of row j of Q, and qjj = Q_jj. Both lines may hold column j, which is
+ * skipped; neither holds a column twice. */
+typedef struct
+{
+    int32_t j;
+    double pivot, qjj;
+    int64_t ne, nq;
+    const int32_t *col_e, *col_q;
+    const double *a, *q;
+} PfQuadUpdate;
+
+/* The change of the number of entries of the upper triangle of Q that
+ * pf_ws_update_quad would make, or, once the change is sure to exceed `budget`, a
+ * value above it. Writes nothing but the scratch. */
+int64_t pf_ws_quad_fill(PfWorkspace *ws, const PfQuadUpdate *u, int64_t budget);
+
+/* Q += e q' + q e' + qjj e e', one pass over each row of Q in supp(e), the twins in
+ * the rows of supp(q) following in constant time. An entry that cancels to within
+ * `cancellation` of its terms is removed. Row and column j stay: removing column j
+ * takes them. Every column whose entries of Q change is reported (PF_COL_LOCKS:
+ * the quadratic terms are among the locks of a column, design §6.3). */
+void pf_ws_update_quad(PfWorkspace *ws, const PfQuadUpdate *u);
 
 /* Removes column j from A, A' and Q. Its value must already be folded into the sides
  * and the objective; its current bounds leave the activities. */

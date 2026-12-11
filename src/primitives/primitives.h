@@ -73,22 +73,24 @@ PfStatus pf_drop_row(PfWorkspace *ws, int32_t i, PfDropReason why,
 
 /* Eliminates column j through the row `row`: x_j = (b - sum_k a_k x_k) / a_j, with b
  * the side of an equality row, or the side of an inequality row that the cost of
- * x_j, a singleton column, settles. The finite bounds of x_j that the row does not
- * imply become sides of the row, or bounds of the other column when the row has two
- * entries. */
-PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row);
+ * x_j, a linear singleton column, settles. The finite bounds of x_j that the row
+ * does not imply become sides of the row, or bounds of the other column when the
+ * row has two entries; the objective is rewritten along x_j (design §7). Rejected
+ * when nnz(A) + nnz(upper triangle of Q) would grow by more than `fill_limit`. */
+PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
 
 /* Whether the cost of column j, a linear singleton of the inequality row `row`,
  * settles a side of the row for pf_substitute (the pivot test aside). */
 bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row);
 
-/* A singleton column without finite bounds, whose pivot pf_substitute does not test:
- * nothing of its row is left, no other row receives it, and x_j, computed from the
- * row in recovery, has no bound that a small pivot could make it miss. */
+/* A singleton column without finite bounds outside the quadratic terms, whose pivot
+ * pf_substitute does not test: nothing of its row is left, no other row, nor Q or R,
+ * receives it, and x_j, computed from the row in recovery, has no bound that a small
+ * pivot could make it miss. */
 static inline bool pf_free_singleton(const PfWorkspace *ws, int32_t j)
 {
     return pf_ws_col_len(ws, j) == 1 && !pf_finite(ws->col_lo[j]) &&
-           !pf_finite(ws->col_hi[j]);
+           !pf_finite(ws->col_hi[j]) && !pf_col_quadratic(ws->col_tag[j]);
 }
 
 /* Merges parallel columns: column `drop` is `scale` times column `keep` in A and in
