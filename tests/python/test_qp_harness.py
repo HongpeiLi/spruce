@@ -1,7 +1,8 @@
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""The harness on QPs: outcomes without a reference, the QP solver choice, nnz(Q) in
-records and summaries, PSLP on QPs, and MPS files under QPS names."""
+"""The harness on QPs: outcomes without a reference, the QP solver choice and Clarabel's
+retries, nnz(Q) in records and summaries, PSLP on QPs, MPS files under QPS names and with
+an RHS set named like a row, and the corpus runner on a QP."""
 
 from __future__ import annotations
 
