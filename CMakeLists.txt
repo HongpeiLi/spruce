@@ -28,6 +28,7 @@ set(PREFOS_SOURCES
   src/primitives/merge.c
   src/primitives/registry.c
   src/primitives/side.c
+  src/primitives/snapshot.c
   src/primitives/substitute.c
   src/primitives/tape.c
   src/recover/recover.c
@@ -92,7 +93,7 @@ if(PREFOS_BUILD_TESTING)
   if(NOT MSVC)
     target_link_libraries(prefos_internal PUBLIC m)
   endif()
-  foreach(name numerics matrix workspace primitives presolve dual_fixing cones
+  foreach(name numerics matrix workspace primitives snapshot presolve dual_fixing cones
                evaluate parallel merge substitute elimination propagation)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)

@@ -7,9 +7,11 @@
  *
  * A tighter bound is implied by row `proof` and the current bounds of its other
  * columns. A looser bound replaces one that row `proof` implies. Record: (j, v)
- * (side, previous bound) (proof, a_pj) [(k, a_pk) for the other columns of the proof
- * row, when tightening]. In a solution of the reduced problem, the normal of a
- * tightened bound belongs to the proof row; the inverse moves it there.
+ * (side, previous bound) (proof, a_pj) [(snapshot of the proof row, 0) when
+ * tightening]. In a solution of the reduced problem, the normal of a tightened bound
+ * belongs to the proof row; the inverse moves it there, and the other columns of the
+ * row, read from the snapshot, absorb the move. Propagation proves many bounds from
+ * one row, and their records share its snapshot until the row changes.
  *
  * A tighter bound past the other bound of x_j is judged by the proof row at its own
  * scale: the problem is infeasible if the row cannot be met with x_j at that other
@@ -74,14 +76,12 @@ PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
         if (crosses || pf_eq(value, other, &ws->nm)) value = other;
     }
     PfTape *tape = ws->tape;
+    const int32_t snapshot = tighter ? pf_snapshot_row(ws, proof) : -1;
     pf_tape_begin(tape, PF_REC_BOUND);
     pf_tape_push(tape, j, value);
     pf_tape_push(tape, (int32_t) side, current);
     pf_tape_push(tape, proof, a);
-    for (int64_t k = 0; tighter && k < pf_ws_row_len(ws, proof); ++k)
-        if (pf_matrix_cols(&ws->A, proof)[k] != j)
-            pf_tape_push(tape, pf_matrix_cols(&ws->A, proof)[k],
-                         pf_matrix_vals(&ws->A, proof)[k]);
+    if (tighter) pf_tape_push(tape, snapshot, 0.0);
     pf_tape_end(tape);
     pf_ws_set_bound(ws, j, side, value);
     return PF_OK;
@@ -91,7 +91,7 @@ PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
 
 /* Moves the normal of a tightened bound to its proof row: a_pj * delta = z_j, and
  * the other columns of the row absorb -a_pk * delta, so stationarity is unchanged.
- */
+ * The snapshot holds x_j as well, whose normal then goes to zero exactly. */
 static void transfer(const PfRecord *r, PfRecoverState *s)
 {
     const int32_t j = r->idx[0], side = r->idx[1], proof = r->idx[2];
@@ -105,7 +105,8 @@ static void transfer(const PfRecord *r, PfRecoverState *s)
         return; /* the previous bound holds the normal as well */
     const double delta = zj / a;
     s->y[proof] += delta;
-    for (int64_t k = 3; k < r->len; ++k) s->z[r->idx[k]] -= r->val[k] * delta;
+    const PfLine row = pf_record_line(r, r->idx[3]);
+    for (int64_t k = 0; k < row.len; ++k) s->z[row.idx[k]] -= row.val[k] * delta;
     s->z[j] = 0.0;
 }
 

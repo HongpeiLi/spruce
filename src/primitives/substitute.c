@@ -34,7 +34,9 @@
  *   (i, a_ij)...            the other rows of column j, to the end of the record
  *
  * The two bound entries are (0, 0) unless the mode is SUB_MOVED; "moved" says that
- * the bound of x_k in the reduced problem came from x_j.
+ * the bound of x_k in the reduced problem came from x_j. The row and the column are
+ * copied, not shared through snapshots (tape.h): both leave the problem or change
+ * here, so no later record could share them.
  *
  * Inverse. x_j follows from the row. For the multipliers, let y' be the multiplier
  * of what became of the row in the reduced problem: the row's own multiplier
