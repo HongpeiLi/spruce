@@ -140,7 +140,7 @@ class CorpusRunner(unittest.TestCase):
         ]
         text = summarize(records)
         self.assertIn("| m | 2x3 (4) | 1 |", text)
-        self.assertIn("| pslp | 1 | 0 | 0 | 0 | 0 | 0 | 0.250 | 0.250 | 0.50 |", text)
+        self.assertIn("| pslp | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.250 | 0.250 | 0.50 |", text)
 
 
 if __name__ == "__main__":

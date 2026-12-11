@@ -127,7 +127,7 @@ One JSON object per line and (model, presolver). Main fields:
 
 | Field | Meaning |
 |---|---|
-| `outcome` | `pass`, `fail` (ran, but the objective or audit is off), `error`, `unsolved` (no reference to compare with, see below), `unavailable`, `timeout`, `crash` |
+| `outcome` | `pass`, `fail` (ran, but the objective or audit is off), `inaccurate` (the same, but the reduced point already fails the audit on the reduced model), `error`, `unsolved` (no reference to compare with, see below), `unavailable`, `timeout`, `crash` |
 | `error` | why it is not a pass |
 | `rows`, `cols`, `nnz`, `nnz_q`, `nnz_total` | original size: nnz(A), nnz(Q) of the upper triangle, their sum |
 | `reference_status`, `reference_objective` | direct solve |
@@ -139,13 +139,17 @@ One JSON object per line and (model, presolver). Main fields:
 | `postsolve_seconds` | |
 | `recovered_objective`, `objective_rel_diff` | original objective at the recovered x; `abs(diff) / max(1, abs(reference))` |
 | `audit_*` | audit of the recovered point on the original model; `audit_max_measure` is the largest relative measure |
+| `reduced_audit_max_measure` | the same measure for the reduced point on the reduced model |
 
 A presolver that proves infeasibility or unboundedness passes when the direct solve agrees.
 A direct solve that ends neither optimal nor with a proof of infeasibility or unboundedness
 (an error, an iteration or time limit) leaves the model *unsolved*: its `none` record says
 `unsolved`, and so does every presolver record that cannot be judged without it. A
 recovered point that fails the audit is still a `fail`; one that passes it is `unsolved`
-(the objective cannot be compared). Two failed solves never make a pass.
+(the objective cannot be compared). Two failed solves never make a pass. A failure whose
+reduced point already fails the audit on the reduced model is `inaccurate`: the solver
+missed the tolerance before recovery began, and recovery promises nothing for such a
+point. Only a `fail` points at the presolver.
 
 The summary has one row per model (sizes as `rows x cols (nnz(A)+nnz(Q))`, time, objective
 agreement, audit, outcome per presolver) and one aggregate row per presolver; size ratios
