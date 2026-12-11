@@ -11,6 +11,7 @@
 #ifndef PF_PLAN_H
 #define PF_PLAN_H
 
+#include "core/vec.h"
 #include "primitives/primitives.h"
 
 typedef enum
@@ -27,12 +28,14 @@ typedef enum
 } PfStepKind;
 
 /* The arguments of one primitive call; see the pf_plan_* helpers for their meaning.
- */
+ * A step with data of variable length, such as the rows and weights of a
+ * combination, holds it in the payload of its plans: c entries from `data` on. */
 typedef struct
 {
     uint8_t kind;
     int32_t a, b, c;
     double x, y;
+    int64_t data;
 } PfStep;
 
 typedef struct
@@ -46,6 +49,10 @@ typedef struct
     int64_t n_steps, step_capacity;
     PfPlan *plans;
     int64_t n_plans, plan_capacity;
+    /* The payload: (index, value) pairs that steps refer to, owned by the plans
+     * and cleared with them. */
+    PfIntVec payload_idx;
+    PfDblVec payload_val;
     bool open, failed;
 } PfPlans;
 
@@ -58,8 +65,9 @@ void pf_plan_bound(PfPlans *plans, int32_t j, PfSide side, double value,
                    int32_t proof);
 void pf_plan_side(PfPlans *plans, int32_t i, PfSide side, double value,
                   int32_t proof, double ratio);
-void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why, int32_t proof,
-                      double ratio);
+/* The rows and weights of `proof`, if any, are copied into the payload. */
+void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why,
+                      const PfCombination *proof);
 void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row);
 void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale);
 void pf_plan_fix_at_infinity(PfPlans *plans, int32_t j, PfSide side);
@@ -69,7 +77,7 @@ void pf_plan_unbounded_column(PfPlans *plans, int32_t j);
 void pf_plans_clear(PfPlans *plans);
 void pf_plans_free(PfPlans *plans);
 
-/* Applies one step through its primitive. */
-PfStatus pf_step_apply(PfWorkspace *ws, const PfStep *step);
+/* Applies step s of the plans through its primitive. */
+PfStatus pf_step_apply(PfWorkspace *ws, const PfPlans *plans, int64_t s);
 
 #endif

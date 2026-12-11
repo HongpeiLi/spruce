@@ -512,8 +512,8 @@ static int rejections(void)
     pf_plan_unbounded_column(&plans, 0);
     pf_plan_unbounded_column(&plans, 6);
     CHECK(!plans.failed && plans.n_plans == 2);
-    CHECK(pf_step_apply(f.ws, &plans.steps[0]) == PF_UNBOUNDED);
-    CHECK(pf_step_apply(f.ws, &plans.steps[1]) == PF_REJECTED);
+    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_UNBOUNDED);
+    CHECK(pf_step_apply(f.ws, &plans, 1) == PF_REJECTED);
     pf_plans_free(&plans);
     /* x8 may go down, once: it takes row 0, and is gone afterwards. */
     CHECK(pf_fix_at_infinity(f.ws, 8, PF_UPPER) == PF_REJECTED); /* row 0 */

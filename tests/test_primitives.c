@@ -64,6 +64,12 @@ static double recover(Fixture *f, const double *x, const double *y, const double
     return status == PF_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
 }
 
+/* drop_row(i, PARALLEL): row i is `ratio` times row p. */
+static PfStatus drop_parallel(PfWorkspace *ws, int32_t i, int32_t p, double ratio)
+{
+    return pf_drop_row(ws, i, PF_DROP_PARALLEL, &(PfCombination) {1, &p, &ratio});
+}
+
 /* min 2 x0 + x1  s.t.  x0 + x1 >= 3,  x0 - x1 <= 1,  x0 in [1, 1],  x1 in [0, 10].
  */
 static int fix_column(void)
@@ -151,9 +157,9 @@ static int singleton_row(void)
     test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_bound(f.ws, 0, PF_UPPER, 1.0, 0) == PF_REJECTED); /* not implied */
-    CHECK(pf_drop_row(f.ws, 0, PF_DROP_REDUNDANT, -1, 0.0) == PF_REJECTED);
+    CHECK(pf_drop_row(f.ws, 0, PF_DROP_REDUNDANT, NULL) == PF_REJECTED);
     CHECK(pf_bound(f.ws, 0, PF_UPPER, 2.0, 0) == PF_OK);
-    CHECK(pf_drop_row(f.ws, 0, PF_DROP_REDUNDANT, -1, 0.0) == PF_OK);
+    CHECK(pf_drop_row(f.ws, 0, PF_DROP_REDUNDANT, NULL) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1 && f.ws->col_hi[0] == 2.0);
     /* Reduced: min -2x0 - x1 s.t. x0 + x1 <= 3, x0 <= 2: x = (2, 1), y1 = 1, z0 = 1.
      */
@@ -177,7 +183,7 @@ static int parallel_rows(void)
     CHECK(pf_side(f.ws, 0, PF_UPPER, 2.5, 1, 0.5) ==
           PF_REJECTED); /* tighter than implied */
     CHECK(pf_side(f.ws, 0, PF_UPPER, 3.0, 1, 0.5) == PF_OK);
-    CHECK(pf_drop_row(f.ws, 1, PF_DROP_PARALLEL, 0, 2.0) == PF_OK);
+    CHECK(drop_parallel(f.ws, 1, 0, 2.0) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1);
     /* Reduced: min -x0 - 2x1 s.t. x0 + x1 <= 3: x = (0, 3), y0 = 2, z0 = -1. */
     const double x[] = {0, 3}, y[] = {2}, z[] = {-1, 0};
@@ -218,8 +224,8 @@ static int unsorted_lines(void)
     CHECK(pf_side(f.ws, 0, PF_UPPER, 5.0, 2, 0.5) == PF_REJECTED);
     CHECK(pf_side(f.ws, 0, PF_UPPER, 5.0, 1, 0.25) == PF_REJECTED);
     CHECK(pf_side(f.ws, 0, PF_UPPER, 5.0, 1, 0.5) == PF_OK);
-    CHECK(pf_drop_row(f.ws, 2, PF_DROP_PARALLEL, 0, 2.0) == PF_REJECTED);
-    CHECK(pf_drop_row(f.ws, 1, PF_DROP_PARALLEL, 0, 2.0) == PF_OK);
+    CHECK(drop_parallel(f.ws, 2, 0, 2.0) == PF_REJECTED);
+    CHECK(drop_parallel(f.ws, 1, 0, 2.0) == PF_OK);
     move_last(f.ws, 0, 1); /* column 1 holds rows 2, 0 */
     CHECK(pf_matrix_cols(&f.ws->AT, 1)[0] == 2 &&
           pf_matrix_cols(&f.ws->AT, 0)[0] == 0);
@@ -248,7 +254,7 @@ static int relaxations(void)
     CHECK(pf_side(f.ws, 0, PF_UPPER, INFINITY, -1, 0.0) ==
           PF_OK); /* max activity 4 <= 5 */
     CHECK(pf_side(f.ws, 0, PF_LOWER, -INFINITY, -1, 0.0) == PF_OK);
-    CHECK(pf_drop_row(f.ws, 0, PF_DROP_REDUNDANT, -1, 0.0) == PF_OK);
+    CHECK(pf_drop_row(f.ws, 0, PF_DROP_REDUNDANT, NULL) == PF_OK);
     CHECK(pf_ws_check(f.ws));
     const double x[] = {0, 0}, y[] = {0}, z[] = {-1, -1};
     CHECK(recover(&f, x, y, z) < 1e-12);

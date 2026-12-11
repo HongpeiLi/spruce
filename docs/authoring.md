@@ -39,7 +39,7 @@ static void find(const PfContext *ctx)
         ...
         pf_plan_begin(ctx->plans);    /* steps up to pf_plan_end form one plan */
         pf_plan_bound(ctx->plans, j, PF_UPPER, value, i);
-        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, -1, 0.0);
+        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, NULL);
         pf_plan_end(ctx->plans);
     }
 }
@@ -66,7 +66,9 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
   column or row), so that the result depends on the problem, not on its history.
 - **Plans.** One helper per primitive (`schedule/plan.h`). The committer applies the steps
   of a plan in order and stops the plan at the first rejected step. Order the steps so that
-  each makes the next one valid (the bound before the drop of a singleton row).
+  each makes the next one valid (the bound before the drop of a singleton row). A proof of
+  variable length, such as the rows and weights of a combination (`PfCombination`), is
+  copied by its helper into the payload of the plans, so the rule may reuse its arrays.
 - **Scope.** Rules that remove, substitute or merge columns, or argue from costs (dual
   fixing), act only on columns where `pf_col_linear(tag)` holds (not in a cone, `Q`, `R`
   or `G`). Rules that only tighten or relax bounds act on every column outside a direct

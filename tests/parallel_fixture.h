@@ -68,7 +68,7 @@ static inline Outcome run_on(Fixture *f, const PfRule *rule, const int32_t *rows
         for (int64_t s = 0; s < plans.plans[p].count; ++s)
         {
             const PfStatus status =
-                pf_step_apply(f->ws, &plans.steps[plans.plans[p].first + s]);
+                pf_step_apply(f->ws, &plans, plans.plans[p].first + s);
             if (status == PF_REJECTED)
             {
                 ++out.rejected;

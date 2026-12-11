@@ -49,12 +49,27 @@ typedef enum
 {
     PF_DROP_EMPTY,     /* the row has no entries and its sides contain zero */
     PF_DROP_REDUNDANT, /* the activity of the row lies within its sides */
-    PF_DROP_PARALLEL   /* the row is `ratio` times row `proof`, whose sides imply its
+    PF_DROP_PARALLEL,  /* the row is a multiple of one row, whose sides imply its
                           own */
+    PF_DROP_DEPENDENT  /* the row is a combination of equality rows, whose
+                          right-hand sides, combined, lie within its sides */
 } PfDropReason;
 
-PfStatus pf_drop_row(PfWorkspace *ws, int32_t i, PfDropReason why, int32_t proof,
-                     double ratio);
+/* A combination of rows, sum_k weight[k] * row row[k] for k < count: the proof of
+ * a dropped row, which it equals. EMPTY and REDUNDANT take none (NULL), PARALLEL
+ * one row, whose weight is the ratio, and DEPENDENT any number of rows. */
+typedef struct
+{
+    int32_t count;
+    const int32_t *row;
+    const double *weight;
+} PfCombination;
+
+/* Removes row i, which the remaining problem implies for the reason `why`, with
+ * `proof` where the reason needs one. A DEPENDENT combination holds to the
+ * tolerance nm.dependency, with weights no larger than nm.weight (drop_row.c). */
+PfStatus pf_drop_row(PfWorkspace *ws, int32_t i, PfDropReason why,
+                     const PfCombination *proof);
 
 /* Eliminates column j through the row `row`: x_j = (b - sum_k a_k x_k) / a_j, with b
  * the side of an equality row, or the side of an inequality row that the cost of

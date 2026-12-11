@@ -40,7 +40,7 @@ static void find(const PfContext *ctx)
         const bool lower = !pf_finite(lo) || pf_ge(min, lo, nm);
         const bool upper = !pf_finite(hi) || pf_le(max, hi, nm);
         if (lower && upper)
-            pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, -1, 0.0);
+            pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, NULL);
         else if (ws->row_tag[i] & PF_ROW_EQ)
             continue;
         else if (lower && pf_finite(lo))

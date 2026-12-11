@@ -385,7 +385,8 @@ static void propose(const PfContext *ctx, const int32_t *rows, int64_t size,
         const bool feasible =
             tighten(ctx->plans, &ws->nm, r, p, ratio, PF_UPPER, hi, &sides) &&
             tighten(ctx->plans, &ws->nm, r, p, ratio, PF_LOWER, lo, &sides);
-        pf_plan_drop_row(ctx->plans, p, PF_DROP_PARALLEL, r, back);
+        pf_plan_drop_row(ctx->plans, p, PF_DROP_PARALLEL,
+                         &(PfCombination) {1, &r, &back});
         pf_plan_end(ctx->plans);
         if (!feasible) return; /* the presolve ends at that step */
     }

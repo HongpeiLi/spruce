@@ -67,7 +67,7 @@ static PfStatus commit(PfRun *run, PfRuleStats *stats, int64_t *committed)
         const PfPlan *plan = &run->plans.plans[p];
         for (int64_t s = plan->first; s < plan->first + plan->count; ++s)
         {
-            const PfStatus status = pf_step_apply(run->ws, &run->plans.steps[s]);
+            const PfStatus status = pf_step_apply(run->ws, &run->plans, s);
             if (status == PF_REJECTED)
             {
                 ++stats->rejected;

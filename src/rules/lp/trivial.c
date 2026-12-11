@@ -46,7 +46,7 @@ static void find_empty_rows(const PfContext *ctx)
     {
         const int32_t i = ctx->rows[k];
         if (pf_ws_row_live(ws, i) && pf_ws_row_len(ws, i) == 0)
-            pf_plan_drop_row(ctx->plans, i, PF_DROP_EMPTY, -1, 0.0);
+            pf_plan_drop_row(ctx->plans, i, PF_DROP_EMPTY, NULL);
     }
 }
 
@@ -101,7 +101,7 @@ static void find_singleton_rows(const PfContext *ctx)
             pf_plan_bound(ctx->plans, j, PF_LOWER, lower, i);
         if (pf_finite(upper) && upper < ws->col_hi[j])
             pf_plan_bound(ctx->plans, j, PF_UPPER, upper, i);
-        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, -1, 0.0);
+        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, NULL);
         pf_plan_end(ctx->plans);
     }
 }
