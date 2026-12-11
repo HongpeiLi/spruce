@@ -6,8 +6,8 @@
 # 2e7 nonzeros, each with a diagonal Q, continuous variables and linear equality
 # constraints (checked as for corpus_qp_qplib.txt). Sizes below are counted in the files.
 # Presolve alone (v1 and PreFOS 2, both presets) takes at most 8 s and 4 GB per model on
-# nebula; one direct Clarabel solve of twod, the smallest, ran for more than an hour at
-# about 40 GB. The 2026-12-11 baseline therefore has presolve-only sizes for these
+# nebula; one direct Clarabel solve of twod, the smallest, was stopped unfinished after
+# 2 h 05 min at 39 GB. The 2026-12-11 baseline therefore has presolve-only sizes for these
 # (/projects/p53143/tqd3850/prefos-v2-qp-baseline/large-presolve-only); a full run needs a
 # dedicated node with that memory, one model per process.
 /projects/p53143/tqd3850/datasets/qplib/twod.mps.gz  # additional 524560x530884 nnz(A) 5043755 Q entries 12881 (diagonal)
