@@ -488,11 +488,14 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
     HiGHS' ``solver``, ...). ``presolve_seconds`` is the wall time of the library calls
     that create the presolver and run it.
 
-    Returns a flat record whose ``outcome`` is pass, fail, error, unavailable, timeout or
-    unsolved. 'unsolved' means there is nothing to compare with: the reference solve ended
-    without settling the model (an error, an iteration or time limit; see oracles.solved),
-    and the presolver's own result does not show a failure either. A recovered point that
-    fails the audit is a 'fail' with or without a reference.
+    Returns a flat record whose ``outcome`` is pass, fail, inaccurate, error, unavailable,
+    timeout or unsolved. 'unsolved' means there is nothing to compare with: the reference
+    solve ended without settling the model (an error, an iteration or time limit; see
+    oracles.solved), and the presolver's own result does not show a failure either. A
+    recovered point that fails the audit or the objective comparison is a 'fail' with or
+    without a reference, unless the reduced point already fails the audit on the reduced
+    model (``reduced_audit_max_measure``): then the solver, not the recovery, missed the
+    tolerance, and the outcome is 'inaccurate'. For the direct solve the two audits are one.
     """
     solve_options = solve_options or {}
     record = {"model": model.name, "presolver": oracle.name, **model.size(),
@@ -572,6 +575,11 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
             return record
         result = audit(model, x, y, z)
         record.update(_audit_fields(result))
+        # The reduced point on the reduced model: recovery promises nothing for a point that
+        # is not a KKT point of the reduced model to the tolerance.
+        reduced_audit = (result if oracle.name == "none"
+                         else audit(reduced, solution.x, solution.y, solution.z))
+        record["reduced_audit_max_measure"] = reduced_audit.max_measure()
         recovered = model.objective(x)
         reference_objective = record.get("reference_objective")
         record.update(
@@ -587,7 +595,10 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
             worst = max(result.measures().items(),
                         key=lambda item: -1.0 if math.isnan(item[1]) else item[1])
             problems.append(f"audit {worst[0]} = {worst[1]:.2e}")
-        if problems:
+        if problems and not reduced_audit.max_measure() <= audit_tolerance:
+            record.update(outcome="inaccurate", error="; ".join(problems) + "; the reduced "
+                          f"point fails its own audit ({reduced_audit.max_measure():.2e})")
+        elif problems:
             record.update(outcome="fail", error="; ".join(problems))
         elif not solved(reference_status):
             record.update(outcome="unsolved", error=f"reference unsolved ({reference_status}); "

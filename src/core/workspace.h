@@ -49,6 +49,7 @@ typedef struct PfWorkspace
     PfStatus failed; /* sticky: set when a maintenance step runs out of memory */
 
     int32_t n, m, m_input;
+    int32_t row_capacity; /* rows the row vectors hold; grows with generated rows */
     double *row_lo, *row_hi;
     PfRowTag *row_tag;
     double *col_lo, *col_hi;
@@ -78,7 +79,7 @@ typedef struct PfWorkspace
     int32_t live_rows, live_cols;
     /* A position map over the columns or the rows (pf_matrix_scatter), all -1
      * between uses: the scratch of the maintenance functions and the primitives. */
-    int32_t *scatter; /* [max(n, m)] */
+    int32_t *scatter; /* [max(n, row_capacity)] */
     /* Scratch of the update of Q (quadratic.c): per column of e its entry of q, the
      * columns of e with such an entry, and the entries of q outside e. */
     PfDblVec quad_qe;
@@ -252,6 +253,15 @@ void pf_ws_remove_col(PfWorkspace *ws, int32_t j, PfColTag why);
 /* Removes row i from A and A'; its entries leave the locks of their columns. Either
  * function leaves a removed line as it is. */
 void pf_ws_remove_row(PfWorkspace *ws, int32_t i);
+
+/* Appends a generated row, index ws->m, with sides [lo, hi] and the entries
+ * (cols[k], vals[k]), k < len: distinct live columns, nonzero values. Its locks,
+ * activity and tags (PF_ROW_GENERATED) are set in the same pass. The row vectors
+ * at least double when they grow, so that rows generated one at a time cost
+ * amortized constant time and a presolve that generates none never grows them.
+ * Returns the row, or -1 when memory runs out (ws->failed). */
+int32_t pf_ws_add_row(PfWorkspace *ws, double lo, double hi, int64_t len,
+                      const int32_t *cols, const double *vals);
 
 /* Recomputes the activity of a row exactly. */
 void pf_ws_refresh_activity(PfWorkspace *ws, int32_t i);

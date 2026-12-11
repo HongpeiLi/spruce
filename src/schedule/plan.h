@@ -24,7 +24,8 @@ typedef enum
     PF_STEP_MERGE,
     PF_STEP_FIX_AT_INFINITY,
     PF_STEP_INFEASIBLE_ROW,
-    PF_STEP_UNBOUNDED_COLUMN
+    PF_STEP_UNBOUNDED_COLUMN,
+    PF_STEP_PROJECT
 } PfStepKind;
 
 /* The arguments of one primitive call; see the pf_plan_* helpers for their meaning.
@@ -74,6 +75,9 @@ void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale);
 void pf_plan_fix_at_infinity(PfPlans *plans, int32_t j, PfSide side);
 void pf_plan_infeasible_row(PfPlans *plans, int32_t i);
 void pf_plan_unbounded_column(PfPlans *plans, int32_t j);
+/* The limits of pf_project: change of nnz(A), rows added, pairs combined. */
+void pf_plan_project(PfPlans *plans, int32_t j, int64_t max_fill, int32_t max_rows,
+                     int32_t max_pairs);
 
 void pf_plans_clear(PfPlans *plans);
 void pf_plans_free(PfPlans *plans);

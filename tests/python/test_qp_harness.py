@@ -116,6 +116,23 @@ class UnsolvedReference(unittest.TestCase):
         self.assertEqual(record["outcome"], "fail")
         self.assertIn("audit", record["error"])
 
+    def test_inaccurate_reduced_point(self):
+        """A failure is the solver's when the reduced point fails its own audit."""
+        exact = oracles.solve_model
+
+        def off(model, **options):
+            solution = exact(model, **options)
+            solution.x = np.asarray(solution.x) + 1.0
+            return solution
+
+        with mock.patch.object(oracles, "solve_model", off):
+            record = run_pipeline(Identity(), self.model, self.optimal)
+        self.assertEqual(record["outcome"], "inaccurate")
+        self.assertGreater(record["reduced_audit_max_measure"], 1e-6)
+        record = run_pipeline(Perturbed(), self.model, self.optimal)
+        self.assertEqual(record["outcome"], "fail")
+        self.assertLess(record["reduced_audit_max_measure"], 1e-9)
+
     def test_presolve_infeasibility(self):
         cases = {"error": "unsolved", "infeasible": "pass", "optimal": "fail"}
         for reference_status, outcome in cases.items():
@@ -257,15 +274,15 @@ class QSizes(unittest.TestCase):
         text = summarize(self.records())
         self.assertIn("| m | 2x3 (4+4) | 1 |", text)
         self.assertIn("| 1x2 (1+1) | 0.500 |", text)
-        self.assertIn("| v1-ipm | 1 | 0 | 0 | 0 | 0 | 0 | 0.250 | 0.250 | 0.50 |", text)
-        self.assertIn("| prefos2-ipm | 0 | 0 | 0 | 1 | 0 | 0 | 0.375 | 0.375 | 0.10 |", text)
+        self.assertIn("| v1-ipm | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.250 | 0.250 | 0.50 |", text)
+        self.assertIn("| prefos2-ipm | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0.375 | 0.375 | 0.10 |", text)
 
     def test_summary_of_records_without_nnz_q(self):
         records = [{key: value for key, value in record.items() if "nnz_q" not in key
                     and "nnz_total" not in key} for record in self.records()]
         text = summarize(records)
         self.assertIn("| m | 2x3 (4) | 1 |", text)
-        self.assertIn("| v1-ipm | 1 | 0 | 0 | 0 | 0 | 0 | 0.250 | 0.250 |", text)
+        self.assertIn("| v1-ipm | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.250 | 0.250 |", text)
 
     def test_compare(self):
         text = compare(self.records(), "v1-ipm", "prefos2-ipm")

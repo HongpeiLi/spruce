@@ -266,10 +266,10 @@ def summarize(records, presolvers=None):
                     _fmt(r.get("objective_rel_diff"), ".1e"),
                     _fmt(r.get("audit_max_measure"), ".1e"), r.get("outcome", "?")]
         lines.append("| " + " | ".join(row) + " |")
-    lines += ["", "| presolver | pass | fail | error | unsolved | timeout/crash | unavailable | "
-              "mean reduced/original nnz(A+Q) | total reduced/original nnz(A+Q) | "
+    lines += ["", "| presolver | pass | fail | inaccurate | error | unsolved | timeout/crash | "
+              "unavailable | mean reduced/original nnz(A+Q) | total reduced/original nnz(A+Q) | "
               "total presolve s | max audit | max dobj |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for p in presolvers:
         recs = [g[p] for g in by_model.values() if p in g]
         count = lambda *names: sum(1 for r in recs if r.get("outcome") in names)
@@ -282,7 +282,8 @@ def summarize(records, presolvers=None):
         audits = [r["audit_max_measure"] for r in recs if r.get("audit_max_measure") is not None]
         dobj = [r["objective_rel_diff"] for r in recs if r.get("objective_rel_diff") is not None]
         lines.append("| " + " | ".join([
-            p, str(count("pass")), str(count("fail")), str(count("error")),
+            p, str(count("pass")), str(count("fail")), str(count("inaccurate")),
+            str(count("error")),
             str(count("unsolved")), str(count("timeout", "crash")), str(count("unavailable")),
             _fmt(mean_ratio, ".3f"), _fmt(total_ratio, ".3f"),
             _fmt(sum(times) if times else None, ".2f"),

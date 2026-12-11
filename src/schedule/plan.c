@@ -104,6 +104,13 @@ void pf_plan_unbounded_column(PfPlans *plans, int32_t j)
     add(plans, (PfStep) {PF_STEP_UNBOUNDED_COLUMN, j, 0, 0, 0.0, 0.0, 0});
 }
 
+void pf_plan_project(PfPlans *plans, int32_t j, int64_t max_fill, int32_t max_rows,
+                     int32_t max_pairs)
+{
+    add(plans, (PfStep) {PF_STEP_PROJECT, j, max_rows, max_pairs, (double) max_fill,
+                         0.0, 0});
+}
+
 void pf_plans_clear(PfPlans *plans)
 {
     plans->n_steps = plans->n_plans = 0;
@@ -155,6 +162,8 @@ PfStatus pf_step_apply(PfWorkspace *ws, const PfPlans *plans, int64_t step)
             return pf_prove_infeasible_row(ws, s->a);
         case PF_STEP_UNBOUNDED_COLUMN:
             return pf_prove_unbounded_column(ws, s->a);
+        case PF_STEP_PROJECT:
+            return pf_project(ws, s->a, (int64_t) s->x, s->b, s->c);
     }
     return PF_REJECTED;
 }
