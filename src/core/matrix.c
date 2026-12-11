@@ -26,8 +26,10 @@ static void free_storage(PfMatrix *A)
 {
     free(A->col);
     free(A->val);
+    free(A->twin);
     A->col = NULL;
     A->val = NULL;
+    A->twin = NULL;
 }
 
 /* Storage for `room` entries plus a quarter for rows that move. */
@@ -36,7 +38,8 @@ static PfStatus allocate_storage(PfMatrix *A, int64_t room)
     const int64_t capacity = room + room / 4 + 16;
     A->col = allocate(capacity, sizeof(int32_t));
     A->val = allocate(capacity, sizeof(double));
-    if (!A->col || !A->val)
+    A->twin = allocate(capacity, sizeof(int32_t));
+    if (!A->col || !A->val || !A->twin)
     {
         free_storage(A);
         return PF_NO_MEMORY;
@@ -44,6 +47,69 @@ static PfStatus allocate_storage(PfMatrix *A, int64_t room)
     A->capacity = capacity;
     A->used = 0;
     return PF_OK;
+}
+
+/* Empty rows of the given lengths, each with its room. */
+static PfStatus lay_out(PfMatrix *A, int32_t rows, int32_t cols,
+                        const int64_t *length)
+{
+    memset(A, 0, sizeof(*A));
+    A->rows = rows;
+    A->cols = cols;
+    A->span = allocate(rows, sizeof(PfSpan));
+    int64_t room = 0;
+    for (int32_t i = 0; i < rows; ++i) room += room_for(length[i]);
+    if (!A->span || allocate_storage(A, room) != PF_OK)
+    {
+        pf_matrix_destroy(A);
+        return PF_NO_MEMORY;
+    }
+    for (int32_t i = 0; i < rows; ++i)
+    {
+        A->span[i] = (PfSpan) {A->used, A->used, A->used + room_for(length[i])};
+        A->used = A->span[i].limit;
+    }
+    return PF_OK;
+}
+
+/* ---- Twins -------------------------------------------------------------- */
+
+/* Whether an entry of row `row` in column `col` is its own twin: a diagonal entry
+ * of Q. */
+static bool own_twin(const PfMatrix *M, const PfMatrix *T, int32_t row, int32_t col)
+{
+    return M == T && row == col;
+}
+
+/* Moves the entry at `from` of row `row` to `to`, in the same row, and tells its
+ * twin the new offset. */
+static void move_entry(PfMatrix *M, PfMatrix *T, int32_t row, int64_t from,
+                       int64_t to)
+{
+    const int32_t line = M->col[from];
+    const int32_t offset = (int32_t) (to - M->span[row].start);
+    M->col[to] = line;
+    M->val[to] = M->val[from];
+    M->twin[to] = own_twin(M, T, row, line) ? offset : M->twin[from];
+    T->twin[T->span[line].start + M->twin[to]] = offset;
+}
+
+/* Takes the entry at p out of row `row`; the row's last entry takes its place. */
+static void take_out(PfMatrix *M, PfMatrix *T, int32_t row, int64_t p)
+{
+    const int64_t last = --M->span[row].end;
+    if (p != last) move_entry(M, T, row, last, p);
+    --M->nnz;
+}
+
+/* Copies the entries of a row to `at`, twins included: offsets within the row do
+ * not change. */
+static void copy_row_to(PfMatrix *to, int64_t at, const PfMatrix *from, PfSpan span)
+{
+    const size_t count = (size_t) (span.end - span.start);
+    memmove(to->col + at, from->col + span.start, count * sizeof(int32_t));
+    memmove(to->val + at, from->val + span.start, count * sizeof(double));
+    memmove(to->twin + at, from->twin + span.start, count * sizeof(int32_t));
 }
 
 /* Lays the rows out again in row order, each with fresh room, leaving at least
@@ -56,12 +122,9 @@ static PfStatus repack(PfMatrix *A, int64_t extra)
     if (allocate_storage(&next, room) != PF_OK) return PF_NO_MEMORY;
     for (int32_t i = 0; i < A->rows; ++i)
     {
-        const int64_t length = pf_matrix_len(A, i);
         PfSpan *span = &next.span[i];
-        memcpy(next.col + next.used, A->col + span->start,
-               (size_t) length * sizeof(int32_t));
-        memcpy(next.val + next.used, A->val + span->start,
-               (size_t) length * sizeof(double));
+        const int64_t length = span->end - span->start;
+        copy_row_to(&next, next.used, A, *span);
         span->start = next.used;
         span->end = next.used + length;
         span->limit = next.used + room_for(length);
@@ -91,12 +154,68 @@ PfStatus pf_matrix_reserve(PfMatrix *A, int32_t row, int64_t length)
         if (span->limit - span->start >= length) return PF_OK;
     }
     const int64_t count = span->end - span->start;
-    memcpy(A->col + A->used, A->col + span->start, (size_t) count * sizeof(int32_t));
-    memcpy(A->val + A->used, A->val + span->start, (size_t) count * sizeof(double));
+    copy_row_to(A, A->used, A, *span);
     span->start = A->used;
     span->end = A->used + count;
     span->limit = A->used + room;
     A->used = span->limit;
+    return PF_OK;
+}
+
+PfStatus pf_matrix_insert(PfMatrix *M, PfMatrix *T, int32_t row, int32_t col,
+                          double value)
+{
+    if (value == 0.0 || !isfinite(value) || col < 0 || col >= M->cols)
+        return PF_INVALID;
+    const bool own = own_twin(M, T, row, col); /* one entry */
+    if (pf_matrix_reserve(M, row, pf_matrix_len(M, row) + 1) != PF_OK ||
+        pf_matrix_reserve(T, col, pf_matrix_len(T, col) + 1) != PF_OK)
+        return PF_NO_MEMORY;
+    const int64_t p = M->span[row].end++;
+    const int64_t q = own ? p : T->span[col].end++;
+    M->col[p] = col;
+    M->val[p] = value;
+    M->twin[p] = (int32_t) (q - T->span[col].start);
+    T->col[q] = row;
+    T->val[q] = value;
+    T->twin[q] = (int32_t) (p - M->span[row].start);
+    ++M->nnz;
+    T->nnz += !own;
+    return PF_OK;
+}
+
+void pf_matrix_remove_twin(PfMatrix *M, PfMatrix *T, int64_t p)
+{
+    const int32_t line = M->col[p];
+    take_out(T, M, line, T->span[line].start + M->twin[p]);
+}
+
+void pf_matrix_remove(PfMatrix *M, PfMatrix *T, int32_t row, int64_t p)
+{
+    if (!own_twin(M, T, row, M->col[p])) pf_matrix_remove_twin(M, T, p);
+    take_out(M, T, row, p);
+}
+
+void pf_matrix_clear_row(PfMatrix *A, int32_t row)
+{
+    A->nnz -= pf_matrix_len(A, row);
+    A->span[row].end = A->span[row].start;
+}
+
+PfStatus pf_matrix_add_rows(PfMatrix *M, PfMatrix *T, int32_t count, int32_t *first)
+{
+    if (count < 0 || M->rows > INT32_MAX - count || T->cols > INT32_MAX - count)
+        return PF_INVALID;
+    PfSpan *span =
+        realloc(M->span, (size_t) (M->rows + count > 0 ? M->rows + count : 1) *
+                             sizeof(PfSpan));
+    if (!span) return PF_NO_MEMORY;
+    M->span = span;
+    for (int32_t k = 0; k < count; ++k)
+        span[M->rows + k] = (PfSpan) {M->used, M->used, M->used};
+    if (first) *first = M->rows;
+    M->rows += count;
+    T->cols += count;
     return PF_OK;
 }
 
@@ -273,41 +392,84 @@ done:
     return status;
 }
 
-PfStatus pf_matrix_transpose(const PfMatrix *A, PfMatrix *T)
+PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T)
 {
-    memset(T, 0, sizeof(*T));
-    T->rows = A->cols;
-    T->cols = A->rows;
-    T->span = allocate(T->rows, sizeof(PfSpan));
     int64_t *count = calloc((size_t) (A->cols > 0 ? A->cols : 1), sizeof(int64_t));
-    PfStatus status = PF_NO_MEMORY;
-    if (!T->span || !count) goto done;
+    if (!count)
+    {
+        memset(T, 0, sizeof(*T));
+        return PF_NO_MEMORY;
+    }
     for (int32_t i = 0; i < A->rows; ++i)
         for (int64_t p = A->span[i].start; p < A->span[i].end; ++p)
             ++count[A->col[p]];
-    int64_t room = 0;
-    for (int32_t j = 0; j < A->cols; ++j) room += room_for(count[j]);
-    if (allocate_storage(T, room) != PF_OK) goto done;
-    for (int32_t j = 0; j < T->rows; ++j)
-    {
-        T->span[j].start = T->span[j].end = T->used;
-        T->span[j].limit = T->used + room_for(count[j]);
-        T->used = T->span[j].limit;
-    }
-    /* Rows of A in increasing order keep the rows of T sorted. */
-    for (int32_t i = 0; i < A->rows; ++i)
-        for (int64_t p = A->span[i].start; p < A->span[i].end; ++p)
-        {
-            PfSpan *span = &T->span[A->col[p]];
-            T->col[span->end] = i;
-            T->val[span->end++] = A->val[p];
-        }
-    T->nnz = A->nnz;
-    status = PF_OK;
-done:
+    const PfStatus status = lay_out(T, A->cols, A->rows, count);
     free(count);
-    if (status != PF_OK) pf_matrix_destroy(T);
-    return status;
+    if (status != PF_OK) return status;
+    /* Per row of A: its entries whose twins are set. */
+    int32_t *cursor = calloc((size_t) (A->rows > 0 ? A->rows : 1), sizeof(int32_t));
+    if (!cursor)
+    {
+        pf_matrix_destroy(T);
+        return PF_NO_MEMORY;
+    }
+    /* Rows of A in increasing order fill the rows of T in increasing order. */
+    for (int32_t i = 0; i < A->rows; ++i)
+    {
+        const PfSpan row = A->span[i];
+        for (int64_t p = row.start; p < row.end; ++p)
+        {
+            PfSpan *line = &T->span[A->col[p]];
+            const int64_t q = line->end++;
+            T->col[q] = i;
+            T->val[q] = A->val[p];
+            A->twin[p] = (int32_t) (q - line->start);
+        }
+    }
+    /* The rows of T in order meet the entries of each row of A in order, the
+     * order of its columns: the twins of T come in one sequential pass. */
+    for (int32_t c = 0; c < T->rows; ++c)
+        for (int64_t q = T->span[c].start; q < T->span[c].end; ++q)
+            T->twin[q] = cursor[T->col[q]]++;
+    free(cursor);
+    T->nnz = A->nnz;
+    return PF_OK;
+}
+
+PfStatus pf_matrix_from_upper(PfMatrix *Q, int32_t n, const int64_t *row_start,
+                              const int32_t *col, const double *val)
+{
+    int64_t *length = calloc((size_t) (n > 0 ? n : 1), sizeof(int64_t));
+    if (!length)
+    {
+        memset(Q, 0, sizeof(*Q));
+        return PF_NO_MEMORY;
+    }
+    for (int32_t i = 0; i < n; ++i)
+        for (int64_t k = row_start[i]; k < row_start[i + 1]; ++k)
+        {
+            ++length[i];
+            length[col[k]] += col[k] != i;
+        }
+    const PfStatus status = lay_out(Q, n, n, length);
+    free(length);
+    if (status != PF_OK) return status;
+    /* Rows taken in order fill every row in increasing column order. */
+    for (int32_t i = 0; i < n; ++i)
+        for (int64_t k = row_start[i]; k < row_start[i + 1]; ++k)
+        {
+            const int32_t j = col[k];
+            const int64_t p = Q->span[i].end++;
+            const int64_t q = j == i ? p : Q->span[j].end++;
+            Q->col[p] = j;
+            Q->val[p] = val[k];
+            Q->twin[p] = (int32_t) (q - Q->span[j].start);
+            Q->col[q] = i;
+            Q->val[q] = val[k];
+            Q->twin[q] = (int32_t) (p - Q->span[i].start);
+            Q->nnz += j == i ? 1 : 2;
+        }
+    return PF_OK;
 }
 
 void pf_matrix_destroy(PfMatrix *A)
@@ -319,151 +481,89 @@ void pf_matrix_destroy(PfMatrix *A)
 
 /* ---- Reading ------------------------------------------------------------ */
 
-/* First position from `lo` to the end of the row whose column is >= col. */
-static int64_t lower_bound(const PfMatrix *A, int32_t row, int64_t lo, int32_t col)
+int64_t pf_matrix_find(const PfMatrix *M, const PfMatrix *T, int32_t row,
+                       int32_t col)
 {
-    int64_t hi = A->span[row].end;
-    while (lo < hi)
+    const PfSpan r = M->span[row], c = T->span[col];
+    if (r.end - r.start <= c.end - c.start)
     {
-        const int64_t mid = lo + (hi - lo) / 2;
-        if (A->col[mid] < col)
-            lo = mid + 1;
-        else
-            hi = mid;
+        for (int64_t p = r.start; p < r.end; ++p)
+            if (M->col[p] == col) return p;
+        return -1;
     }
-    return lo;
+    for (int64_t q = c.start; q < c.end; ++q)
+        if (T->col[q] == row) return r.start + T->twin[q];
+    return -1;
 }
 
-int64_t pf_matrix_find(const PfMatrix *A, int32_t row, int32_t col)
+bool pf_matrix_multiple_of_scattered(const PfMatrix *A, int32_t i, int32_t p,
+                                     double ratio, const int32_t *map,
+                                     const PfNumerics *nm)
 {
-    const int64_t p = lower_bound(A, row, A->span[row].start, col);
-    return p < A->span[row].end && A->col[p] == col ? p : -1;
-}
-
-int64_t pf_matrix_search(const PfMatrix *A, int32_t row, int64_t from, int32_t col)
-{
-    const int64_t start = A->span[row].start;
-    return lower_bound(A, row, start + from, col) - start;
-}
-
-double pf_matrix_get(const PfMatrix *A, int32_t row, int32_t col)
-{
-    const int64_t p = pf_matrix_find(A, row, col);
-    return p < 0 ? 0.0 : A->val[p];
-}
-
-/* ---- Writing ------------------------------------------------------------ */
-
-PfStatus pf_matrix_insert_at(PfMatrix *A, int32_t row, int64_t offset, int32_t col,
-                             double value)
-{
-    if (value == 0.0 || !isfinite(value) || col < 0 || col >= A->cols)
-        return PF_INVALID;
-    if (pf_matrix_reserve(A, row, pf_matrix_len(A, row) + 1) != PF_OK)
-        return PF_NO_MEMORY;
-    PfSpan *span = &A->span[row];
-    const int64_t p = span->start + offset;
-    const size_t tail = (size_t) (span->end - p);
-    memmove(A->col + p + 1, A->col + p, tail * sizeof(int32_t));
-    memmove(A->val + p + 1, A->val + p, tail * sizeof(double));
-    A->col[p] = col;
-    A->val[p] = value;
-    ++span->end;
-    ++A->nnz;
-    return PF_OK;
-}
-
-void pf_matrix_remove_at(PfMatrix *A, int32_t row, int64_t offset)
-{
-    PfSpan *span = &A->span[row];
-    const int64_t p = span->start + offset;
-    const size_t tail = (size_t) (span->end - p - 1);
-    memmove(A->col + p, A->col + p + 1, tail * sizeof(int32_t));
-    memmove(A->val + p, A->val + p + 1, tail * sizeof(double));
-    --span->end;
-    --A->nnz;
-}
-
-PfStatus pf_matrix_set(PfMatrix *A, int32_t row, int32_t col, double value)
-{
-    if (value == 0.0 || !isfinite(value) || col < 0 || col >= A->cols)
-        return PF_INVALID;
-    const int64_t p = lower_bound(A, row, A->span[row].start, col);
-    if (p < A->span[row].end && A->col[p] == col)
+    const int64_t len = pf_matrix_len(A, i);
+    if (len != pf_matrix_len(A, p) || ratio == 0.0 || !pf_finite(ratio))
+        return false;
+    const int32_t *ci = pf_matrix_cols(A, i);
+    const double *vi = pf_matrix_vals(A, i), *vp = pf_matrix_vals(A, p);
+    for (int64_t k = 0; k < len; ++k)
     {
-        A->val[p] = value;
-        return PF_OK;
+        const int32_t at = map[ci[k]];
+        if (at < 0 || !pf_proportional(vi[k], ratio, vp[at], nm)) return false;
     }
-    return pf_matrix_insert_at(A, row, p - A->span[row].start, col, value);
-}
-
-bool pf_matrix_remove(PfMatrix *A, int32_t row, int32_t col)
-{
-    const int64_t p = pf_matrix_find(A, row, col);
-    if (p < 0) return false;
-    pf_matrix_remove_at(A, row, p - A->span[row].start);
     return true;
 }
 
-PfStatus pf_matrix_replace_row(PfMatrix *A, int32_t row, int64_t length,
-                               const int32_t *cols, const double *vals)
+bool pf_matrix_multiple(const PfMatrix *A, int32_t i, int32_t p, double ratio,
+                        int32_t *map, const PfNumerics *nm)
 {
-    if (pf_matrix_reserve(A, row, length) != PF_OK) return PF_NO_MEMORY;
-    PfSpan *span = &A->span[row];
-    A->nnz += length - (span->end - span->start);
-    /* An emptied row may come with null arrays, which memmove must not see. */
-    if (length > 0)
-    {
-        memmove(A->col + span->start, cols, (size_t) length * sizeof(int32_t));
-        memmove(A->val + span->start, vals, (size_t) length * sizeof(double));
-    }
-    span->end = span->start + length;
-    return PF_OK;
-}
-
-void pf_matrix_clear_row(PfMatrix *A, int32_t row)
-{
-    A->nnz -= pf_matrix_len(A, row);
-    A->span[row].end = A->span[row].start;
-}
-
-PfStatus pf_matrix_add_rows(PfMatrix *A, int32_t count, int32_t *first)
-{
-    if (count < 0 || A->rows > INT32_MAX - count) return PF_INVALID;
-    PfSpan *span =
-        realloc(A->span, (size_t) (A->rows + count > 0 ? A->rows + count : 1) *
-                             sizeof(PfSpan));
-    if (!span) return PF_NO_MEMORY;
-    A->span = span;
-    for (int32_t k = 0; k < count; ++k)
-        span[A->rows + k] = (PfSpan) {A->used, A->used, A->used};
-    if (first) *first = A->rows;
-    A->rows += count;
-    return PF_OK;
+    if (pf_matrix_len(A, i) != pf_matrix_len(A, p)) return false;
+    pf_matrix_scatter(A, p, map);
+    const bool multiple = pf_matrix_multiple_of_scattered(A, i, p, ratio, map, nm);
+    pf_matrix_gather(A, p, map);
+    return multiple;
 }
 
 /* ---- Output ------------------------------------------------------------- */
 
 PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_of, int32_t rows,
-                          const int32_t *col_map, int32_t cols, PfCsr *out)
+                          const int32_t *col_map, int32_t cols, bool upper,
+                          PfCsr *out)
 {
-    /* The live entries bound the output, so one pass fills it. */
-    if (allocate_csr(out, rows, cols, A->nnz) != PF_OK) return PF_NO_MEMORY;
-    int64_t at = out->row_start[0] = 0;
+    int64_t longest = 0;
     for (int32_t r = 0; r < rows; ++r)
+        if (pf_matrix_len(A, row_of[r]) > longest)
+            longest = pf_matrix_len(A, row_of[r]);
+    int32_t *tmp_col = allocate(longest, sizeof(int32_t));
+    double *tmp_val = allocate(longest, sizeof(double));
+    /* The live entries bound the output, so one pass fills it. */
+    PfStatus status =
+        tmp_col && tmp_val ? allocate_csr(out, rows, cols, A->nnz) : PF_NO_MEMORY;
+    if (status == PF_OK)
     {
-        const PfSpan span = A->span[row_of[r]];
-        for (int64_t p = span.start; p < span.end; ++p)
+        int64_t at = out->row_start[0] = 0;
+        for (int32_t r = 0; r < rows; ++r)
         {
-            const int32_t j = col_map[A->col[p]];
-            if (j < 0) continue;
-            out->col[at] = j;
-            out->val[at++] = A->val[p];
+            const int64_t first = at;
+            const PfSpan span = A->span[row_of[r]];
+            bool sorted = true;
+            for (int64_t p = span.start; p < span.end; ++p)
+            {
+                const int32_t j = col_map[A->col[p]];
+                if (j < (upper ? r : 0)) continue;
+                sorted = sorted && (at == first || out->col[at - 1] < j);
+                out->col[at] = j;
+                out->val[at++] = A->val[p];
+            }
+            if (!sorted)
+                sort_entries(out->col + first, out->val + first, at - first, tmp_col,
+                             tmp_val);
+            out->row_start[r + 1] = at;
         }
-        out->row_start[r + 1] = at;
+        out->nnz = at;
     }
-    out->nnz = at;
-    return PF_OK;
+    free(tmp_col);
+    free(tmp_val);
+    return status;
 }
 
 void pf_csr_destroy(PfCsr *csr)
@@ -487,8 +587,9 @@ bool pf_matrix_check(const PfMatrix *A)
     if (A->used > A->capacity) return false;
     int64_t nnz = 0;
     PfSpan *spans = allocate(A->rows, sizeof(PfSpan));
-    if (!spans) return false;
-    bool ok = true;
+    /* 1 + the last row seen holding each column: a duplicate meets its own row. */
+    int32_t *seen = calloc((size_t) (A->cols > 0 ? A->cols : 1), sizeof(int32_t));
+    bool ok = spans && seen;
     int32_t owned = 0;
     for (int32_t i = 0; i < A->rows && ok; ++i)
     {
@@ -496,15 +597,36 @@ bool pf_matrix_check(const PfMatrix *A)
         ok = 0 <= s.start && s.start <= s.end && s.end <= s.limit &&
              s.limit <= A->used;
         for (int64_t p = s.start; p < s.end && ok; ++p)
-            ok = A->col[p] >= 0 && A->col[p] < A->cols && A->val[p] != 0.0 &&
-                 isfinite(A->val[p]) && (p == s.start || A->col[p - 1] < A->col[p]);
+        {
+            const int32_t c = A->col[p];
+            ok = c >= 0 && c < A->cols && seen[c] != i + 1 && A->val[p] != 0.0 &&
+                 isfinite(A->val[p]);
+            if (ok) seen[c] = i + 1;
+        }
         nnz += s.end - s.start;
         if (s.limit > s.start) spans[owned++] = s;
     }
     /* Rooms of different rows do not overlap. */
-    qsort(spans, (size_t) owned, sizeof(PfSpan), compare_spans);
+    if (ok) qsort(spans, (size_t) owned, sizeof(PfSpan), compare_spans);
     for (int32_t k = 1; k < owned && ok; ++k)
         ok = spans[k - 1].limit <= spans[k].start;
     free(spans);
+    free(seen);
     return ok && nnz == A->nnz;
+}
+
+bool pf_matrix_twins(const PfMatrix *M, const PfMatrix *T)
+{
+    if (M->nnz != T->nnz || M->rows != T->cols || M->cols != T->rows) return false;
+    for (int32_t i = 0; i < M->rows; ++i)
+        for (int64_t p = M->span[i].start; p < M->span[i].end; ++p)
+        {
+            const int32_t c = M->col[p];
+            if (c < 0 || c >= T->rows || M->twin[p] < 0) return false;
+            const int64_t q = T->span[c].start + M->twin[p];
+            if (q >= T->span[c].end || T->col[q] != i || T->val[q] != M->val[p] ||
+                T->twin[q] != p - M->span[i].start)
+                return false;
+        }
+    return true;
 }

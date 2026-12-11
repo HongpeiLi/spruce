@@ -16,15 +16,7 @@
 static bool rows_proportional(const PfWorkspace *ws, int32_t i, int32_t p,
                               double ratio)
 {
-    const int64_t len = pf_ws_row_len(ws, i);
-    if (len != pf_ws_row_len(ws, p) || ratio == 0.0 || !pf_finite(ratio))
-        return false;
-    const int32_t *ci = pf_matrix_cols(&ws->A, i), *cp = pf_matrix_cols(&ws->A, p);
-    const double *vi = pf_matrix_vals(&ws->A, i), *vp = pf_matrix_vals(&ws->A, p);
-    for (int64_t k = 0; k < len; ++k)
-        if (ci[k] != cp[k] || !pf_proportional(vi[k], ratio, vp[k], &ws->nm))
-            return false;
-    return true;
+    return pf_matrix_multiple(&ws->A, i, p, ratio, ws->scatter, &ws->nm);
 }
 
 /* The side of row i implied by row p when row i = ratio * row p. */

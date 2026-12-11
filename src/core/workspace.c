@@ -22,46 +22,6 @@ static double *copy_doubles(const double *src, int64_t count)
     return dst;
 }
 
-/* The full symmetric pattern of Q from its upper triangle. Rows taken in order fill
- * every row in increasing column order, so the copy into Q sorts nothing. */
-static PfStatus build_q(PfMatrix *Q, const PfCsr *upper, int32_t n)
-{
-    const int64_t empty[1] = {0};
-    if (upper->rows == 0) return pf_matrix_from_csr(Q, 0, 0, empty, NULL, NULL);
-    int64_t *start = zalloc(n + 1, sizeof(int64_t));
-    int64_t *fill = zalloc(n, sizeof(int64_t));
-    int32_t *col = zalloc(2 * upper->nnz, sizeof(int32_t));
-    double *val = zalloc(2 * upper->nnz, sizeof(double));
-    PfStatus status = PF_NO_MEMORY;
-    if (!start || !fill || !col || !val) goto done;
-    for (int32_t i = 0; i < n; ++i)
-        for (int64_t k = upper->row_start[i]; k < upper->row_start[i + 1]; ++k)
-        {
-            ++start[i + 1];
-            start[upper->col[k] + 1] += upper->col[k] != i;
-        }
-    for (int32_t i = 0; i < n; ++i) start[i + 1] += start[i];
-    for (int32_t i = 0; i < n; ++i)
-        for (int64_t k = upper->row_start[i]; k < upper->row_start[i + 1]; ++k)
-        {
-            const int32_t j = upper->col[k];
-            col[start[i] + fill[i]] = j;
-            val[start[i] + fill[i]++] = upper->val[k];
-            if (j != i)
-            {
-                col[start[j] + fill[j]] = i;
-                val[start[j] + fill[j]++] = upper->val[k];
-            }
-        }
-    status = pf_matrix_from_csr(Q, n, n, start, col, val);
-done:
-    free(start);
-    free(fill);
-    free(col);
-    free(val);
-    return status;
-}
-
 /* The vectors: copies of the model's data, and the derived state, which the passes
  * below fill. */
 static PfStatus allocate_vectors(PfWorkspace *ws, const PfModel *model)
@@ -75,8 +35,12 @@ static PfStatus allocate_vectors(PfWorkspace *ws, const PfModel *model)
     ws->col_tag = zalloc(model->n, sizeof(PfColTag));
     ws->act = zalloc(model->m, sizeof(PfActivity));
     ws->locks = zalloc(model->n, sizeof(PfLocks));
+    const int32_t lines = model->n > model->m ? model->n : model->m;
+    ws->scatter = malloc((size_t) (lines > 0 ? lines : 1) * sizeof(int32_t));
+    if (ws->scatter)
+        for (int32_t k = 0; k < lines; ++k) ws->scatter[k] = -1;
     return ws->row_lo && ws->row_hi && ws->col_lo && ws->col_hi && ws->c &&
-                   ws->row_tag && ws->col_tag && ws->act && ws->locks
+                   ws->row_tag && ws->col_tag && ws->act && ws->locks && ws->scatter
                ? PF_OK
                : PF_NO_MEMORY;
 }
@@ -114,8 +78,9 @@ static void derive_rows(PfWorkspace *ws)
 }
 
 /* The model holds the input validated and sorted, so creation copies A row by row
- * into its room, sorting nothing, transposes it once into A', and derives the tags,
- * activities and locks in one pass over the columns and one over the rows. */
+ * into its room, sorting nothing, transposes it once into A', which links the
+ * twins, and derives the tags, activities and locks in one pass over the columns
+ * and one over the rows. */
 PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics *nm,
                       struct PfTape *tape)
 {
@@ -133,7 +98,10 @@ PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics 
         status = pf_matrix_from_csr(&ws->A, model->m, model->n, model->A.row_start,
                                     model->A.col, model->A.val);
     if (status == PF_OK) status = pf_matrix_transpose(&ws->A, &ws->AT);
-    if (status == PF_OK) status = build_q(&ws->Q, &model->Q, model->n);
+    if (status == PF_OK)
+        status =
+            pf_matrix_from_upper(&ws->Q, model->Q.rows > 0 ? model->n : 0,
+                                 model->Q.row_start, model->Q.col, model->Q.val);
     if (status != PF_OK) return status;
     tag_columns(ws, model);
     derive_rows(ws);
@@ -156,42 +124,11 @@ void pf_ws_destroy(PfWorkspace *ws)
     free(ws->c);
     free(ws->act);
     free(ws->locks);
-    pf_int_free(&ws->merge_cols);
-    pf_dbl_free(&ws->merge_vals);
+    free(ws->scatter);
     free(ws);
 }
 
 /* ---- Emission ----------------------------------------------------------- */
-
-/* Upper triangle of the live part of Q, renumbered, in one pass: row k is the part
- * of row col_of[k] from the diagonal on. Removed columns have left Q, so every
- * entry of a live row is live. */
-static PfStatus emit_q(const PfWorkspace *ws, const int32_t *col_of,
-                       const int32_t *col_map, int32_t n, PfCsr *out)
-{
-    memset(out, 0, sizeof(*out));
-    if (ws->Q.rows == 0) return PF_OK;
-    out->rows = out->cols = n;
-    out->row_start = zalloc(n + 1, sizeof(int64_t));
-    out->col = zalloc(ws->Q.nnz, sizeof(int32_t));
-    out->val = zalloc(ws->Q.nnz, sizeof(double));
-    if (!out->row_start || !out->col || !out->val) return PF_NO_MEMORY;
-    int64_t at = out->row_start[0] = 0;
-    for (int32_t k = 0; k < n; ++k)
-    {
-        const int32_t i = col_of[k];
-        const PfSpan span = ws->Q.span[i];
-        for (int64_t p = span.start + pf_matrix_search(&ws->Q, i, 0, i);
-             p < span.end; ++p)
-        {
-            out->col[at] = col_map[ws->Q.col[p]];
-            out->val[at++] = ws->Q.val[p];
-        }
-        out->row_start[k + 1] = at;
-    }
-    out->nnz = at;
-    return PF_OK;
-}
 
 /* A carried matrix with its columns renumbered; carried columns are never removed.
  */
@@ -288,9 +225,11 @@ PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *out, int32_t **col_of,
     out->n = n;
     out->m = m;
     out->c0 = ws->c0;
-    /* Live rows hold only live columns, so A's entries are the reduced ones. */
-    status = pf_matrix_to_csr(&ws->A, rows, m, col_map, n, &out->A);
-    if (status == PF_OK) status = emit_q(ws, cols, col_map, n, &out->Q);
+    /* Live rows hold only live columns, so A's entries are the reduced ones, and
+     * removed columns have left Q: the upper triangle of the live rows of Q. */
+    status = pf_matrix_to_csr(&ws->A, rows, m, col_map, n, false, &out->A);
+    if (status == PF_OK && ws->Q.rows > 0)
+        status = pf_matrix_to_csr(&ws->Q, cols, n, col_map, n, true, &out->Q);
     if (status == PF_OK) status = emit_carried_data(ws, col_map, out);
 done:
     free(col_map);
@@ -314,11 +253,23 @@ static bool activity_matches(const PfWorkspace *ws, int32_t i)
            fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
 }
 
-bool pf_ws_check(const PfWorkspace *ws)
+/* A, A' and Q hold valid storage, and every entry its twin. The scratch map is
+ * clean. */
+static bool storage_valid(const PfWorkspace *ws)
 {
     if (!pf_matrix_check(&ws->A) || !pf_matrix_check(&ws->AT) ||
-        !pf_matrix_check(&ws->Q) || ws->A.nnz != ws->AT.nnz)
+        !pf_matrix_check(&ws->Q) || !pf_matrix_twins(&ws->A, &ws->AT) ||
+        !pf_matrix_twins(&ws->Q, &ws->Q))
         return false;
+    const int32_t lines = ws->n > ws->m ? ws->n : ws->m;
+    for (int32_t k = 0; k < lines; ++k)
+        if (ws->scatter[k] != -1) return false;
+    return true;
+}
+
+bool pf_ws_check(const PfWorkspace *ws)
+{
+    if (!storage_valid(ws)) return false;
     PfLocks *locks = zalloc(ws->n, sizeof(PfLocks));
     if (!locks) return false;
     bool ok = true;
@@ -329,8 +280,7 @@ bool pf_ws_check(const PfWorkspace *ws)
         for (int64_t p = ws->A.span[i].start; p < ws->A.span[i].end && ok; ++p)
         {
             const int32_t j = ws->A.col[p];
-            ok = pf_ws_col_live(ws, j) &&
-                 pf_matrix_get(&ws->AT, j, i) == ws->A.val[p];
+            ok = pf_ws_col_live(ws, j);
             pf_lock_update(&locks[j], ws->A.val[p], ws->row_tag[i], +1);
         }
         ok = ok && (!live || activity_matches(ws, i));

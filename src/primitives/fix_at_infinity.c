@@ -135,8 +135,8 @@ PfStatus pf_fix_at_infinity(PfWorkspace *ws, int32_t j, PfSide side)
     if (!unblocked(ws, j, side) || ws->c[j] != 0.0) return PF_REJECTED;
     record(ws, j, side);
     if (ws->tape->failed) return PF_NO_MEMORY;
-    /* The column goes first: removing its rows one by one from it would move its
-     * remaining entries each time. The record lists the rows in column order. */
+    /* The column goes first, and its rows, which the record lists in column order,
+     * follow one at a time. */
     pf_ws_remove_col(ws, j, PF_COL_FIXED);
     const PfRecord last = pf_tape_record(ws->tape, ws->tape->count - 1);
     const InfinityRecord f = decode(&last);

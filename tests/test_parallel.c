@@ -241,6 +241,66 @@ static int rows_snapping(void)
     return 0;
 }
 
+/* Rows that maintenance left unsorted: removing x0 from row 1 and putting it back
+ * moves its last entry to the front and x0 to the end. The rule still finds the
+ * pair, and side and drop_row, which compare the rows through a position map,
+ * accept them.
+ *   min x0 + x1 + x2
+ *   row 0:   x0 + 2 x1 + 3 x2 >= 1
+ *   row 1:  2x0 + 4 x1 + 6 x2 >= 4      (row 0 = 0.5 row 1: row 0 >= 2)
+ *   x in [0, 10]. */
+static int rows_unsorted(void)
+{
+    Fixture f;
+    const double A[] = {1, 2, 3, 2, 4, 6};
+    const double rl[] = {1, 4}, ru[] = {INFINITY, INFINITY};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
+    test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    pf_ws_set_coef(f.ws, 1, 0, 0.0);
+    pf_ws_set_coef(f.ws, 1, 0, 2.0);
+    const int32_t *cols = pf_matrix_cols(&f.ws->A, 1);
+    CHECK(pf_ws_check(f.ws) && cols[0] == 2 && cols[1] == 1 && cols[2] == 0);
+    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 2 &&
+          out.rejected == 0);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1 && f.ws->row_lo[0] == 2.0);
+    /* Reduced: x = (0, 0, 2/3) with row 0 at its lower side, y0 = -1/3; the side
+     * came from row 1: y1 = -1/6. */
+    const double x[] = {0, 0, 2.0 / 3.0}, y[] = {-1.0 / 3.0},
+                 z[] = {-2.0 / 3.0, -1.0 / 3.0, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12);
+    CHECK(f.y[0] == 0.0 && fabs(f.y[1] + 1.0 / 6.0) < 1e-15);
+    close_fixture(&f);
+    return 0;
+}
+
+/* A column that maintenance left unsorted: column 1 = 2 column 0 in A and in the
+ * cost, with its entry in row 0 removed and put back at the end. The rule finds the
+ * pair and merge, which compares the columns through a position map, accepts it.
+ *   min -x0 - 2 x1 + x2
+ *   row 0:   x0 + 2 x1 + x2 <= 4,   row 1:  2 x0 + 4 x1 - x2 <= 6
+ *   x0, x1 in [0, 2], x2 in [0, 5]. */
+static int columns_unsorted(void)
+{
+    Fixture f;
+    const double A[] = {1, 2, 1, 2, 4, -1};
+    const double rl[] = {-INFINITY, -INFINITY}, ru[] = {4, 6};
+    const double cl[] = {0, 0, 0}, cu[] = {2, 2, 5}, c[] = {-1, -2, 1};
+    test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    pf_ws_set_coef(f.ws, 0, 1, 0.0);
+    pf_ws_set_coef(f.ws, 0, 1, 2.0);
+    const int32_t *rows = pf_matrix_cols(&f.ws->AT, 1);
+    CHECK(pf_ws_check(f.ws) && rows[0] == 1 && rows[1] == 0);
+    const Outcome out = run_rule(&f, &pf_rule_parallel_columns);
+    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 1);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_cols == 2 && !pf_ws_col_live(f.ws, 1));
+    CHECK(f.ws->col_hi[0] == 6.0);
+    close_fixture(&f);
+    return 0;
+}
+
 /* ---- Grouping at scale -------------------------------------------------- */
 
 enum
@@ -326,13 +386,15 @@ static int groups_many_lines(void)
     CHECK(pf_matrix_from_csr(&M, MANY_LINES, MANY_COLS, g.start, g.col, g.val) ==
           PF_OK);
     int32_t lines[MANY_LINES], cls[MANY_LINES], size[MANY_LINES] = {0};
+    int32_t map[MANY_COLS];
+    for (int32_t c = 0; c < MANY_COLS; ++c) map[c] = -1;
     for (int32_t i = 0; i < MANY_LINES; ++i)
     {
         lines[i] = cls[i] = i;
         for (int32_t j = 0; j < i && cls[i] == i; ++j)
         {
-            const double ratio = pf_matrix_vals(&M, i)[0] / pf_matrix_vals(&M, j)[0];
-            if (pf_parallel_multiple(&M, i, j, ratio, &nm) &&
+            const double ratio = pf_parallel_pivot(&M, i) / pf_parallel_pivot(&M, j);
+            if (pf_matrix_multiple(&M, i, j, ratio, map, &nm) &&
                 pf_proportional(g.extra[i], ratio, g.extra[j], &nm))
                 cls[i] = cls[j];
         }
@@ -407,6 +469,60 @@ static int groups_marked(void)
     pf_parallel_groups_free(&all);
     pf_parallel_groups_free(&some);
     pf_matrix_destroy(&M);
+    return 0;
+}
+
+/* The order of the entries of a line changes neither its hash nor its group: the
+ * groups of the lines with every other line reversed, or rotated, in storage are
+ * those of the sorted lines. */
+static int groups_entry_order(void)
+{
+    static ManyLines g;
+    many_lines(&g);
+    const PfNumerics nm = pf_numerics_default();
+    PfMatrix sorted, shuffled;
+    CHECK(pf_matrix_from_csr(&sorted, MANY_LINES, MANY_COLS, g.start, g.col,
+                             g.val) == PF_OK);
+    CHECK(pf_matrix_from_csr(&shuffled, MANY_LINES, MANY_COLS, g.start, g.col,
+                             g.val) == PF_OK);
+    int64_t moved = 0;
+    for (int32_t i = 0; i < MANY_LINES; ++i)
+    {
+        int32_t *col = shuffled.col + shuffled.span[i].start;
+        double *val = shuffled.val + shuffled.span[i].start;
+        const int64_t len = pf_matrix_len(&shuffled, i);
+        for (int64_t a = 0, b = len - 1; i % 2 == 1 && a < b; ++a, --b)
+        {
+            const int32_t c = col[a];
+            const double v = val[a];
+            col[a] = col[b], val[a] = val[b];
+            col[b] = c, val[b] = v;
+        }
+        for (int64_t k = 1; i % 4 == 2 && k < len; ++k) /* rotate left by one */
+        {
+            const int32_t c = col[k - 1];
+            const double v = val[k - 1];
+            col[k - 1] = col[k], val[k - 1] = val[k];
+            col[k] = c, val[k] = v;
+        }
+        moved += len > 1 && i % 4 != 0;
+    }
+    int32_t lines[MANY_LINES];
+    for (int32_t i = 0; i < MANY_LINES; ++i) lines[i] = i;
+    PfParallelGroups a, b;
+    CHECK(pf_parallel_groups(&sorted, g.extra, lines, MANY_LINES, NULL, &nm, &a) ==
+          PF_OK);
+    CHECK(pf_parallel_groups(&shuffled, g.extra, lines, MANY_LINES, NULL, &nm, &b) ==
+          PF_OK);
+    CHECK(moved > 100 && a.count >= 30 && a.count == b.count);
+    for (int64_t k = 0; k <= a.count; ++k) CHECK(a.start[k] == b.start[k]);
+    for (int64_t k = 0; k < a.start[a.count]; ++k) CHECK(a.member[k] == b.member[k]);
+    for (int32_t i = 0; i < MANY_LINES; ++i)
+        CHECK(pf_parallel_pivot(&sorted, i) == pf_parallel_pivot(&shuffled, i));
+    pf_parallel_groups_free(&a);
+    pf_parallel_groups_free(&b);
+    pf_matrix_destroy(&sorted);
+    pf_matrix_destroy(&shuffled);
     return 0;
 }
 
@@ -521,8 +637,11 @@ int main(void)
     RUN(rows_not_parallel, failures);
     RUN(rows_candidates, failures);
     RUN(rows_snapping, failures);
+    RUN(rows_unsorted, failures);
+    RUN(columns_unsorted, failures);
     RUN(groups_many_lines, failures);
     RUN(groups_marked, failures);
+    RUN(groups_entry_order, failures);
     RUN(groups_tolerance_chain, failures);
     RUN(presolve_parallel, failures);
     RUN(presolve_infeasible, failures);

@@ -3,17 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Sparse matrix with room to grow (design §6.1).
+/* Sparse matrix with room to grow, and twins (design §6.1).
  *
- * Row i holds its entries in col[start, end) and val[start, end), sorted by column,
- * without duplicates or zeros; it may grow in place up to `limit`. A row that
- * outgrows its room moves to the end of the storage, and the storage is repacked
- * when the end is reached. Positions are therefore not stable across calls that may
- * grow a row: re-read a row's span after any such call. */
+ * Row i holds its entries in col[start, end) and val[start, end), in no particular
+ * order, without duplicates or zeros; it may grow in place up to `limit`. A row
+ * that outgrows its room moves to the end of the storage, and the storage is
+ * repacked when the end is reached.
+ *
+ * Every entry of A is stored twice, in A and in A', and each copy knows where the
+ * other, its twin, lies: twin[p] is the offset of the twin from the start of the
+ * crossing line. Q, a full symmetric pattern, is its own twin matrix:
+ * the twin of (i, j) is (j, i), and a diagonal entry is its own twin. Offsets
+ * survive the moves of lines and the repacks of the storage. An entry leaves its
+ * row, and its twin the crossing line, in constant time, the last entry of each
+ * line taking the vacated place; an entry joins at the end of both lines.
+ * Positions and offsets are therefore not stable across calls that write: re-read
+ * a row's span after any of them. */
 
 #ifndef PF_MATRIX_H
 #define PF_MATRIX_H
 
+#include "numerics.h"
 #include "status.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -33,6 +43,7 @@ typedef struct
     PfSpan *span;     /* [rows] */
     int32_t *col;     /* [capacity] */
     double *val;      /* [capacity] */
+    int32_t *twin;    /* [capacity]: offset of each entry's twin in its line */
 } PfMatrix;
 
 /* Compressed sparse rows, tightly packed: the input and output format. */
@@ -49,7 +60,8 @@ typedef struct
 
 /* Copies a CSR matrix. Rows may be unsorted; explicit zeros are dropped. Returns
  * PF_INVALID for out-of-range or duplicate columns and for nonfinite values. Rows
- * in increasing column order are copied as they are; only the others are sorted. */
+ * in increasing column order are copied as they are; only the others are sorted.
+ * The twins are set by pf_matrix_transpose. */
 PfStatus pf_matrix_from_csr(PfMatrix *A, int32_t rows, int32_t cols,
                             const int64_t *row_start, const int32_t *col,
                             const double *val);
@@ -59,8 +71,15 @@ PfStatus pf_csr_copy(PfCsr *out, int32_t rows, int32_t cols,
                      const int64_t *row_start, const int32_t *col,
                      const double *val);
 
-/* T = A' with the same room policy. */
-PfStatus pf_matrix_transpose(const PfMatrix *A, PfMatrix *T);
+/* T = A' with the same room policy; A and T become each other's twin matrices.
+ * The rows of A are in increasing column order, as pf_matrix_from_csr leaves them.
+ */
+PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T);
+
+/* The full symmetric pattern of an n x n matrix from its upper triangle (CSR,
+ * validated), its own twin matrix. */
+PfStatus pf_matrix_from_upper(PfMatrix *Q, int32_t n, const int64_t *row_start,
+                              const int32_t *col, const double *val);
 
 void pf_matrix_destroy(PfMatrix *A);
 
@@ -81,51 +100,83 @@ static inline const double *pf_matrix_vals(const PfMatrix *A, int32_t row)
     return A->val + A->span[row].start;
 }
 
-/* Position of (row, col) in the storage, or -1. */
-int64_t pf_matrix_find(const PfMatrix *A, int32_t row, int32_t col);
-
-/* Value at (row, col); zero when absent. */
-double pf_matrix_get(const PfMatrix *A, int32_t row, int32_t col);
-
-/* Offset, from the start of the row, of the first entry at offset `from` or later
- * whose column is >= col; the row's length when there is none. Offsets survive the
- * moves of a row, positions do not. A caller visiting columns in increasing order
- * passes the previous answer as `from`. */
-int64_t pf_matrix_search(const PfMatrix *A, int32_t row, int64_t from, int32_t col);
+/* Position in M of entry (row, col), or -1: found by scanning the shorter of row
+ * `row` of M and line `col` of its twin matrix T. */
+int64_t pf_matrix_find(const PfMatrix *M, const PfMatrix *T, int32_t row,
+                       int32_t col);
 
 /* ---- Writing ------------------------------------------------------------ */
 
+/* T is the twin matrix of M throughout: A' for A, A for A', Q for Q. */
+
 /* Ensures that `row` can hold `length` entries without moving again. */
-PfStatus pf_matrix_reserve(PfMatrix *A, int32_t row, int64_t length);
+PfStatus pf_matrix_reserve(PfMatrix *M, int32_t row, int64_t length);
 
-/* Sets a nonzero entry, inserting it if absent. */
-PfStatus pf_matrix_set(PfMatrix *A, int32_t row, int32_t col, double value);
+/* Appends the nonzero entry (row, col), absent from M, to its row, and its twin to
+ * line `col` of T. */
+PfStatus pf_matrix_insert(PfMatrix *M, PfMatrix *T, int32_t row, int32_t col,
+                          double value);
 
-/* Removes an entry; returns whether it was present. */
-bool pf_matrix_remove(PfMatrix *A, int32_t row, int32_t col);
+/* Removes the entry at position p of row `row` of M, and its twin. */
+void pf_matrix_remove(PfMatrix *M, PfMatrix *T, int32_t row, int64_t p);
 
-/* The same at an offset from pf_matrix_search, which saves the search: insertion of
- * a nonzero entry that belongs at `offset`, and removal of the entry there. */
-PfStatus pf_matrix_insert_at(PfMatrix *A, int32_t row, int64_t offset, int32_t col,
-                             double value);
-void pf_matrix_remove_at(PfMatrix *A, int32_t row, int64_t offset);
+/* Removes the twin of the entry at position p of M from T, and leaves the entry,
+ * for a row of M that goes as a whole: pf_matrix_clear_row follows. */
+void pf_matrix_remove_twin(PfMatrix *M, PfMatrix *T, int64_t p);
 
-/* Replaces the content of a row by sorted, duplicate-free, nonzero entries. */
-PfStatus pf_matrix_replace_row(PfMatrix *A, int32_t row, int64_t length,
-                               const int32_t *cols, const double *vals);
-
+/* Empties a row whose entries' twins are gone. */
 void pf_matrix_clear_row(PfMatrix *A, int32_t row);
 
-/* Appends empty rows; returns the index of the first. */
-PfStatus pf_matrix_add_rows(PfMatrix *A, int32_t count, int32_t *first);
+/* Sets the value of the entry at position p of M and of its twin. */
+static inline void pf_matrix_update(PfMatrix *M, PfMatrix *T, int64_t p,
+                                    double value)
+{
+    M->val[p] = value;
+    T->val[T->span[M->col[p]].start + M->twin[p]] = value;
+}
+
+/* Appends empty rows to M, and as many columns to T; returns the index of the
+ * first. */
+PfStatus pf_matrix_add_rows(PfMatrix *M, PfMatrix *T, int32_t count, int32_t *first);
+
+/* ---- Scattering --------------------------------------------------------- */
+
+/* A position map over the columns of a matrix holds, for each column of the row
+ * scattered into it, the column's offset in that row, and -1 elsewhere. A row is
+ * scattered, used and gathered back, so that the map is all -1 between uses. */
+static inline void pf_matrix_scatter(const PfMatrix *A, int32_t row, int32_t *map)
+{
+    const int32_t *cols = pf_matrix_cols(A, row);
+    for (int64_t k = 0; k < pf_matrix_len(A, row); ++k) map[cols[k]] = (int32_t) k;
+}
+
+static inline void pf_matrix_gather(const PfMatrix *A, int32_t row, int32_t *map)
+{
+    const int32_t *cols = pf_matrix_cols(A, row);
+    for (int64_t k = 0; k < pf_matrix_len(A, row); ++k) map[cols[k]] = -1;
+}
+
+/* Whether row i of A is `ratio` times row p, which is scattered into `map`: the
+ * same columns, and every pair of coefficients passes pf_proportional. */
+bool pf_matrix_multiple_of_scattered(const PfMatrix *A, int32_t i, int32_t p,
+                                     double ratio, const int32_t *map,
+                                     const PfNumerics *nm);
+
+/* The same with row p not scattered and a map that is all -1, as it is again on
+ * return. */
+bool pf_matrix_multiple(const PfMatrix *A, int32_t i, int32_t p, double ratio,
+                        int32_t *map, const PfNumerics *nm);
 
 /* ---- Output ------------------------------------------------------------- */
 
 /* Packs rows of A into CSR in one pass: output row r is row row_of[r] of A (the
- * rows distinct), and column j becomes col_map[j], -1 dropping it. The column map
- * keeps the order of the columns, so the output rows stay sorted. */
+ * rows distinct), column j becomes col_map[j], -1 dropping it, and each output row
+ * is sorted by its new columns. With `upper`, output row r keeps only the columns
+ * from r on: the upper triangle of a symmetric matrix whose rows are renumbered as
+ * its columns. */
 PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_of, int32_t rows,
-                          const int32_t *col_map, int32_t cols, PfCsr *out);
+                          const int32_t *col_map, int32_t cols, bool upper,
+                          PfCsr *out);
 
 void pf_csr_destroy(PfCsr *csr);
 
@@ -133,5 +184,11 @@ void pf_csr_destroy(PfCsr *csr);
 
 /* Verifies the storage invariants; used by tests and debug builds. */
 bool pf_matrix_check(const PfMatrix *A);
+
+/* Whether every entry of M has its twin in T: the entry at offset k of row i, in
+ * column c, is held again at offset twin of line c of T, with column i, the same
+ * value, and k as its twin. With as many entries in T as in M, the twins then pair
+ * the entries of the two matrices one to one. */
+bool pf_matrix_twins(const PfMatrix *M, const PfMatrix *T);
 
 #endif

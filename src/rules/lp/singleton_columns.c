@@ -68,7 +68,7 @@ static int sides_left(const Remainder *r)
 
 /* The singleton column of equality row i to substitute, or -1: among the linear
  * ones whose pivot pf_substitute accepts, the one that leaves the fewest sides, then
- * the one with the largest pivot. */
+ * the one with the largest pivot, then the lowest. */
 static int32_t choose(const PfWorkspace *ws, int32_t i, Remainder *best)
 {
     const int64_t len = pf_ws_row_len(ws, i);
@@ -86,7 +86,9 @@ static int32_t choose(const PfWorkspace *ws, int32_t i, Remainder *best)
         const Remainder r = remainder_of(ws, i, j, vals[p]);
         const int left = sides_left(&r),
                   best_left = chosen < 0 ? 3 : sides_left(best);
-        if (left > best_left || (left == best_left && fabs(vals[p]) <= pivot))
+        if (left > best_left ||
+            (left == best_left &&
+             (fabs(vals[p]) < pivot || (fabs(vals[p]) == pivot && j > chosen))))
             continue;
         chosen = j;
         pivot = fabs(vals[p]);

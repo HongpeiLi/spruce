@@ -56,8 +56,14 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
   of column change. Watch exactly what can create a new opportunity for the rule, and
   nothing else: each watched kind makes lines pending for it.
 - **Read-only.** `ctx->ws` is `const`. Use the reading functions of `core/workspace.h`
-  (`pf_ws_row_len`, `pf_matrix_cols(&ws->A, i)`, `pf_ws_min_activity_without`, tags,
-  locks, …).
+  (`pf_ws_row_len`, `pf_matrix_cols(&ws->A, i)`, `pf_ws_coef(ws, i, j)`,
+  `pf_ws_min_activity_without`, tags, locks, …).
+- **Unsorted lines.** Rows and columns hold their entries in no particular order, an
+  order that depends on the operations so far. Iterate a line through
+  `pf_matrix_cols` and `pf_matrix_vals`, find one coefficient with `pf_ws_coef`, and
+  compare two lines through a position map (`pf_matrix_multiple`). Where a choice
+  between entries could fall to their order, break the tie by index (the lowest
+  column or row), so that the result depends on the problem, not on its history.
 - **Plans.** One helper per primitive (`schedule/plan.h`). The committer applies the steps
   of a plan in order and stops the plan at the first rejected step. Order the steps so that
   each makes the next one valid (the bound before the drop of a singleton row).

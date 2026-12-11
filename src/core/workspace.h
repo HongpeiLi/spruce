@@ -71,9 +71,9 @@ typedef struct PfWorkspace
     struct PfTape *tape;
 
     int32_t live_rows, live_cols;
-    /* Scratch row of pf_ws_combine_rows, kept so that a merge does not allocate. */
-    PfIntVec merge_cols;
-    PfDblVec merge_vals;
+    /* A position map over the columns or the rows (pf_matrix_scatter), all -1
+     * between uses: the scratch of the maintenance functions and the primitives. */
+    int32_t *scatter; /* [max(n, m)] */
 } PfWorkspace;
 
 /* ---- Lifetime ----------------------------------------------------------- */
@@ -110,6 +110,22 @@ static inline int64_t pf_ws_row_len(const PfWorkspace *ws, int32_t i)
 static inline int64_t pf_ws_col_len(const PfWorkspace *ws, int32_t j)
 {
     return pf_matrix_len(&ws->AT, j);
+}
+
+/* A(i, j), zero when absent. Rows and columns are unsorted; the entry is found by
+ * scanning the shorter of row i and column j. */
+static inline double pf_ws_coef(const PfWorkspace *ws, int32_t i, int32_t j)
+{
+    const int64_t p = pf_matrix_find(&ws->A, &ws->AT, i, j);
+    return p < 0 ? 0.0 : ws->A.val[p];
+}
+
+/* Q(i, j), zero when absent or without a quadratic objective. */
+static inline double pf_ws_quad(const PfWorkspace *ws, int32_t i, int32_t j)
+{
+    if (ws->Q.rows == 0) return 0.0;
+    const int64_t p = pf_matrix_find(&ws->Q, &ws->Q, i, j);
+    return p < 0 ? 0.0 : ws->Q.val[p];
 }
 
 /* The contribution of a column with coefficient a to a row's extreme activities. */
@@ -170,10 +186,12 @@ void pf_ws_add_cost(PfWorkspace *ws, int32_t j, double delta);
 /* Sets A(i, j); zero removes the entry. */
 void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value);
 
-/* Row `target` += scale * row `source`, with the entry of column `eliminate` set to
- * zero exactly (scale is chosen to cancel it; pass -1 for none). Coefficients that
- * cancel to rounding residue are removed. The sides are left to the caller. A
- * source much shorter than the target is applied in place, entry by entry. */
+/* Row `target` += scale * row `source`, another row, with the entry of column
+ * `eliminate` set to zero exactly (scale is chosen to cancel it; pass -1 for none).
+ * Coefficients that cancel to rounding residue are removed. The sides are left to
+ * the caller. Only the entries of the source's columns (and of `eliminate`)
+ * change; each is found in the target through a position map over the target, or,
+ * when that costs less, through the shorter of the target and its column. */
 void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate);
 
