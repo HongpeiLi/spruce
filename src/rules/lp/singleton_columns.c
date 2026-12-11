@@ -86,18 +86,6 @@ static bool before(Rank a, Rank b)
     return a.j < b.j;
 }
 
-/* Whether pf_substitute accepts x_j, with coefficient a, as the pivot of a row with
- * the largest entry `largest` and the sum of entries `sum`: a sizable part of the
- * row, which, when Q or R receives it, the substitution must not grow too much. */
-static bool pivot_acceptable(const PfWorkspace *ws, int32_t j, double a,
-                             double largest, double sum)
-{
-    if (pf_free_singleton(ws, j)) return true;
-    if (fabs(a) < ws->nm.pivot * largest) return false;
-    return !pf_col_quadratic(ws->col_tag[j]) ||
-           sum - fabs(a) <= ws->nm.growth * fabs(a);
-}
-
 /* The singleton column of equality row i to substitute, or -1: the first by Rank
  * among the substitutable ones whose pivot pf_substitute accepts, outside Q if
  * `outside_q`. */
@@ -119,7 +107,7 @@ static int32_t choose(const PfWorkspace *ws, int32_t i, bool outside_q,
         const int32_t j = cols[p];
         if (pf_ws_col_len(ws, j) != 1 || !pf_col_substitutable(ws->col_tag[j]) ||
             (outside_q && (ws->col_tag[j] & PF_COL_IN_Q)) ||
-            !pivot_acceptable(ws, j, vals[p], largest, sum))
+            !pf_substitution_pivot(ws, j, vals[p], largest, sum - fabs(vals[p])))
             continue;
         const Remainder r = remainder_of(ws, i, j, vals[p]);
         const Rank rank = {sides_left(&r), pf_col_quadratic(ws->col_tag[j]),

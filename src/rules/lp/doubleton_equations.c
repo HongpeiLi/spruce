@@ -27,15 +27,13 @@ static bool enabled(const PfOptions *o)
 }
 
 /* Whether pf_substitute accepts x_j, with coefficient a, against the other
- * coefficient of the row. */
+ * coefficient of the row; the pivot test holds for free singleton columns too. */
 static bool eligible(const PfWorkspace *ws, int32_t j, double a, double other)
 {
-    if (!pf_col_substitutable(ws->col_tag[j]) ||
-        fabs(a) < ws->nm.pivot * pf_max(fabs(a), fabs(other)))
-        return false;
-    const bool received =
-        pf_ws_col_len(ws, j) > 1 || pf_col_quadratic(ws->col_tag[j]);
-    return !received || fabs(other) <= ws->nm.growth * fabs(a);
+    const double largest = pf_max(fabs(a), fabs(other));
+    return pf_col_substitutable(ws->col_tag[j]) &&
+           fabs(a) >= ws->nm.pivot * largest &&
+           pf_substitution_pivot(ws, j, a, largest, fabs(other));
 }
 
 static void find(const PfContext *ctx)

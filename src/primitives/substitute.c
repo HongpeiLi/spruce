@@ -143,11 +143,7 @@ static bool eligible(const PfWorkspace *ws, int32_t j, int32_t row)
            pf_ws_row_len(ws, row) >= 2;
 }
 
-/* The pivot must be a sizable part of the row, and when other rows, Q or R receive
- * the row, the substitution coefficients a_k / a_j, which scale their entries, must
- * not grow them too much. A small pivot would turn the tolerance of what remains of
- * the row into a large violation of the bounds of x_j; free singleton columns
- * outside the quadratic terms are exempt (pf_free_singleton). */
+/* The pivot test of pf_substitution_pivot over the row. */
 static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a)
 {
     const double *vals = pf_matrix_vals(&ws->A, row);
@@ -157,10 +153,7 @@ static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a)
         largest = pf_max(largest, fabs(vals[k]));
         sum += fabs(vals[k]);
     }
-    if (fabs(a) < ws->nm.pivot * largest) return false;
-    const bool received =
-        pf_ws_col_len(ws, j) > 1 || pf_col_quadratic(ws->col_tag[j]);
-    return !received || sum - fabs(a) <= ws->nm.growth * fabs(a);
+    return pf_substitution_pivot(ws, j, a, largest, sum - fabs(a));
 }
 
 /* x_j, with coefficient a, a singleton column of the inequality row: sets b to the
@@ -207,8 +200,7 @@ static PfStatus check(const PfWorkspace *ws, int32_t j, int32_t row, Equation *e
 {
     if (!eligible(ws, j, row)) return PF_REJECTED;
     const double a = pf_ws_coef(ws, row, j);
-    if (a == 0.0 || (!pf_free_singleton(ws, j) && !pivot_ok(ws, j, row, a)))
-        return PF_REJECTED;
+    if (a == 0.0 || !pivot_ok(ws, j, row, a)) return PF_REJECTED;
     eq->pivot = a;
     eq->lower = ws->col_lo[j];
     eq->upper = ws->col_hi[j];

@@ -106,6 +106,27 @@ static inline bool pf_free_singleton(const PfWorkspace *ws, int32_t j)
            !pf_finite(ws->col_hi[j]) && !pf_col_quadratic(ws->col_tag[j]);
 }
 
+/* Whether x_j, with coefficient a, is an acceptable pivot of a row whose entries
+ * reach `largest` in magnitude (x_j included) and whose other entries sum to
+ * `others` in magnitude. The pivot must be a sizable part of the row; when other
+ * rows receive the row, the substitution coefficients a_k / a_j, which scale their
+ * entries, must sum to at most `growth`; and when Q or R receives it, the reduced
+ * Hessian T'HT, T = [I; e'], whose entries grow by up to (1 + max |a_k / a_j|)^2
+ * times the largest they combine, must stay within `growth` too. A free singleton
+ * column outside the quadratic terms needs none of it (pf_free_singleton). */
+static inline bool pf_substitution_pivot(const PfWorkspace *ws, int32_t j, double a,
+                                         double largest, double others)
+{
+    if (pf_free_singleton(ws, j)) return true;
+    const double pivot = fabs(a);
+    if (pivot < ws->nm.pivot * largest) return false;
+    const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
+    if ((pf_ws_col_len(ws, j) > 1 || quadratic) && others > ws->nm.growth * pivot)
+        return false;
+    const double spread = 1.0 + largest / pivot;
+    return !quadratic || spread * spread <= ws->nm.growth;
+}
+
 /* Merges parallel columns: column `drop` is `scale` times column `keep` in A and in
  * the cost; x_keep takes the role of x_keep + scale * x_drop. */
 PfStatus pf_merge(PfWorkspace *ws, int32_t keep, int32_t drop, double scale);

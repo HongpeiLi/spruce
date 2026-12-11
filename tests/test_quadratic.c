@@ -168,6 +168,28 @@ static int fill_limit(void)
     return 0;
 }
 
+/* The reduced Hessian T'HT grows by up to (1 + max |a_k / a_j|)^2: x0 + 8 x1 = 1
+ * with x0 in Q would multiply Q00 by 64 into Q11 (81 > growth) and is refused; x1,
+ * whose substitution coefficient is 1/8, goes. Without Q, x0, a singleton column,
+ * would pass: no other row receives the row. */
+static int hessian_growth(void)
+{
+    Fixture f;
+    const double A[] = {1, 8};
+    const double rl[] = {1}, ru[] = {1};
+    const double cl[] = {-INFINITY, -INFINITY}, cu[] = {INFINITY, INFINITY};
+    const double c[] = {0, 1};
+    test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
+    const double Q[] = {1, 0, 0, 0};
+    test_quadratic(&f.t, Q);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0, INT32_MAX) == PF_REJECTED && f.tape.count == 0);
+    CHECK(pf_substitute(f.ws, 1, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(pf_ws_quad(f.ws, 0, 0) == 1.0 && f.ws->c[0] == -0.125);
+    close_fixture(&f);
+    return 0;
+}
+
 /* A deterministic generator for the exactness test. */
 static uint64_t next(uint64_t *state)
 {
@@ -659,6 +681,7 @@ int main(void)
     int failures = 0;
     RUN(hs51_by_hand, failures);
     RUN(fill_limit, failures);
+    RUN(hessian_growth, failures);
     RUN(fill_exact, failures);
     RUN(cancellation, failures);
     RUN(gradient_dual, failures);
