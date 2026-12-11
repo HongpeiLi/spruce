@@ -16,6 +16,7 @@
 #define PF_PRIMITIVES_H
 
 #include "core/workspace.h"
+#include "snapshot.h"
 #include "tape.h"
 #include <PreFOS/PreFOS.h>
 

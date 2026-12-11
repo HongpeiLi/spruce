@@ -7,7 +7,9 @@
  *
  * Record: (j, v) (rows of column j, c_j) (i, a_ij)... (quadratic partners, Q_jj) (k,
  * Q_jk)... The column and its objective terms are kept as they were at the time of
- * fixing, so the inverse can evaluate the stationarity of column j.
+ * fixing, so the inverse can evaluate the stationarity of column j. They are copied,
+ * not shared through a snapshot (tape.h): the column leaves the problem here, so no
+ * later record could need it as it is.
  *
  * Forward, in one pass: a_ij v leaves the sides of each row i, v enters the costs of
  * the quadratic partners and c0, and the column leaves the problem. Its bounds are

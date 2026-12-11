@@ -93,7 +93,10 @@ One file, three parts:
    when the check proves one of them.
 2. **Record, then apply.** Write the record (`pf_tape_begin`, `pf_tape_push(idx, val)`,
    `pf_tape_end`) with everything the inverse will need — data as it is *before* the change,
-   such as the column of a fixed variable or the row of a proof. Then change the workspace
+   such as the column of a fixed variable. A row the primitive leaves unchanged, such as
+   the row of a proof, is not copied: `pf_snapshot_row` gives the number of a snapshot of
+   it, which every record that needs the row while it is unchanged shares (design §7),
+   and the inverse reads it with `pf_record_line`. Then change the workspace
    only through the maintenance functions (design §6.5: `pf_ws_set_bounds`,
    `pf_ws_set_sides`, `pf_ws_shift_sides`, `pf_ws_add_cost`, `pf_ws_set_coef`,
    `pf_ws_combine_rows`, `pf_ws_remove_col`, `pf_ws_remove_row`), which change one line

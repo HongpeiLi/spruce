@@ -22,6 +22,8 @@
  *   (others, s_i)      s_i: the side the activity moves away from (infinite for a
  *                      free row); others: the number of entries that follow
  *   (k, a_ik) ...      the other entries of row i
+ * The rows are copied, not shared through snapshots (tape.h): they leave the problem
+ * with x_j, so no later record could share them.
  *
  * Inverse.
  *   Primal: with r_i = sum_k a_ik x_k over the recovered columns, row i holds once
