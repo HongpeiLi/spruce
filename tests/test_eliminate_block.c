@@ -14,6 +14,7 @@
  * and audited on the original by prefos_evaluate, exact and perturbed. Through the
  * public interface: a block that only the block rule takes. */
 
+#include "options/options.h"
 #include "primitives/primitives.h"
 #include "recover/recover.h"
 #include "schedule/rule.h"
@@ -186,6 +187,67 @@ static int hessian_bound(void)
     CHECK(pf_ws_quad(f.ws, 3, 3) == 50.0);
     /* One step at a time, the third one is measured against the 50 it finds. */
     CHECK(pf_eliminate(f.ws, 2, 2, ANY) == PF_OK && pf_ws_quad(f.ws, 3, 3) == 75.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* hessian_growth, a preset option: 400 for interior point, 64 for first order;
+ * the sum of substitution coefficients stays within growth, 64, in both. A free
+ * pivot x0 with Q_00 = 1 in x0 + 12 x1 + x2 = 0 spreads the Hessian by (1 + 12)^2
+ * = 169: refused at 64, taken at 400. In x0 + 40 x1 + 40 x2 = 0 its coefficients
+ * sum to 80 > growth, refused whatever hessian_growth. The block of three in
+ * spread_problem reaches 75 times the largest entry it combines. */
+static void pivot_problem(TestProblem *t, double a1, double a2)
+{
+    const double A[] = {1, a1, a2};
+    const double rl[] = {0}, ru[] = {0};
+    double cl[3], cu[3], c[3] = {0};
+    free_columns(cl, cu, 3);
+    test_problem(t, 1, 3, A, rl, ru, cl, cu, c);
+    const double Q[9] = {1, 0, 0, 0, 0, 0, 0, 0, 0};
+    test_quadratic(t, Q);
+}
+
+static int hessian_option(void)
+{
+    for (int preset = 0; preset < 2; ++preset)
+    {
+        PfOptions options;
+        pf_options_preset(&options,
+                          preset ? PREFOS_PRESET_FIRST_ORDER : PREFOS_PRESET_IPM);
+        const PfNumerics nm = pf_options_numerics(&options);
+        CHECK(nm.hessian_growth == (preset ? 64.0 : 400.0) && nm.growth == 64.0);
+        PreFOSOptions *o = prefos_options_create(preset ? PREFOS_PRESET_FIRST_ORDER
+                                                        : PREFOS_PRESET_IPM);
+        double value = 0.0;
+        CHECK(o && prefos_options_get(o, "hessian_growth", &value) == PREFOS_OK &&
+              value == nm.hessian_growth);
+        prefos_options_free(o);
+    }
+    const double limits[] = {64.0, 400.0, 1e6};
+    for (int k = 0; k < 3; ++k)
+    {
+        Fixture f;
+        pivot_problem(&f.t, 12, 1);
+        CHECK(open_fixture(&f) == 0);
+        f.ws->nm.hessian_growth = limits[k];
+        CHECK(pf_eliminate(f.ws, 0, 0, ANY) == (k == 0 ? PF_REJECTED : PF_OK));
+        close_fixture(&f);
+        pivot_problem(&f.t, 40, 40);
+        CHECK(open_fixture(&f) == 0);
+        f.ws->nm.hessian_growth = limits[k];
+        CHECK(pf_eliminate(f.ws, 0, 0, ANY) == PF_REJECTED);
+        close_fixture(&f);
+    }
+    Fixture f;
+    const int32_t cols[] = {0, 1, 2}, rows[] = {0, 1, 2};
+    spread_problem(&f.t);
+    CHECK(open_fixture(&f) == 0);
+    f.ws->nm.hessian_growth = 74.0;
+    const Snapshot before = snapshot(&f);
+    CHECK(block(&f, 3, cols, rows, ANY) == PF_REJECTED && unchanged(&f, before));
+    f.ws->nm.hessian_growth = 75.0;
+    CHECK(block(&f, 3, cols, rows, ANY) == PF_OK && pf_ws_quad(f.ws, 3, 3) == 75.0);
     close_fixture(&f);
     return 0;
 }
@@ -817,6 +879,7 @@ int main(void)
     int failures = 0;
     RUN(dependent_members, failures);
     RUN(hessian_bound, failures);
+    RUN(hessian_option, failures);
     RUN(factor_bound, failures);
     RUN(tiny_entries, failures);
     RUN(exact_count, failures);

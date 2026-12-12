@@ -32,14 +32,15 @@
  * included, so the count is that of the commit. R is not counted (design §7).
  *
  * Hessian. Each member passes the bound of a single step (pf_substitution_pivot);
- * the composition must stay within `growth` as well. In Q, the magnitude of every
- * entry it changes, that of the entry before plus those of all the terms the
- * members add to it, is at most growth times the largest entry of Q it combines
+ * the composition must stay within nm.hessian_growth as well. In Q, the magnitude
+ * of every entry it changes, that of the entry before plus those of all the terms
+ * the members add to it, is at most hessian_growth times the largest entry of Q it
+ * combines
  * (the entries it changes, and the members' own). R'DR becomes (RT)'D(RT), with T
  * the composition: its entry (k, l) grows by at most s_k s_l times the largest it
  * combines, s_k = 1 + sum |e_ik| over the members with a pivot in R whose row holds
- * x_k, and max s_k^2 must stay within growth, as (1 + max |e_k|)^2 must for one
- * step. Neither reads D.
+ * x_k, and max s_k^2 must stay within hessian_growth, as (1 + max |e_k|)^2 must for
+ * one step. Neither reads D.
  *
  * Commit. The members in order, each through the commit of pf_eliminate, which
  * records it as a substitution: recovery inverts the records as it would those of
@@ -153,8 +154,8 @@ static PfSubstitution update_of(const PfWorkspace *ws, int32_t j, int32_t row)
 
 /* The change of nnz(upper triangle of Q): the members' entries go, and their
  * updates, composed in order, change the rest; *bounded says whether the
- * composition keeps the entries of Q within growth times the largest it combines.
- */
+ * composition keeps the entries of Q within hessian_growth times the largest it
+ * combines. */
 static PfStatus quadratic_part(PfWorkspace *ws, const Block *b, int64_t *fill,
                                bool *bounded)
 {
@@ -173,13 +174,14 @@ static PfStatus quadratic_part(PfWorkspace *ws, const Block *b, int64_t *fill,
         *fill += pf_ws_quad_compose(ws, &u, &overlay);
     }
     largest = pf_max(largest, overlay.largest_read);
-    *bounded = overlay.largest <= ws->nm.growth * largest;
+    *bounded = overlay.largest <= ws->nm.hessian_growth * largest;
     pf_quad_overlay_free(&overlay);
     return ws->failed ? PF_NO_MEMORY : PF_OK;
 }
 
-/* Whether (RT)'D(RT) stays within growth: max s_k^2, s_k = 1 + sum |e_ik| over the
- * members with a pivot in R whose row holds x_k. The scratch numbers the columns. */
+/* Whether (RT)'D(RT) stays within hessian_growth: max s_k^2, s_k = 1 + sum |e_ik|
+ * over the members with a pivot in R whose row holds x_k. The scratch numbers the
+ * columns. */
 static PfStatus factor_part(PfWorkspace *ws, const Block *b, bool *bounded)
 {
     *bounded = true;
@@ -211,7 +213,7 @@ static PfStatus factor_part(PfWorkspace *ws, const Block *b, bool *bounded)
     double spread = 0.0;
     for (int64_t s = 0; s < sum.count; ++s) spread = pf_max(spread, sum.data[s]);
     for (int64_t s = 0; s < cols.count; ++s) slot[cols.data[s]] = -1;
-    *bounded = (1.0 + spread) * (1.0 + spread) <= ws->nm.growth;
+    *bounded = (1.0 + spread) * (1.0 + spread) <= ws->nm.hessian_growth;
     pf_dbl_free(&sum);
     pf_int_free(&cols);
     return status;
