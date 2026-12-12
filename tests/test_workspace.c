@@ -239,7 +239,7 @@ static void subscribe(PfWorkspace *ws)
     int32_t n_rules;
     const PfRule *const *rules = pf_rules(&n_rules);
     for (int32_t r = 0; r < n_rules; ++r)
-        pf_changes_subscribe(&ws->changes, rules[r]->watches);
+        pf_changes_subscribe(&ws->changes, pf_rule_watches(rules[r]));
 }
 
 static bool same_ids(const PfIntVec *v, const int32_t *ids, int64_t count)
