@@ -572,9 +572,10 @@ static bool screen_candidates(Scan *s, const PfContext *ctx)
     return ok && sort_pairs(s);
 }
 
-/* The bound rows, once no implied-free pivot is left: the waiting pairs that still
- * hold, whose row the dependent-row rule still peels if it must, in the order they
- * came. They leave the list; the lines tried in the run may be tried again. */
+/* The bound rows, once no implied-free pivot is left and work is: the waiting pairs
+ * that still hold, whose row the dependent-row rule still peels if it must, in the
+ * order they came. They leave the list; the lines tried in the run may be tried
+ * again. */
 static bool bound_rows(Scan *s)
 {
     for (int64_t k = 0; k < s->n_flagged_rows; ++k)
@@ -854,7 +855,7 @@ static void find(const PfContext *ctx)
     bool ok = s != NULL;
     if (ok) forget(ctx);
     ok = ok && screen_candidates(s, ctx) && select_pivots(s, budget);
-    if (ok && s->n_choices == 0 && s->n_waiting > 0)
+    if (ok && s->n_choices == 0 && s->n_waiting > 0 && s->work <= budget)
         ok = bound_rows(s) && select_pivots(s, budget);
     for (int64_t k = 0; ok && k < s->n_choices; ++k)
         pf_plan_eliminate(ctx->plans, s->choices[k].col, s->choices[k].row, 0);
