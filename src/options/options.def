@@ -15,7 +15,7 @@ PF_OPTION(expose_new_bounds, 0, 1, 0, 1,
           "propagation may give an infinite bound a finite value")
 PF_OPTION(remove_dependent_rows, 1, 0, 0, 1, "remove linearly dependent equality rows")
 PF_OPTION(relax_bounds, 1, 0, 0, 1, "remove bounds that the rows imply")
-PF_OPTION(elimination_work, 16, 4, 0, INFINITY,
+PF_OPTION(elimination_work, 16, 8, 0, INFINITY,
           "work an elimination run may propose, in units of nnz(A) + nnz(Q)")
 PF_OPTION(projection_rows, 0, 1, 0, INFINITY,
           "rows a projection may add per row it removes; nonzeros never grow")
