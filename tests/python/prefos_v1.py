@@ -385,6 +385,24 @@ class Stats(ct.Structure):
     ]
 
 
+class LocalEliminationSettings(ct.Structure):
+    _fields_ = [
+        ("affine_elimination", ct.c_int),
+        ("auxiliary_projection", ct.c_int),
+        ("max_eliminations", ct.c_size_t),
+        ("max_row_terms", ct.c_size_t),
+        ("max_column_degree", ct.c_size_t),
+        ("max_candidate_nonzeros", ct.c_size_t),
+        ("max_generated_rows", ct.c_size_t),
+        ("max_row_growth", ct.c_size_t),
+        ("max_fill", ct.c_size_t),
+        ("max_work", ct.c_size_t),
+        ("max_log_nonzeros", ct.c_size_t),
+        ("min_relative_pivot", ct.c_double),
+        ("max_substitution_growth", ct.c_double),
+    ]
+
+
 class KktResiduals(ct.Structure):
     _fields_ = [
         ("row_primal_violation", ct.c_double),
@@ -419,6 +437,7 @@ STRUCTS = {
     "PreFOSPostsolveKKTVerification": PostsolveKktVerification,
     "PreFOSDependentRowSettings": DependentRowSettings,
     "PreFOSDependentRowStats": DependentRowStats,
+    "PreFOSLocalEliminationSettings": LocalEliminationSettings,
 }
 
 _double_p = ct.POINTER(ct.c_double)
@@ -494,6 +513,11 @@ class Library:
         lib.prefos_set_dependent_row_settings.restype = ct.c_int
         lib.prefos_get_dependent_row_stats.argtypes = [ct.c_void_p]
         lib.prefos_get_dependent_row_stats.restype = ct.POINTER(DependentRowStats)
+        lib.prefos_default_local_elimination_settings.restype = LocalEliminationSettings
+        lib.prefos_default_local_elimination_settings.argtypes = []
+        lib.prefos_set_local_elimination_settings.argtypes = [
+            ct.c_void_p, ct.POINTER(LocalEliminationSettings)]
+        lib.prefos_set_local_elimination_settings.restype = ct.c_int
         lib.prefos_status_string.argtypes = [ct.c_int]
         lib.prefos_status_string.restype = ct.c_char_p
 
@@ -636,10 +660,25 @@ def reduced_model(view, name=""):
                  Q=Q, R=R, D=D, cones=cones, G=G, h=h, affine=affine, name=name)
 
 
-class Presolver:
-    """One v1 presolver over a Model. Use as a context manager or call close()."""
+def chainsdp_local_elimination(library, model):
+    """v1's local elimination budgets as ChainSDP sets them (GIPM apps/prefos_presolve.c,
+    create_presolver): totals over the call, scaled with the model so that long horizons
+    eliminate as many free columns as short ones."""
+    local = library.lib.prefos_default_local_elimination_settings()
+    nnz = model.A.nnz
+    local.max_eliminations = model.n
+    local.max_fill = max(local.max_fill, nnz)
+    local.max_work = max(local.max_work, 100 * nnz)
+    local.max_log_nonzeros = max(local.max_log_nonzeros, 10 * nnz)
+    return local
 
-    def __init__(self, library, model, settings=None, dependent_rows=False):
+
+class Presolver:
+    """One v1 presolver over a Model. Use as a context manager or call close().
+    ``local_elimination`` is a LocalEliminationSettings (None: v1's defaults)."""
+
+    def __init__(self, library, model, settings=None, dependent_rows=False,
+                 local_elimination=None):
         self.library = library
         self.model = model
         self.problem = Problem(model)
@@ -653,6 +692,12 @@ class Presolver:
         if status != 0:
             self.handle = ct.c_void_p()
             raise RuntimeError(f"prefos_create_presolver: {library.status_string(status)}")
+        if local_elimination is not None:
+            status = library.lib.prefos_set_local_elimination_settings(
+                self.handle, ct.byref(local_elimination))
+            if status != 0:
+                self.close()
+                raise RuntimeError(f"prefos_set_local_elimination_settings: {status}")
         if dependent_rows:
             rows = library.lib.prefos_default_dependent_row_settings()
             status = library.lib.prefos_set_dependent_row_settings(self.handle, ct.byref(rows))

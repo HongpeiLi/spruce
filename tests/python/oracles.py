@@ -335,10 +335,12 @@ V1_CONE_STATS = ("fixed_cone_variables", "collapsed_cones", "reduced_rsoc_faces"
 
 
 class PreFOSv1Run(PresolveRun):
-    def __init__(self, name, library, model, settings, dependent_rows, tolerance):
+    def __init__(self, name, library, model, settings, dependent_rows, tolerance,
+                 local_elimination=None):
         super().__init__(name, model)
         self.tolerance = tolerance
-        self.presolver = prefos_v1.Presolver(library, model, settings, dependent_rows)
+        self.presolver = prefos_v1.Presolver(library, model, settings, dependent_rows,
+                                             local_elimination)
         code = self.presolver.run()
         # the library calls only (create + run), as for PSLP and PreFOS 2
         self.seconds = self.presolver.create_seconds + self.presolver.run_seconds
@@ -464,16 +466,22 @@ class PSLPOracle(Oracle):
 
 
 class PreFOSv1Oracle(Oracle):
-    """PreFOS v1 with preset 'ipm' (propagated_bound_policy = 1) or 'fo' (defaults)."""
+    """PreFOS v1 with preset 'ipm' (propagated_bound_policy = 1) or 'fo' (defaults), the
+    M2 baseline's presets; or 'chainsdp', v1 as ChainSDP's PreFOS route runs it (GIPM
+    apps/prefos_presolve.c, create_presolver): the interior-point policy, no affine cone
+    aggregation, local elimination budgets scaled with the model
+    (prefos_v1.chainsdp_local_elimination) and dependent-row removal."""
 
     def __init__(self, preset="ipm", path=None, dependent_rows=False, tolerance=1e-6,
                  **settings):
-        if preset not in ("ipm", "fo"):
-            raise ValueError("preset is 'ipm' or 'fo'")
+        if preset not in ("ipm", "fo", "chainsdp"):
+            raise ValueError("preset is 'ipm', 'fo' or 'chainsdp'")
         self.name = f"v1-{preset}"
         self.preset = preset
         self.path = path or os.environ.get("PREFOS_V1_LIB") or prefos_v1.DEFAULT_LIBRARY
-        self.dependent_rows = dependent_rows
+        self.dependent_rows = dependent_rows or preset == "chainsdp"
+        if preset == "chainsdp":
+            settings = {"affine_cone_coordinate_aggregation": 0, **settings}
         self.tolerance = tolerance
         self.overrides = settings
         self.library = None
@@ -483,11 +491,13 @@ class PreFOSv1Oracle(Oracle):
             if not os.path.exists(self.path):
                 raise Unavailable(f"PreFOS v1 library {self.path} not found")
             self.library = prefos_v1.Library(self.path)
-        policy = (prefos_v1.POLICY_INTERIOR_POINT if self.preset == "ipm"
-                  else prefos_v1.POLICY_FIRST_ORDER)
+        policy = (prefos_v1.POLICY_FIRST_ORDER if self.preset == "fo"
+                  else prefos_v1.POLICY_INTERIOR_POINT)
         settings = self.library.default_settings(policy, **self.overrides)
+        local = (prefos_v1.chainsdp_local_elimination(self.library, model)
+                 if self.preset == "chainsdp" else None)
         return PreFOSv1Run(self.name, self.library, model, settings, self.dependent_rows,
-                           self.tolerance)
+                           self.tolerance, local)
 
 
 class PreFOS2Oracle(Oracle):
@@ -509,7 +519,8 @@ class PreFOS2Oracle(Oracle):
                           self.tolerance)
 
 
-ORACLE_NAMES = ("none", "pslp", "pslp-relax", "v1-ipm", "v1-fo", "prefos2-ipm", "prefos2-fo")
+ORACLE_NAMES = ("none", "pslp", "pslp-relax", "v1-ipm", "v1-fo", "v1-chainsdp", "prefos2-ipm",
+                "prefos2-fo")
 
 
 def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance=1e-6,
@@ -520,7 +531,7 @@ def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance
         return PSLPOracle(pslp_lib)
     if name == "pslp-relax":
         return PSLPOracle(pslp_lib, name="pslp-relax", relax_bounds=True)
-    if name in ("v1-ipm", "v1-fo"):
+    if name in ("v1-ipm", "v1-fo", "v1-chainsdp"):
         return PreFOSv1Oracle(name[3:], v1_lib, tolerance=v1_tolerance)
     if name in ("prefos2-ipm", "prefos2-fo"):
         return PreFOS2Oracle(name[8:], prefos2_lib, tolerance=prefos2_tolerance)

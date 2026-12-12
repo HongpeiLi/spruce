@@ -283,6 +283,18 @@ CASES = {
 }
 
 
+def write_sos_model(path):
+    """max t + u over X (2x2 psd), y (an order-1 block) and free t, u subject to
+    2 X01 - t = 0 (the off-diagonal value counts twice), trace X = 2, y + u = 3:
+    t <= 2 sqrt(X00 X11) <= 2, u <= 3, so the optimum is 5."""
+    A = [(0, 0, 0, 1, 1.0), (1, 0, 0, 0, 1.0), (1, 0, 1, 1, 1.0), (2, 1, 0, 0, 1.0)]
+    a = [(0, 0, -1.0), (2, 1, 1.0)]
+    np.savez(path, A=np.array(A, dtype=float), a=np.array(a, dtype=float),
+             b=np.array([0.0, 2.0, 3.0]), c=np.array([[1], [1]], dtype=np.uint8),
+             tI_size=np.array([2, 1]))
+    return path
+
+
 class Readers(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -396,16 +408,7 @@ class Readers(unittest.TestCase):
         self.solve_and_check(model, 23.0, "theta1")  # SDPLIB's optimal value
 
     def sos_model(self):
-        """max t + u over X (2x2 psd), y (an order-1 block) and free t, u subject to
-        2 X01 - t = 0 (the off-diagonal value counts twice), trace X = 2, y + u = 3:
-        t <= 2 sqrt(X00 X11) <= 2, u <= 3, so the optimum is 5."""
-        path = self.path / "sos.npz"
-        A = [(0, 0, 0, 1, 1.0), (1, 0, 0, 0, 1.0), (1, 0, 1, 1, 1.0), (2, 1, 0, 0, 1.0)]
-        a = [(0, 0, -1.0), (2, 1, 1.0)]
-        np.savez(path, A=np.array(A, dtype=float), a=np.array(a, dtype=float),
-                 b=np.array([0.0, 2.0, 3.0]), c=np.array([[1], [1]], dtype=np.uint8),
-                 tI_size=np.array([2, 1]))
-        return path
+        return write_sos_model(self.path / "sos.npz")
 
     def test_sos_npz(self):
         model = read_sos_npz(self.sos_model())
@@ -549,6 +552,16 @@ class ConicPipeline(unittest.TestCase):
             reduced = presolver.reduced()
         self.assertEqual([(c.type, c.dim) for c in reduced.cones],
                          [(c.type, c.dim) for c in planted.cones])
+
+    @unittest.skipUnless(HAVE_V1, f"PreFOS v1 library {V1_LIB} not found")
+    def test_v1_as_chainsdp_runs_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = read_sos_npz(write_sos_model(Path(directory) / "sos.npz"))
+        reference = run_pipeline(NoPresolve(), model, solve_options={"clarabel_tolerance": 1e-10})
+        record = run_pipeline(PreFOSv1Oracle("chainsdp"), model, reference,
+                              solve_options={"clarabel_tolerance": 1e-10})
+        self.assertEqual(record["outcome"], "pass", record.get("error"))
+        self.assertLess(record["chainsdp_max"], 1e-7)
 
     @unittest.skipUnless(HAVE_PREFOS2, "PreFOS 2 library unavailable")
     def test_prefos2(self):
