@@ -175,6 +175,20 @@ measures of GIPM `tools/original_audit.py` with `S` derived from `y` as ChainSDP
 in the `chainsdp_*` fields (`chainsdp_max` the largest); the summary counts those below
 the audit tolerance.
 
+The M3 baseline (v1 against PreFOS 2 as of 539b0a1, which passes cones through, on all four
+conic lists) is in `/projects/p53143/tqd3850/prefos-v2-conic-baseline/` (README.txt: run
+settings, totals per corpus and preset, the models where v1 is smaller, v1's failures):
+
+```sh
+$PY tests/python/run_corpus.py --list tests/python/corpus_conic_sdplib.txt \
+    --presolvers none,v1-ipm,v1-fo,prefos2-ipm,prefos2-fo --clarabel-tolerance 1e-9 --threads 2 \
+    --max-psd-load 6.1e7 --solve-time-limit 900 --optima tests/python/optima_sdplib.txt \
+    --compare v1-ipm:prefos2-ipm --compare v1-fo:prefos2-fo --out ... --summary ...
+```
+
+On the SOS list add `v1-chainsdp` (v1 as ChainSDP's PreFOS route configures it: scaled
+local-elimination budgets, dependent rows) and `--compare v1-chainsdp:prefos2-ipm`.
+
 v1 takes direct cones as blocks on their columns (nonnegative ones as box bounds) and
 affine cones as its affine-cone matrix; its conventions are PreFOS 2's (prefos_v1.py's
 docstring). Conic points are recovered with `prefos_postsolve_full_primal_dual`; after a
