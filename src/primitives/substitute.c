@@ -22,7 +22,8 @@
  * += c_j e_0 + q_jj e_0^2 / 2, R += r e' and h_R += e_0 r. What is left of the row,
  * s = sum_{k != j} a_k x_k = b - a_j x_j, carries the bounds of x_j:
  *
- *   SUB_DROPPED  x_j has no finite bound: the row says nothing more and goes;
+ *   SUB_DROPPED  x_j has no finite bound, or none that its rows do not imply
+ *                (pf_eliminate): the row says nothing more and goes;
  *   SUB_MOVED    the row has one other column x_k (not a cone member): the bounds
  *                become bounds of x_k, intersected with its own, and the row goes;
  *   SUB_KEPT     otherwise the row stays without x_j, with the sides b - a_j u_j and
@@ -313,20 +314,29 @@ static PfSubstitution live_update(const PfWorkspace *ws, int32_t j, int32_t row,
  * combination with the row; Q loses the entries of x_j and changes by the update.
  * A combination adds at most the C - 1 columns of the row other than x_j and
  * removes x_j, so outside Q it is counted only when that bound does not settle it.
- * Counting writes only the scratch. */
-static bool fill_within(PfWorkspace *ws, int32_t j, int32_t row, int32_t mode,
-                        double pivot, int64_t limit)
+ * With `tiny` > 0 (pf_eliminate), every combination is counted, and none may write
+ * an entry below `tiny` times the largest entry of its row: a chain of
+ * eliminations would otherwise leave rows whose small entries carry less than the
+ * tolerance of the row, from which the rules that compare with tolerances draw
+ * wrong conclusions. Counting writes only the scratch. */
+static bool change_within(PfWorkspace *ws, int32_t j, int32_t row, int32_t mode,
+                          double pivot, int64_t limit, double tiny)
 {
     const int64_t len = pf_ws_row_len(ws, row), others = pf_ws_col_len(ws, j) - 1;
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
     int64_t budget = limit + (mode == SUB_KEPT ? 1 : len) + in_q;
-    if (in_q == 0 && others * (len - 2) <= budget) return true;
+    if (!(tiny > 0.0) && in_q == 0 && others * (len - 2) <= budget) return true;
     const PfSubstitution u = live_update(ws, j, row, pivot);
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *a = pf_matrix_vals(&ws->AT, j);
     for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
-        if (rows[p] != row)
-            budget -= pf_ws_combine_fill(ws, rows[p], -a[p] / pivot, row, j);
+    {
+        if (rows[p] == row) continue;
+        PfWritten written = {PF_INF, 0.0};
+        budget -= pf_ws_combine_fill(ws, rows[p], -a[p] / pivot, row, j,
+                                     tiny > 0.0 ? &written : NULL);
+        if (written.smallest < tiny * written.largest) return false;
+    }
     return pf_ws_quad_fill(ws, &u, budget) <= budget;
 }
 
@@ -441,11 +451,43 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
     }
 }
 
-PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit)
+bool pf_implied_free(const PfWorkspace *ws, int32_t j)
+{
+    bool lower = !pf_finite(ws->col_lo[j]), upper = !pf_finite(ws->col_hi[j]);
+    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const double *a = pf_matrix_vals(&ws->AT, j);
+    for (int64_t p = 0; p < pf_ws_col_len(ws, j) && !(lower && upper); ++p)
+    {
+        lower = lower || pf_ge(pf_implied_bound(ws, rows[p], j, a[p], PF_LOWER),
+                               ws->col_lo[j], &ws->nm);
+        upper = upper || pf_le(pf_implied_bound(ws, rows[p], j, a[p], PF_UPPER),
+                               ws->col_hi[j], &ws->nm);
+    }
+    return lower && upper;
+}
+
+/* pf_eliminate's precondition beyond check(): an equality row, x_j implied free,
+ * whose bounds then leave the equation, so the mode is SUB_DROPPED, and a pivot
+ * that reaches nm.pivot of every entry of column j. */
+static bool leaves_nothing(const PfWorkspace *ws, int32_t j, int32_t row,
+                           Equation *eq)
+{
+    if (!(ws->row_tag[row] & PF_ROW_EQ) || !pf_implied_free(ws, j)) return false;
+    const double *a = pf_matrix_vals(&ws->AT, j);
+    for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
+        if (fabs(eq->pivot) < ws->nm.pivot * fabs(a[p])) return false;
+    eq->lower = -PF_INF;
+    eq->upper = PF_INF;
+    return true;
+}
+
+static PfStatus substitute(PfWorkspace *ws, int32_t j, int32_t row,
+                           int32_t fill_limit, bool eliminate)
 {
     Equation eq;
     PfStatus status = check(ws, j, row, &eq);
     if (status != PF_OK) return status;
+    if (eliminate && !leaves_nothing(ws, j, row, &eq)) return PF_REJECTED;
     double lo, hi, lower = 0.0, upper = 0.0;
     remaining_sides(eq.pivot, eq.rhs, eq.lower, eq.upper, &lo, &hi);
     const int32_t mode = mode_of(ws, j, row, &eq);
@@ -455,7 +497,8 @@ PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_lim
         status = moved_bounds(ws, k, pf_ws_coef(ws, row, k), lo, hi, &lower, &upper);
         if (status != PF_OK) return status;
     }
-    if (!fill_within(ws, j, row, mode, eq.pivot, fill_limit))
+    if (!change_within(ws, j, row, mode, eq.pivot, fill_limit,
+                       eliminate ? ws->nm.tiny : 0.0))
         return ws->failed ? PF_NO_MEMORY : PF_REJECTED;
     if (ws->tape->failed) return PF_NO_MEMORY;
     record(ws, j, row, &eq, mode, lower, upper);
@@ -464,6 +507,16 @@ PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_lim
     const SubRecord s = decode(&last);
     apply(ws, &s, lo, hi, lower, upper);
     return PF_OK;
+}
+
+PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit)
+{
+    return substitute(ws, j, row, fill_limit, false);
+}
+
+PfStatus pf_eliminate(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit)
+{
+    return substitute(ws, j, row, fill_limit, true);
 }
 
 /* ---- Inverse ------------------------------------------------------------ */

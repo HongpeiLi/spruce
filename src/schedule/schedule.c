@@ -145,12 +145,16 @@ static bool progressed(const PfRun *run, int64_t nnz, int32_t cols)
 /* The level loop of design §9. FAST, whose rules work on what changed, runs to a
  * fixed point, and again after every MEDIUM, to take up what MEDIUM leaves. A cycle,
  * a MEDIUM round and the FAST rounds after it, that removes PF_PROGRESS of the
- * nonzeros earns another MEDIUM; otherwise EXHAUSTIVE runs, and starts over if it
- * commits anything. */
+ * nonzeros earns another MEDIUM; otherwise EXHAUSTIVE runs. What EXHAUSTIVE commits
+ * counts toward the cycle: FAST takes it up, and MEDIUM runs again only when the
+ * cycle reaches PF_PROGRESS, or once EXHAUSTIVE finds nothing more, if it committed
+ * anything since MEDIUM last ran. A chain of eliminations that each enable the
+ * next therefore costs no MEDIUM per link. */
 static PfStatus run_levels(PfRun *run)
 {
     PfLevel level = PF_FAST;
     int64_t cycle_start = -1; /* nonzeros when the current cycle's MEDIUM began */
+    bool unseen = false;      /* EXHAUSTIVE committed since MEDIUM last ran */
     while (level != PF_FINAL && pf_seconds() < run->deadline)
     {
         PfStatus status = run_trivial(run);
@@ -161,11 +165,15 @@ static PfStatus run_levels(PfRun *run)
         if (status != PF_OK) return status;
         ++run->stats->rounds;
         if (level == PF_MEDIUM)
+        {
             level = PF_FAST;
+            unseen = false;
+        }
         else if (level == PF_EXHAUSTIVE)
         {
-            level = committed > 0 ? PF_FAST : PF_FINAL;
-            cycle_start = -1;
+            level = committed > 0 ? PF_FAST : unseen ? PF_MEDIUM : PF_FINAL;
+            unseen = committed > 0;
+            if (level == PF_MEDIUM) cycle_start = run->ws->A.nnz;
         }
         else if (!progressed(run, before, cols))
         {

@@ -45,6 +45,7 @@ set(PREFOS_SOURCES
   src/rules/lp/singleton_inequalities.c
   src/rules/lp/trivial.c
   src/rules/qp/dependent_rows.c
+  src/rules/qp/elimination.c
   src/rules/qp/projection.c
   src/rules/registry.c
   src/schedule/plan.c
@@ -99,7 +100,7 @@ if(PREFOS_BUILD_TESTING)
   endif()
   foreach(name numerics matrix workspace primitives snapshot presolve dual_fixing cones
                evaluate parallel merge substitute elimination propagation dependent
-               quadratic project)
+               quadratic project eliminate)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

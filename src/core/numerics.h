@@ -34,6 +34,8 @@ typedef struct
     double huge;     /* finite bounds at or beyond this are not used in activities */
     double pivot;    /* elimination: |pivot| >= pivot * largest entry of its row */
     double growth;   /* elimination: sum of |substitution coefficients| <= growth */
+    double tiny;     /* elimination: no rewritten entry below tiny times the largest
+                        entry of its row */
     double gain_abs; /* a finite bound must improve by more than both gains */
     double gain_rel;
     double dependency; /* dependent rows: residual of a combination of rows, relative
@@ -51,6 +53,7 @@ static inline PfNumerics pf_numerics_default(void)
     nm.huge = 1e8;
     nm.pivot = 1e-2;
     nm.growth = 64.0;
+    nm.tiny = 1e-6;
     nm.gain_abs = 1e-3;
     nm.gain_rel = 1e-2;
     nm.dependency = 1e-9;
