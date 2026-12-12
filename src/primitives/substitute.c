@@ -78,7 +78,7 @@
  * and its support value is unchanged; a ray takes x_j = -sum_{k != j} a_k x_k /
  * a_j. */
 
-#include "primitives.h"
+#include "substitute.h"
 
 enum
 {
@@ -510,6 +510,20 @@ static bool eliminable(const PfWorkspace *ws, int32_t j, int32_t row, Equation *
     return true;
 }
 
+/* Records the substitution that the precondition settled, then applies it. */
+static PfStatus commit(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
+                       int32_t mode, double lo, double hi, double lower,
+                       double upper)
+{
+    if (ws->tape->failed) return PF_NO_MEMORY;
+    record(ws, j, row, eq, mode, lower, upper);
+    if (ws->tape->failed) return PF_NO_MEMORY;
+    const PfRecord last = pf_tape_record(ws->tape, ws->tape->count - 1);
+    const SubRecord s = decode(&last);
+    apply(ws, &s, lo, hi, lower, upper);
+    return PF_OK;
+}
+
 static PfStatus substitute(PfWorkspace *ws, int32_t j, int32_t row,
                            int32_t fill_limit, bool eliminate)
 {
@@ -529,13 +543,7 @@ static PfStatus substitute(PfWorkspace *ws, int32_t j, int32_t row,
     if (!change_within(ws, j, row, mode, eq.pivot, fill_limit,
                        eliminate ? ws->nm.tiny : 0.0))
         return ws->failed ? PF_NO_MEMORY : PF_REJECTED;
-    if (ws->tape->failed) return PF_NO_MEMORY;
-    record(ws, j, row, &eq, mode, lower, upper);
-    if (ws->tape->failed) return PF_NO_MEMORY;
-    const PfRecord last = pf_tape_record(ws->tape, ws->tape->count - 1);
-    const SubRecord s = decode(&last);
-    apply(ws, &s, lo, hi, lower, upper);
-    return PF_OK;
+    return commit(ws, j, row, &eq, mode, lo, hi, lower, upper);
 }
 
 PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit)
@@ -546,6 +554,29 @@ PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_lim
 PfStatus pf_eliminate(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit)
 {
     return substitute(ws, j, row, fill_limit, true);
+}
+
+/* eliminable() with every bound of x_j implied, so that nothing of the row is
+ * left (SUB_DROPPED): the members of a block (eliminate_block.c). */
+static bool leaves_nothing(const PfWorkspace *ws, int32_t j, int32_t row,
+                           Equation *eq)
+{
+    return eliminable(ws, j, row, eq) && !pf_finite(eq->lower) &&
+           !pf_finite(eq->upper);
+}
+
+bool pf_eliminate_admits(const PfWorkspace *ws, int32_t j, int32_t row)
+{
+    Equation eq;
+    return check(ws, j, row, &eq) == PF_OK && leaves_nothing(ws, j, row, &eq);
+}
+
+PfStatus pf_eliminate_settled(PfWorkspace *ws, int32_t j, int32_t row)
+{
+    Equation eq;
+    if (check(ws, j, row, &eq) != PF_OK || !leaves_nothing(ws, j, row, &eq))
+        return PF_REJECTED;
+    return commit(ws, j, row, &eq, SUB_DROPPED, -PF_INF, PF_INF, 0.0, 0.0);
 }
 
 /* ---- Inverse ------------------------------------------------------------ */

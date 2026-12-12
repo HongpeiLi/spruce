@@ -35,4 +35,5 @@ PF_OPTION(rule_redundant_rows, 1, 1, 0, 1, "drop rows and sides the bounds imply
 PF_OPTION(rule_parallel_rows, 1, 1, 0, 1, "merge rows that are multiples of each other")
 PF_OPTION(rule_parallel_columns, 1, 1, 0, 1, "merge columns that are multiples of each other")
 PF_OPTION(rule_elimination, 1, 1, 0, 1, "eliminate columns through equality rows that imply their bounds")
+PF_OPTION(rule_block_elimination, 1, 1, 0, 1, "eliminate blocks of columns that shrink the problem only together")
 PF_OPTION(rule_projection, 1, 1, 0, 1, "project out zero-cost columns of inequality rows (Fourier-Motzkin)")

@@ -173,7 +173,9 @@ static bool progressed(const PfRun *run, int64_t nnz, int32_t cols)
  * counts toward the cycle: FAST takes it up, and MEDIUM runs again only when the
  * cycle reaches PF_PROGRESS, or once EXHAUSTIVE finds nothing more, if it committed
  * anything since MEDIUM last ran. A chain of eliminations that each enable the
- * next therefore costs no MEDIUM per link. */
+ * next therefore costs no MEDIUM per link. When EXHAUSTIVE finds nothing more and
+ * MEDIUM has seen everything, STALLED runs: what it commits starts the loop again
+ * at FAST, as EXHAUSTIVE's does; otherwise FINAL ends it. */
 static PfStatus run_levels(PfRun *run)
 {
     PfLevel level = PF_FAST;
@@ -193,9 +195,10 @@ static PfStatus run_levels(PfRun *run)
             level = PF_FAST;
             unseen = false;
         }
-        else if (level == PF_EXHAUSTIVE)
+        else if (level == PF_EXHAUSTIVE || level == PF_STALLED)
         {
-            level = committed > 0 ? PF_FAST : unseen ? PF_MEDIUM : PF_FINAL;
+            const PfLevel stalled = level == PF_EXHAUSTIVE ? PF_STALLED : PF_FINAL;
+            level = committed > 0 ? PF_FAST : unseen ? PF_MEDIUM : stalled;
             unseen = committed > 0;
             if (level == PF_MEDIUM) cycle_start = run->ws->A.nnz;
         }

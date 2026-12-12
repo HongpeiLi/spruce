@@ -258,6 +258,30 @@ void pf_quad_scratch_free(PfQuadScratch *scratch);
  * the quadratic terms are among the locks of a column, design §6.3). */
 void pf_ws_update_quad(PfWorkspace *ws, const PfSubstitution *u);
 
+/* Substitutions composed in Q without writing it (pf_ws_quad_compose): the entries
+ * of the upper triangle they change, keyed k n + l for k <= l, each with the value
+ * the substitutions so far leave it and its magnitude, that of the entry before
+ * them plus those of every term since. Starts zeroed; it grows as it fills. */
+typedef struct
+{
+    int64_t *key; /* -1 marks a free slot */
+    double *value, *magnitude;
+    int64_t capacity, count; /* capacity: a power of two, or zero */
+    double largest_read;     /* the largest |entry| of Q it read */
+    double largest;          /* the largest magnitude it holds */
+} PfQuadOverlay;
+
+/* Composes the substitution u, next after those the overlay holds: the pairs of
+ * pf_ws_update_quad with the same arithmetic and cancellations, each on the value
+ * the overlay holds, or on the entry of Q before the first substitution that
+ * changes it. Returns the change of the number of entries of the upper triangle;
+ * writes nothing but the overlay and the scratch (ws->failed when memory runs
+ * out). The pairs never include column j, which the substitution removes. */
+int64_t pf_ws_quad_compose(PfWorkspace *ws, const PfSubstitution *u,
+                           PfQuadOverlay *overlay);
+
+void pf_quad_overlay_free(PfQuadOverlay *overlay);
+
 /* R += r e' and h_R += e_0 r: one pass over each row of R that holds x_j, the twins
  * in R' following; cancellations and reports as for Q. Column j stays: removing it
  * takes it. */

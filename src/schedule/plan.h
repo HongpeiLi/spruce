@@ -26,7 +26,8 @@ typedef enum
     PF_STEP_INFEASIBLE_ROW,
     PF_STEP_UNBOUNDED_COLUMN,
     PF_STEP_PROJECT,
-    PF_STEP_ELIMINATE
+    PF_STEP_ELIMINATE,
+    PF_STEP_ELIMINATE_BLOCK
 } PfStepKind;
 
 /* The arguments of one primitive call; see the pf_plan_* helpers for their meaning.
@@ -74,6 +75,10 @@ void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why,
 void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limit);
 /* pf_eliminate: pf_substitute that leaves nothing of the row. */
 void pf_plan_eliminate(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limit);
+/* pf_eliminate_block: columns cols[k] through rows rows[k], k < count, copied into
+ * the payload (the columns, then the rows). */
+void pf_plan_eliminate_block(PfPlans *plans, int32_t count, const int32_t *cols,
+                             const int32_t *rows, int32_t fill_limit);
 void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale);
 void pf_plan_fix_at_infinity(PfPlans *plans, int32_t j, PfSide side);
 void pf_plan_infeasible_row(PfPlans *plans, int32_t i);

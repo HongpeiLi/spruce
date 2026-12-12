@@ -89,6 +89,27 @@ void pf_plan_eliminate(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limi
     add(plans, (PfStep) {PF_STEP_ELIMINATE, j, row, fill_limit, 0.0, 0.0, 0});
 }
 
+void pf_plan_eliminate_block(PfPlans *plans, int32_t count, const int32_t *cols,
+                             const int32_t *rows, int32_t fill_limit)
+{
+    const int64_t data = plans->payload_idx.count, end = data + 2 * (int64_t) count;
+    if (pf_int_reserve(&plans->payload_idx, end) != PF_OK ||
+        pf_dbl_reserve(&plans->payload_val, end) != PF_OK)
+    {
+        plans->failed = true;
+        return;
+    }
+    for (int32_t k = 0; k < count; ++k)
+    {
+        plans->payload_idx.data[data + k] = cols[k];
+        plans->payload_idx.data[data + count + k] = rows[k];
+    }
+    for (int64_t k = data; k < end; ++k) plans->payload_val.data[k] = 0.0;
+    plans->payload_idx.count = plans->payload_val.count = end;
+    add(plans,
+        (PfStep) {PF_STEP_ELIMINATE_BLOCK, count, fill_limit, 0, 0.0, 0.0, data});
+}
+
 void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale)
 {
     add(plans, (PfStep) {PF_STEP_MERGE, keep, drop, 0, scale, 0.0, 0});
@@ -171,6 +192,11 @@ PfStatus pf_step_apply(PfWorkspace *ws, const PfPlans *plans, int64_t step)
             return pf_project(ws, s->a, (int64_t) s->x, s->b, s->c);
         case PF_STEP_ELIMINATE:
             return pf_eliminate(ws, s->a, s->b, s->c);
+        case PF_STEP_ELIMINATE_BLOCK:
+        {
+            const int32_t *cols = plans->payload_idx.data + s->data;
+            return pf_eliminate_block(ws, s->a, cols, cols + s->a, s->b);
+        }
     }
     return PF_REJECTED;
 }
