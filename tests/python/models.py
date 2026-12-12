@@ -428,6 +428,30 @@ def read_model_list(path):
     return out
 
 
+def read_optima(path):
+    """Known optimal objectives, ``{model name: value}``, from a file of ``NAME VALUE``
+    lines; blank lines and '#' comments are skipped. Names are as model_name gives them
+    for the model files, values in the source's own sense (a maximum for a maximization).
+    A malformed line or a name given twice raises ValueError."""
+    optima = {}
+    for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+        fields = line.split("#", 1)[0].split()
+        if not fields:
+            continue
+        try:
+            if len(fields) != 2:
+                raise ValueError
+            value = float(fields[1])
+        except ValueError:
+            raise ValueError(f"{path}:{number}: expected NAME VALUE, not {line.strip()!r}")
+        if not math.isfinite(value):
+            raise ValueError(f"{path}:{number}: the optimum of {fields[0]} is not finite")
+        if fields[0] in optima:
+            raise ValueError(f"{path}:{number}: {fields[0]} is given twice")
+        optima[fields[0]] = value
+    return optima
+
+
 # ---- seeded generators with a planted KKT point -------------------------------------
 
 VALUES = np.array([-4, -3, -2, -1.5, -1, -0.5, 0.5, 1, 1.5, 2, 3, 4], dtype=np.float64)

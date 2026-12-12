@@ -27,7 +27,7 @@ LPs only and is `unavailable` on QPs.
 | `prefos2.py` | ctypes binding of `include/PreFOS/PreFOS.h`: structures, enums, prototypes; `Problem` (Model -> `PreFOSProblem`, arrays kept alive), `read_problem` (back to numpy/scipy), `Presolver` (create, presolve, reduced, release, recover, free), `evaluate` |
 | `prefos_v1.py` | ctypes binding of PreFOS v1 (the oracle), layouts copied from PreFOS-general/tests and its header |
 | `oracles.py` | PSLP binding; oracles `none`, `pslp`, `pslp-relax`, `v1-ipm`, `v1-fo`, `prefos2-ipm`, `prefos2-fo`; `run_pipeline` |
-| `models.py` | `Model` (the PreFOS 2 problem form; `size()` with nnz(Q) of the upper triangle), MPS loading through HiGHS (also `.QPS` and `.qps.gz` names, through an `.mps` symlink; the fixed-format parser when an RHS or RANGES set is named like a row, which HiGHS' free-format parser misreads), seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
+| `models.py` | `Model` (the PreFOS 2 problem form; `size()` with nnz(Q) of the upper triangle), `read_model_list`, `read_optima`, MPS loading through HiGHS (also `.QPS` and `.qps.gz` names, through an `.mps` symlink; the fixed-format parser when an RHS or RANGES set is named like a row, which HiGHS' free-format parser misreads), seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
 | `solve.py` | HiGHS (LP, QP) and Clarabel (QP, cones) solves returning `x, y, z` in the PreFOS 2 convention; `solve_model` picks the solver |
 | `audit.py` | numpy KKT measures, independent of the C library (definitions in its docstring) |
 | `run_corpus.py` | corpus CLI: JSON lines per (model, presolver), Markdown summary, child process per model |
@@ -35,6 +35,7 @@ LPs only and is `unavailable` on QPs.
 | `build_pslp.sh` | builds upstream PSLP into `/scratch/tqd3850/prefos-v2/pslp/libPSLP.so` |
 | `corpus_smoke.txt`, `corpus_regression.txt` | LP model lists (one path per line, `#` comments) |
 | `corpus_qp_mm.txt`, `corpus_qp_qplib.txt`, `corpus_qp_large.txt` | QP lists: Maros-Meszaros (134), QPLIB up to about 2e6 nonzeros (17), four QPLIB models of 5e6 to 2e7 nonzeros |
+| `optima_mm.txt` | official optima of the Maros-Meszaros models (`NAME VALUE`, for `--optima`; see "Known optima") |
 | `header_probe.py` | header parser and `sizeof`/`offsetof` probe used by the layout tests |
 | `test_*.py` | unit tests (`unittest`) |
 
@@ -67,8 +68,9 @@ values and prototypes from the header text; sizes and offsets through a compiled
 C compiler is found), the `Problem`/`read_problem` round trip, model loading (a hand-written
 maximization MPS with RANGES and bound types, MPS round trips in both senses), the generators
 (planted points audit to exactly zero), the HiGHS sign mapping (audit below 1e-9 for LPs and
-1e-6 for QPs in both senses, in memory and from files), the audit itself, and the oracles on
-tiny and planted LPs including infeasible and unbounded ones. Tests needing a library skip when
+1e-6 for QPs in both senses, in memory and from files), the audit itself, the oracles on
+tiny and planted LPs including infeasible and unbounded ones, and the outcomes against known
+optima (`read_optima`, `optima_mm.txt`). Tests needing a library skip when
 it is absent; `EvaluateAgainstAudit` activates when `prefos_evaluate` appears.
 
 ## Corpus runs
@@ -95,7 +97,7 @@ runs first, it is the reference), `--solve-time-limit` (per solve), `--model-tim
 `--clarabel-tolerance` (default 1e-12), `--objective-tolerance` and `--audit-tolerance`
 (default 1e-6 each), `--shard-index/--shard-count`, `--models` for ad hoc paths,
 `--compare BASE:OTHER` (repeatable; also with `--summarize`) for a per-model size table of
-two presolvers.
+two presolvers, `--optima FILE` (repeatable) for known optima (see "Known optima").
 
 ### QPs
 
@@ -108,6 +110,8 @@ PreFOS 2 with v1:
 $PY tests/python/run_corpus.py --list tests/python/corpus_qp_qplib.txt \
     --presolvers none,v1-ipm,v1-fo,prefos2-ipm,prefos2-fo \
     --compare v1-ipm:prefos2-ipm --compare v1-fo:prefos2-fo --out ... --summary ...
+$PY tests/python/run_corpus.py --list tests/python/corpus_qp_mm.txt \
+    --optima tests/python/optima_mm.txt ...        # the same, against the official optima
 ```
 
 QPs are solved with Clarabel (`solve.solve_clarabel_qp`): tolerance 1e-12, retried without
@@ -127,19 +131,43 @@ One JSON object per line and (model, presolver). Main fields:
 
 | Field | Meaning |
 |---|---|
-| `outcome` | `pass`, `fail` (ran, but the objective or audit is off), `inaccurate` (the same, but the reduced point already fails the audit on the reduced model), `error`, `unsolved` (no reference to compare with, see below), `unavailable`, `timeout`, `crash` |
+| `outcome` | `pass`, `fail` (ran, but the objective or audit is off), `inaccurate` (the same, but the reduced point already fails the audit on the reduced model, or, for the direct solve, misses the known optimum), `error`, `unsolved` (no reference to compare with, see below), `unavailable`, `timeout`, `crash` |
 | `error` | why it is not a pass |
 | `rows`, `cols`, `nnz`, `nnz_q`, `nnz_total` | original size: nnz(A), nnz(Q) of the upper triangle, their sum |
 | `reference_status`, `reference_objective` | direct solve |
+| `official_objective` | the known optimum from `--optima`, in the stored (minimization) sense; null without one |
+| `reference_official_rel_diff` | the direct solve's deviation from it, as `objective_rel_diff` measures (only with a known optimum) |
 | `presolve_status` | `reduced`, `unchanged`, `infeasible`, `unbounded_or_infeasible` |
 | `presolve_seconds` | wall time of create + presolve (`presolve_internal_seconds`: the library's own timer, PSLP and v1) |
 | `reduced_rows`, `reduced_cols`, `reduced_nnz`, `reduced_nnz_q`, `reduced_nnz_total` | reduced size |
 | `reduced_solve_status`, `reduced_solve_seconds`, `reduced_objective` | solve of the reduced model (for `none`: the direct solve) |
 | `reduced_solver`, `reduced_solve_detail` | `highs` or `clarabel`, and the solver's own status (Clarabel: every attempt) |
 | `postsolve_seconds` | |
-| `recovered_objective`, `objective_rel_diff` | original objective at the recovered x; `abs(diff) / max(1, abs(reference))` |
+| `recovered_objective`, `objective_rel_diff` | original objective at the recovered x; `abs(diff) / max(1, abs(basis))` |
+| `objective_basis` | what `objective_rel_diff` and `reduced_objective_rel_diff` compare with: `official` (the known optimum), `reference` (the direct solve), or null (neither) |
 | `audit_*` | audit of the recovered point on the original model; `audit_max_measure` is the largest relative measure |
 | `reduced_audit_max_measure` | the same measure for the reduced point on the reduced model |
+
+### Known optima
+
+A direct solve can pass the audit and still miss the optimum: on UBH1 Clarabel ends
+AlmostSolved at 1.1166281, audit 5e-8, while the official optimum is 1.1160008, which the
+presolved models reach with audits near 1e-10. `--optima optima_mm.txt` gives the harness the
+official Maros-Meszaros values (the OPT column of the set's 00README.QP, BPMPD's, 8
+significant digits); the file says where they come from and why HUES-MOD and HUESTIS, whose
+listed values are 6.5e-6 above their exact optima, are left out. Where a model has one:
+
+- the recovered objective (and the reduced one) is compared with it, `objective_basis` says
+  so, and the direct solve's objective stays in `reference_objective` with its deviation in
+  `reference_official_rel_diff`;
+- the model counts as settled, so a presolver's record can pass, or fail, when the direct
+  solve did not settle it, and a claim of infeasibility fails;
+- a direct solve that misses it, audit passed or not, is `inaccurate`: the solver's miss.
+  The summary lists these models. With the file: UBH1 (5.6e-4), and LISWET1, 7 to 12 and
+  YAO, whose direct and reduced solves also fail the audit, so that their presolver records
+  stay `inaccurate`.
+
+Values are in the source's own sense; a maximization's is negated with the stored objective.
 
 A presolver that proves infeasibility or unboundedness passes when the direct solve agrees.
 A direct solve that ends neither optimal nor with a proof of infeasibility or unboundedness

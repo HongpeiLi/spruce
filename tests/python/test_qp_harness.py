@@ -1,8 +1,8 @@
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""The harness on QPs: outcomes without a reference, the QP solver choice and Clarabel's
-retries, nnz(Q) in records and summaries, PSLP on QPs, MPS files under QPS names and with
-an RHS set named like a row, and the corpus runner on a QP."""
+"""The harness on QPs: outcomes without a reference and against known optima, the QP solver
+choice and Clarabel's retries, nnz(Q) in records and summaries, PSLP on QPs, MPS files under
+QPS names and with an RHS set named like a row, and the corpus runner on a QP."""
 
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ sys.path.insert(0, str(HERE))
 import oracles  # noqa: E402
 import prefos_v1  # noqa: E402
 from audit import audit  # noqa: E402
-from models import Model, load_mps, planted_lp, planted_qp, tiny_lp, write_mps  # noqa: E402
+from models import (Model, load_mps, model_name, planted_lp, planted_qp,  # noqa: E402
+                    read_model_list, read_optima, tiny_lp, write_mps)
 from oracles import (IdentityRun, NoPresolve, Oracle, PresolveRun, PreFOSv1Oracle,  # noqa: E402
                      PSLPOracle, Unavailable, run_pipeline)
 from run_corpus import compare, summarize  # noqa: E402
@@ -151,6 +152,99 @@ class UnsolvedReference(unittest.TestCase):
         with solver_returning("infeasible"):
             record = run_pipeline(Identity(), self.model, self.optimal)
         self.assertEqual(record["outcome"], "fail")
+
+
+class KnownOptima(unittest.TestCase):
+    """A known optimum judges the objective in place of the direct solve, which the record
+    keeps with its deviation; a miss of it by the direct solve is the solver's."""
+
+    def setUp(self):
+        self.model = planted_lp(1)
+        self.value = self.model.planted["objective"]
+        self.optimal = {"status": "optimal", "objective": self.value}
+
+    def write(self, text):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+        self.addCleanup(os.unlink, handle.name)
+        handle.write(text)
+        handle.close()
+        return handle.name
+
+    def test_read_optima(self):
+        path = self.write("# comment\n\nA  1.5e+00  # inline\nB -2\n")
+        self.assertEqual(read_optima(path), {"A": 1.5, "B": -2.0})
+        for text in ("A 1\nA 2\n", "A\n", "A 1 2\n", "A one\n", "A inf\n"):
+            with self.assertRaises(ValueError, msg=text):
+                read_optima(self.write(text))
+
+    def test_repository_optima(self):
+        optima = read_optima(HERE / "optima_mm.txt")
+        corpus = {model_name(path) for path in read_model_list(HERE / "corpus_qp_mm.txt")}
+        self.assertEqual(len(optima), 132)
+        self.assertLessEqual(set(optima), corpus)
+        self.assertEqual(corpus - set(optima), {"HUES-MOD", "HUESTIS"})
+        self.assertEqual(optima["UBH1"], 1.1160008)
+        self.assertEqual(optima["CVXQP3_S"], 1.1943432e4)
+
+    def test_optimum_judges_the_objective(self):
+        record = run_pipeline(Identity(), self.model, self.optimal, optimum=self.value)
+        self.assertEqual(record["outcome"], "pass", record.get("error"))
+        self.assertEqual(record["objective_basis"], "official")
+        self.assertEqual(record["official_objective"], self.value)
+        self.assertEqual(record["reference_official_rel_diff"], 0.0)
+        record = run_pipeline(Identity(), self.model, self.optimal)
+        self.assertEqual((record["objective_basis"], record["official_objective"]),
+                         ("reference", None))
+        self.assertNotIn("reference_official_rel_diff", record)
+
+    def test_reference_off_the_optimum(self):
+        """UBH1: the direct solve passes its audit 5.6e-4 off the optimum, the presolved
+        solve reaches it."""
+        wrong = {"status": "optimal", "objective": self.value + 0.5}
+        self.assertEqual(run_pipeline(Identity(), self.model, wrong)["outcome"], "fail")
+        record = run_pipeline(Identity(), self.model, wrong, optimum=self.value)
+        self.assertEqual(record["outcome"], "pass", record.get("error"))
+        self.assertEqual(record["reference_objective"], self.value + 0.5)
+        self.assertAlmostEqual(record["reference_official_rel_diff"],
+                               0.5 / max(1.0, abs(self.value)))
+        self.assertLess(record["objective_rel_diff"], 1e-9)
+
+    def test_direct_solve_off_the_optimum(self):
+        off = self.value + 1.0
+        record = run_pipeline(NoPresolve(), self.model, optimum=off)
+        self.assertEqual(record["outcome"], "inaccurate")
+        self.assertIn("official optimum", record["error"])
+        self.assertIn("direct solve", record["error"])
+        self.assertLess(record["audit_max_measure"], 1e-9)
+        record = run_pipeline(Identity(), self.model, self.optimal, optimum=off)
+        self.assertEqual(record["outcome"], "fail")
+        self.assertIn("objective differs from the official optimum", record["error"])
+
+    def test_optimum_settles_the_model(self):
+        unsolved = {"status": "error", "objective": None}
+        record = run_pipeline(Identity(), self.model, unsolved, optimum=self.value)
+        self.assertEqual(record["outcome"], "pass", record.get("error"))
+        self.assertIsNone(record["reference_official_rel_diff"])
+        record = run_pipeline(SaysInfeasible(), self.model, unsolved, optimum=self.value)
+        self.assertEqual(record["outcome"], "fail")
+        infeasible = {"status": "infeasible", "objective": None}
+        record = run_pipeline(SaysInfeasible(), self.model, infeasible, optimum=self.value)
+        self.assertEqual(record["outcome"], "fail")
+        with solver_returning("error"):
+            record = run_pipeline(Identity(), self.model, unsolved, optimum=self.value)
+            self.assertEqual(record["outcome"], "fail")
+            self.assertEqual(run_pipeline(NoPresolve(), self.model, optimum=self.value)
+                             ["outcome"], "unsolved")
+        with solver_returning("infeasible"):
+            record = run_pipeline(NoPresolve(), self.model, optimum=self.value)
+        self.assertEqual(record["outcome"], "inaccurate")
+
+    def test_maximization(self):
+        """Optima are in the source's sense; records in the stored minimization's."""
+        model = self.model.replace(objective_sign=-1.0)
+        record = run_pipeline(Identity(), model, self.optimal, optimum=-self.value)
+        self.assertEqual(record["outcome"], "pass", record.get("error"))
+        self.assertEqual(record["official_objective"], self.value)
 
 
 class QPSolverChoice(unittest.TestCase):
@@ -401,6 +495,19 @@ class CorpusRunnerOnQPs(unittest.TestCase):
         records, _ = self.run_cli("--model-timeout", "0.01")
         self.assertEqual(records["none"]["outcome"], "timeout")
         self.assertEqual(records["none"]["model"], "planted")
+
+    def test_optima(self):
+        """--optima: the record names its basis; a direct solve off the optimum shows in
+        the summary."""
+        with tempfile.TemporaryDirectory() as directory:
+            optima = Path(directory) / "optima.txt"
+            optima.write_text("# the planted model, off by far\nplanted 1e3\nother 1\n")
+            records, summary = self.run_cli("--optima", str(optima))
+        self.assertEqual(records["none"]["official_objective"], 1e3)
+        self.assertEqual(records["none"]["objective_basis"], "official")
+        self.assertEqual(records["none"]["outcome"], "inaccurate")
+        self.assertIn("Direct solves off the official optimum", summary)
+        self.assertIn("planted (", summary)
 
     def test_highs_for_qps(self):
         records, _ = self.run_cli("--qp-solver", "highs")
