@@ -35,8 +35,12 @@ objective_gap    |primal - dual| / (1 + |primal| + |dual|)
     the row interval or box); columns in cones contribute nothing.
 
 Nonnegative direct cones are folded into lower bounds max(l, 0). Supported cones: the
-nonnegative orthant, SOC, RSOC (||x||^2 <= 2uv) and PSD (row-major lower svec, sqrt(2)
-off-diagonals). Exponential and power cones raise NotImplementedError.
+nonnegative orthant, SOC, RSOC (||x||^2 <= 2uv), PSD (row-major lower svec, sqrt(2)
+off-diagonals), EXP ((x, y, z): y exp(x/y) <= z) and POW ((x, y, z): x^a y^(1-a) >= |z|),
+in the conventions of include/PreFOS/PreFOS.h. The first four are self-dual. For EXP and
+POW the distance to the cone is |v - P(v)| with P the Euclidean projection (Friberg's
+univariate root for EXP, Hien's for POW, as src/verify/cones.c computes them), and the
+distance to the dual cone follows from Moreau's decomposition: dist(v, K*) = |P(-v)|.
 
 If y is given and z is not, z is derived from stationarity (as PreFOS 2 derives it), so
 dual_residual is zero and the sign conditions carry the dual check. With neither y nor
@@ -112,20 +116,200 @@ def _rsoc_to_soc(v):
 
 
 def _smat(v, order):
+    """The symmetric matrix of a row-major lower svec (off-diagonals divided by sqrt 2)."""
+    rows, cols = np.tril_indices(order)  # row-major order of the lower triangle
+    values = np.where(rows == cols, v, v / math.sqrt(2.0))
     matrix = np.zeros((order, order))
-    position = 0
-    for i in range(order):
-        for j in range(i + 1):
-            value = v[position] if i == j else v[position] / math.sqrt(2.0)
-            matrix[i, j] = matrix[j, i] = value
-            position += 1
+    matrix[rows, cols] = values
+    matrix[cols, rows] = values
     return matrix
 
 
-def cone_distance(cone, v):
-    """Euclidean distance of v to the cone (to its svec image for PSD). The supported
-    cones are self-dual, so this is also the distance to the dual cone."""
+# ---- exponential and power cones (ports of src/verify/cones.c) -------------------------
+
+_BISECTIONS = 4096  # bisections stop at adjacent doubles long before this
+_EXP_RANGE = 1e100  # boundary rays beyond |rho| = 1e100 lie within 1e-100 of an edge
+
+
+def _exp(t):
+    try:
+        return math.exp(t)
+    except OverflowError:
+        return math.inf
+
+
+def in_exp(v):
+    """(x, y, z) in cl{y exp(x/y) <= z, y > 0} = that set and {x <= 0, y = 0, z >= 0}."""
+    x, y, z = (float(t) for t in v)
+    if y > 0.0:
+        if not z > 0.0:
+            return False
+        ratio = z / y
+        log_ratio = (math.log(ratio) if 0.0 < ratio < math.inf
+                     else math.log(z) - math.log(y))
+        return x <= y * log_ratio
+    return y == 0.0 and x <= 0.0 and z >= 0.0
+
+
+def in_exp_dual(v):
+    """(u, v, w) in the dual exponential cone: (u - v, -u, w) in the cone."""
+    u, w_, w = (float(t) for t in v)
+    return in_exp((u - w_, -u, w))
+
+
+def _exp_equation(v, rho):
+    """Friberg's (2023) projection equation h(rho) exp(-|rho|) at v = (r0, s0, t0), |v| <= 1."""
+    a = (rho - 1.0) * v[0] + v[1]
+    b = v[0] - rho * v[1]
+    q = rho * rho - rho + 1.0
+    if rho >= 0.0:
+        e = math.exp(-rho)
+        return a - b * e * e - q * e * v[2]
+    e = math.exp(rho)
+    return a * e * e - b - q * e * v[2]
+
+
+def _exp_boundary_point(v, rho):
+    y = ((rho - 1.0) * v[0] + v[1]) / (rho * rho - rho + 1.0)
+    if not y > 0.0:
+        return None
+    e = _exp(rho)
+    z = y * e if math.isfinite(e) else _exp(math.log(y) + rho)
+    point = (rho * y, y, z)
+    return point if math.isfinite(point[0]) and math.isfinite(point[2]) else None
+
+
+def _closer(v, candidate, best, distance):
+    d = math.dist(v, candidate)
+    return (candidate, d) if d < distance else (best, distance)
+
+
+def _exp_project_boundary(v):
+    """Projection of v (|v|_inf <= 1, outside the cone and its polar, v[0] > 0 or v[1] > 0)
+    onto y (rho, 1, e^rho): bisection on the bracket the optimality conditions give."""
+    lo = 1.0 - v[1] / v[0] if v[0] > 0.0 else -_EXP_RANGE
+    hi = v[0] / v[1] if v[1] > 0.0 else _EXP_RANGE
+    if not v[1] > 0.0:
+        step = 1.0
+        while True:
+            hi = lo + step
+            if not hi < _EXP_RANGE or _exp_equation(v, hi) > 0.0:
+                break
+            step *= 2.0
+    if not v[0] > 0.0:
+        step = 1.0
+        while True:
+            lo = hi - step
+            if not lo > -_EXP_RANGE or _exp_equation(v, lo) < 0.0:
+                break
+            step *= 2.0
+    lo, hi = max(lo, -_EXP_RANGE), min(hi, _EXP_RANGE)
+    for _ in range(_BISECTIONS):
+        if not lo < hi:
+            break
+        mid = lo + 0.5 * (hi - lo)
+        if mid <= lo or mid >= hi:
+            break
+        if _exp_equation(v, mid) < 0.0:
+            lo = mid
+        else:
+            hi = mid
+    best, distance = (0.0, 0.0, 0.0), math.hypot(*v)
+    best, distance = _closer(v, (min(v[0], 0.0), 0.0, max(v[2], 0.0)), best, distance)
+    if lo <= hi:
+        for rho in (lo, hi):
+            point = _exp_boundary_point(v, rho)
+            if point is not None:
+                best, distance = _closer(v, point, best, distance)
+    return best
+
+
+def project_exp(v):
+    """Euclidean projection onto the exponential cone (src/verify/cones.c)."""
     v = np.asarray(v, dtype=np.float64)
+    scale = float(np.max(np.abs(v)))
+    if scale == 0.0:
+        return np.zeros(3)
+    u = tuple(float(t) / scale for t in v)
+    if in_exp(u):
+        q = u
+    elif in_exp_dual(tuple(-t for t in u)):  # u in the polar cone
+        q = (0.0, 0.0, 0.0)
+    elif u[0] <= 0.0 and u[1] <= 0.0:  # onto the face {x <= 0, y = 0, z >= 0}
+        q = (u[0], 0.0, max(u[2], 0.0))
+    else:
+        q = _exp_project_boundary(u)
+    return scale * np.array(q)
+
+
+def in_pow(v, alpha):
+    x, y, z = (float(t) for t in v)
+    return x >= 0.0 and y >= 0.0 and x ** alpha * y ** (1.0 - alpha) >= abs(z)
+
+
+def in_pow_dual(v, alpha):
+    """(u, v, w) in the dual power cone: (u / alpha, v / (1 - alpha), w) in the cone."""
+    return in_pow((v[0] / alpha, v[1] / (1.0 - alpha), v[2]), alpha)
+
+
+def _positive_root(b, c):
+    """The positive root of t^2 - b t - c = 0 for c >= 0, without cancellation."""
+    d = math.sqrt(b * b + 4.0 * c)
+    return 0.5 * (b + d) if b >= 0.0 else (2.0 * c / (d - b) if c > 0.0 else 0.0)
+
+
+def _pow_boundary_point(v, alpha, r):
+    """Hien (2015): at a projection (x, y, +-r) onto x^a y^(1-a) = r, x and y are the
+    positive roots of x^2 - x0 x - a r (|z0| - r) and y^2 - y0 y - (1-a) r (|z0| - r)."""
+    c = r * (abs(v[2]) - r)
+    return (_positive_root(v[0], alpha * c), _positive_root(v[1], (1.0 - alpha) * c), r)
+
+
+def _pow_project_boundary(v, alpha):
+    lo, hi = 0.0, abs(v[2])
+    for _ in range(_BISECTIONS):
+        mid = lo + 0.5 * (hi - lo)
+        if mid <= lo or mid >= hi:
+            break
+        x, y, r = _pow_boundary_point(v, alpha, mid)
+        if x ** alpha * y ** (1.0 - alpha) - r > 0.0:
+            lo = mid
+        else:
+            hi = mid
+    best, distance = (0.0, 0.0, 0.0), math.hypot(*v)
+    best, distance = _closer(v, (max(v[0], 0.0), max(v[1], 0.0), 0.0), best, distance)
+    for r in (lo, hi):
+        x, y, z = _pow_boundary_point(v, alpha, r)
+        mean = x ** alpha * y ** (1.0 - alpha)  # clip |z| so the candidate is in the cone
+        best, distance = _closer(v, (x, y, math.copysign(min(z, mean), v[2])), best, distance)
+    return best
+
+
+def project_pow(v, alpha):
+    """Euclidean projection onto the power cone of exponent alpha (src/verify/cones.c)."""
+    v = np.asarray(v, dtype=np.float64)
+    scale = float(np.max(np.abs(v)))
+    if scale == 0.0:
+        return np.zeros(3)
+    u = tuple(float(t) / scale for t in v)
+    if in_pow(u, alpha):
+        q = u
+    elif in_pow_dual(tuple(-t for t in u), alpha):  # u in the polar cone
+        q = (0.0, 0.0, 0.0)
+    elif u[2] == 0.0:  # the cone meets z = 0 in the nonnegative quadrant
+        q = (max(u[0], 0.0), max(u[1], 0.0), 0.0)
+    else:
+        q = _pow_project_boundary(u, alpha)
+    return scale * np.array(q)
+
+
+def cone_distance(cone, v, dual=False):
+    """Euclidean distance of v to the cone (dual=False) or to its dual cone (dual=True); for
+    PSD, of the svec image. The nonnegative, second-order and PSD cones are self-dual; for
+    EXP and POW the dual distance is |P(-v)| (Moreau)."""
+    v = np.asarray(v, dtype=np.float64)
+    if not np.all(np.isfinite(v)):
+        return math.nan
     if cone.type == "NONNEGATIVE":
         return float(np.linalg.norm(np.minimum(v, 0.0)))
     if cone.type == "SOC":
@@ -134,8 +318,20 @@ def cone_distance(cone, v):
         w = _rsoc_to_soc(v)  # an orthogonal map of RSOC onto SOC
         return float(np.linalg.norm(w - _soc_projection(w)))
     if cone.type == "PSD":
+        if cone.order == 0:
+            return 0.0
         eigenvalues = np.linalg.eigvalsh(_smat(v, cone.order))
         return float(np.linalg.norm(np.minimum(eigenvalues, 0.0)))
+    if cone.type == "EXP":
+        if in_exp_dual(v) if dual else in_exp(v):
+            return 0.0
+        return (float(np.linalg.norm(project_exp(-v))) if dual
+                else float(np.linalg.norm(v - project_exp(v))))
+    if cone.type == "POW":
+        if in_pow_dual(v, cone.alpha) if dual else in_pow(v, cone.alpha):
+            return 0.0
+        return (float(np.linalg.norm(project_pow(-v, cone.alpha))) if dual
+                else float(np.linalg.norm(v - project_pow(v, cone.alpha))))
     raise NotImplementedError(f"the audit does not handle {cone.type} cones")
 
 
@@ -267,12 +463,12 @@ def audit(model, x, y=None, z=None, affine_z=None):
     wrong = [_max(row_wrong), _max(col_wrong)]
     complementarity_sum = float(np.sum(row_comp) + np.sum(col_comp))
     for cone in cones:
-        wrong.append(cone_distance(cone, -z[cone.index]))
+        wrong.append(cone_distance(cone, -z[cone.index], dual=True))
         complementarity_sum += abs(float(x[cone.index] @ z[cone.index]))
     dual = model.c0 - 0.5 * float(x @ hx) - float(np.sum(row_support)) - float(np.sum(col_support))
     if w is not None:
         for cone, block in affine_blocks:
-            wrong.append(cone_distance(cone, -w[block]))
+            wrong.append(cone_distance(cone, -w[block], dual=True))
             complementarity_sum += abs(float(v[block] @ w[block]))
         dual += float(model.h @ w)
     dual_scale = 1.0 + max(_max(np.abs(model.c)), _max(np.abs(hx)))
@@ -294,3 +490,80 @@ def relative_difference(value, reference):
     if value is None or reference is None:
         return math.nan
     return abs(value - reference) / max(1.0, abs(reference))
+
+
+# ---- ChainSDP's audit -----------------------------------------------------------------
+
+CHAINSDP_MEASURES = ("relative_objective_gap", "relative_primal_cone_distance",
+                     "relative_dual_cone_distance", "relative_primal_equality_l2",
+                     "relative_dual_equality_l2", "relative_unaveraged_complementarity")
+
+
+def chainsdp_form(model):
+    """Whether ``model`` has the form ChainSDP solves and audits: equality rows, free
+    columns and direct PSD or nonnegative cones (bounds (-inf, inf)), no Q, R or G."""
+    if model.Q is not None or model.R is not None or model.G is not None or not model.cones:
+        return False
+    if any(cone.type not in ("PSD", "NONNEGATIVE") for cone in model.cones):
+        return False
+    if not np.array_equal(model.row_lower, model.row_upper):
+        return False
+    return bool(np.all(model.col_lower == -np.inf) and np.all(model.col_upper == np.inf))
+
+
+def chainsdp_audit(model, x, y):
+    """The canonical measures of GIPM tools/original_audit.py for the point (x, y) of a
+    model in chainsdp_form, with S derived from y as ChainSDP writes it.
+
+    In the stored minimization, min c'x s.t. Ax = b, x_K in K (PSD blocks, nonnegative
+    coordinates as 1x1 blocks), x_F free, with the multiplier y (grad + A'y + z = 0):
+    S = c_K + A_K'y, and ChainSDP's multiplier is -y (its sign on the maximization it reads
+    is the opposite again; the measures are the same). Then
+
+        relative_objective_gap        |c'x + b'y| / (1 + |c'x| + |b'y|)
+        relative_primal_cone_distance |negative eigenvalues of X| / (1 + |X|_F)
+        relative_dual_cone_distance   the same for S
+        relative_primal_equality_l2   |Ax - b| / (1 + |b|)
+        relative_dual_equality_l2     |c_F + A_F'y| / (1 + |c|)
+        relative_unaveraged_complementarity  |<X, S>| / (1 + |c'x| + |b'y|)
+
+    over all blocks together (svec norms are Frobenius norms). ChainSDP's symmetry residuals
+    are zero for svec points. ChainSDP passes a point when every measure is below the
+    tolerance; ``max`` is the largest.
+    """
+    if not chainsdp_form(model):
+        raise ValueError("the model is not in ChainSDP's form")
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    b = model.row_lower
+    reduced_cost = model.c + model.A.T @ y
+    in_cone = np.zeros(model.n, dtype=bool)
+    negative_x = negative_s = norm_x = norm_s = 0.0
+    for cone in model.cones:
+        in_cone[cone.index] = True
+        X, S = x[cone.index], reduced_cost[cone.index]
+        if cone.type == "PSD" and cone.order >= 2:
+            ex = np.linalg.eigvalsh(_smat(X, cone.order))
+            es = np.linalg.eigvalsh(_smat(S, cone.order))
+        else:
+            ex, es = X, S
+        negative_x = math.hypot(negative_x, float(np.linalg.norm(np.minimum(ex, 0.0))))
+        negative_s = math.hypot(negative_s, float(np.linalg.norm(np.minimum(es, 0.0))))
+        norm_x = math.hypot(norm_x, float(np.linalg.norm(X)))
+        norm_s = math.hypot(norm_s, float(np.linalg.norm(S)))
+    primal = float(model.c @ x)
+    dual = -float(b @ y)
+    scale = 1.0 + abs(primal) + abs(dual)
+    complementarity = abs(float(x[in_cone] @ reduced_cost[in_cone]))
+    out = {
+        "relative_objective_gap": abs(primal - dual) / scale,
+        "relative_primal_cone_distance": negative_x / (1.0 + norm_x),
+        "relative_dual_cone_distance": negative_s / (1.0 + norm_s),
+        "relative_primal_equality_l2": float(np.linalg.norm(model.A @ x - b))
+        / (1.0 + float(np.linalg.norm(b))),
+        "relative_dual_equality_l2": float(np.linalg.norm(reduced_cost[~in_cone]))
+        / (1.0 + float(np.linalg.norm(model.c))),
+        "relative_unaveraged_complementarity": complementarity / scale,
+    }
+    out["max"] = max(out.values())
+    return out

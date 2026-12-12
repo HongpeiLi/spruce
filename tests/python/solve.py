@@ -27,9 +27,9 @@ Clarabel (min 1/2 x'Px + q'x, Ax + s = b, s in K, duals z in K*, Px + q + A'z = 
 used as an independent solver for QPs and cones; each Clarabel row block maps to our
 normals as documented in solve_clarabel.
 
-solve_model picks the solver: HiGHS for LPs, and for models with a quadratic objective
-Clarabel (``qp_solver='clarabel'``, the default; solve_clarabel_qp) or HiGHS
-(``qp_solver='highs'``). HiGHS 1.15 solves every QP with its active-set method, which is
+solve_model picks the solver: HiGHS for LPs, Clarabel for conic models, and for models
+with a quadratic objective Clarabel (``qp_solver='clarabel'``, the default;
+solve_clarabel_qp) or HiGHS (``qp_solver='highs'``). HiGHS 1.15 solves every QP with its active-set method, which is
 slow on large models, stops at loose dual tolerances and gives up when the null space
 exceeds 4000 columns.
 """
@@ -226,13 +226,13 @@ def solve_mps(path, **kwargs):
 
 def solve_model(model, *, qp_solver="clarabel", time_limit=None, threads=1, solver=None,
                 presolve=None, options=None, clarabel_tolerance=1e-12):
-    """Solve an LP or QP Model: HiGHS for an LP; for a model with a quadratic objective
-    Clarabel (``qp_solver='clarabel'``, solve_clarabel_qp) or HiGHS (``qp_solver='highs'``).
-    ``solver``, ``presolve`` and ``options`` are HiGHS options; ``Solution.solver`` names
-    the solver that ran."""
+    """Solve a Model: HiGHS for an LP; Clarabel for a conic model (solve_clarabel_qp); for
+    a model with a quadratic objective Clarabel (``qp_solver='clarabel'``,
+    solve_clarabel_qp) or HiGHS (``qp_solver='highs'``). ``solver``, ``presolve`` and
+    ``options`` are HiGHS options; ``Solution.solver`` names the solver that ran."""
     if qp_solver not in QP_SOLVERS:
         raise ValueError(f"qp_solver is one of {', '.join(QP_SOLVERS)}, not {qp_solver!r}")
-    if model.is_lp or qp_solver == "highs":
+    if model.is_lp or (qp_solver == "highs" and not model.cones and model.G is None):
         return solve_highs(model, time_limit=time_limit, threads=threads, solver=solver,
                            presolve=presolve, options=options)
     return solve_clarabel_qp(model, tolerance=clarabel_tolerance, time_limit=time_limit,
@@ -290,10 +290,29 @@ def _rsoc_matrix(dim):
     return T
 
 
+def clarabel_cone(clarabel, cone):
+    """The Clarabel cone of a models.Cone. The conventions agree: SOC (t, x), RSOC through
+    _rsoc_matrix, PSDTriangleConeT on the upper triangle by columns with sqrt(2)
+    off-diagonals (the same vector as PreFOS 2's row-major lower svec),
+    ExponentialConeT (x, y, z) with y exp(x/y) <= z, PowerConeT(alpha) (x, y, z) with
+    x^alpha y^(1-alpha) >= |z|."""
+    if cone.type in ("SOC", "RSOC"):
+        return clarabel.SecondOrderConeT(cone.dim)
+    if cone.type == "PSD":
+        return clarabel.PSDTriangleConeT(cone.order)
+    if cone.type == "NONNEGATIVE":
+        return clarabel.NonnegativeConeT(cone.dim)
+    if cone.type == "EXP":
+        return clarabel.ExponentialConeT()
+    if cone.type == "POW":
+        return clarabel.PowerConeT(float(cone.alpha))
+    raise NotImplementedError(f"solve_clarabel does not handle {cone.type} cones")
+
+
 def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None, threads=None,
                    overrides=None):
-    """Solve an LP, QP or conic Model (SOC, RSOC, PSD, nonnegative; direct and affine)
-    with Clarabel; x, y, z, affine_z in the PreFOS 2 convention.
+    """Solve an LP, QP or conic Model (SOC, RSOC, PSD, EXP, POW, nonnegative; direct and
+    affine) with Clarabel; x, y, z, affine_z in the PreFOS 2 convention.
 
     ``tolerance`` sets the gap and feasibility tolerances; the infeasibility tolerances
     are CLARABEL_INFEASIBILITY_TOLERANCE.
@@ -347,20 +366,13 @@ def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None, thre
         matrices += [A[rows_up], -A[rows_low], identity[cols_up], -identity[cols_low]]
         rhs += [upper[rows_up], -lower[rows_low], model.col_upper[cols_up], -col_lower[cols_low]]
         cones.append(clarabel.NonnegativeConeT(n_nonneg))
-    cone_maps = []  # (kind, index or row block, T)
+    cone_maps = []  # (kind, index or row block, T); T None for the identity
 
     def add_cone(cone, operator, offset):
-        T = _rsoc_matrix(cone.dim) if cone.type == "RSOC" else np.eye(cone.dim)
-        matrices.append(sp.csr_matrix(-T @ operator.toarray()))
-        rhs.append(T @ offset)
-        if cone.type in ("SOC", "RSOC"):
-            cones.append(clarabel.SecondOrderConeT(cone.dim))
-        elif cone.type == "PSD":
-            cones.append(clarabel.PSDTriangleConeT(cone.order))
-        elif cone.type == "NONNEGATIVE":
-            cones.append(clarabel.NonnegativeConeT(cone.dim))
-        else:
-            raise NotImplementedError(f"solve_clarabel does not handle {cone.type} cones")
+        T = sp.csr_matrix(_rsoc_matrix(cone.dim)) if cone.type == "RSOC" else None
+        matrices.append(-operator if T is None else -(T @ operator))
+        rhs.append(offset if T is None else T @ offset)
+        cones.append(clarabel_cone(clarabel, cone))
         return T
 
     for cone in model.cones:
@@ -372,7 +384,7 @@ def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None, thre
         start = 0
         G = model.G.tocsr()
         for cone in model.affine:
-            block = np.arange(start, start + cone.dim)
+            block = slice(start, start + cone.dim)
             T = add_cone(cone, G[block], model.h[block])
             cone_maps.append(("affine", block, T))
             start += cone.dim
@@ -430,7 +442,9 @@ def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None, thre
         z[cols_up] += take(len(cols_up))
         z[cols_low] -= take(len(cols_low))
     for kind, index, T in cone_maps:
-        part = -T.T @ take(len(index))
+        size = len(index) if kind == "direct" else index.stop - index.start
+        part = take(size)
+        part = -part if T is None else -(T.T @ part)
         if kind == "direct":
             z[index] = part
         else:
