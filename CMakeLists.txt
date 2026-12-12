@@ -24,6 +24,7 @@ set(PREFOS_SOURCES
   src/options/options.c
   src/primitives/bound.c
   src/primitives/drop_row.c
+  src/primitives/eliminate_block.c
   src/primitives/fix.c
   src/primitives/fix_at_infinity.c
   src/primitives/merge.c
@@ -100,7 +101,7 @@ if(PREFOS_BUILD_TESTING)
   endif()
   foreach(name numerics matrix workspace primitives snapshot presolve dual_fixing cones
                evaluate parallel merge substitute elimination propagation dependent
-               quadratic project eliminate)
+               quadratic project eliminate eliminate_block)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

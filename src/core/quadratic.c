@@ -13,13 +13,18 @@
  * earlier of their two columns in e, the others from their column in e. The twin of
  * each changed entry, in row l, follows in constant time. Counting the fill and
  * applying the update walk the same pairs with the same arithmetic, so the count is
- * exact.
+ * exact. Composing several substitutions (pf_ws_quad_compose) walks the same pairs
+ * once more with the same arithmetic, into an overlay that holds the entries they
+ * change, so that a block of substitutions is counted exactly before any is
+ * applied.
  *
  * R += r e' and h_R += e_0 r, with r column j of R: each row of R that holds x_j
  * combines with the row of the substitution, as the rows of A do. Fill in R is not
  * counted (design §8). */
 
 #include "maintain.h"
+
+#include <string.h>
 
 /* Prepares the scratch: qe[t], the entry of q in the column of e's entry t; eq, the
  * entries of e with a nonzero qe; only, the entries of q whose column e lacks. One
@@ -65,14 +70,109 @@ static void quad_changed(PfWorkspace *ws, int32_t k)
     pf_changes_emit(&ws->changes, PF_COL_LOCKS, k);
 }
 
+/* ---- The overlay of a composition ---------------------------------------- */
+
+static uint64_t hash_key(int64_t key)
+{
+    const uint64_t h = (uint64_t) key * 0x9E3779B97F4A7C15ull;
+    return h ^ (h >> 29);
+}
+
+/* The slot of `key`, or the free slot where it goes. */
+static int64_t slot_of(const PfQuadOverlay *o, int64_t key)
+{
+    const uint64_t mask = (uint64_t) o->capacity - 1;
+    uint64_t s = hash_key(key) & mask;
+    while (o->key[s] >= 0 && o->key[s] != key) s = (s + 1) & mask;
+    return (int64_t) s;
+}
+
+/* Room for one more entry, at most half the slots taken; false when memory runs
+ * out, the overlay as it was. */
+static bool overlay_room(PfQuadOverlay *o)
+{
+    if (2 * (o->count + 1) <= o->capacity) return true;
+    PfQuadOverlay grown = *o;
+    grown.capacity = o->capacity > 0 ? 2 * o->capacity : 1024;
+    const size_t slots = (size_t) grown.capacity;
+    grown.key = malloc(slots * sizeof(int64_t));
+    grown.value = malloc(slots * sizeof(double));
+    grown.magnitude = malloc(slots * sizeof(double));
+    if (!grown.key || !grown.value || !grown.magnitude)
+    {
+        free(grown.key);
+        free(grown.value);
+        free(grown.magnitude);
+        return false;
+    }
+    memset(grown.key, 0xff, slots * sizeof(int64_t)); /* -1: free */
+    for (int64_t s = 0; s < o->capacity; ++s)
+        if (o->key[s] >= 0)
+        {
+            const int64_t at = slot_of(&grown, o->key[s]);
+            grown.key[at] = o->key[s];
+            grown.value[at] = o->value[s];
+            grown.magnitude[at] = o->magnitude[s];
+        }
+    pf_quad_overlay_free(o);
+    *o = grown;
+    return true;
+}
+
+void pf_quad_overlay_free(PfQuadOverlay *o)
+{
+    free(o->key);
+    free(o->value);
+    free(o->magnitude);
+    memset(o, 0, sizeof(*o));
+}
+
+/* Pair (k, l) of a composition, with row k of Q scattered: as pair() below, on the
+ * value the overlay holds, or, before the first substitution that changes it, on
+ * the entry of Q. Adds the magnitudes of the terms to the entry's. */
+static int32_t compose_pair(PfWorkspace *ws, PfQuadOverlay *o, int32_t k, int32_t l,
+                            double t1, double t2, double t3)
+{
+    if (!overlay_room(o))
+    {
+        ws->failed = PF_NO_MEMORY;
+        return 0;
+    }
+    const int64_t key = k <= l ? (int64_t) k * ws->n + l : (int64_t) l * ws->n + k;
+    const int64_t s = slot_of(o, key);
+    if (o->key[s] < 0)
+    {
+        const int32_t at = ws->scatter[l];
+        const double entry = at >= 0 ? ws->Q.val[ws->Q.span[k].start + at] : 0.0;
+        o->key[s] = key;
+        o->value[s] = entry;
+        o->magnitude[s] = fabs(entry);
+        o->largest_read = pf_max(o->largest_read, fabs(entry));
+        ++o->count;
+    }
+    const double old = o->value[s];
+    PfAcc acc = pf_acc(old);
+    pf_acc_add(&acc, t1);
+    pf_acc_add(&acc, t2);
+    pf_acc_add(&acc, t3);
+    o->value[s] = pf_acc_value(&acc, &ws->nm);
+    o->magnitude[s] += fabs(t1) + fabs(t2) + fabs(t3);
+    o->largest = pf_max(o->largest, o->magnitude[s]);
+    return (o->value[s] != 0.0) - (old != 0.0);
+}
+
+/* ---- The walk ----------------------------------------------------------- */
+
 /* Pair (k, l), with row k of Q scattered: the entry, absent or at offset map[l],
  * changes by the terms t1 + t2 + t3 and is removed if the sum cancels to within
  * `cancellation` of its terms. Returns the change of the number of entries of the
- * upper triangle; writes only with `apply`. */
+ * upper triangle; writes only with `apply`, and to the overlay instead of Q when
+ * there is one. */
 static int32_t pair(PfWorkspace *ws, int32_t k, int32_t l, double t1, double t2,
-                    double t3, bool apply)
+                    double t3, bool apply, PfQuadOverlay *overlay)
 {
     if (t1 == 0.0 && t2 == 0.0 && t3 == 0.0) return 0;
+    if (overlay) return compose_pair(ws, overlay, k, l, t1, t2, t3);
     PfMatrix *Q = &ws->Q;
     int32_t *map = ws->scatter;
     const int32_t at = map[l];
@@ -109,7 +209,7 @@ static int32_t pair(PfWorkspace *ws, int32_t k, int32_t l, double t1, double t2,
  * the entries with a q when neither qjj nor q_k contributes), then those of q
  * outside e. */
 static int64_t walk_row(PfWorkspace *ws, const PfSubstitution *u, int64_t t,
-                        bool apply)
+                        bool apply, PfQuadOverlay *overlay)
 {
     const double *qe = ws->quad_qe.data;
     const int32_t k = u->col_e[t];
@@ -121,35 +221,38 @@ static int64_t walk_row(PfWorkspace *ws, const PfSubstitution *u, int64_t t,
             if (u->col_e[s] == u->j) continue;
             const double el = -u->a[s] / u->pivot;
             fill += pair(ws, k, u->col_e[s], ek * qe[s], qk * el, u->qjj * ek * el,
-                         apply);
+                         apply, overlay);
         }
     else
         for (int64_t r = 0; r < ws->quad_eq.count; ++r)
         {
             const int64_t s = ws->quad_eq.data[r];
-            if (s > t) fill += pair(ws, k, u->col_e[s], ek * qe[s], 0.0, 0.0, apply);
+            if (s > t)
+                fill +=
+                    pair(ws, k, u->col_e[s], ek * qe[s], 0.0, 0.0, apply, overlay);
         }
     for (int64_t r = 0; r < ws->quad_only.count; ++r)
     {
         const int64_t s = ws->quad_only.data[r];
-        fill += pair(ws, k, u->col_q[s], ek * u->q[s], 0.0, 0.0, apply);
+        fill += pair(ws, k, u->col_q[s], ek * u->q[s], 0.0, 0.0, apply, overlay);
     }
     return fill;
 }
 
 /* Walks the rows of supp(e). Counting, it stops once the change is sure to exceed
  * `budget`: each pair still to come removes at most one entry, one of the rows still
- * to come. */
+ * to come. Composing, it walks them all. */
 static int64_t walk(PfWorkspace *ws, const PfSubstitution *u, bool apply,
-                    int64_t budget)
+                    int64_t budget, PfQuadOverlay *overlay)
 {
+    const bool counting = !apply && !overlay;
     if (prepare(ws, u) != PF_OK)
     {
         ws->failed = PF_NO_MEMORY;
-        return apply ? 0 : budget + 1;
+        return counting ? budget + 1 : 0;
     }
     int64_t fill = 0, rest = 0;
-    for (int64_t t = 0; !apply && t < u->ne; ++t)
+    for (int64_t t = 0; counting && t < u->ne; ++t)
         if (u->col_e[t] != u->j) rest += pf_matrix_len(&ws->Q, u->col_e[t]);
     for (int64_t t = 0; t < u->ne; ++t)
     {
@@ -157,9 +260,9 @@ static int64_t walk(PfWorkspace *ws, const PfSubstitution *u, bool apply,
         if (k == u->j) continue;
         rest -= pf_matrix_len(&ws->Q, k);
         pf_matrix_scatter(&ws->Q, k, ws->scatter);
-        fill += walk_row(ws, u, t, apply);
+        fill += walk_row(ws, u, t, apply, overlay);
         pf_matrix_gather(&ws->Q, k, ws->scatter);
-        if (!apply && fill - rest > budget) return fill - rest;
+        if (counting && fill - rest > budget) return fill - rest;
     }
     return fill;
 }
@@ -167,13 +270,20 @@ static int64_t walk(PfWorkspace *ws, const PfSubstitution *u, bool apply,
 int64_t pf_ws_quad_fill(PfWorkspace *ws, const PfSubstitution *u, int64_t budget)
 {
     if (ws->Q.rows == 0 || (u->qjj == 0.0 && u->nq == 0)) return 0;
-    return walk(ws, u, false, budget);
+    return walk(ws, u, false, budget, NULL);
 }
 
 void pf_ws_update_quad(PfWorkspace *ws, const PfSubstitution *u)
 {
     if (ws->Q.rows == 0 || (u->qjj == 0.0 && u->nq == 0)) return;
-    walk(ws, u, true, 0);
+    walk(ws, u, true, 0, NULL);
+}
+
+int64_t pf_ws_quad_compose(PfWorkspace *ws, const PfSubstitution *u,
+                           PfQuadOverlay *overlay)
+{
+    if (ws->Q.rows == 0 || (u->qjj == 0.0 && u->nq == 0)) return 0;
+    return walk(ws, u, false, 0, overlay);
 }
 
 /* ---- The factor term ---------------------------------------------------- */
