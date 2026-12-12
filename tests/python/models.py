@@ -1,6 +1,11 @@
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""Problem data for the PreFOS 2 harness: MPS loading and seeded generators.
+"""Problem data for the PreFOS 2 harness: model readers and seeded generators.
+
+Readers (load_model picks one by the file name): MPS through HiGHS (.mps, .qps, .QPS,
+optionally .gz), CBF (.cbf, .cbf.gz; read_cbf), SDPA sparse (.dat-s; read_sdpa) and
+ChainSDP's SOS models (.npz; read_sos_npz). A model the PreFOS 2 form cannot hold raises
+Unsupported with the reason.
 
 Every model is a *minimization* in the form of include/PreFOS/PreFOS.h::
 
@@ -40,6 +45,12 @@ import scipy.sparse as sp
 
 INFINITE_BOUND = 1e20
 CONE_TYPES = ("NONNEGATIVE", "SOC", "RSOC", "PSD", "EXP", "POW")
+SQRT2 = math.sqrt(2.0)
+
+
+class Unsupported(ValueError):
+    """A model outside the PreFOS 2 form (integer variables, a cone PreFOS 2 has no type
+    for, ...); the message says why. Corpus runs record such a model as skipped."""
 
 
 def canonical_csr(matrix, shape=None):
@@ -111,6 +122,7 @@ class Model:
     objective_sign: float = 1.0
     n_integer: int = 0
     planted: dict | None = None
+    meta: dict = field(default_factory=dict)  # reader notes (format, conversions)
 
     def __post_init__(self):
         self.A = canonical_csr(self.A)
@@ -176,6 +188,10 @@ class Model:
         return int(sp.triu(self.Q).nnz) if self.Q is not None else 0
 
     @property
+    def nnz_g(self):
+        return int(self.G.nnz) if self.G is not None else 0
+
+    @property
     def is_lp(self):
         return self.Q is None and self.R is None and not self.cones and self.G is None
 
@@ -183,12 +199,41 @@ class Model:
     def is_qp(self):
         return not self.is_lp and not self.cones and self.G is None
 
-    def size(self):
-        """rows, cols, nnz (of A), nnz_q (upper triangle of Q) and nnz_total = nnz + nnz_q,
-        the measure reduced sizes are ranked by."""
-        nnz, nnz_q = int(self.nnz), self.nnz_q
-        return {"rows": int(self.m), "cols": int(self.n), "nnz": nnz, "nnz_q": nnz_q,
-                "nnz_total": nnz + nnz_q}
+    @property
+    def is_conic(self):
+        return bool(self.cones) or self.G is not None
+
+    def cone_sizes(self):
+        """What faces and PSD splitting shrink, which nnz does not show:
+
+        cone_dim          total dimension of the direct cones other than the nonnegative
+                          orthant (a PSD cone of order 1 counts as nonnegative)
+        affine_dim        total dimension of the affine cones (the rows of G)
+        psd_order_sum     sum of the orders of the PSD cones of order >= 2, direct and affine
+        psd_order_sq_sum  sum of their squared orders
+        """
+        def nonnegative(cone):
+            return cone.type == "NONNEGATIVE" or (cone.type == "PSD" and cone.order <= 1)
+
+        orders = [cone.order for cone in self.cones + self.affine
+                  if cone.type == "PSD" and cone.order >= 2]
+        return {"cone_dim": int(sum(cone.dim for cone in self.cones if not nonnegative(cone))),
+                "affine_dim": int(sum(cone.dim for cone in self.affine)),
+                "psd_order_sum": int(sum(orders)),
+                "psd_order_sq_sum": int(sum(order * order for order in orders))}
+
+    def size(self, conic=None):
+        """rows, cols, nnz (of A), nnz_q (upper triangle of Q) and nnz_total = nnz + nnz_q +
+        nnz(G), the measure reduced sizes are ranked by. For a conic model (``conic``
+        None: is_conic; give the original's for a reduced model) also nnz_g and
+        cone_sizes(); LP and QP sizes keep the M2 keys."""
+        nnz, nnz_q, nnz_g = int(self.nnz), self.nnz_q, self.nnz_g
+        out = {"rows": int(self.m), "cols": int(self.n), "nnz": nnz, "nnz_q": nnz_q,
+               "nnz_total": nnz + nnz_q + nnz_g}
+        if self.is_conic if conic is None else conic:
+            out["nnz_g"] = nnz_g
+            out.update(self.cone_sizes())
+        return out
 
     # ---- objective ------------------------------------------------------------------
 
@@ -230,7 +275,8 @@ class Model:
 
 def model_name(path):
     name = Path(path).name
-    for suffix in (".gz", ".bz2", ".mps", ".MPS", ".qps", ".QPS", ".lp"):
+    for suffix in (".gz", ".bz2", ".mps", ".MPS", ".qps", ".QPS", ".lp", ".cbf", ".CBF",
+                   ".dat-s", ".npz"):
         if name.endswith(suffix):
             name = name[: -len(suffix)]
     return name
@@ -450,6 +496,473 @@ def read_optima(path):
             raise ValueError(f"{path}:{number}: {fields[0]} is given twice")
         optima[fields[0]] = value
     return optima
+
+
+# ---- conic readers: CBF, SDPA, ChainSDP SOS ---------------------------------------------
+
+
+def svec_index(i, j):
+    """Position of the symmetric entry (i, j) (0-based, either triangle) in the row-major
+    lower-triangle svec of include/PreFOS/PreFOS.h: (0,0), (1,0), (1,1), (2,0), ..."""
+    i, j = np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64)
+    high, low = np.maximum(i, j), np.minimum(i, j)
+    return high * (high + 1) // 2 + low
+
+
+def svec_scale(i, j):
+    """The svec coefficient of a symmetric coefficient matrix entry given once for (i, j)
+    and (j, i): <F, X> = sum_ii F_ii X_ii + 2 sum_{i>j} F_ij X_ij = svec(F)'svec(X) with
+    svec(X)_ij = sqrt(2) X_ij, so an off-diagonal entry becomes sqrt(2) F_ij."""
+    return np.where(np.asarray(i) == np.asarray(j), 1.0, SQRT2)
+
+
+# Linear maps M with x in K* exactly when M x in K, in the PreFOS 2 coordinates
+# (src/verify/cones.c): the exponential cone's dual (u, v, w) -> (u - v, -u, w), the power
+# cone's dual (u, v, w) -> (u / alpha, v / (1 - alpha), w).
+def dual_cone_map(cone_type, alpha=0.0):
+    if cone_type == "EXP":
+        return np.array([[1.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    if cone_type == "POW":
+        return np.diag([1.0 / alpha, 1.0 / (1.0 - alpha), 1.0])
+    raise ValueError(f"{cone_type} is self-dual")
+
+
+def _open_text(path):
+    import gzip
+
+    return gzip.open(path, "rt") if str(path).lower().endswith(".gz") else open(path)
+
+
+_CBF_TABLES = {"OBJFCOORD": 4, "OBJACOORD": 2, "FCOORD": 5, "ACOORD": 3, "BCOORD": 2,
+               "HCOORD": 5, "DCOORD": 4}
+_CBF_SCALAR = ("F", "L+", "L-", "L=", "Q", "QR", "EXP", "EXP*")
+
+
+def _cbf_table(lines, width, keyword):
+    count = int(next(lines))
+    records = [next(lines) for _ in range(count)]
+    values = np.array(" ".join(records).split(), dtype=np.float64) if count else np.zeros(0)
+    if values.size != count * width:
+        raise ValueError(f"CBF {keyword}: {count} records of {width} fields expected")
+    return values.reshape(count, width)
+
+
+def _cbf_domain(domain, dim, powcones, dualpowcones, where):
+    """(kind, alpha) of a CBF cone domain; kind is the domain or POW / POW*."""
+    if domain in _CBF_SCALAR:
+        if domain.startswith("EXP") and dim != 3:
+            raise ValueError(f"{where}: an exponential cone of dimension {dim}")
+        if domain == "QR" and dim < 2:
+            raise ValueError(f"{where}: a rotated quadratic cone of dimension {dim}")
+        return domain, 0.0
+    if domain.startswith("@") and ":" in domain:
+        reference, family = domain[1:].split(":", 1)
+        table = {"POW": powcones, "POW*": dualpowcones}.get(family)
+        if table is None:
+            raise Unsupported(f"{where}: CBF domain {domain!r}")
+        params = table[int(reference)]
+        if dim != 3 or len(params) != 2:
+            raise Unsupported(f"{where}: {family} cone of dimension {dim} with {len(params)} "
+                              "parameters (PreFOS 2 has three-dimensional power cones only)")
+        return family, float(params[0] / (params[0] + params[1]))
+    raise Unsupported(f"{where}: CBF domain {domain!r} has no PreFOS 2 cone type")
+
+
+def _cbf_cone_rows(kind, alpha, members):
+    """(type, source coordinates, M) of a CBF cone domain in PreFOS 2 coordinates: the
+    PreFOS 2 cone type, the source coordinates in its order (EXP reversed: CBF's (t, s, r)
+    with t >= s exp(r/s) is PreFOS 2's (x, y, z) = (r, s, t)), and the map that takes a
+    dual cone into its primal (None for the primal cones)."""
+    base = {"Q": "SOC", "QR": "RSOC", "EXP": "EXP", "EXP*": "EXP", "POW": "POW",
+            "POW*": "POW"}[kind]
+    order = members[::-1] if base == "EXP" else members
+    return base, order, (dual_cone_map(base, alpha) if kind.endswith("*") else None)
+
+
+def _map_entries(dual_map, dim):
+    """(rows, source positions, values) of the map of a cone block: the identity, or M."""
+    if dual_map is None:
+        identity = np.arange(dim)
+        return identity, identity, np.ones(dim)
+    rows, cols = np.nonzero(dual_map)
+    return rows, cols, dual_map[rows, cols]
+
+
+def read_cbf(path, name=None):
+    """Read a continuous CBF file (Conic Benchmark Format, versions 1 to 3) into a Model.
+
+    Variables: the scalar variables, then each PSD variable's svec (an order-1 PSD
+    variable is one column with lower bound 0). Variable domains: F free, L+ / L- / L=
+    bounds, Q (SOC), QR (RSOC), EXP and three-dimensional POW (two parameters) direct cones
+    (Q of dimension 1 and QR of dimension 2 become lower bounds 0); EXP* and POW* become
+    affine cones of the primal type through dual_cone_map.
+
+    Constraints g = A x + F(X) + b (ACOORD, FCOORD, BCOORD): F rows are dropped; L+, L-,
+    L= become rows of A with sides -b (as do Q of dimension 1 and QR of dimension 2); Q,
+    QR, EXP, POW become affine cones G x + h in K with G and h the rows of A and b (EXP*
+    and POW* through dual_cone_map). PSDCON i is the affine PSD cone of
+    sum_j x_j H_ij + D_i (HCOORD, DCOORD); one of order 1 becomes a row >= 0.
+
+    PSD coefficients (FCOORD, OBJFCOORD, HCOORD, DCOORD) are entries of symmetric
+    matrices given once per pair (i, j) and (j, i): sqrt(2) times the entry off the
+    diagonal in svec coordinates (svec_scale). A maximization is stored negated.
+    Raises Unsupported for integer variables, hotstart CHANGE blocks, power cones other
+    than three-dimensional ones with two parameters, and unknown domains or keywords.
+    """
+    path = Path(path)
+    version = sense = None
+    n_var = n_con = 0
+    var_stacks, con_stacks, psd_var, psd_con = [], [], [], []
+    powcones, dualpowcones = [], []
+    tables, objective_offset = {}, 0.0
+    with _open_text(path) as handle:
+        lines = (line.split("#", 1)[0].strip() for line in handle)
+        lines = (line for line in lines if line)
+        try:
+            for keyword in lines:
+                if keyword == "VER":
+                    version = int(next(lines))
+                elif keyword == "OBJSENSE":
+                    sense = next(lines).upper()
+                elif keyword in ("POWCONES", "POW*CONES"):
+                    count = int(next(lines).split()[0])
+                    params = []
+                    for _ in range(count):
+                        length = int(next(lines))
+                        params.append(np.array([float(next(lines)) for _ in range(length)]))
+                    if keyword == "POWCONES":
+                        powcones = params
+                    else:
+                        dualpowcones = params
+                elif keyword in ("VAR", "CON"):
+                    total, count = map(int, next(lines).split())
+                    stacks = [next(lines).split() for _ in range(count)]
+                    stacks = [(domain, int(dim)) for domain, dim in stacks]
+                    if sum(dim for _, dim in stacks) != total:
+                        raise ValueError(f"CBF {keyword}: stack dimensions do not add up")
+                    if keyword == "VAR":
+                        n_var, var_stacks = total, stacks
+                    else:
+                        n_con, con_stacks = total, stacks
+                elif keyword == "INT":
+                    count = int(next(lines))
+                    if count:
+                        raise Unsupported(f"{count} integer variables (continuous models only)")
+                elif keyword in ("PSDVAR", "PSDCON"):
+                    orders = [int(next(lines)) for _ in range(int(next(lines)))]
+                    if keyword == "PSDVAR":
+                        psd_var = orders
+                    else:
+                        psd_con = orders
+                elif keyword == "OBJBCOORD":
+                    objective_offset = float(next(lines))
+                elif keyword in _CBF_TABLES:
+                    tables[keyword] = _cbf_table(lines, _CBF_TABLES[keyword], keyword)
+                elif keyword == "CHANGE":
+                    raise Unsupported("CBF hotstart sequence (CHANGE)")
+                else:
+                    raise Unsupported(f"unknown CBF keyword {keyword!r}")
+        except StopIteration:
+            raise ValueError(f"{path}: truncated CBF file") from None
+    if version not in (1, 2, 3):
+        raise Unsupported(f"CBF version {version}")
+    if sense not in ("MIN", "MAX"):
+        raise ValueError(f"{path}: OBJSENSE is missing or invalid")
+
+    # columns
+    psd_dims = [order * (order + 1) // 2 for order in psd_var]
+    psd_offset = n_var + np.concatenate([[0], np.cumsum(psd_dims, dtype=np.int64)])
+    n = int(psd_offset[-1])
+    col_lower, col_upper = np.full(n, -np.inf), np.full(n, np.inf)
+    cones, affine_parts = [], []  # affine_parts: (cone, rows of G as csr, h)
+    meta = {"format": "cbf", "cbf_version": version, "dual_cones": 0, "free_rows": 0}
+    start = 0
+    for number, (domain, dim) in enumerate(var_stacks):
+        kind, alpha = _cbf_domain(domain, dim, powcones, dualpowcones, f"variable stack {number}")
+        members = np.arange(start, start + dim)
+        start += dim
+        if kind == "F":
+            continue
+        if kind in ("L+", "L=") or (kind, dim) in (("Q", 1), ("QR", 2)):
+            col_lower[members] = 0.0
+        if kind in ("L-", "L="):
+            col_upper[members] = 0.0
+        if kind in ("F", "L+", "L-", "L=") or (kind, dim) in (("Q", 1), ("QR", 2)):
+            continue
+        cone_type, order, dual_map = _cbf_cone_rows(kind, alpha, members)
+        if dual_map is None:
+            cones.append(Cone(cone_type, dim, index=order, alpha=alpha))
+        else:
+            rows, cols, values = _map_entries(dual_map, dim)
+            G_part = sp.csr_matrix((values, (rows, order[cols])), shape=(dim, n))
+            affine_parts.append((Cone(cone_type, dim, alpha=alpha), G_part, np.zeros(dim)))
+            meta["dual_cones"] += 1
+    for k, order in enumerate(psd_var):
+        first = int(psd_offset[k])
+        if order == 1:
+            col_lower[first] = 0.0
+        elif order >= 2:
+            cones.append(Cone("PSD", psd_dims[k], index=np.arange(first, first + psd_dims[k]),
+                              order=order))
+
+    # scalar constraints g = A x + F(X) + b and the objective
+    parts_r, parts_c, parts_v = [], [], []
+    if "ACOORD" in tables:
+        t = tables["ACOORD"]
+        parts_r.append(t[:, 0]), parts_c.append(t[:, 1]), parts_v.append(t[:, 2])
+    if "FCOORD" in tables:
+        t = tables["FCOORD"]
+        parts_r.append(t[:, 0])
+        parts_c.append(psd_offset[t[:, 1].astype(np.int64)] + svec_index(t[:, 2], t[:, 3]))
+        parts_v.append(t[:, 4] * svec_scale(t[:, 2], t[:, 3]))
+    C = _coo_csr(parts_r, parts_c, parts_v, (n_con, n))
+    b = np.zeros(n_con)
+    if "BCOORD" in tables:
+        np.add.at(b, tables["BCOORD"][:, 0].astype(np.int64), tables["BCOORD"][:, 1])
+    c = np.zeros(n)
+    if "OBJACOORD" in tables:
+        np.add.at(c, tables["OBJACOORD"][:, 0].astype(np.int64), tables["OBJACOORD"][:, 1])
+    if "OBJFCOORD" in tables:
+        t = tables["OBJFCOORD"]
+        np.add.at(c, psd_offset[t[:, 0].astype(np.int64)] + svec_index(t[:, 1], t[:, 2]),
+                  t[:, 3] * svec_scale(t[:, 1], t[:, 2]))
+
+    linear, lower, upper = [], [], []
+    t_rows, t_cols, t_vals, constraint_cones = [], [], [], []
+    start = n_transformed = 0
+    for number, (domain, dim) in enumerate(con_stacks):
+        kind, alpha = _cbf_domain(domain, dim, powcones, dualpowcones,
+                                  f"constraint stack {number}")
+        members = np.arange(start, start + dim)
+        start += dim
+        if kind == "F":
+            meta["free_rows"] += dim
+        elif kind in ("L+", "L-", "L=") or (kind, dim) in (("Q", 1), ("QR", 2)):
+            linear.append(members)
+            side = -b[members]
+            lower.append(side if kind in ("L=", "L+", "Q", "QR") else np.full(dim, -np.inf))
+            upper.append(side if kind in ("L=", "L-") else np.full(dim, np.inf))
+        else:
+            cone_type, order, dual_map = _cbf_cone_rows(kind, alpha, members)
+            rows, cols, values = _map_entries(dual_map, dim)
+            t_rows.append(n_transformed + rows), t_cols.append(order[cols]), t_vals.append(values)
+            constraint_cones.append(Cone(cone_type, dim, alpha=alpha))
+            n_transformed += dim
+            meta["dual_cones"] += int(dual_map is not None)
+    T = _coo_csr(t_rows, t_cols, t_vals, (n_transformed, n_con))
+
+    # PSD constraints sum_j x_j H_ij + D_i
+    con_dims = [order * (order + 1) // 2 for order in psd_con]
+    con_offset = np.concatenate([[0], np.cumsum(con_dims, dtype=np.int64)])
+    H_parts = ([], [], [])
+    D = np.zeros(int(con_offset[-1]))
+    if "HCOORD" in tables:
+        t = tables["HCOORD"]
+        H_parts[0].append(con_offset[t[:, 0].astype(np.int64)] + svec_index(t[:, 2], t[:, 3]))
+        H_parts[1].append(t[:, 1]), H_parts[2].append(t[:, 4] * svec_scale(t[:, 2], t[:, 3]))
+    if "DCOORD" in tables:
+        t = tables["DCOORD"]
+        np.add.at(D, con_offset[t[:, 0].astype(np.int64)] + svec_index(t[:, 1], t[:, 2]),
+                  t[:, 3] * svec_scale(t[:, 1], t[:, 2]))
+    H = _coo_csr(*H_parts, (int(con_offset[-1]), n))
+    psd_rows, psd_cones, scalar_rows = [], [], []
+    for k, order in enumerate(psd_con):
+        rows = np.arange(con_offset[k], con_offset[k + 1])
+        if order == 1:
+            scalar_rows.append(rows)
+        elif order >= 2:
+            psd_rows.append(rows)
+            psd_cones.append(Cone("PSD", con_dims[k], order=order))
+
+    def take(matrix, chunks):
+        index = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int64)
+        return matrix[index], index
+
+    A_lin, lin_index = take(C, linear)
+    A_psd1, psd1_index = take(H, scalar_rows)
+    A = sp.vstack([A_lin, A_psd1], format="csr")
+    row_lower = np.concatenate(lower + [-D[psd1_index]])
+    row_upper = np.concatenate(upper + [np.full(len(psd1_index), np.inf)])
+    G_blocks = [T @ C]
+    h_blocks = [T @ b]
+    G_psd, psd_index = take(H, psd_rows)
+    G_blocks.append(G_psd), h_blocks.append(D[psd_index])
+    affine = constraint_cones + psd_cones
+    for cone, G_part, h_part in affine_parts:
+        G_blocks.append(G_part), h_blocks.append(h_part), affine.append(cone)
+    G = sp.vstack(G_blocks, format="csr") if affine else None
+    h = np.concatenate(h_blocks) if affine else None
+    sign = -1.0 if sense == "MAX" else 1.0
+    return Model(A=A, row_lower=row_lower, row_upper=row_upper, col_lower=col_lower,
+                 col_upper=col_upper, c=sign * c, c0=sign * objective_offset, cones=cones,
+                 G=G, h=h, affine=affine, name=name or model_name(path), source=str(path),
+                 objective_sign=sign, meta=meta)
+
+
+def _coo_csr(rows, cols, values, shape):
+    """CSR from lists of index and value arrays (duplicates summed)."""
+    if rows:
+        rows = np.concatenate(rows).astype(np.int64)
+        cols = np.concatenate(cols).astype(np.int64)
+        values = np.concatenate(values).astype(np.float64)
+    else:
+        rows = cols = np.zeros(0, dtype=np.int64)
+        values = np.zeros(0)
+    if len(rows) and (rows.min() < 0 or rows.max() >= shape[0] or cols.min() < 0
+                      or cols.max() >= shape[1]):
+        raise ValueError("coordinate outside the matrix")
+    return canonical_csr(sp.coo_matrix((values, (rows, cols)), shape=shape))
+
+
+def read_sdpa(path, name=None):
+    """Read an SDPA sparse file (.dat-s) in the primal form of the PSD variable X:
+
+        maximize <F0, X>  subject to  <Fi, X> = c_i (i = 1..m),  X psd (block diagonal)
+
+    (SDPA's dual problem, the one SDPLIB's optimal values refer to and ChainSDP solves; it
+    is stored as the minimization of -<F0, X>, objective_sign -1). Each block of X is a
+    direct cone: a PSD cone on its svec for a positive size of 2 or more, a nonnegative
+    cone for a negative size (a diagonal block: one column per diagonal entry) or size 1.
+    Entries are given for one triangle (svec_scale applies); duplicates are summed.
+    """
+    path = Path(path)
+    with _open_text(path) as handle:
+        lines = handle.readlines()
+    position = 0
+    while position < len(lines) and (not lines[position].strip()
+                                      or lines[position].lstrip()[0] in "\"*"):
+        position += 1
+    punctuation = str.maketrans({key: " " for key in ",(){}="})
+
+    def first_int(line):
+        return int(line.translate(punctuation).split()[0])
+
+    m = first_int(lines[position])
+    position += 1
+    while not lines[position].strip():
+        position += 1
+    n_blocks = first_int(lines[position])
+    tokens = "".join(lines[position + 1:]).translate(punctuation).split()
+    sizes = np.array([int(token) for token in tokens[:n_blocks]], dtype=np.int64)
+    numbers = np.array([float(token.replace("D", "e").replace("d", "e"))
+                        for token in tokens[n_blocks:]])
+    if np.any(sizes == 0) or len(numbers) < m or (len(numbers) - m) % 5:
+        raise ValueError(f"{path}: malformed SDPA file")
+    rhs = numbers[:m]
+    entries = numbers[m:].reshape(-1, 5)
+    dims = np.where(sizes > 0, sizes * (sizes + 1) // 2, -sizes)
+    offsets = np.concatenate([[0], np.cumsum(dims)])
+    n = int(offsets[-1])
+    matrix = entries[:, 0].astype(np.int64)
+    block = entries[:, 1].astype(np.int64) - 1
+    i = entries[:, 2].astype(np.int64) - 1
+    j = entries[:, 3].astype(np.int64) - 1
+    if (np.any(matrix < 0) or np.any(matrix > m) or np.any(block < 0)
+            or np.any(block >= n_blocks)):
+        raise ValueError(f"{path}: entry outside the matrices or blocks")
+    size = sizes[block]
+    order = np.abs(size)
+    if np.any(i < 0) or np.any(j < 0) or np.any(i >= order) or np.any(j >= order):
+        raise ValueError(f"{path}: entry outside its block")
+    diagonal = size < 0
+    if np.any(diagonal & (i != j)):
+        raise ValueError(f"{path}: off-diagonal entry in a diagonal block")
+    col = offsets[block] + np.where(diagonal, i, svec_index(i, j))
+    value = entries[:, 4] * np.where(diagonal, 1.0, svec_scale(i, j))
+    objective = matrix == 0
+    c = np.zeros(n)
+    np.add.at(c, col[objective], -value[objective])  # minimize -<F0, X>
+    A = _coo_csr([matrix[~objective] - 1], [col[~objective]], [value[~objective]], (m, n))
+    cones = []
+    for k, block_size in enumerate(sizes):
+        index = np.arange(offsets[k], offsets[k + 1])
+        if block_size >= 2:
+            cones.append(Cone("PSD", int(dims[k]), index=index, order=int(block_size)))
+        else:
+            cones.append(Cone("NONNEGATIVE", int(dims[k]), index=index))
+    return Model(A=A, row_lower=rhs, row_upper=rhs, col_lower=np.full(n, -np.inf),
+                 col_upper=np.full(n, np.inf), c=c, cones=cones, name=name or model_name(path),
+                 source=str(path), objective_sign=-1.0,
+                 meta={"format": "sdpa", "blocks": int(n_blocks)})
+
+
+def read_sos_npz(path, name=None):
+    """Read a ChainSDP SOS model (.npz) as ChainSDP's PreFOS route reads it
+    (GIPM apps/prefos_presolve.c, read_model):
+
+        maximize c'z  subject to  sum_k <A_rk, X_k> + (a z)_r = b_r,  X_k psd,  z free
+
+    Arrays: ``A`` (entries x 5: row, block, i, j, value; an off-diagonal value stands for
+    (i, j) and (j, i), so sqrt(2) times it in svec coordinates), ``a`` (row, column,
+    value) for the free columns z, ``b``, ``c`` (the cost of z), ``tI_size`` (block
+    orders), ``C`` (the PSD objective, which must be zero). Columns: z, then each block's
+    svec; duplicates are summed. Blocks of order 1 form one nonnegative direct cone, the
+    others PSD direct cones. The maximization is stored negated (objective_sign -1).
+    """
+    path = Path(path)
+    with np.load(path, allow_pickle=False) as data:
+        if not all(key in data.files for key in ("A", "b", "tI_size")):
+            raise ValueError(f"{path} is not an SOS model (A, b, tI_size)")
+        A_table = np.asarray(data["A"], dtype=np.float64).reshape(-1, 5)
+        a_table = (np.asarray(data["a"], dtype=np.float64).reshape(-1, 3) if "a" in data.files
+                   else np.zeros((0, 3)))
+        b = np.asarray(data["b"], dtype=np.float64).ravel()
+        cost = (np.asarray(data["c"], dtype=np.float64).ravel() if "c" in data.files
+                else np.zeros(0))
+        if "C" in data.files and np.any(np.asarray(data["C"]) != 0):
+            raise Unsupported("a nonzero PSD objective C (ChainSDP's PreFOS route takes C = 0)")
+        raw_orders = data["tI_size"].ravel()
+    orders = raw_orders.astype(np.int64)
+    if not np.array_equal(orders, raw_orders) or np.any(orders < 1):
+        raise ValueError(f"{path}: invalid PSD orders")
+    if not (np.isfinite(A_table).all() and np.isfinite(a_table).all() and np.isfinite(b).all()
+            and np.isfinite(cost).all()):
+        raise ValueError(f"{path}: nonfinite data")
+    for table, width in ((A_table, 4), (a_table, 2)):
+        if not np.array_equal(table[:, :width], np.floor(table[:, :width])):
+            raise ValueError(f"{path}: nonintegral coordinates")
+    m, n_free = len(b), len(cost)
+    dims = orders * (orders + 1) // 2
+    offsets = n_free + np.concatenate([[0], np.cumsum(dims)])
+    n = int(offsets[-1])
+    row, block, i, j = (A_table[:, k].astype(np.int64) for k in range(4))
+    if (np.any(block < 0) or np.any(block >= len(orders)) or np.any(i < 0) or np.any(j < 0)
+            or np.any(i >= orders[np.clip(block, 0, len(orders) - 1)])
+            or np.any(j >= orders[np.clip(block, 0, len(orders) - 1)])):
+        raise ValueError(f"{path}: PSD coefficient outside its block")
+    if np.any(a_table[:, 1] >= n_free):
+        raise ValueError(f"{path}: free coefficient outside the free columns")
+    A = _coo_csr([a_table[:, 0], row],
+                 [a_table[:, 1], offsets[block] + svec_index(i, j)],
+                 [a_table[:, 2], A_table[:, 4] * svec_scale(i, j)], (m, n))
+    cones = []
+    for k in np.flatnonzero(orders >= 2):
+        cones.append(Cone("PSD", int(dims[k]), index=np.arange(offsets[k], offsets[k + 1]),
+                          order=int(orders[k])))
+    singles = offsets[:-1][orders == 1]
+    if len(singles):
+        cones.append(Cone("NONNEGATIVE", len(singles), index=singles))
+    c = np.zeros(n)
+    c[:n_free] = -cost  # maximize c'z
+    return Model(A=A, row_lower=b, row_upper=b, col_lower=np.full(n, -np.inf),
+                 col_upper=np.full(n, np.inf), c=c, cones=cones, name=name or model_name(path),
+                 source=str(path), objective_sign=-1.0,
+                 meta={"format": "sos-npz", "free_columns": int(n_free),
+                       "psd_blocks": int(len(orders)), "order_one_blocks": int(len(singles))})
+
+
+def load_model(path, name=None):
+    """Read a model file by its name: .cbf (read_cbf), .dat-s (read_sdpa), .npz
+    (read_sos_npz), each optionally .gz (not .npz); anything else as MPS (load_mps)."""
+    lower = str(path).lower()
+    stem = lower[:-3] if lower.endswith(".gz") else lower
+    if stem.endswith(".cbf"):
+        return read_cbf(path, name)
+    if stem.endswith(".dat-s"):
+        return read_sdpa(path, name)
+    if stem.endswith(".npz"):
+        return read_sos_npz(path, name)
+    return load_mps(path, name)
 
 
 # ---- seeded generators with a planted KKT point -------------------------------------
