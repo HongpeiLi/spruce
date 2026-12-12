@@ -452,18 +452,44 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
     }
 }
 
+/* pf_implied_bound for both sides of x_j at once: the contribution of x_j and the
+ * activity of each row are read once, and the arithmetic is the same. */
 void pf_implied_sides(const PfWorkspace *ws, int32_t j, bool *lower, bool *upper)
 {
-    *lower = !pf_finite(ws->col_lo[j]);
-    *upper = !pf_finite(ws->col_hi[j]);
+    const double lo = ws->col_lo[j], hi = ws->col_hi[j];
+    const PfColTag tag = ws->col_tag[j];
+    *lower = !pf_finite(lo);
+    *upper = !pf_finite(hi);
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    const double *a = pf_matrix_vals(&ws->AT, j);
+    const double *vals = pf_matrix_vals(&ws->AT, j);
     for (int64_t p = 0; p < pf_ws_col_len(ws, j) && !(*lower && *upper); ++p)
     {
-        *lower = *lower || pf_ge(pf_implied_bound(ws, rows[p], j, a[p], PF_LOWER),
-                                 ws->col_lo[j], &ws->nm);
-        *upper = *upper || pf_le(pf_implied_bound(ws, rows[p], j, a[p], PF_UPPER),
-                                 ws->col_hi[j], &ws->nm);
+        const int32_t i = rows[p];
+        const double a = vals[p];
+        const PfContribution part = pf_contribution(a, lo, hi, tag);
+        const PfActivity *act = &ws->act[i];
+        const double min_rest = act->inf_min - part.min_inf > 0 ? -PF_INF
+                                : part.min_inf                  ? act->min
+                                               : act->min - part.min;
+        const double max_rest = act->inf_max - part.max_inf > 0 ? PF_INF
+                                : part.max_inf                  ? act->max
+                                               : act->max - part.max;
+        if (!*lower)
+        {
+            const double side = a > 0.0 ? ws->row_lo[i] : ws->row_hi[i];
+            const double rest = a > 0.0 ? max_rest : min_rest;
+            const double bound =
+                pf_finite(side) && pf_finite(rest) ? (side - rest) / a : -PF_INF;
+            *lower = pf_ge(bound, lo, &ws->nm);
+        }
+        if (!*upper)
+        {
+            const double side = a > 0.0 ? ws->row_hi[i] : ws->row_lo[i];
+            const double rest = a > 0.0 ? min_rest : max_rest;
+            const double bound =
+                pf_finite(side) && pf_finite(rest) ? (side - rest) / a : PF_INF;
+            *upper = pf_le(bound, hi, &ws->nm);
+        }
     }
 }
 
