@@ -199,10 +199,10 @@ static PfStatus factor_part(PfWorkspace *ws, const Block *b, bool *bounded)
             if (in_row[p] == j) continue;
             if (slot[in_row[p]] < 0)
             {
-                slot[in_row[p]] = (int32_t) sum.count;
                 status = pf_int_push(&cols, in_row[p]);
                 if (status == PF_OK) status = pf_dbl_push(&sum, 0.0);
                 if (status != PF_OK) break;
+                slot[in_row[p]] = (int32_t) (sum.count - 1);
             }
             sum.data[slot[in_row[p]]] += fabs(a[p]) / pivot;
         }
