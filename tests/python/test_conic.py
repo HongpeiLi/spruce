@@ -27,6 +27,7 @@ from audit import audit, chainsdp_audit, chainsdp_form  # noqa: E402
 from models import (Cone, Model, Unsupported, load_model, model_name, planted_conic,  # noqa: E402
                     read_cbf, read_sdpa, read_sos_npz, svec_index)
 from oracles import NoPresolve, PreFOS2Oracle, PreFOSv1Oracle, run_pipeline  # noqa: E402
+import run_corpus  # noqa: E402
 from solve import psd_load, solve_clarabel, solve_model  # noqa: E402
 
 V1_LIB = os.environ.get("PREFOS_V1_LIB") or prefos_v1.DEFAULT_LIBRARY
@@ -603,6 +604,15 @@ class CorpusRunner(unittest.TestCase):
             self.assertEqual(by_model["soc"]["reduced_cone_dim"], 3)
             self.assertIn("Conic models", result.stdout)
             self.assertIn("| none | 1 | 2 -> 2 | 3 -> 3 | 0 -> 0 |", result.stdout)
+            # several corpora: aggregates per corpus, and presolvers only where they ran
+            records = [{**r, "corpus": "corpus_y", "model": r["model"] + "_y"}
+                       for r in records if r["outcome"] == "sized"]
+            records += [{**records[0], "presolver": "v1-ipm"}]
+            records += [json.loads(line) for line in out.read_text().splitlines()]
+            text = run_corpus.summarize(records)
+            self.assertIn("| corpus_y | v1-ipm | 0 |", text)
+            self.assertNotIn("| corpus_x | v1-ipm |", text)
+            self.assertIn("| corpus_x | none | 1 | 2 -> 2 |", text)
 
 
 if __name__ == "__main__":

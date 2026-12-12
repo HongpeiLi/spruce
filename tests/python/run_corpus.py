@@ -336,6 +336,8 @@ def summarize(records, presolvers=None):
     for corpus, members in groups:
         for p in presolvers:
             recs = [g[p] for g in members if p in g]
+            if not recs and corpora:
+                continue  # a presolver not run on this corpus
             count = lambda *names: sum(1 for r in recs if r.get("outcome") in names)
             sized = [r for r in recs if _total(r, "reduced_") is not None and _total(r)]
             mean_ratio = (sum(_total(r, "reduced_") / _total(r) for r in sized) / len(sized)
@@ -371,7 +373,7 @@ def summarize(records, presolvers=None):
         ref = by_model[key].get("none", {})
         deviation = ref.get("reference_official_rel_diff")
         if deviation is not None and not deviation <= ref.get("objective_tolerance", 1e-6):
-            off.append(f"{key} ({deviation:.1e})")
+            off.append(f"{_label(key, corpora)} ({deviation:.1e})")
     if off:
         lines += ["", "Direct solves off the official optimum (objective_basis 'official' "
                   f"judges the others against it): {', '.join(off)}."]
