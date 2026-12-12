@@ -83,7 +83,7 @@ typedef struct
 
 enum
 {
-    SEEN = 1, /* a candidate column of this run */
+    SEEN = 1, /* a candidate column, or a row read, in this run */
     USED = 2, /* a row or column that is the pivot of a plan */
     TRY = 4   /* bits 2 and up count the pairs of a line tried */
 };
@@ -96,7 +96,9 @@ static bool try_line(uint8_t *flag)
     return true;
 }
 
-/* The scratch of one run. Rows cover ws->m; largest[i] < 0 until row i is read. */
+/* The scratch of one run. Rows cover ws->m; largest[i] and sum[i] hold once row i
+ * has SEEN. Only the flags and the levels start cleared: a run touches the rest
+ * only where it reads. */
 typedef struct
 {
     const PfWorkspace *ws;
@@ -142,18 +144,16 @@ static bool open_scan(Scan *s, const PfWorkspace *ws)
     s->row_level = calloc(m, sizeof(int32_t));
     s->col_level = calloc(n, sizeof(int32_t));
     s->factor_level = calloc(r, sizeof(int32_t));
-    if (!s->row_flag || !s->col_flag || !s->mark || !s->value || !s->largest ||
-        !s->sum || !s->row_level || !s->col_level || !s->factor_level)
-        return false;
-    for (size_t i = 0; i < m; ++i) s->largest[i] = -1.0;
-    return true;
+    return s->row_flag && s->col_flag && s->mark && s->value && s->largest &&
+           s->sum && s->row_level && s->col_level && s->factor_level;
 }
 
 /* Reads row i once per run: its largest |entry| and the sum of them, in the order
  * pf_substitute's own pivot test sums them. */
 static void read_row(Scan *s, int32_t i)
 {
-    if (s->largest[i] >= 0.0) return;
+    if (s->row_flag[i] & SEEN) return;
+    s->row_flag[i] |= SEEN;
     const double *vals = pf_matrix_vals(&s->ws->A, i);
     double largest = 0.0, sum = 0.0;
     for (int64_t k = 0; k < pf_ws_row_len(s->ws, i); ++k)
@@ -277,29 +277,59 @@ static bool sort_pairs(Scan *s)
     return true;
 }
 
+static int by_index(const void *x, const void *y)
+{
+    const int32_t a = *(const int32_t *) x, b = *(const int32_t *) y;
+    return (a > b) - (a < b);
+}
+
+/* Marks column j a candidate and lists it, once. */
+static void add_candidate(Scan *s, int32_t j, int32_t *list, int64_t *count)
+{
+    if (s->col_flag[j] & SEEN) return;
+    s->col_flag[j] |= SEEN;
+    list[(*count)++] = j;
+}
+
 /* The columns that changed and those of the rows that changed, each once and in
- * increasing order; the rows' columns are skipped when every live column is a
- * candidate already, as on the first run. */
+ * increasing order: the list sorted, or, when it holds more than a sixteenth of
+ * the columns (as on the first run, when the rows' columns are skipped because every
+ * live column is a candidate already), the marks scanned. */
 static bool screen_candidates(Scan *s, const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
-    int64_t live = 0;
+    int64_t entries = ctx->n_cols, live = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
-    {
         live += pf_ws_col_live(ws, ctx->cols[k]);
-        s->col_flag[ctx->cols[k]] |= SEEN;
-    }
-    for (int64_t k = 0; k < ctx->n_rows && live < ws->live_cols; ++k)
+    const bool every = live >= ws->live_cols;
+    for (int64_t k = 0; k < ctx->n_rows && !every; ++k)
+        if (pf_ws_row_live(ws, ctx->rows[k]))
+            entries += pf_ws_row_len(ws, ctx->rows[k]);
+    if (entries > ws->n) entries = ws->n;
+    int32_t *list = malloc((size_t) (entries > 0 ? entries : 1) * sizeof(int32_t));
+    if (!list) return false;
+    int64_t count = 0;
+    for (int64_t k = 0; k < ctx->n_cols; ++k)
+        add_candidate(s, ctx->cols[k], list, &count);
+    for (int64_t k = 0; k < ctx->n_rows && !every; ++k)
     {
         const int32_t i = ctx->rows[k];
         if (!pf_ws_row_live(ws, i)) continue;
         const int32_t *cols = pf_matrix_cols(&ws->A, i);
         for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q)
-            s->col_flag[cols[q]] |= SEEN;
+            add_candidate(s, cols[q], list, &count);
     }
-    for (int32_t j = 0; j < ws->n; ++j)
-        if ((s->col_flag[j] & SEEN) && !screen(s, j)) return false;
-    return sort_pairs(s);
+    bool ok = true;
+    if (16 * count > ws->n)
+        for (int32_t j = 0; j < ws->n && ok; ++j)
+            ok = !(s->col_flag[j] & SEEN) || screen(s, j);
+    else
+    {
+        qsort(list, (size_t) count, sizeof(int32_t), by_index);
+        for (int64_t k = 0; k < count && ok; ++k) ok = screen(s, list[k]);
+    }
+    free(list);
+    return ok && sort_pairs(s);
 }
 
 /* The latest batch among the lines that `line` of `matrix` names in `level`, or,
