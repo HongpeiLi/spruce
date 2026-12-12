@@ -3,44 +3,56 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Elimination (design §8, EXHAUSTIVE): proposes pf_eliminate(j, i, 0) for the
- * pairs of an equality row i and a substitutable column x_j of it that the row
- * removes entirely: x_j is implied free (pf_implied_free), each finite bound
- * implied by one of its rows, so that no bound row is left. The pivot passes the
- * shared test of pf_substitution_pivot against the row (size, growth, the Hessian)
- * and reaches nm.pivot of the largest entry of column j. The primitive checks all
- * of it again at commit, with the exact fill.
+/* Elimination (design §8, EXHAUSTIVE): proposes pf_eliminate(j, i, 0) for pairs of
+ * an equality row i and a substitutable column x_j of it whose substitution does
+ * not grow nnz(A) + nnz(Q). When x_j is implied free (pf_implied_free) the row
+ * goes; otherwise the bounds that its rows do not imply stay as sides of what is
+ * left of the row, a bound row, which the count keeps. The pivot passes the shared
+ * test of pf_substitution_pivot against the row (size, growth, the Hessian) and
+ * reaches nm.pivot of the largest entry of column j. The primitive checks all of
+ * it again at commit, with the exact fill.
  *
- * Candidates. A pair depends on row i (its sides and entries), on the rows of x_j
- * (their entries, and the activities by which they imply its bounds) and on the
- * terms of x_j in Q and R. The rule takes the columns that changed and the columns
- * of the rows that changed, in increasing order, and screens each with its
- * equality rows: one pass over the column for its largest entry and its implied
- * bounds, and one over each of its rows, once per run, for the row's largest entry
- * and the sum of its magnitudes. A change in any row of x_j therefore makes its
- * pairs candidates again. Rows of two entries and columns of one belong to the
- * doubleton and singleton rules (FAST), which try them first, and are left out.
- * A column keeps its best PF_ELIMINATION_TRIES pairs.
+ * What a pair depends on. Its count of fill in A and its test of tiny entries
+ * depend on the coefficients of row i and of the other rows of x_j, and on |Q_j|:
+ * they change only when one of these lines changes its entries or Q_j its length
+ * (`alters`: sizes, coefficients and sides of rows, sizes and locks of columns).
+ * The credit of the row, removed or kept, depends on implied freeness, that is on
+ * the activities of the rows of x_j and on the bounds of x_j. The rule keeps, per
+ * column, a memo of what the coefficients alone settle (design §2, principle 6):
+ * MEMO_REFUSED, its pairs grow the problem even with the row removed or write a
+ * tiny entry; MEMO_BOUNDED, they grow it with the row kept but not removed. A run
+ * first clears the memo of the columns of the altered lines. A refused column is
+ * then skipped until its lines change; a bounded one is counted again only once it
+ * is implied free. Activities that move, which propagation makes everywhere, cost
+ * a look at each candidate column and nothing more.
  *
- * Order. Markowitz: (|row i| - 1)(|col j| - 1) + (|row i| - 1) |Q_j|, then the
- * column outside Q and R, then the larger pivot relative to its row (order_key);
- * then the lower column, and the order of the rows within it. A stable radix sort
- * of the keys gives it in a few passes over the pairs.
+ * Candidates are the columns that changed and the columns of the rows that
+ * changed, screened in index order: a column of two entries or more in an equality
+ * row of three or more, with each row whose pivot passes. Rows of two entries and
+ * columns of one belong to the doubleton and singleton rules (FAST). A column keeps
+ * its best PF_ELIMINATION_TRIES pairs.
  *
- * Selection. In that order, a row or a column is tried at most PF_ELIMINATION_TRIES
- * times per run and is the pivot of one plan at most. A pair is counted first:
- * its fill in A exactly as the primitive counts it, cancellations included, which
- * structured rows have often, less the entries of Q_j, and whether it writes an
- * entry below nm.tiny times the largest of its row; the update of Q is left to the
- * primitive. A pair that fails is passed over, and its row and column stay free for
- * their next pairs. The footprint of a plan, the lines its commit writes, is the
- * rows of x_j (in A), the columns of row i and of Q_j (their lines of A' and Q,
- * costs and locks) and the rows of R that hold x_j. A plan's batch is one more than
- * the latest batch of any line of its footprint (level scheduling): the plans of a
- * batch have disjoint footprints, and of two plans that share a line, the earlier
- * in Markowitz order commits first. Plans go out batch by batch and commit in that
- * order; one that an earlier batch made stale rejects itself in the primitive
- * (design §12.6).
+ * Order. The implied-free columns, whose row goes, before the others; then
+ * Markowitz: (|row i| - 1)(|col j| - 1) + (|row i| - 1) |Q_j|; then the columns
+ * outside Q and R, then the larger pivot relative to its row (order_key); then the
+ * lower column, and the order of the rows within it. A stable radix sort of the
+ * keys gives it. Bound rows thus take only the rows and columns that removed rows
+ * leave: interleaved by count, they took rows from better pivots (CONT-300 lost
+ * 296 nonzeros that way).
+ *
+ * Selection. In that order, a row or a column is tried at most
+ * PF_ELIMINATION_TRIES times per run and pivots once at most. A pair is counted as
+ * the primitive counts it, entry by entry through pf_combine, less the entries of
+ * Q_j and the credit of its row; the update of Q is left to the primitive. A pair
+ * that fails is passed over, and its row and column stay free for their next
+ * pairs. The footprint of a plan, the lines its commit writes, is the rows of
+ * x_j (in A), the columns of row i and of Q_j (their lines of A' and Q, costs and
+ * locks) and the rows of R that hold x_j. A plan's batch is one more than the
+ * latest batch of any line of its footprint (level scheduling, design §12.6);
+ * plans go out batch by batch. A plan of a later batch was counted on rows an
+ * earlier batch may rewrite, and rejects itself at commit if it no longer holds;
+ * half do on grid models, at the cost of one count each. Leaving them to the next
+ * run instead lost reductions: FAST acts on the rewritten rows in between.
  *
  * Work. Counting a pair reads row i and the rows of x_j. Committing it costs about
  * |row i| + |row r| for each other row r of x_j, and, in Q, (|row i| - 1)(|row i|
@@ -51,6 +63,27 @@
 
 #include <stdlib.h>
 #include <string.h>
+
+/* Pairs kept per column, and tried per row and per column, in one run. */
+#define PF_ELIMINATION_TRIES 2
+
+enum
+{
+    MEMO_REFUSED = 1, /* grows the problem, or writes a tiny entry, row removed */
+    MEMO_BOUNDED = 2  /* grows the problem with the row kept, not removed */
+};
+
+enum
+{
+    SEEN = 1, /* a candidate column, or a row read, in this run */
+    USED = 2, /* a row or column that is the pivot of a plan */
+    TRY = 4   /* bits 2 and up count the pairs of a line tried */
+};
+
+/* A column's pairs refused in this run, and whether one was refused only because
+ * its row stays. */
+#define REFUSED_COUNT 0x7f
+#define REFUSED_BOUNDED 0x80
 
 static int32_t later(int32_t a, int32_t b)
 {
@@ -67,9 +100,10 @@ static bool enabled(const PfOptions *o)
  * ties by column, then by the rank of the row within its column. */
 typedef struct
 {
-    uint64_t key;
-    double pivot; /* a_ij */
+    uint32_t key;
     int32_t row, col;
+    uint8_t free;  /* x_j implied free: the row goes */
+    uint8_t pairs; /* pairs of the column */
 } Pair;
 
 typedef struct
@@ -77,16 +111,6 @@ typedef struct
     int64_t order;
     int32_t row, col, batch;
 } Choice;
-
-/* Pairs tried per row and per column in one run. */
-#define PF_ELIMINATION_TRIES 2
-
-enum
-{
-    SEEN = 1, /* a candidate column, or a row read, in this run */
-    USED = 2, /* a row or column that is the pivot of a plan */
-    TRY = 4   /* bits 2 and up count the pairs of a line tried */
-};
 
 /* Counts a try of the line with this flag; false once it has had its tries. */
 static bool try_line(uint8_t *flag)
@@ -97,15 +121,16 @@ static bool try_line(uint8_t *flag)
 }
 
 /* The scratch of one run. Rows cover ws->m; largest[i] and sum[i] hold once row i
- * has SEEN. Only the flags and the levels start cleared: a run touches the rest
- * only where it reads. */
+ * has SEEN. Only the flags, the counts of refusals and the levels start cleared: a
+ * run touches the rest only where it reads. */
 typedef struct
 {
     const PfWorkspace *ws;
-    uint8_t *row_flag, *col_flag;
+    uint8_t *memo; /* the rule's, per column, from run to run */
+    uint8_t *row_flag, *col_flag, *refused;
     double *largest, *sum; /* per row: its largest |entry| and its sum of them */
     int32_t *row_level, *col_level, *factor_level; /* latest batch per line */
-    int32_t *mark, stamp; /* per column: the stamp of the row last scattered */
+    int32_t *mark, stamp; /* per column: the stamp of the row last marked */
     double *value;        /* per column: its entry in that row */
     Pair *pairs;
     int64_t n_pairs, pair_capacity;
@@ -117,6 +142,7 @@ static void close_scan(Scan *s)
 {
     free(s->row_flag);
     free(s->col_flag);
+    free(s->refused);
     free(s->mark);
     free(s->value);
     free(s->largest);
@@ -128,15 +154,18 @@ static void close_scan(Scan *s)
     free(s->choices);
 }
 
-static bool open_scan(Scan *s, const PfWorkspace *ws)
+static bool open_scan(Scan *s, const PfContext *ctx)
 {
+    const PfWorkspace *ws = ctx->ws;
     memset(s, 0, sizeof(*s));
     s->ws = ws;
+    s->memo = ctx->memo;
     const size_t m = (size_t) (ws->m > 0 ? ws->m : 1);
     const size_t n = (size_t) (ws->n > 0 ? ws->n : 1);
     const size_t r = (size_t) (ws->R.rows > 0 ? ws->R.rows : 1);
     s->row_flag = calloc(m, 1);
     s->col_flag = calloc(n, 1);
+    s->refused = calloc(n, 1);
     s->mark = calloc(n, sizeof(int32_t));
     s->value = malloc(n * sizeof(double));
     s->largest = malloc(m * sizeof(double));
@@ -144,8 +173,25 @@ static bool open_scan(Scan *s, const PfWorkspace *ws)
     s->row_level = calloc(m, sizeof(int32_t));
     s->col_level = calloc(n, sizeof(int32_t));
     s->factor_level = calloc(r, sizeof(int32_t));
-    return s->row_flag && s->col_flag && s->mark && s->value && s->largest &&
-           s->sum && s->row_level && s->col_level && s->factor_level;
+    return s->memo && s->row_flag && s->col_flag && s->refused && s->mark &&
+           s->value && s->largest && s->sum && s->row_level && s->col_level &&
+           s->factor_level;
+}
+
+/* Clears the memo of the altered columns and of the columns of the altered rows:
+ * what their coefficients settled may no longer hold. */
+static void forget(const PfContext *ctx)
+{
+    const PfWorkspace *ws = ctx->ws;
+    for (int64_t k = 0; k < ctx->n_altered_cols; ++k)
+        ctx->memo[ctx->altered_cols[k]] = 0;
+    for (int64_t k = 0; k < ctx->n_altered_rows; ++k)
+    {
+        const int32_t i = ctx->altered_rows[k];
+        if (!pf_ws_row_live(ws, i)) continue;
+        const int32_t *cols = pf_matrix_cols(&ws->A, i);
+        for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q) ctx->memo[cols[q]] = 0;
+    }
 }
 
 /* Reads row i once per run: its largest |entry| and the sum of them, in the order
@@ -174,9 +220,9 @@ static bool push_pair(Scan *s, Pair pair)
     return true;
 }
 
-/* Whether pf_eliminate would accept x_j, implied free with coefficient a, and row
- * i, the fill aside: an equality of three entries or more whose pivot test x_j
- * passes, against the row and against `largest`, the largest entry of column j. */
+/* Whether pf_eliminate would accept x_j, with coefficient a, and row i, the fill
+ * aside: an equality of three entries or more whose pivot test x_j passes, against
+ * the row and against `largest`, the largest entry of column j. */
 static bool acceptable(Scan *s, int32_t i, int32_t j, double a, double largest)
 {
     const PfWorkspace *ws = s->ws;
@@ -187,25 +233,29 @@ static bool acceptable(Scan *s, int32_t i, int32_t j, double a, double largest)
     return pf_substitution_pivot(ws, j, a, s->largest[i], s->sum[i] - fabs(a));
 }
 
-/* The order of the pairs as one key: the Markowitz count (|row i| - 1)(|col j| -
- * 1) + (|row i| - 1) |Q_j|, then columns outside Q and R, then the larger pivot
- * relative to its row, in 23 bits. Counts beyond 2^40 compare as equal. */
-static uint64_t order_key(int64_t count, bool quadratic, double ratio)
+/* The order of the pairs as one key: the implied-free columns, whose row goes,
+ * before the others, so that bound rows take only what removed rows leave; then
+ * the Markowitz count (|row i| - 1)(|col j| - 1) + (|row i| - 1) |Q_j|, then the
+ * columns outside Q and R, then the larger pivot relative to its row, in 8 bits.
+ * Counts beyond 2^22 compare as equal. */
+static uint32_t order_key(int64_t count, bool free, bool quadratic, double ratio)
 {
-    const uint64_t limit = ((uint64_t) 1 << 40) - 1,
-                   steps = ((uint64_t) 1 << 23) - 1;
-    const uint64_t capped = count < (int64_t) limit ? (uint64_t) count : limit;
-    const uint64_t ratio_steps = (uint64_t) (pf_min(ratio, 1.0) * (double) steps);
-    return capped << 24 | (uint64_t) quadratic << 23 | (steps - ratio_steps);
+    const int64_t limit = ((int64_t) 1 << 22) - 1;
+    const uint32_t capped = (uint32_t) (count < limit ? count : limit);
+    const uint32_t steps = (uint32_t) (pf_min(ratio, 1.0) * 255.0);
+    return (uint32_t) !free << 31 | capped << 9 | (uint32_t) quadratic << 8 |
+           (255 - steps);
 }
 
 /* Screens column j with each of its rows and keeps its best PF_ELIMINATION_TRIES
- * pairs (no pair after them is tried, below); false when memory runs out. */
+ * pairs (no pair after them is tried, below), unless its memo settles it; false
+ * when memory runs out. */
 static bool screen(Scan *s, int32_t j)
 {
     const PfWorkspace *ws = s->ws;
     const int64_t len = pf_ws_col_len(ws, j);
-    if (!pf_ws_col_live(ws, j) || !pf_col_substitutable(ws->col_tag[j]) || len < 2)
+    if (s->memo[j] == MEMO_REFUSED || !pf_ws_col_live(ws, j) ||
+        !pf_col_substitutable(ws->col_tag[j]) || len < 2)
         return true;
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *a = pf_matrix_vals(&ws->AT, j);
@@ -217,7 +267,9 @@ static bool screen(Scan *s, int32_t j)
         equality = equality || ((ws->row_tag[rows[p]] & PF_ROW_EQ) &&
                                 pf_ws_row_len(ws, rows[p]) >= 3);
     }
-    if (!equality || !pf_implied_free(ws, j)) return true;
+    if (!equality) return true;
+    const bool free = pf_implied_free(ws, j);
+    if (s->memo[j] == MEMO_BOUNDED && !free) return true;
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
     const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
     Pair best[PF_ELIMINATION_TRIES];
@@ -227,9 +279,9 @@ static bool screen(Scan *s, int32_t j)
         const int32_t i = rows[p];
         if (!acceptable(s, i, j, a[p], largest)) continue;
         const int64_t others = pf_ws_row_len(ws, i) - 1;
-        Pair pair = {order_key(others * (len - 1) + others * in_q, quadratic,
+        Pair pair = {order_key(others * (len - 1) + others * in_q, free, quadratic,
                                fabs(a[p]) / s->largest[i]),
-                     a[p], i, j};
+                     i, j, free, 0};
         for (int t = 0; t < kept; ++t) /* into the best, in order of key and row */
             if (pair.key < best[t].key ||
                 (pair.key == best[t].key && i < best[t].row))
@@ -241,39 +293,51 @@ static bool screen(Scan *s, int32_t j)
         if (kept < PF_ELIMINATION_TRIES) best[kept++] = pair;
     }
     for (int t = 0; t < kept; ++t)
+    {
+        best[t].pairs = (uint8_t) kept;
         if (!push_pair(s, best[t])) return false;
+    }
     return true;
 }
 
-/* Stable sort of the pairs by key: an LSD radix sort over bytes that skips the bytes
- * every key shares. */
+/* Stable sort of the pairs by key: an LSD radix sort over digits of 8 bits, or of
+ * 16 for many pairs, that skips the digits every key shares. */
 static bool sort_pairs(Scan *s)
 {
     const int64_t n = s->n_pairs;
     if (n < 2) return true;
+    const int bits = n > (1 << 16) ? 16 : 8;
+    const uint32_t mask = (1u << bits) - 1u;
     Pair *from = s->pairs, *to = malloc((size_t) n * sizeof(Pair));
-    if (!to) return false;
-    Pair *const scratch = to;
-    for (int shift = 0; shift < 64; shift += 8)
+    int64_t *count = malloc(((size_t) mask + 1) * sizeof(int64_t));
+    if (!to || !count)
     {
-        int64_t count[256] = {0};
-        for (int64_t k = 0; k < n; ++k) ++count[(from[k].key >> shift) & 0xff];
-        if (count[(from[0].key >> shift) & 0xff] == n) continue;
+        free(to);
+        free(count);
+        return false;
+    }
+    Pair *const scratch = to;
+    for (int shift = 0; shift < 32; shift += bits)
+    {
+        memset(count, 0, ((size_t) mask + 1) * sizeof(int64_t));
+        for (int64_t k = 0; k < n; ++k) ++count[(from[k].key >> shift) & mask];
+        if (count[(from[0].key >> shift) & mask] == n) continue;
         int64_t sum = 0;
-        for (int d = 0; d < 256; ++d)
+        for (uint32_t d = 0; d <= mask; ++d)
         {
             const int64_t c = count[d];
             count[d] = sum;
             sum += c;
         }
         for (int64_t k = 0; k < n; ++k)
-            to[count[(from[k].key >> shift) & 0xff]++] = from[k];
+            to[count[(from[k].key >> shift) & mask]++] = from[k];
         Pair *swap = from;
         from = to;
         to = swap;
     }
     if (from != s->pairs) memcpy(s->pairs, from, (size_t) n * sizeof(Pair));
     free(scratch);
+    free(count);
     return true;
 }
 
@@ -293,8 +357,8 @@ static void add_candidate(Scan *s, int32_t j, int32_t *list, int64_t *count)
 
 /* The columns that changed and those of the rows that changed, each once and in
  * increasing order: the list sorted, or, when it holds more than a sixteenth of
- * the columns (as on the first run, when the rows' columns are skipped because every
- * live column is a candidate already), the marks scanned. */
+ * the columns (as on the first run, when the rows' columns are skipped because
+ * every live column is a candidate already), the marks scanned. */
 static bool screen_candidates(Scan *s, const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
@@ -361,8 +425,9 @@ static int32_t footprint(Scan *s, int32_t i, int32_t j, int32_t batch)
     return latest;
 }
 
-/* Stamps the columns of row r in the mark, with their entries. */
-static void mark_row(Scan *s, int32_t r)
+/* Marks row i, with its entries, and gives its smallest and largest |entry| other
+ * than x_j. */
+static void mark_row(Scan *s, int32_t i, int32_t j, double *low, double *high)
 {
     const PfWorkspace *ws = s->ws;
     if (s->stamp == INT32_MAX)
@@ -371,63 +436,99 @@ static void mark_row(Scan *s, int32_t r)
         s->stamp = 0;
     }
     ++s->stamp;
-    const int32_t *cols = pf_matrix_cols(&ws->A, r);
-    const double *vals = pf_matrix_vals(&ws->A, r);
-    for (int64_t k = 0; k < pf_ws_row_len(ws, r); ++k)
+    const int32_t *cols = pf_matrix_cols(&ws->A, i);
+    const double *vals = pf_matrix_vals(&ws->A, i);
+    *low = PF_INF;
+    *high = 0.0;
+    for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
     {
         s->mark[cols[k]] = s->stamp;
         s->value[cols[k]] = vals[k];
+        if (cols[k] == j) continue;
+        *low = pf_min(*low, fabs(vals[k]));
+        *high = pf_max(*high, fabs(vals[k]));
     }
 }
 
-/* The change of nnz(A) that row r undergoes when it takes `scale` times row i and
- * loses x_j, counted as pf_ws_combine_fill counts it, entry by entry through
- * pf_combine; false, with the count, when it would write an entry below nm.tiny
- * times the largest entry of row r, which pf_eliminate refuses. */
-static bool combination(Scan *s, int32_t r, int32_t i, int32_t j, double scale,
-                        int64_t *fill)
+/* The smallest and largest |scale a_ik| over the entries of row i, other than x_j,
+ * that row r lacks: one pass over row i, each looked up in row r. */
+static void gained_extremes(const Scan *s, int32_t r, int32_t i, int32_t j,
+                            double scale, double *low, double *high)
 {
     const PfWorkspace *ws = s->ws;
-    mark_row(s, r);
-    double smallest = PF_INF, largest = 0.0;
-    const double *in_r = pf_matrix_vals(&ws->A, r);
-    for (int64_t k = 0; k < pf_ws_row_len(ws, r); ++k)
-        largest = pf_max(largest, fabs(in_r[k]));
     const int32_t *cols = pf_matrix_cols(&ws->A, i);
     const double *vals = pf_matrix_vals(&ws->A, i);
-    *fill -= 1; /* x_j */
+    *low = PF_INF;
+    *high = 0.0;
     for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
-    {
-        if (cols[k] == j) continue;
-        const bool shared = s->mark[cols[k]] == s->stamp;
-        const double old = shared ? s->value[cols[k]] : 0.0;
-        const double value = pf_combine(old, scale, vals[k], &ws->nm);
-        *fill += (value != 0.0) - (old != 0.0);
-        if (value == 0.0 || value == old) continue;
-        smallest = pf_min(smallest, fabs(value));
-        largest = pf_max(largest, fabs(value));
-    }
-    return !(smallest < ws->nm.tiny * largest);
+        if (cols[k] != j && pf_matrix_find(&ws->A, &ws->AT, r, cols[k]) < 0)
+        {
+            *low = pf_min(*low, fabs(scale * vals[k]));
+            *high = pf_max(*high, fabs(scale * vals[k]));
+        }
 }
 
-/* The change of nnz(A) + nnz(Q) that eliminating x_j, with coefficient `pivot`,
- * through row i makes, the update of Q aside, at which the primitive may still
- * refuse it: each other row of x_j combines with row i (combination), row i goes,
- * and so do the entries of Q_j. A combination that writes a tiny entry makes the
- * count INT64_MAX. One pass over row i and over each row of x_j per row of x_j,
- * which is added to *work. */
-static int64_t fill_of(Scan *s, int32_t i, int32_t j, double pivot, double *work)
+/* The change of nnz(A) that row r undergoes when it takes `scale` times row i, which
+ * the mark holds, and loses x_j, counted as pf_ws_combine_fill counts it, entry by
+ * entry through pf_combine, in one pass over row r; false, with the count, when it
+ * would write an entry below nm.tiny times the largest entry of row r afterwards,
+ * which pf_eliminate refuses. The entries row r gains, |scale a_ik|, lie within
+ * |scale| [low, high], the extremes of row i; they are looked at one by one only
+ * when those bounds do not settle the test. */
+static bool combination(const Scan *s, int32_t r, int32_t i, int32_t j, double scale,
+                        double low, double high, int64_t *fill)
 {
     const PfWorkspace *ws = s->ws;
-    const int64_t len = pf_ws_row_len(ws, i);
-    int64_t fill = -len - (ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0);
+    const int32_t *at = pf_matrix_cols(&ws->A, r);
+    const double *v = pf_matrix_vals(&ws->A, r);
+    double smallest = PF_INF, largest = 0.0;
+    int64_t shared = 0;
+    for (int64_t k = 0; k < pf_ws_row_len(ws, r); ++k)
+    {
+        largest = pf_max(largest, fabs(v[k]));
+        if (at[k] == j || s->mark[at[k]] != s->stamp) continue;
+        ++shared;
+        const double value = pf_combine(v[k], scale, s->value[at[k]], &ws->nm);
+        if (value == 0.0)
+            *fill -= 1;
+        else if (value != v[k])
+        {
+            smallest = pf_min(smallest, fabs(value));
+            largest = pf_max(largest, fabs(value));
+        }
+    }
+    const int64_t gained = pf_ws_row_len(ws, i) - 1 - shared;
+    *fill += gained - 1; /* the entries row r lacks join it, and x_j leaves */
+    const double tiny = ws->nm.tiny;
+    if (smallest < tiny * largest) return false;
+    if (gained == 0) return true;
+    const double a = fabs(scale);
+    if (pf_min(smallest, a * low) >= tiny * pf_max(largest, a * high)) return true;
+    double gained_low, gained_high;
+    gained_extremes(s, r, i, j, scale, &gained_low, &gained_high);
+    return !(pf_min(smallest, gained_low) < tiny * pf_max(largest, gained_high));
+}
+
+/* The structural fill of eliminating x_j through row i: the change of nnz(A) the
+ * combinations make, less the entries of Q_j, before the credit of the row; the
+ * update of Q is left to the primitive. INT64_MAX when a combination writes a tiny
+ * entry. The rows read go to *work. */
+static int64_t fill_of(Scan *s, int32_t i, int32_t j, double *work)
+{
+    const PfWorkspace *ws = s->ws;
+    double low, high;
+    mark_row(s, i, j, &low, &high);
+    const double pivot = s->value[j];
+    int64_t fill = -(ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0);
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *a = pf_matrix_vals(&ws->AT, j);
+    *work += (double) pf_ws_row_len(ws, i);
     for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
     {
         if (rows[p] == i) continue;
-        *work += (double) (len + pf_ws_row_len(ws, rows[p]));
-        if (!combination(s, rows[p], i, j, -a[p] / pivot, &fill)) return INT64_MAX;
+        *work += (double) pf_ws_row_len(ws, rows[p]);
+        if (!combination(s, rows[p], i, j, -a[p] / pivot, low, high, &fill))
+            return INT64_MAX;
     }
     return fill;
 }
@@ -444,6 +545,19 @@ static int64_t work_of(const PfWorkspace *ws, int32_t i, int32_t j)
     return work + (in_q > 0 ? (len - 1) * (len - 1 + in_q) : 0);
 }
 
+/* Records a refused pair; once every pair of its column is refused, the memo keeps
+ * why: refused with the row removed, or, for a column that is not implied free,
+ * for one of them only with the row kept. */
+static void refuse(Scan *s, const Pair *pair, bool removed_too)
+{
+    uint8_t *r = &s->refused[pair->col];
+    const uint8_t bounded =
+        (uint8_t) ((*r | (removed_too ? 0 : REFUSED_BOUNDED)) & REFUSED_BOUNDED);
+    *r = (uint8_t) (((*r & REFUSED_COUNT) + 1) | bounded);
+    if ((*r & REFUSED_COUNT) == pair->pairs)
+        s->memo[pair->col] = bounded ? MEMO_BOUNDED : MEMO_REFUSED;
+}
+
 static int by_batch(const void *x, const void *y)
 {
     const Choice *a = x, *b = y;
@@ -451,9 +565,9 @@ static int by_batch(const void *x, const void *y)
     return (a->order > b->order) - (a->order < b->order);
 }
 
-/* Takes the pairs in Markowitz order, one per row and per column, whose fill in A,
- * less the entries of Q_j, is not positive, until the work reaches the budget, and
- * gives each its batch. */
+/* Takes the pairs in Markowitz order, one per row and per column, whose fill, less
+ * the credit of the row (all of it when the row goes, x_j's entry when it stays),
+ * is not positive, until the work reaches the budget, and gives each its batch. */
 static bool select_pivots(Scan *s, double budget)
 {
     s->choices = malloc((size_t) (s->n_pairs > 0 ? s->n_pairs : 1) * sizeof(Choice));
@@ -461,11 +575,18 @@ static bool select_pivots(Scan *s, double budget)
     double work = 0.0;
     for (int64_t k = 0; k < s->n_pairs && work <= budget; ++k)
     {
-        const int32_t i = s->pairs[k].row, j = s->pairs[k].col;
+        const Pair *pair = &s->pairs[k];
+        const int32_t i = pair->row, j = pair->col;
         if ((s->row_flag[i] & USED) || (s->col_flag[j] & USED) ||
-            !try_line(&s->row_flag[i]) || !try_line(&s->col_flag[j]) ||
-            fill_of(s, i, j, s->pairs[k].pivot, &work) > 0)
+            !try_line(&s->row_flag[i]) || !try_line(&s->col_flag[j]))
             continue;
+        const int64_t len = pf_ws_row_len(s->ws, i);
+        const int64_t fill = fill_of(s, i, j, &work);
+        if (fill > (pair->free ? len : 1))
+        {
+            refuse(s, pair, fill > len);
+            continue;
+        }
         const int32_t batch = footprint(s, i, j, 0) + 1;
         s->row_flag[i] |= USED;
         s->col_flag[j] |= USED;
@@ -484,17 +605,24 @@ static void find(const PfContext *ctx)
     Scan s;
     const double budget =
         ctx->options->elimination_work * (double) (ws->A.nnz + ws->Q.nnz);
-    bool ok =
-        open_scan(&s, ws) && screen_candidates(&s, ctx) && select_pivots(&s, budget);
+    bool ok = open_scan(&s, ctx);
+    if (ok) forget(ctx);
+    ok = ok && screen_candidates(&s, ctx) && select_pivots(&s, budget);
     for (int64_t k = 0; ok && k < s.n_choices; ++k)
         pf_plan_eliminate(ctx->plans, s.choices[k].col, s.choices[k].row, 0);
     if (!ok) ctx->plans->failed = true;
     close_scan(&s);
 }
 
+/* The changes that alter what the memo holds: the entries of a row or a column,
+ * the sides of a row (whether it is an equality), the terms of a column in Q or
+ * R (reported as its locks). */
+#define PF_ELIMINATION_ALTERS                                                       \
+    (PF_CHANGE(PF_ROW_SIZE) | PF_CHANGE(PF_ROW_COEFS) | PF_CHANGE(PF_ROW_SIDES) |   \
+     PF_CHANGE(PF_COL_SIZE) | PF_CHANGE(PF_COL_LOCKS))
+
 const PfRule pf_rule_elimination = {
     "elimination", PF_EXHAUSTIVE,
-    PF_CHANGE(PF_ROW_SIZE) | PF_CHANGE(PF_ROW_COEFS) | PF_CHANGE(PF_ROW_SIDES) |
-        PF_CHANGE(PF_ROW_ACTIVITY) | PF_CHANGE(PF_COL_SIZE) |
-        PF_CHANGE(PF_COL_BOUNDS) | PF_CHANGE(PF_COL_LOCKS),
+    PF_ELIMINATION_ALTERS | PF_CHANGE(PF_ROW_ACTIVITY) | PF_CHANGE(PF_COL_BOUNDS) |
+        PF_ALTERS(PF_ELIMINATION_ALTERS),
     enabled, find};
