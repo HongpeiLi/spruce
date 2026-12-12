@@ -6,7 +6,9 @@
 For each model: the original size, the direct solve (presolver 'none', the
 reference), and for each presolver the reduced size, the presolve time, the agreement of
 the recovered objective with the reference, and the audit of the recovered point on the
-original model (oracles.run_pipeline). One JSON record per (model, presolver) goes to
+original model (oracles.run_pipeline). With --optima, the recovered objective is compared
+with the model's known (official) optimum where the file has one, and the record keeps the
+direct solve's deviation from it. One JSON record per (model, presolver) goes to
 --out; a Markdown summary goes to --summary and stdout. Sizes count nnz(A) and nnz(Q)
 (upper triangle) and are ranked by their sum. LPs are solved with HiGHS; models with a
 quadratic objective with Clarabel (--qp-solver clarabel, the default) or HiGHS.
@@ -19,6 +21,7 @@ until its library exports the API.
 Examples:
     python run_corpus.py --list corpus_smoke.txt --out /scratch/$USER/smoke.jsonl
     python run_corpus.py --list corpus_regression.txt --shard-index 3 --shard-count 8 ...
+    python run_corpus.py --list corpus_qp_mm.txt --optima optima_mm.txt ...
     python run_corpus.py --summarize results-*.jsonl
     python run_corpus.py --summarize results-*.jsonl --compare v1-ipm:prefos2-ipm
 """
@@ -89,7 +92,7 @@ def worker(args):
         oracle = make_oracle(name, args.pslp_lib, args.v1_lib, args.prefos2_lib,
                              args.v1_tolerance, args.prefos2_tolerance)
         record = run_pipeline(oracle, model, reference, solve_options, args.objective_tolerance,
-                              args.audit_tolerance)
+                              args.audit_tolerance, args.optimum)
         record.update(model_path=str(args.model), load_seconds=load_seconds,
                       integer_markers_dropped=model.n_integer,
                       objective_sign=model.objective_sign)
@@ -103,7 +106,7 @@ def worker(args):
 # ---- driver -----------------------------------------------------------------------------
 
 
-def _worker_command(args, model, presolvers, reference):
+def _worker_command(args, model, presolvers, reference, optimum=None):
     command = [sys.executable, str(Path(__file__).resolve()), "--worker", "--model", str(model),
                "--presolvers", ",".join(presolvers), "--threads", str(args.threads),
                "--qp-solver", args.qp_solver,
@@ -120,6 +123,8 @@ def _worker_command(args, model, presolvers, reference):
             command += [flag, value]
     if reference is not None:
         command += ["--reference-json", json.dumps(_clean(reference))]
+    if optimum is not None:
+        command += ["--optimum", repr(optimum)]
     return command
 
 
@@ -142,15 +147,17 @@ def _tail(text, lines=15):
     return "\n".join((text or "").strip().splitlines()[-lines:])
 
 
-def run_model(args, model_path, presolvers, write):
-    """Run one model through the presolvers in child processes; write each record."""
+def run_model(args, model_path, presolvers, write, optima=None):
+    """Run one model through the presolvers in child processes; write each record.
+    ``optima`` maps model names to known optimal objectives (read_optima)."""
     from models import model_name
 
     name = model_name(model_path)  # as load_mps names the model
+    optimum = (optima or {}).get(name)
     remaining = list(presolvers)
     reference = None
     while remaining:
-        command = _worker_command(args, model_path, remaining, reference)
+        command = _worker_command(args, model_path, remaining, reference, optimum)
         timed_out = False
         start = time.perf_counter()
         try:
@@ -289,6 +296,15 @@ def summarize(records, presolvers=None):
             _fmt(sum(times) if times else None, ".2f"),
             _fmt(max(audits) if audits else None, ".1e"),
             _fmt(max(dobj) if dobj else None, ".1e")]) + " |")
+    off = []
+    for key in order:
+        ref = by_model[key].get("none", {})
+        deviation = ref.get("reference_official_rel_diff")
+        if deviation is not None and not deviation <= ref.get("objective_tolerance", 1e-6):
+            off.append(f"{key} ({deviation:.1e})")
+    if off:
+        lines += ["", "Direct solves off the official optimum (objective_basis 'official' "
+                  f"judges the others against it): {', '.join(off)}."]
     return "\n".join(lines) + "\n"
 
 
@@ -383,6 +399,10 @@ def main(argv=None):
                         "(solve.solve_clarabel_qp)")
     parser.add_argument("--objective-tolerance", type=float, default=1e-6)
     parser.add_argument("--audit-tolerance", type=float, default=1e-6)
+    parser.add_argument("--optima", action="append", default=[], metavar="FILE",
+                        help="known optimal objectives, NAME VALUE per line (repeatable; "
+                        "optima_mm.txt: the official Maros-Meszaros values); the objective "
+                        "check uses them where they exist")
     parser.add_argument("--v1-tolerance", type=float, default=1e-6,
                         help="tolerance passed to v1 primal-dual postsolve")
     parser.add_argument("--prefos2-tolerance", type=float, default=1e-7,
@@ -395,6 +415,7 @@ def main(argv=None):
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--model", help=argparse.SUPPRESS)
     parser.add_argument("--reference-json", help=argparse.SUPPRESS)
+    parser.add_argument("--optimum", type=float, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     if args.worker:
@@ -411,8 +432,14 @@ def main(argv=None):
             print("\n" + compare(records, base, other), end="")
         return 0
 
-    from models import read_model_list
+    from models import read_model_list, read_optima
 
+    optima = {}
+    for optima_file in args.optima:
+        for name, value in read_optima(optima_file).items():
+            if name in optima and optima[name] != value:
+                parser.error(f"{name} has two optima: {optima[name]!r} and {value!r}")
+            optima[name] = value
     paths = [Path(p) for p in args.models]
     for list_file in args.list:
         paths += read_model_list(list_file)
@@ -427,7 +454,8 @@ def main(argv=None):
     if out:
         meta = {"host": socket.gethostname(), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "python": sys.executable, "presolvers": presolvers, "models": [str(p) for p in paths],
-                "argv": sys.argv, "slurm_job": os.environ.get("SLURM_JOB_ID")}
+                "argv": sys.argv, "slurm_job": os.environ.get("SLURM_JOB_ID"),
+                "optima": [str(Path(p).resolve()) for p in args.optima]}
         Path(args.out + ".meta.json").write_text(json.dumps(meta, indent=1))
 
     def write(record):
@@ -452,7 +480,7 @@ def main(argv=None):
 
     for index, path in enumerate(paths):
         print(f"[{index + 1}/{len(paths)}] {path}", file=sys.stderr, flush=True)
-        run_model(args, path, presolvers, write)
+        run_model(args, path, presolvers, write, optima)
     if out:
         out.close()
     summary = summarize(records, presolvers)

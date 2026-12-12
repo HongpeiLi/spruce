@@ -479,27 +479,37 @@ def _audit_fields(result):
 
 
 def run_pipeline(oracle, model, reference=None, solve_options=None, objective_tolerance=1e-6,
-                 audit_tolerance=1e-6):
+                 audit_tolerance=1e-6, optimum=None):
     """Presolve, solve the reduced model, postsolve, audit on the original.
 
     ``reference`` is the record of the direct solve (oracle 'none'), or a dict with
-    ``status`` and ``objective``; without it the direct solve is run here.
-    ``solve_options`` go to solve.solve_model (``qp_solver``, ``time_limit``, ``threads``,
-    HiGHS' ``solver``, ...). ``presolve_seconds`` is the wall time of the library calls
-    that create the presolver and run it.
+    ``status`` and ``objective``; without it the direct solve is run here. ``optimum`` is
+    the model's known optimal objective (an official one, in the source's own sense), or
+    None. ``solve_options`` go to solve.solve_model (``qp_solver``, ``time_limit``,
+    ``threads``, HiGHS' ``solver``, ...). ``presolve_seconds`` is the wall time of the
+    library calls that create the presolver and run it.
+
+    The recovered objective is compared with the known optimum when there is one, else
+    with the direct solve (``objective_basis``: 'official' or 'reference'); either settles
+    the model. The record keeps the direct solve's objective in ``reference_objective`` and
+    its deviation from the known optimum in ``reference_official_rel_diff``: a solver can
+    pass the audit and still miss the optimum (UBH1, by 5.6e-4).
 
     Returns a flat record whose ``outcome`` is pass, fail, inaccurate, error, unavailable,
-    timeout or unsolved. 'unsolved' means there is nothing to compare with: the reference
-    solve ended without settling the model (an error, an iteration or time limit; see
-    oracles.solved), and the presolver's own result does not show a failure either. A
-    recovered point that fails the audit or the objective comparison is a 'fail' with or
-    without a reference, unless the reduced point already fails the audit on the reduced
-    model (``reduced_audit_max_measure``): then the solver, not the recovery, missed the
-    tolerance, and the outcome is 'inaccurate'. For the direct solve the two audits are one.
+    timeout or unsolved. 'unsolved' means there is nothing to compare with: no known
+    optimum, and a reference solve that ended without settling the model (an error, an
+    iteration or time limit; see oracles.solved), while the presolver's own result does not
+    show a failure either. A recovered point that fails the audit or the objective
+    comparison is a 'fail' with or without a reference, unless the reduced point already
+    fails the audit on the reduced model (``reduced_audit_max_measure``): then the solver,
+    not the recovery, missed the tolerance, and the outcome is 'inaccurate'. For the direct
+    solve the two audits are one, and a miss of the known optimum is the solver's too.
     """
     solve_options = solve_options or {}
+    official = None if optimum is None else model.objective_sign * float(optimum)
     record = {"model": model.name, "presolver": oracle.name, **model.size(),
-              "objective_tolerance": objective_tolerance, "audit_tolerance": audit_tolerance}
+              "objective_tolerance": objective_tolerance, "audit_tolerance": audit_tolerance,
+              "official_objective": official}
     if reference is None and oracle.name != "none":
         reference = run_pipeline(NoPresolve(), model, None, solve_options, objective_tolerance,
                                  audit_tolerance)
@@ -519,11 +529,15 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
     with run:
         record.update(presolve_status=run.status, presolve_seconds=run.seconds,
                       presolve_internal_seconds=run.internal_seconds)
+        # The model is settled when its optimum is known or the direct solve settled it;
+        # a known optimum overrides the direct solve's verdict of infeasibility.
+        reference_status = record.get("reference_status")
+        settled = official is not None or solved(reference_status)
+        reference_infeasible = official is None and reference_status in INFEASIBLE_STATUSES
         if run.status in ("infeasible", "unbounded_or_infeasible"):
-            reference_status = record.get("reference_status")
-            if reference_status in INFEASIBLE_STATUSES:
+            if reference_infeasible:
                 record.update(outcome="pass", error=None)
-            elif not solved(reference_status):
+            elif not settled:
                 record.update(outcome="unsolved", error=f"presolve says {run.status}; "
                               f"reference unsolved ({reference_status})")
             else:
@@ -548,17 +562,26 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
         if oracle.name == "none":
             record.update(reference_status=solution.status,
                           reference_objective=solution.objective if solution.optimal else None)
-        reference_status = record.get("reference_status")
+            reference_status = solution.status
+            settled = official is not None or solved(reference_status)
+            reference_infeasible = official is None and reference_status in INFEASIBLE_STATUSES
+        reference_objective = record.get("reference_objective")
+        if official is not None:
+            record["reference_official_rel_diff"] = (
+                None if reference_objective is None
+                else relative_difference(reference_objective, official))
         if solution.status != "optimal":
             if oracle.name == "none" and not solved(solution.status):
                 record.update(outcome="unsolved",
                               error=f"reference solve: {solution.status} ({solution.detail})")
+            elif oracle.name == "none" and official is not None:
+                record.update(outcome="inaccurate", error=f"reference solve: {solution.status}"
+                              " for a model with a known optimum")
             elif solution.status == "time_limit":
                 record.update(outcome="timeout", error="reduced solve hit the time limit")
-            elif (solution.status in INFEASIBLE_STATUSES
-                  and reference_status in INFEASIBLE_STATUSES):
+            elif solution.status in INFEASIBLE_STATUSES and reference_infeasible:
                 record.update(outcome="pass", error=None)
-            elif not solved(reference_status):
+            elif not settled:
                 record.update(outcome="unsolved",
                               error=f"reduced solve: {solution.status}; "
                               f"reference unsolved ({reference_status})")
@@ -581,16 +604,22 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
                          else audit(reduced, solution.x, solution.y, solution.z))
         record["reduced_audit_max_measure"] = reduced_audit.max_measure()
         recovered = model.objective(x)
-        reference_objective = record.get("reference_objective")
+        if official is not None:
+            basis, basis_name = official, "official"
+        elif solved(reference_status):
+            basis, basis_name = reference_objective, "reference"
+        else:
+            basis, basis_name = None, None
         record.update(
             recovered_objective=recovered,
-            objective_rel_diff=relative_difference(recovered, reference_objective),
-            reduced_objective_rel_diff=relative_difference(solution.objective,
-                                                           reference_objective),
+            objective_basis=basis_name,
+            objective_rel_diff=relative_difference(recovered, basis),
+            reduced_objective_rel_diff=relative_difference(solution.objective, basis),
         )
         problems = []
-        if solved(reference_status) and not record["objective_rel_diff"] <= objective_tolerance:
-            problems.append(f"objective differs by {record['objective_rel_diff']:.2e}")
+        if basis_name is not None and not record["objective_rel_diff"] <= objective_tolerance:
+            against = " from the official optimum" if basis_name == "official" else ""
+            problems.append(f"objective differs{against} by {record['objective_rel_diff']:.2e}")
         if not result.max_measure() <= audit_tolerance:
             worst = max(result.measures().items(),
                         key=lambda item: -1.0 if math.isnan(item[1]) else item[1])
@@ -598,9 +627,12 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
         if problems and not reduced_audit.max_measure() <= audit_tolerance:
             record.update(outcome="inaccurate", error="; ".join(problems) + "; the reduced "
                           f"point fails its own audit ({reduced_audit.max_measure():.2e})")
+        elif problems and oracle.name == "none":
+            record.update(outcome="inaccurate", error="; ".join(problems) + "; the direct "
+                          "solve passes its audit but misses the optimum")
         elif problems:
             record.update(outcome="fail", error="; ".join(problems))
-        elif not solved(reference_status):
+        elif not settled:
             record.update(outcome="unsolved", error=f"reference unsolved ({reference_status}); "
                           "the recovered point passes the audit")
         else:
