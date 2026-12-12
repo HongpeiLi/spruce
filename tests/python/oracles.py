@@ -624,6 +624,11 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
                       reduced_objective=solution.objective,
                       reduced_solver=solution.solver,
                       reduced_solve_detail=solution.detail)
+        if solution.status == "skipped":  # too large to solve (solve.psd_load)
+            if oracle.name == "none":
+                record.update(reference_status="skipped", reference_objective=None)
+            record.update(outcome="sized", error=solution.detail)
+            return record
         if oracle.name == "none":
             record.update(reference_status=solution.status,
                           reference_objective=solution.objective if solution.optimal else None)

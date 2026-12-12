@@ -224,14 +224,26 @@ def solve_mps(path, **kwargs):
     return model, solve_highs(model, **kwargs)
 
 
+def psd_load(model):
+    """The entries of the dense blocks Clarabel's KKT system holds for the PSD cones: the
+    sum of their squared svec dimensions (order 100: 2.6e7, order 200: 4.0e8). Clarabel
+    factors each block densely, at about a third of its dimension cubed per iteration."""
+    return sum(cone.dim * cone.dim for cone in model.cones + model.affine
+               if cone.type == "PSD")
+
+
 def solve_model(model, *, qp_solver="clarabel", time_limit=None, threads=1, solver=None,
-                presolve=None, options=None, clarabel_tolerance=1e-12):
+                presolve=None, options=None, clarabel_tolerance=1e-12, max_psd_load=None):
     """Solve a Model: HiGHS for an LP; Clarabel for a conic model (solve_clarabel_qp); for
     a model with a quadratic objective Clarabel (``qp_solver='clarabel'``,
     solve_clarabel_qp) or HiGHS (``qp_solver='highs'``). ``solver``, ``presolve`` and
-    ``options`` are HiGHS options; ``Solution.solver`` names the solver that ran."""
+    ``options`` are HiGHS options; ``Solution.solver`` names the solver that ran. A model
+    whose psd_load exceeds ``max_psd_load`` is not solved: status 'skipped'."""
     if qp_solver not in QP_SOLVERS:
         raise ValueError(f"qp_solver is one of {', '.join(QP_SOLVERS)}, not {qp_solver!r}")
+    if max_psd_load is not None and psd_load(model) > max_psd_load:
+        return Solution(status="skipped", solver="clarabel",
+                        detail=f"not solved: PSD load {psd_load(model):.3g} > {max_psd_load:.3g}")
     if model.is_lp or (qp_solver == "highs" and not model.cones and model.G is None):
         return solve_highs(model, time_limit=time_limit, threads=threads, solver=solver,
                            presolve=presolve, options=options)

@@ -27,7 +27,7 @@ from audit import audit, chainsdp_audit, chainsdp_form  # noqa: E402
 from models import (Cone, Model, Unsupported, load_model, model_name, planted_conic,  # noqa: E402
                     read_cbf, read_sdpa, read_sos_npz, svec_index)
 from oracles import NoPresolve, PreFOS2Oracle, PreFOSv1Oracle, run_pipeline  # noqa: E402
-from solve import solve_clarabel, solve_model  # noqa: E402
+from solve import psd_load, solve_clarabel, solve_model  # noqa: E402
 
 V1_LIB = os.environ.get("PREFOS_V1_LIB") or prefos_v1.DEFAULT_LIBRARY
 HAVE_V1 = os.path.exists(V1_LIB)
@@ -470,6 +470,22 @@ class ExpPowSolve(unittest.TestCase):
             self.assertAlmostEqual(solution.objective, value, delta=1e-8)
             result = audit(model, solution.x, solution.y, solution.z, solution.affine_z)
             self.assertLess(result.max_measure(), 1e-8)
+
+
+class PsdLoad(unittest.TestCase):
+    def test_large_psd_models_are_sized_not_solved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "s.cbf"
+            path.write_text(CASES["psd_var"][0])
+            model = read_cbf(path)
+        self.assertEqual(psd_load(model), 9)  # one 2x2 block: svec dimension 3
+        solution = solve_model(model, max_psd_load=8)
+        self.assertEqual(solution.status, "skipped")
+        record = run_pipeline(NoPresolve(), model, solve_options={"max_psd_load": 8})
+        self.assertEqual((record["outcome"], record["reference_status"]), ("sized", "skipped"))
+        self.assertEqual(record["reduced_psd_order_sq_sum"], 4)
+        record = run_pipeline(NoPresolve(), model, solve_options={"max_psd_load": 9})
+        self.assertEqual(record["outcome"], "pass")
 
 
 class ConicPipeline(unittest.TestCase):

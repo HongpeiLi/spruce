@@ -98,7 +98,8 @@ def worker(args):
     reference = json.loads(args.reference_json) if args.reference_json else None
     solve_options = {"time_limit": args.solve_time_limit, "threads": args.threads,
                      "qp_solver": args.qp_solver,
-                     "clarabel_tolerance": args.clarabel_tolerance}
+                     "clarabel_tolerance": args.clarabel_tolerance,
+                     "max_psd_load": args.max_psd_load}
     if args.highs_solver:
         solve_options["solver"] = args.highs_solver
     for name in args.presolvers.split(","):
@@ -135,6 +136,8 @@ def _worker_command(args, model, presolvers, reference, optimum=None):
         command += ["--solve-time-limit", repr(args.solve_time_limit)]
     if args.no_solve:
         command.append("--no-solve")
+    if args.max_psd_load is not None:
+        command += ["--max-psd-load", repr(args.max_psd_load)]
     for flag, value in (("--pslp-lib", args.pslp_lib), ("--v1-lib", args.v1_lib),
                         ("--prefos2-lib", args.prefos2_lib), ("--highs-solver", args.highs_solver)):
         if value:
@@ -522,6 +525,9 @@ def main(argv=None):
                         help="known optimal objectives, NAME VALUE per line (repeatable; "
                         "optima_mm.txt: the official Maros-Meszaros values); the objective "
                         "check uses them where they exist")
+    parser.add_argument("--max-psd-load", type=float,
+                        help="do not solve a model whose PSD cones give Clarabel dense KKT "
+                        "blocks of more entries than this (solve.psd_load; outcome 'sized')")
     parser.add_argument("--no-solve", action="store_true",
                         help="presolve only: sizes and times, no solve or audit (outcome "
                         "'sized')")

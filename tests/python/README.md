@@ -13,10 +13,11 @@ presolve -> solve the reduced model -> postsolve -> audit on the original model
          -> compare the recovered objective with a direct solve of the original
 ```
 
-LPs are solved with HiGHS; models with a quadratic objective with Clarabel (default) or
-HiGHS (`--qp-solver`). This is what milestones M1 and M2 ask for (docs/design.md §17: M1,
-reduced LP sizes match PSLP's; M2, reduced nnz(A) + nnz(Q) on QP sets no larger than
-PreFOS v1's; recovered solutions pass the audit). PreFOS 2 is picked up automatically once
+LPs are solved with HiGHS; conic models with Clarabel; models with a quadratic objective
+with Clarabel (default) or HiGHS (`--qp-solver`). This is what milestones M1 to M3 ask for
+(docs/design.md §17: M1, reduced LP sizes match PSLP's; M2, reduced nnz(A) + nnz(Q) on QP
+sets no larger than PreFOS v1's; M3, conic and SOS sets no larger than v1's and ChainSDP's
+audits passing; recovered solutions pass the audit). PreFOS 2 is picked up automatically once
 its library exports the presolve API; until then its records say `unavailable`. PSLP takes
 LPs only and is `unavailable` on QPs.
 
@@ -25,19 +26,20 @@ LPs only and is `unavailable` on QPs.
 | File | Content |
 |---|---|
 | `prefos2.py` | ctypes binding of `include/PreFOS/PreFOS.h`: structures, enums, prototypes; `Problem` (Model -> `PreFOSProblem`, arrays kept alive), `read_problem` (back to numpy/scipy), `Presolver` (create, presolve, reduced, release, recover, free), `evaluate` |
-| `prefos_v1.py` | ctypes binding of PreFOS v1 (the oracle), layouts copied from PreFOS-general/tests and its header |
+| `prefos_v1.py` | ctypes binding of PreFOS v1 (the oracle), layouts copied from PreFOS-general/tests and its header; direct and affine cones both ways, full (and extended) conic recovery |
 | `oracles.py` | PSLP binding; oracles `none`, `pslp`, `pslp-relax`, `v1-ipm`, `v1-fo`, `prefos2-ipm`, `prefos2-fo`; `run_pipeline` |
-| `models.py` | `Model` (the PreFOS 2 problem form; `size()` with nnz(Q) of the upper triangle), `read_model_list`, `read_optima`, MPS loading through HiGHS (also `.QPS` and `.qps.gz` names, through an `.mps` symlink; the fixed-format parser when an RHS or RANGES set is named like a row, which HiGHS' free-format parser misreads), seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
-| `solve.py` | HiGHS (LP, QP) and Clarabel (QP, cones) solves returning `x, y, z` in the PreFOS 2 convention; `solve_model` picks the solver |
-| `audit.py` | numpy KKT measures, independent of the C library (definitions in its docstring) |
+| `models.py` | `Model` (the PreFOS 2 problem form; `size()` with nnz(Q) of the upper triangle, nnz(G) and, for conic models, `cone_sizes()`), `read_model_list`, `read_optima`, `load_model` (picks the reader by name), CBF, SDPA and ChainSDP SOS readers (see "Conic models"), MPS loading through HiGHS (also `.QPS` and `.qps.gz` names, through an `.mps` symlink; the fixed-format parser when an RHS or RANGES set is named like a row, which HiGHS' free-format parser misreads), seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
+| `solve.py` | HiGHS (LP, QP) and Clarabel (QP; SOC, RSOC, PSD, EXP, POW, nonnegative cones, direct and affine) solves returning `x, y, z, affine_z` in the PreFOS 2 convention; `solve_model` picks the solver; `psd_load` |
+| `audit.py` | numpy KKT measures, independent of the C library (definitions in its docstring); EXP and POW projections (ports of src/verify/cones.c) and dual-cone distances by Moreau; `chainsdp_audit`, ChainSDP's canonical measures |
 | `run_corpus.py` | corpus CLI: JSON lines per (model, presolver), Markdown summary, child process per model |
 | `run_corpus.sbatch` | Slurm array job for corpus-wide runs |
 | `build_pslp.sh` | builds upstream PSLP into `/scratch/tqd3850/prefos-v2/pslp/libPSLP.so` |
 | `corpus_smoke.txt`, `corpus_regression.txt` | LP model lists (one path per line, `#` comments) |
 | `corpus_qp_mm.txt`, `corpus_qp_qplib.txt`, `corpus_qp_large.txt` | QP lists: Maros-Meszaros (134), QPLIB up to about 2e6 nonzeros (17), four QPLIB models of 5e6 to 2e7 nonzeros |
-| `optima_mm.txt` | official optima of the Maros-Meszaros models (`NAME VALUE`, for `--optima`; see "Known optima") |
+| `corpus_conic_sos.txt`, `corpus_conic_sdplib.txt`, `corpus_conic_cblib.txt` | conic lists: ChainSDP's PushT SOS models (7), SDPLIB (92), a continuous CBLIB subset (see "Conic models") |
+| `optima_mm.txt`, `optima_sdplib.txt` | official optima of the Maros-Meszaros and SDPLIB models (`NAME VALUE`, for `--optima`; see "Known optima") |
 | `header_probe.py` | header parser and `sizeof`/`offsetof` probe used by the layout tests |
-| `test_*.py` | unit tests (`unittest`) |
+| `test_*.py` | unit tests (`unittest`; `test_conic.py`: readers, conic solves, sizes, the conic pipeline) |
 
 ## Setup
 
@@ -97,7 +99,11 @@ runs first, it is the reference), `--solve-time-limit` (per solve), `--model-tim
 `--clarabel-tolerance` (default 1e-12), `--objective-tolerance` and `--audit-tolerance`
 (default 1e-6 each), `--shard-index/--shard-count`, `--models` for ad hoc paths,
 `--compare BASE:OTHER` (repeatable; also with `--summarize`) for a per-model size table of
-two presolvers, `--optima FILE` (repeatable) for known optima (see "Known optima").
+two presolvers, `--optima FILE` (repeatable) for known optima (see "Known optima"),
+`--no-solve` (presolve only: sizes and times, outcome `sized`), `--max-psd-load` (no solve
+of a model whose PSD cones give Clarabel dense blocks of more entries than this, see
+"Conic models"; outcome `sized`). Each record names its `corpus`, the stem of its `--list`
+file; summaries of records from several corpora aggregate per corpus and presolver.
 
 ### QPs
 
@@ -125,15 +131,67 @@ the 1e-6 audit on every model either; see the baseline in
 Each model runs in a child process; a hang or crash in a C library becomes a `timeout` or
 `crash` record (with the stderr tail) and the remaining presolvers continue in a new child.
 
+
+### Conic models
+
+`models.load_model` reads a file by its name:
+
+| Reader | Files | Form |
+|---|---|---|
+| `read_cbf` | `.cbf`, `.cbf.gz` (CBF 1 to 3) | variable cones are direct cones, constraint cones affine cones `Gx + h in K` |
+| `read_sdpa` | `.dat-s` | `max <F0, X> s.t. <Fi, X> = ci, X psd` (SDPA's dual: the problem SDPLIB's values and ChainSDP's parser refer to), one direct cone per block |
+| `read_sos_npz` | `.npz` | ChainSDP's SOS models as its PreFOS route reads them: free columns, then each block's svec |
+
+CBF: F, L+, L-, L= variables become bounds, Q, QR, EXP and three-dimensional POW (two
+parameters) direct cones, PSD variables PSD cones; constraints L+, L-, L= become rows,
+Q, QR, EXP, POW and PSDCON affine cones, F rows are dropped. EXP is reversed (CBF's
+`(t, s, r)`, `t >= s exp(r/s)`, is PreFOS 2's `(x, y, z) = (r, s, t)`). EXP* and POW*
+become affine cones of the primal type through the map that takes the dual cone into the
+cone (`models.dual_cone_map`). Q of dimension 1 and QR of dimension 2 become bounds or
+rows. Skipped (`Unsupported`, recorded as `skipped` with the reason): integer variables,
+generalized power cones (dimension other than 3 or other than two parameters), hotstart
+`CHANGE` blocks, unknown domains. PSD coefficients (FCOORD, OBJFCOORD, HCOORD, DCOORD and
+SDPA and SOS entries) are given once for `(i, j)` and `(j, i)`: an off-diagonal one is
+`sqrt(2)` times the entry in svec coordinates. Blocks of order 1 and SDPA's diagonal
+blocks are nonnegative cones.
+
+Sizes. The ranking measure is `nnz(A) + nnz(Q upper) + nnz(G)` (`nnz_total`); conic
+records add `nnz_g` and the cone sizes faces and PSD splitting shrink:
+`cone_dim` (direct cones other than the nonnegative orthant; PSD of order 1 counts as
+nonnegative), `affine_dim` (rows of G), `psd_order_sum` and `psd_order_sq_sum` (PSD cones
+of order 2 or more, direct and affine). The summary adds a table of these totals per
+corpus and presolver, and `--compare` shows nnz(G) and cone sizes per model.
+
+Solves and audits. Clarabel takes every cone type in the PreFOS 2 conventions
+(`solve.clarabel_cone`); `affine_z` runs through solve, recovery and audit. Clarabel factors
+one dense block per PSD cone, of the cone's svec dimension squared (`solve.psd_load`):
+order 100 gives 2.6e7 entries, order 500 1.6e10. `--max-psd-load` leaves such models
+unsolved (`sized`), so that only sizes are recorded. EXP and POW are not self-dual: the
+audit measures `-z` and `-affine_z` against the dual cones by Moreau's decomposition. A
+model in ChainSDP's form (equality rows, free columns, direct PSD and nonnegative cones:
+SDPA and SOS models) also gets `chainsdp_audit` of the recovered `(x, y)`, the canonical
+measures of GIPM `tools/original_audit.py` with `S` derived from `y` as ChainSDP writes it,
+in the `chainsdp_*` fields (`chainsdp_max` the largest); the summary counts those below
+the audit tolerance.
+
+v1 takes direct cones as blocks on their columns (nonnegative ones as box bounds) and
+affine cones as its affine-cone matrix; its conventions are PreFOS 2's (prefos_v1.py's
+docstring). Conic points are recovered with `prefos_postsolve_full_primal_dual`; after a
+facial reduction v1 declines that and `prefos_postsolve_full_extended_dual` returns normals
+to the exposed face (`postsolve_variant` 'extended'), which can fail the audit's dual-cone
+check by design. v1's cone counters are in `presolver_stats`.
+
 ### Records
 
 One JSON object per line and (model, presolver). Main fields:
 
 | Field | Meaning |
 |---|---|
-| `outcome` | `pass`, `fail` (ran, but the objective or audit is off), `inaccurate` (the same, but the reduced point already fails the audit on the reduced model, or, for the direct solve, misses the known optimum), `error`, `unsolved` (no reference to compare with, see below), `unavailable`, `timeout`, `crash` |
+| `outcome` | `pass`, `fail` (ran, but the objective or audit is off), `inaccurate` (the same, but the reduced point already fails the audit on the reduced model, or, for the direct solve, misses the known optimum), `error`, `unsolved` (no reference to compare with, see below), `unavailable`, `timeout`, `crash`, `skipped` (the reader cannot represent the model), `sized` (presolved, not solved: `--no-solve` or `--max-psd-load`) |
 | `error` | why it is not a pass |
-| `rows`, `cols`, `nnz`, `nnz_q`, `nnz_total` | original size: nnz(A), nnz(Q) of the upper triangle, their sum |
+| `rows`, `cols`, `nnz`, `nnz_q`, `nnz_total` | original size: nnz(A), nnz(Q) of the upper triangle, their sum with nnz(G) |
+| `nnz_g`, `cone_dim`, `affine_dim`, `psd_order_sum`, `psd_order_sq_sum` | conic models: see "Conic models" (also `reduced_*`) |
+| `corpus`, `model_meta` | the list the model came from; the reader's notes (format, dual cones converted, free rows dropped) |
 | `reference_status`, `reference_objective` | direct solve |
 | `official_objective` | the known optimum from `--optima`, in the stored (minimization) sense; null without one |
 | `reference_official_rel_diff` | the direct solve's deviation from it, as `objective_rel_diff` measures (only with a known optimum) |
@@ -147,6 +205,8 @@ One JSON object per line and (model, presolver). Main fields:
 | `objective_basis` | what `objective_rel_diff` and `reduced_objective_rel_diff` compare with: `official` (the known optimum), `reference` (the direct solve), or null (neither) |
 | `audit_*` | audit of the recovered point on the original model; `audit_max_measure` is the largest relative measure |
 | `reduced_audit_max_measure` | the same measure for the reduced point on the reduced model |
+| `chainsdp_*` | ChainSDP's audit of the recovered point (models in its form) |
+| `postsolve_variant`, `presolver_stats` | v1 on conic models: 'full' or 'extended' recovery, its cone counters |
 
 ### Known optima
 
@@ -179,7 +239,7 @@ reduced point already fails the audit on the reduced model is `inaccurate`: the 
 missed the tolerance before recovery began, and recovery promises nothing for such a
 point. Only a `fail` points at the presolver.
 
-The summary has one row per model (sizes as `rows x cols (nnz(A)+nnz(Q))`, time, objective
+The summary has one row per model (sizes as `rows x cols (nnz(A)+nnz(Q)+G nnz(G))`, time, objective
 agreement, audit, outcome per presolver) and one aggregate row per presolver; size ratios
 are of nnz(A) + nnz(Q). `--compare v1-ipm:prefos2-ipm` adds rows, cols, nnz(A), nnz(Q), total,
 outcome and presolve time of both per model, and lists the models where the second is
