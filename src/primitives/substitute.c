@@ -22,12 +22,13 @@
  * += c_j e_0 + q_jj e_0^2 / 2, R += r e' and h_R += e_0 r. What is left of the row,
  * s = sum_{k != j} a_k x_k = b - a_j x_j, carries the bounds of x_j:
  *
- *   SUB_DROPPED  x_j has no finite bound, or none that its rows do not imply
- *                (pf_eliminate): the row says nothing more and goes;
+ *   SUB_DROPPED  x_j has no finite bound, or, for pf_eliminate, none that its
+ *                rows do not imply: the row says nothing more and goes;
  *   SUB_MOVED    the row has one other column x_k (not a cone member): the bounds
  *                become bounds of x_k, intersected with its own, and the row goes;
  *   SUB_KEPT     otherwise the row stays without x_j, with the sides b - a_j u_j and
- *                b - a_j l_j (in the order the sign of a_j gives).
+ *                b - a_j l_j (in the order the sign of a_j gives): a bound row.
+ *                pf_eliminate leaves out the bounds that the rows of x_j imply.
  *
  * Fill. The change of nnz(A) + nnz(upper triangle of Q) must not exceed the limit
  * of the call (design §8); R does not count. It is counted exactly, with the lookups
@@ -451,33 +452,35 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
     }
 }
 
-bool pf_implied_free(const PfWorkspace *ws, int32_t j)
+void pf_implied_sides(const PfWorkspace *ws, int32_t j, bool *lower, bool *upper)
 {
-    bool lower = !pf_finite(ws->col_lo[j]), upper = !pf_finite(ws->col_hi[j]);
+    *lower = !pf_finite(ws->col_lo[j]);
+    *upper = !pf_finite(ws->col_hi[j]);
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *a = pf_matrix_vals(&ws->AT, j);
-    for (int64_t p = 0; p < pf_ws_col_len(ws, j) && !(lower && upper); ++p)
+    for (int64_t p = 0; p < pf_ws_col_len(ws, j) && !(*lower && *upper); ++p)
     {
-        lower = lower || pf_ge(pf_implied_bound(ws, rows[p], j, a[p], PF_LOWER),
-                               ws->col_lo[j], &ws->nm);
-        upper = upper || pf_le(pf_implied_bound(ws, rows[p], j, a[p], PF_UPPER),
-                               ws->col_hi[j], &ws->nm);
+        *lower = *lower || pf_ge(pf_implied_bound(ws, rows[p], j, a[p], PF_LOWER),
+                                 ws->col_lo[j], &ws->nm);
+        *upper = *upper || pf_le(pf_implied_bound(ws, rows[p], j, a[p], PF_UPPER),
+                                 ws->col_hi[j], &ws->nm);
     }
-    return lower && upper;
 }
 
-/* pf_eliminate's precondition beyond check(): an equality row, x_j implied free,
- * whose bounds then leave the equation, so the mode is SUB_DROPPED, and a pivot
- * that reaches nm.pivot of every entry of column j. */
-static bool leaves_nothing(const PfWorkspace *ws, int32_t j, int32_t row,
-                           Equation *eq)
+/* pf_eliminate's precondition beyond check(): an equality row, and a pivot that
+ * reaches nm.pivot of every entry of column j. The bounds of x_j that its rows
+ * imply leave the equation; the others stay, as sides of what is left of the row
+ * (SUB_KEPT), or as bounds of the other column of a doubleton (SUB_MOVED). */
+static bool eliminable(const PfWorkspace *ws, int32_t j, int32_t row, Equation *eq)
 {
-    if (!(ws->row_tag[row] & PF_ROW_EQ) || !pf_implied_free(ws, j)) return false;
+    if (!(ws->row_tag[row] & PF_ROW_EQ)) return false;
     const double *a = pf_matrix_vals(&ws->AT, j);
     for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
         if (fabs(eq->pivot) < ws->nm.pivot * fabs(a[p])) return false;
-    eq->lower = -PF_INF;
-    eq->upper = PF_INF;
+    bool lower, upper;
+    pf_implied_sides(ws, j, &lower, &upper);
+    if (lower) eq->lower = -PF_INF;
+    if (upper) eq->upper = PF_INF;
     return true;
 }
 
@@ -501,7 +504,7 @@ static PfStatus substitute(PfWorkspace *ws, int32_t j, int32_t row,
     Equation eq;
     PfStatus status = check(ws, j, row, &eq);
     if (status != PF_OK) return status;
-    if (eliminate && !leaves_nothing(ws, j, row, &eq)) return PF_REJECTED;
+    if (eliminate && !eliminable(ws, j, row, &eq)) return PF_REJECTED;
     double lo, hi, lower = 0.0, upper = 0.0;
     remaining_sides(eq.pivot, eq.rhs, eq.lower, eq.upper, &lo, &hi);
     const int32_t mode = mode_of(ws, j, row, &eq);
@@ -525,6 +528,15 @@ PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_lim
 PfStatus pf_eliminate(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit)
 {
     return substitute(ws, j, row, fill_limit, true);
+}
+
+/* eliminable() with every bound of x_j implied, so that nothing of the row is
+ * left (SUB_DROPPED): the members of a block (eliminate_block.c). */
+static bool leaves_nothing(const PfWorkspace *ws, int32_t j, int32_t row,
+                           Equation *eq)
+{
+    return eliminable(ws, j, row, eq) && !pf_finite(eq->lower) &&
+           !pf_finite(eq->upper);
 }
 
 bool pf_eliminate_admits(const PfWorkspace *ws, int32_t j, int32_t row)

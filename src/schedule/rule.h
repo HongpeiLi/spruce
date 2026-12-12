@@ -4,11 +4,11 @@
  */
 
 /* Rules (design §8): detectors of reductions. A rule reads the workspace and
- * proposes plans; it never writes. The schedule hands it the rows and columns that
- * changed in the ways it watches since it last ran, each once, in the order of
- * their first change — on its first run, every live row if it watches a kind of row
- * change and every live column if it watches a kind of column change — and commits
- * its plans afterwards. */
+ * proposes plans; it never writes the workspace, only its own memo and state. The
+ * schedule hands it the rows and columns that changed in the ways it watches since
+ * it last ran, each once, in the order of their first change — on its first run,
+ * every live row if it watches a kind of row change and every live column if it
+ * watches a kind of column change — and commits its plans afterwards. */
 
 #ifndef PF_RULE_H
 #define PF_RULE_H
@@ -27,6 +27,16 @@ typedef enum
     PF_LEVELS
 } PfLevel;
 
+/* A rule's own state, kept from run to run: scratch, so that a run costs what it
+ * reads and not the size of the problem, and work left for a later run. The rule
+ * makes it on a run that finds none; the schedule calls `release` at the end. It
+ * holds no fact that a proposal relies on (the memo does): a run may always start
+ * from a new one, and loses only the work left. */
+typedef struct PfRuleState
+{
+    void (*release)(struct PfRuleState *state);
+} PfRuleState;
+
 typedef struct
 {
     const PfWorkspace *ws;
@@ -35,16 +45,42 @@ typedef struct
         *cols; /* candidates; may include rows and columns removed since */
     int64_t n_rows, n_cols;
     PfPlans *plans;
+    /* For a rule with `alters` kinds: the candidates that changed in one of them,
+     * and its memo, one byte per column that it keeps from run to run (zero
+     * before its first run). The memo holds facts about coefficients (design
+     * §2, principle 6); the rule clears what the altered lines invalidate. */
+    const int32_t *altered_rows, *altered_cols;
+    int64_t n_altered_rows, n_altered_cols;
+    uint8_t *memo;
+    PfRuleState **state; /* the rule's state, or NULL: none kept */
 } PfContext;
 
 typedef struct
 {
     const char *name;
     PfLevel level;
-    uint32_t watches; /* PF_CHANGE(kind) bits: the kinds it subscribes to */
+    uint32_t watches; /* PF_CHANGE(kind) bits: the kinds it subscribes to; and
+                         PF_ALTERS(bits), below */
     bool (*enabled)(const PfOptions *options);
     void (*find)(const PfContext *ctx);
 } PfRule;
+
+/* A rule may keep a memo of facts about coefficients (PfContext): `watches` then
+ * also holds, as PF_ALTERS(bits), the kinds of change that invalidate it. */
+#define PF_ALTERS_SHIFT 16
+#define PF_ALTERS(bits) ((uint32_t) (bits) << PF_ALTERS_SHIFT)
+
+/* The kinds rule r subscribes to, and those that invalidate its memo (0: none, and
+ * no memo). */
+static inline uint32_t pf_rule_watches(const PfRule *r)
+{
+    return r->watches & (PF_CHANGE(PF_CHANGE_KINDS) - 1u);
+}
+
+static inline uint32_t pf_rule_alters(const PfRule *r)
+{
+    return r->watches >> PF_ALTERS_SHIFT;
+}
 
 /* Every rule, in the order the rules of a level run. */
 const PfRule *const *pf_rules(int32_t *count);

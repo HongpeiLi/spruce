@@ -78,19 +78,22 @@ static bool unchanged(const Fixture *f, Snapshot s)
  * The bounds of x0, and t, case by case:
  *   [0, 2], t = 3        implied by row 0: the row goes, row 1 becomes
  *                        x1 + x2 + x3 <= 3
- *   [0, 1.5], t = 3      x0 <= 1.5 is implied by neither row
- *   [0.5, 2], t = 3      nor is x0 >= 0.5
+ *   [0, 1.5], t = 3      x0 <= 1.5 is implied by neither row: row 0 stays as the
+ *                        bound row -x1 - x2 >= -1.5, without the implied x0 >= 0
+ *   [0.5, 2], t = 3      nor is x0 >= 0.5: -x1 - x2 <= -0.5
  *   free, t = 3          nothing to imply
  *   [0, 1.5], t = 1.5    row 1 implies x0 <= 1.5, row 0 x0 >= 0
- * pf_eliminate refuses what is not implied, which pf_substitute does, keeping row
- * 0 as the bound. */
-static int implied_bounds(void)
+ * Row 1 gains x1 and x2 and loses x0 (+1), which the row going (-3) or x0 leaving
+ * row 0 (-1) pays for. */
+static int bound_rows(void)
 {
     const double A[] = {1, -1, -1, 0, 1, 0, 0, 1};
     const double c[] = {0, 0, 0, 0};
     const double lows[] = {0, 0, 0.5, -INFINITY, 0};
     const double highs[] = {2, 1.5, 2, INFINITY, 1.5};
     const double sides[] = {3, 3, 3, 3, 1.5};
+    const double kept_lo[] = {0, -1.5, -INFINITY, 0, 0};
+    const double kept_hi[] = {0, INFINITY, -0.5, 0, 0};
     for (int k = 0; k < 5; ++k)
     {
         Fixture f;
@@ -101,20 +104,45 @@ static int implied_bounds(void)
         const Snapshot before = snapshot(&f);
         const bool implied = k == 0 || k == 3 || k == 4;
         CHECK(pf_implied_free(f.ws, 0) == implied);
-        CHECK(pf_eliminate(f.ws, 0, 0, 0) == (implied ? PF_OK : PF_REJECTED));
-        if (implied)
+        CHECK(pf_eliminate(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+        CHECK(!pf_ws_col_live(f.ws, 0) && pf_ws_row_live(f.ws, 0) == !implied);
+        CHECK(pf_ws_row_len(f.ws, 1) == 3 && pf_ws_coef(f.ws, 1, 1) == 1.0 &&
+              pf_ws_coef(f.ws, 1, 2) == 1.0 && f.ws->row_hi[1] == sides[k]);
+        CHECK(f.ws->A.nnz == before.nnz - (implied ? 2 : 0));
+        CHECK(implied ||
+              (f.ws->row_lo[0] == kept_lo[k] && f.ws->row_hi[0] == kept_hi[k] &&
+               pf_ws_row_len(f.ws, 0) == 2));
+        close_fixture(&f);
+    }
+    return 0;
+}
+
+/* The kept row in the count. x0 in [0, 1.5], rows 1 and 2 imply nothing of it:
+ *   row 0: x0 - x1 - x2 = 0,  row 1: x0 + x3 <= 3,  row 2: x0 - x3 >= -3.
+ * Rows 1 and 2 each gain x1, x2 and lose x0, +2, against x0's entry in row 0,
+ * which stays: refused at limit 0, accepted at 1. With x0 in [0, 2] the row goes
+ * and pays for it. */
+static int bound_row_fill(void)
+{
+    const double A[] = {1, -1, -1, 0, 1, 0, 0, 1, 1, 0, 0, -1};
+    const double rl[] = {0, -INFINITY, -3}, ru[] = {0, 3, INFINITY};
+    const double c[] = {0, 0, 0, 0};
+    for (int k = 0; k < 2; ++k)
+    {
+        Fixture f;
+        const double cl[] = {0, 0, 0, 0}, cu[] = {k ? 2.0 : 1.5, 1, 1, 1};
+        test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
+        CHECK(open_fixture(&f) == 0);
+        const Snapshot before = snapshot(&f);
+        if (k == 0)
         {
-            CHECK(pf_ws_check(f.ws) && !pf_ws_row_live(f.ws, 0) &&
-                  !pf_ws_col_live(f.ws, 0));
-            CHECK(pf_ws_row_len(f.ws, 1) == 3 && pf_ws_coef(f.ws, 1, 1) == 1.0 &&
-                  pf_ws_coef(f.ws, 1, 2) == 1.0 && f.ws->row_hi[1] == sides[k]);
-            CHECK(f.ws->A.nnz == before.nnz - 2);
+            CHECK(pf_eliminate(f.ws, 0, 0, 0) == PF_REJECTED &&
+                  unchanged(&f, before));
+            CHECK(pf_eliminate(f.ws, 0, 0, 1) == PF_OK && pf_ws_row_live(f.ws, 0));
         }
         else
-        {
-            CHECK(unchanged(&f, before));
-            CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_row_live(f.ws, 0));
-        }
+            CHECK(pf_eliminate(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+        CHECK(pf_ws_check(f.ws));
         close_fixture(&f);
     }
     return 0;
@@ -234,12 +262,12 @@ static int fill_in_q(void)
  * commit, and leave the workspace as it was:
  *   row 0: x0 + x1 + x2 = 0         x0, x1 free
  *   row 1: x0 + x3 + x4 = 0
- *   row 2: x2 + x5 + x6 = 0         x5 in [-2, 0], implied by row 2
+ *   row 2: x2 + x5 + x6 = 0
  *   row 3: x1 - x3 + x4 + x7 = 0    x7 free
  * The other columns lie in [0, 1]. The plans: (x0, row 0); (x0, row 1), whose
- * column is gone after the first; (x2, row 0), whose row is gone; (x1, row 3),
- * which still holds. Between them, x2 is substituted through row 1, which gives
- * row 2 the free x1 and leaves x5 no longer implied free. */
+ * column is gone after the first; (x2, row 0), whose row is gone; (x3, row 1),
+ * whose row is no longer an equality once x2, not implied free, is eliminated
+ * through it and leaves it a bound row; (x1, row 3), which still holds. */
 static int stale_plans(void)
 {
     Fixture f;
@@ -254,26 +282,25 @@ static int stale_plans(void)
     const double c[8] = {0};
     test_problem(&f.t, 4, 8, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_implied_free(f.ws, 5));
     PfPlans plans = {0};
     pf_plan_eliminate(&plans, 0, 0, ANY);
     pf_plan_eliminate(&plans, 0, 1, ANY);
     pf_plan_eliminate(&plans, 2, 0, ANY);
+    pf_plan_eliminate(&plans, 3, 1, ANY);
     pf_plan_eliminate(&plans, 1, 3, ANY);
-    CHECK(!plans.failed && plans.n_plans == 4);
+    CHECK(!plans.failed && plans.n_plans == 5);
     CHECK(pf_step_apply(f.ws, &plans, 0) == PF_OK && pf_ws_check(f.ws));
-    const Snapshot before = snapshot(&f);
+    Snapshot before = snapshot(&f);
     CHECK(pf_step_apply(f.ws, &plans, 1) == PF_REJECTED); /* x0 is gone */
     CHECK(pf_step_apply(f.ws, &plans, 2) == PF_REJECTED); /* row 0 is gone */
     CHECK(unchanged(&f, before));
-    /* Row 1 is now -x1 - x2 + x3 + x4 = 0: x2 is not implied free (x1 is free),
-     * and substituting it makes row 2 -x1 + x3 + x4 + x5 + x6 = 0. */
-    CHECK(pf_eliminate(f.ws, 2, 1, ANY) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_substitute(f.ws, 2, 1, ANY) == PF_OK && pf_ws_check(f.ws));
-    const Snapshot after = snapshot(&f);
-    CHECK(!pf_implied_free(f.ws, 5));
-    CHECK(pf_eliminate(f.ws, 5, 2, ANY) == PF_REJECTED && unchanged(&f, after));
-    CHECK(pf_step_apply(f.ws, &plans, 3) == PF_OK && pf_ws_check(f.ws));
+    /* Row 1 is now -x1 - x2 + x3 + x4 = 0; x2 is not implied free (x1 is free). */
+    CHECK(!pf_implied_free(f.ws, 2));
+    CHECK(pf_eliminate(f.ws, 2, 1, ANY) == PF_OK && pf_ws_check(f.ws));
+    CHECK(pf_ws_row_live(f.ws, 1) && !(f.ws->row_tag[1] & PF_ROW_EQ));
+    before = snapshot(&f);
+    CHECK(pf_step_apply(f.ws, &plans, 3) == PF_REJECTED && unchanged(&f, before));
+    CHECK(pf_step_apply(f.ws, &plans, 4) == PF_OK && pf_ws_check(f.ws));
     pf_plans_free(&plans);
     close_fixture(&f);
     return 0;
@@ -283,8 +310,12 @@ static int stale_plans(void)
 
 extern const PfRule pf_rule_elimination;
 
-/* The pairs the rule proposes on its first run, in order, as (column, row). */
-static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows)
+/* The pairs the rule proposes in one run, in order, as (column, row), with the memo
+ * given (one byte per column), the state given (or none kept), the rows given as
+ * altered, and every line a candidate or, with `none`, none. */
+static int64_t run_rule_with(const Fixture *f, uint8_t *memo, PfRuleState **state,
+                             const int32_t *altered, int64_t n_altered, bool none,
+                             int32_t *cols, int32_t *rows)
 {
     PfOptions options;
     pf_options_preset(&options, PREFOS_PRESET_IPM);
@@ -292,8 +323,19 @@ static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows)
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
     PfPlans plans = {0};
-    const PfContext ctx = {f->ws,    &options, all_rows, all_cols,
-                           f->ws->m, f->ws->n, &plans};
+    const PfContext ctx = {f->ws,
+                           &options,
+                           all_rows,
+                           all_cols,
+                           none ? 0 : f->ws->m,
+                           none ? 0 : f->ws->n,
+                           &plans,
+                           altered,
+                           NULL,
+                           n_altered,
+                           0,
+                           memo,
+                           state};
     pf_rule_elimination.find(&ctx);
     int64_t count = 0;
     for (int64_t s = 0; s < plans.n_steps; ++s)
@@ -306,93 +348,143 @@ static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows)
     return count;
 }
 
-/* The screen and the batches. Free columns unless said; x2, x6, x11 in [0, 1],
- * x5 in [-3, 3].
- *   row 0: x0 + x1 + x2 = 1      (x0, 0) and (x1, 0): Markowitz (3-1)(2-1) = 2
- *   row 1: x0 + x3 + x8 <= 5
- *   row 2: x4 + x5 + x6 = 0      (x4, 2): (2)(3-1) = 4
- *   row 3: x4 + x7 <= 1
- *   row 4: x4 - x7 + 200 x10 <= 1
- *   row 5: x8 + x9 + x3 = 0      (x3, 5), (x8, 5), (x9, 5): 2
- *   row 6: x10 + x11 + x7 = 0    (x7, 6): 4; x10 has pivot 1 against 200
- *   row 7: x1 + x9 = 2           two entries: the doubleton rule's
- * In Markowitz order, ties by row and column: (x0, 0), then (x3, 5), whose column
- * holds row 1, in the footprint of (x0, 0): batch 2. (x4, 2) is independent:
- * batch 1. (x7, 6) shares rows 3 and 4 with it: batch 2. One plan per row: (x1,
- * 0), (x8, 5) and (x9, 5) are left out. */
+static int64_t run_rule(const Fixture *f, uint8_t *memo, const int32_t *altered,
+                        int64_t n_altered, int32_t *cols, int32_t *rows)
+{
+    return run_rule_with(f, memo, NULL, altered, n_altered, false, cols, rows);
+}
+
+static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows)
+{
+    uint8_t memo[T_MAX] = {0};
+    return run_rule(f, memo, NULL, 0, cols, rows);
+}
+
+/* The screen and the batches. Free columns unless said.
+ *   row 0: x0 + x1 + x2 = 1      (x0, 0), Markowitz (3-1)(2-1) = 2; (x2, 0)
+ *   row 1: x0 + x3 + x4 <= 5     the other row of x0 and of x3
+ *   row 2: x3 + x5 + x6 = 0      (x3, 2), (x5, 2), (x6, 2): 2
+ *   row 3: x5 + x6 <= 2
+ *   row 4: x7 + x2 + x8 = 0      (x2, 4), (x7, 4), (x8, 4): 2
+ *   row 5: x7 - x8 <= 1
+ *   row 6: x9 + x10 + x11 = 0    (x9, 6): 2, x9 in [0, 1] not implied free, so
+ *                                its row would stay: it waits for a run without
+ *                                free pivots; x10 has pivot 1 against 200 in its
+ *                                column
+ *   row 7: x9 + 200 x10 <= 1
+ * In order: (x0, 0); (x2, 4), whose rows and columns meet those of (x0, 0): batch
+ * 2; (x3, 2), whose row 1 is (x0, 0)'s: batch 2; rows 2 and 4 are then taken. A run
+ * that screens nothing then proposes no free pivot and takes the waiting (x9, 6),
+ * row 7 gaining x11 and losing x9. Without a state kept, it is not remembered. */
 static int rule_screen(void)
 {
     Fixture f;
     double A[8 * 12] = {0};
     A[0 * 12 + 0] = A[0 * 12 + 1] = A[0 * 12 + 2] = 1;
-    A[1 * 12 + 0] = A[1 * 12 + 3] = A[1 * 12 + 8] = 1;
-    A[2 * 12 + 4] = A[2 * 12 + 5] = A[2 * 12 + 6] = 1;
-    A[3 * 12 + 4] = A[3 * 12 + 7] = 1;
-    A[4 * 12 + 4] = 1, A[4 * 12 + 7] = -1, A[4 * 12 + 10] = 200;
-    A[5 * 12 + 8] = A[5 * 12 + 9] = A[5 * 12 + 3] = 1;
-    A[6 * 12 + 10] = A[6 * 12 + 11] = A[6 * 12 + 7] = 1;
-    A[7 * 12 + 1] = A[7 * 12 + 9] = 1;
-    const double rl[] = {1, -INFINITY, 0, -INFINITY, -INFINITY, 0, 0, 2};
-    const double ru[] = {1, 5, 0, 1, 1, 0, 0, 2};
+    A[1 * 12 + 0] = A[1 * 12 + 3] = A[1 * 12 + 4] = 1;
+    A[2 * 12 + 3] = A[2 * 12 + 5] = A[2 * 12 + 6] = 1;
+    A[3 * 12 + 5] = A[3 * 12 + 6] = 1;
+    A[4 * 12 + 7] = A[4 * 12 + 2] = A[4 * 12 + 8] = 1;
+    A[5 * 12 + 7] = 1, A[5 * 12 + 8] = -1;
+    A[6 * 12 + 9] = A[6 * 12 + 10] = A[6 * 12 + 11] = 1;
+    A[7 * 12 + 9] = 1, A[7 * 12 + 10] = 200;
+    const double rl[] = {1, -INFINITY, 0, -INFINITY, 0, -INFINITY, 0, -INFINITY};
+    const double ru[] = {1, 5, 0, 2, 0, 1, 0, 1};
     double cl[12], cu[12], c[12] = {0};
     for (int32_t j = 0; j < 12; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
-    cl[2] = cl[6] = cl[11] = 0, cu[2] = cu[6] = cu[11] = 1;
-    cl[5] = -3, cu[5] = 3;
+    cl[9] = 0, cu[9] = 1;
     test_problem(&f.t, 8, 12, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f) == 0);
-    int32_t cols[T_MAX], rows[T_MAX];
-    CHECK(proposed(&f, cols, rows) == 4);
-    CHECK(cols[0] == 0 && rows[0] == 0);
-    CHECK(cols[1] == 4 && rows[1] == 2);
-    CHECK(cols[2] == 3 && rows[2] == 5);
-    CHECK(cols[3] == 7 && rows[3] == 6);
-    close_fixture(&f);
-    return 0;
-}
-
-/* Q in the order, and the fill count. Free x0, x3, x6, x7; the others in [0, 1].
- *   row 0: x0 + x1 + x2 = 1            (x0, 0): Markowitz 2
- *   row 1: 2 x3 + x4 + x5 = 1          (x3, 1): 2 + 2 |Q_3| = 4
- *   row 2: x6 + x7 + x8 + x9 = 0       (x6, 2): 9, (x7, 2): 12
- *   row 3: x0 + x3 + x11 <= 3
- *   rows 4 to 6: x6 with x10 or x11    lack x7, x8, x9: +2 each, so +2 in all
- *   rows 7 to 10: x7 + x8 + x9 (+ x10)  share x8, x9, which cancel
- * (x3, 1) shares row 3 with (x0, 0): batch 2. (x6, 2) would grow the problem and
- * is passed over, which leaves row 2 to (x7, 2). */
-static int rule_order(void)
-{
-    Fixture f;
-    double A[11 * 12] = {0};
-    A[0 * 12 + 0] = A[0 * 12 + 1] = A[0 * 12 + 2] = 1;
-    A[1 * 12 + 3] = 2, A[1 * 12 + 4] = A[1 * 12 + 5] = 1;
-    A[2 * 12 + 6] = A[2 * 12 + 7] = A[2 * 12 + 8] = A[2 * 12 + 9] = 1;
-    A[3 * 12 + 0] = A[3 * 12 + 3] = A[3 * 12 + 11] = 1;
-    A[4 * 12 + 6] = A[4 * 12 + 10] = 1;
-    A[5 * 12 + 6] = 1, A[5 * 12 + 10] = -1;
-    A[6 * 12 + 6] = A[6 * 12 + 11] = 1;
-    for (int32_t i = 7; i <= 10; ++i)
-        A[i * 12 + 7] = A[i * 12 + 8] = A[i * 12 + 9] = 1;
-    A[7 * 12 + 10] = 1;
-    double rl[11], ru[11], cl[12], cu[12], c[12] = {0};
-    for (int32_t i = 0; i < 11; ++i) rl[i] = -INFINITY, ru[i] = 3;
-    rl[0] = ru[0] = rl[1] = ru[1] = 1, rl[2] = ru[2] = 0;
-    for (int32_t j = 0; j < 12; ++j) cl[j] = 0, cu[j] = 1;
-    cl[0] = cl[3] = cl[6] = cl[7] = -INFINITY;
-    cu[0] = cu[3] = cu[6] = cu[7] = INFINITY;
-    test_problem(&f.t, 11, 12, A, rl, ru, cl, cu, c);
-    double Q[144] = {0};
-    Q[3 * 12 + 3] = 1;
-    test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX], rows[T_MAX];
     CHECK(proposed(&f, cols, rows) == 3);
     CHECK(cols[0] == 0 && rows[0] == 0);
-    CHECK(cols[1] == 7 && rows[1] == 2);
-    CHECK(cols[2] == 3 && rows[2] == 1);
-    /* The primitive agrees: (x6, 2) grows the problem by 2. */
-    const Snapshot before = snapshot(&f);
-    CHECK(pf_eliminate(f.ws, 6, 2, 1) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_eliminate(f.ws, 6, 2, 2) == PF_OK);
+    CHECK(cols[1] == 2 && rows[1] == 4);
+    CHECK(cols[2] == 3 && rows[2] == 2);
+    uint8_t memo[T_MAX] = {0};
+    PfRuleState *state = NULL;
+    CHECK(run_rule_with(&f, memo, &state, NULL, 0, false, cols, rows) == 3);
+    CHECK(state != NULL);
+    CHECK(run_rule_with(&f, memo, &state, NULL, 0, true, cols, rows) == 1);
+    CHECK(cols[0] == 9 && rows[0] == 6);
+    CHECK(run_rule_with(&f, memo, &state, NULL, 0, true, cols, rows) == 0);
+    CHECK(run_rule_with(&f, memo, NULL, NULL, 0, true, cols, rows) == 0);
+    state->release(state);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Q in the order: the rows are alike, x0 is in Q and x3 is not, so (x3, 2) comes
+ * first, Markowitz 2 against 2 + 2 |Q_0| = 4.
+ *   row 0: x0 + x1 + x2 = 1,  row 1: x0 + x5 <= 3,
+ *   row 2: 2 x3 + x4 + x6 = 1,  row 3: x3 + x7 <= 3. */
+static int rule_order(void)
+{
+    Fixture f;
+    double A[4 * 8] = {0};
+    A[0 * 8 + 0] = A[0 * 8 + 1] = A[0 * 8 + 2] = 1;
+    A[1 * 8 + 0] = A[1 * 8 + 5] = 1;
+    A[2 * 8 + 3] = 2, A[2 * 8 + 4] = A[2 * 8 + 6] = 1;
+    A[3 * 8 + 3] = A[3 * 8 + 7] = 1;
+    const double rl[] = {1, -INFINITY, 1, -INFINITY}, ru[] = {1, 3, 1, 3};
+    double cl[8], cu[8], c[8] = {0};
+    for (int32_t j = 0; j < 8; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
+    test_problem(&f.t, 4, 8, A, rl, ru, cl, cu, c);
+    double Q[64] = {0};
+    Q[0] = 1;
+    test_quadratic(&f.t, Q);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX];
+    CHECK(proposed(&f, cols, rows) == 2);
+    CHECK(cols[0] == 3 && rows[0] == 2);
+    CHECK(cols[1] == 0 && rows[1] == 0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* The memo. x0 and x1 are free, x5 in [0, 1] is not implied free, the others lie
+ * in [0, 1]:
+ *   row 0: x0 + x1 + x2 + x3 = 0      (x0, 0) and (x1, 0): Markowitz 9
+ *   rows 1 to 3: x0 + x4 <= 3         each gains x1, x2, x3, loses x0: +6 > 4
+ *   rows 4 to 6: x1 + x2 + x3 <= 3    x2, x3 cancel: (x1, 0) does
+ *   row 7: x5 + x6 + x7 + x9 = 0      (x5, 7): Markowitz 3, its row kept
+ *   row 8: x5 + x8 <= 3               gains x6, x7, x9, loses x5: +2 > 1, < 4
+ * (x0, 0) grows the problem even with its row removed: x0 is remembered REFUSED;
+ * (x1, 0) is taken, and the bound rows wait. A second run, with x1 called REFUSED
+ * though it would do, skips x0 and x1 and finds no free pivot: then (x5, 7) grows
+ * the problem with its row kept, not removed, so x5 is remembered BOUNDED, and
+ * (x2, 0) is taken, which keeps its row. Once a row of x1 is altered, x1 comes
+ * first again. Once x5 is free, it is counted again and goes. */
+static int rule_memo(void)
+{
+    Fixture f;
+    double A[9 * 10] = {0};
+    A[0 * 10 + 0] = A[0 * 10 + 1] = A[0 * 10 + 2] = A[0 * 10 + 3] = 1;
+    for (int32_t i = 1; i <= 3; ++i) A[i * 10 + 0] = A[i * 10 + 4] = 1;
+    for (int32_t i = 4; i <= 6; ++i)
+        A[i * 10 + 1] = A[i * 10 + 2] = A[i * 10 + 3] = 1;
+    A[7 * 10 + 5] = A[7 * 10 + 6] = A[7 * 10 + 7] = A[7 * 10 + 9] = 1;
+    A[8 * 10 + 5] = A[8 * 10 + 8] = 1;
+    double rl[9], ru[9], cl[10], cu[10], c[10] = {0};
+    for (int32_t i = 0; i < 9; ++i) rl[i] = -INFINITY, ru[i] = 3;
+    rl[0] = ru[0] = rl[7] = ru[7] = 0;
+    for (int32_t j = 0; j < 10; ++j) cl[j] = 0, cu[j] = 1;
+    cl[0] = cl[1] = -INFINITY, cu[0] = cu[1] = INFINITY;
+    test_problem(&f.t, 9, 10, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_implied_free(f.ws, 0) && !pf_implied_free(f.ws, 5));
+    uint8_t memo[T_MAX] = {0};
+    int32_t cols[T_MAX], rows[T_MAX];
+    CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 1 && cols[0] == 1);
+    CHECK(memo[0] == 1 && memo[1] == 0 && memo[5] == 0); /* REFUSED */
+    memo[1] = 1;
+    CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 1 && cols[0] == 2);
+    CHECK(memo[5] == 2); /* BOUNDED */
+    const int32_t altered[] = {4};
+    CHECK(run_rule(&f, memo, altered, 1, cols, rows) == 1 && cols[0] == 1);
+    CHECK(memo[0] == 1 && memo[1] == 0 && memo[5] == 2);
+    pf_ws_set_bounds(f.ws, 5, -INFINITY, INFINITY);
+    CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 2 && cols[0] == 5 &&
+          rows[0] == 7 && cols[1] == 1);
     close_fixture(&f);
     return 0;
 }
@@ -420,8 +512,10 @@ static double sign(uint64_t *s)
 /* The planted problem: n = 9 columns, m = 7 rows. Rows 0 to 2 are equalities, each
  * with a pivot column j_r = 6 + r that no other pivot row holds and that also lies
  * in some of rows 3 to 6, inequalities tight or slack at x*. A pivot column is
- * free, or bounded by the interval its row implies, widened at random on each
- * side (so implied); the others lie in [-5, 5], column 0 at its lower bound. With
+ * free; or bounded by the interval its row implies, widened at random on each
+ * side (so implied, and the row goes); or bounded closely around x*, or from x*,
+ * so that the row stays as a bound row, slack or tight. The others lie in [-5, 5],
+ * column 0 at its lower bound. With
  * `quadratic`, Q has a random diagonal and a few couplings, the pivot columns
  * included. */
 static void planted_problem(TestProblem *t, uint64_t *seed, bool quadratic,
@@ -462,9 +556,23 @@ static void planted_problem(TestProblem *t, uint64_t *seed, bool quadratic,
         double v = 0.0;
         for (int32_t k = 0; k < 6; ++k) v -= A[r * N + k] / A[r * N + j] * xs[k];
         xs[j] = v; /* row r has zero right-hand side */
-        const bool bounded = next_random(seed) % 3 != 0;
-        cl[j] = bounded ? lo - uniform(seed, 0.1, 1.0) : -INFINITY;
-        cu[j] = bounded ? hi + uniform(seed, 0.1, 1.0) : INFINITY;
+        switch (next_random(seed) % 4)
+        {
+            case 0: /* free */
+                cl[j] = -INFINITY, cu[j] = INFINITY;
+                break;
+            case 1: /* implied: the row goes */
+                cl[j] = lo - uniform(seed, 0.1, 1.0);
+                cu[j] = hi + uniform(seed, 0.1, 1.0);
+                break;
+            case 2: /* at its lower bound, not implied: a tight bound row */
+                cl[j] = xs[j], cu[j] = xs[j] + uniform(seed, 0.1, 0.5);
+                break;
+            default: /* inside, not implied: a slack bound row */
+                cl[j] = xs[j] - uniform(seed, 0.1, 0.5);
+                cu[j] = xs[j] + uniform(seed, 0.1, 0.5);
+                break;
+        }
     }
     for (int32_t i = 0; i < M; ++i)
     {
@@ -672,7 +780,8 @@ static int through_api(void)
 int main(void)
 {
     int failures = 0;
-    RUN(implied_bounds, failures);
+    RUN(bound_rows, failures);
+    RUN(bound_row_fill, failures);
     RUN(refusals, failures);
     RUN(tiny_entries, failures);
     RUN(fill_in_a, failures);
@@ -680,6 +789,7 @@ int main(void)
     RUN(stale_plans, failures);
     RUN(rule_screen, failures);
     RUN(rule_order, failures);
+    RUN(rule_memo, failures);
     RUN(planted, failures);
     RUN(through_api, failures);
     return failures != 0;

@@ -35,6 +35,14 @@ typedef struct
     int32_t updates; /* incremental updates since the last exact computation */
 } PfActivity;
 
+/* Scratch of a walk of the update of Q (quadratic.c): per column of e its entry of
+ * q, the columns of e with such an entry, and the entries of q outside e. */
+typedef struct
+{
+    PfDblVec qe;
+    PfIntVec eq, only;
+} PfQuadScratch;
+
 /* Rows that forbid increasing (up) or decreasing (down) a column. */
 typedef struct
 {
@@ -79,11 +87,8 @@ typedef struct PfWorkspace
     int32_t live_rows, live_cols;
     /* A position map over the columns or the rows (pf_matrix_scatter), all -1
      * between uses: the scratch of the maintenance functions and the primitives. */
-    int32_t *scatter; /* [max(n, row_capacity)] */
-    /* Scratch of the update of Q (quadratic.c): per column of e its entry of q, the
-     * columns of e with such an entry, and the entries of q outside e. */
-    PfDblVec quad_qe;
-    PfIntVec quad_eq, quad_only;
+    int32_t *scatter;   /* [max(n, row_capacity)] */
+    PfQuadScratch quad; /* of the update of Q (quadratic.c) */
 } PfWorkspace;
 
 /* ---- Lifetime ----------------------------------------------------------- */
@@ -238,6 +243,13 @@ typedef struct
  * pf_ws_update_quad would make, or, once the change is sure to exceed `budget`, a
  * value above it. Writes nothing but the scratch. */
 int64_t pf_ws_quad_fill(PfWorkspace *ws, const PfSubstitution *u, int64_t budget);
+
+/* The same count, the workspace only read: through `map`, a position map over the
+ * columns that is all -1 and is so again on return, and `scratch`, both the
+ * caller's (a rule's). PF_NO_MEMORY when the scratch cannot grow. */
+PfStatus pf_quad_fill(const PfWorkspace *ws, int32_t *map, PfQuadScratch *scratch,
+                      const PfSubstitution *u, int64_t budget, int64_t *fill);
+void pf_quad_scratch_free(PfQuadScratch *scratch);
 
 /* Q += e q' + q e' + qjj e e', one pass over each row of Q in supp(e), the twins in
  * the rows of supp(q) following in constant time. An entry that cancels to within

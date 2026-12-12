@@ -308,9 +308,12 @@ static int exact_count(void)
 
 /* DPKLO1 in small: free pivots x0 to x3 with Q_jj = 1, each in a row with the
  * four columns x4 to x7, which lie in [-10, 10]:
- *   x_r + sum_k a_rk x_{4+k} = b_r.
+ *   x_r + s sum_k a_rk x_{4+k} = b_r,  s = 1/200.
  * One step removes the row and Q_jj, 6 entries, and adds the clique of x4 to x7,
- * 10: +4, whichever comes first. The four together remove 24 and add 10. */
+ * 10: +4, whichever comes first. The four together remove 24 and add 10. The
+ * scale s makes x4 to x7 no pivots: in every row the other entries sum to more
+ * than growth times theirs, so elimination, with or without a bound row, leaves
+ * them to the block. */
 static const double dpk_a[4][4] = {
     {1, 1, 1, 1}, {1, -1, 2, 0.5}, {2, 1, -1, 1}, {-1, 0.5, 0.5, 2}};
 
@@ -320,7 +323,7 @@ static void dpklo_problem(TestProblem *t, const double *x, const double *y)
     for (int32_t r = 0; r < 4; ++r)
     {
         A[r * 8 + r] = 1;
-        for (int32_t k = 0; k < 4; ++k) A[r * 8 + 4 + k] = dpk_a[r][k];
+        for (int32_t k = 0; k < 4; ++k) A[r * 8 + 4 + k] = dpk_a[r][k] / 200.0;
         b[r] = 0.0;
         for (int32_t k = 0; k < 8; ++k) b[r] += A[r * 8 + k] * x[k];
     }
@@ -771,11 +774,11 @@ static int planted(void)
 
 /* ---- Through the public interface --------------------------------------- */
 
-/* The DPKLO1 block in small through prefos_presolve: x4 to x7 are bounded, so no
- * row implies them and elimination leaves them; one step of a pivot grows the
- * problem, so the singleton columns leave the pivots; the block takes all four
- * rows. The reduced problem is x4 to x7 under Q = sum_r e_r e_r', whose minimizer
- * inside the bounds is the planted point; recovered, it passes the audit. */
+/* The DPKLO1 block in small through prefos_presolve: x4 to x7 are no pivots, so
+ * elimination leaves them; one step of a pivot grows the problem, so the singleton
+ * columns leave the pivots; the block takes all four rows. The reduced problem is x4
+ * to x7 under Q = sum_r e_r e_r', whose minimizer inside the bounds is the planted
+ * point; recovered, it passes the audit. */
 static int through_api(void)
 {
     TestProblem t;

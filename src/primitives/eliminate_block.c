@@ -5,7 +5,8 @@
 
 /* eliminate_block(members, fill_limit): eliminates the pivot columns of several
  * equality rows as one decision (design §8). Member k is column cols[k] and row
- * rows[k], which pf_eliminate(cols[k], rows[k]) would take on its own.
+ * rows[k], which pf_eliminate(cols[k], rows[k]) would take on its own, x_j implied
+ * free so that nothing of the row is left: a block keeps no bound rows.
  *
  * A block is for eliminations that grow the problem one at a time and shrink it
  * together: each puts the other columns of its row into Q as a clique, and the
