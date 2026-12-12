@@ -15,6 +15,7 @@
 #include "recover/recover.h"
 #include "schedule/schedule.h"
 
+#include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -243,6 +244,8 @@ PreFOSStatus prefos_presolve(PreFOSPresolver *p)
     PfWorkspace *ws = NULL;
     if (status == PF_OK) status = pf_ws_create(&ws, &p->original, &nm, &p->tape);
     if (status == PF_OK) status = pf_restrict_orthants(ws);
+    /* Debug builds check the invariants after the build, as after every commit. */
+    assert(status != PF_OK || pf_ws_check(ws));
     if (status == PF_OK) status = pf_schedule(ws, &p->options, &p->stats);
     if (status == PF_OK) status = keep_reduced(p, ws);
     pf_ws_destroy(ws);

@@ -17,8 +17,7 @@
 
 /* ---- Activities --------------------------------------------------------- */
 
-/* The activity of row i of A or G (M), term by term in compensated sums. */
-static PfActivity line_activity(const PfWorkspace *ws, const PfMatrix *M, int32_t i)
+PfActivity pf_line_activity(const PfWorkspace *ws, const PfMatrix *M, int32_t i)
 {
     PfActivity act = {0.0, 0.0, 0, 0, 0};
     PfAcc min = pf_acc(0.0), max = pf_acc(0.0);
@@ -41,16 +40,6 @@ static PfActivity line_activity(const PfWorkspace *ws, const PfMatrix *M, int32_
     act.min = min.sum + min.compensation;
     act.max = max.sum + max.compensation;
     return act;
-}
-
-PfActivity pf_activity_exact(const PfWorkspace *ws, int32_t i)
-{
-    return line_activity(ws, &ws->A, i);
-}
-
-PfActivity pf_affine_activity_exact(const PfWorkspace *ws, int32_t r)
-{
-    return line_activity(ws, &ws->G, r);
 }
 
 void pf_ws_refresh_activity(PfWorkspace *ws, int32_t i)

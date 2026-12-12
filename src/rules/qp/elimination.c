@@ -496,7 +496,8 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
     double largest = 0.0;
     for (int64_t p = 0; p < len; ++p) largest = pf_max(largest, fabs(a[p]));
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
-    const int64_t receiving = len - 1 + pf_ws_col_affine_len(ws, j);
+    /* the lines that receive row i: the other rows of x_j, in A and in G, and Q_j */
+    const int64_t receiving = len - 1 + pf_ws_col_affine_len(ws, j) + in_q;
     const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
     int kept = 0;
     int64_t tight = 0, loose = 0;
@@ -518,14 +519,14 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
             ++*(is_loose ? &loose : &tight);
             if (!after && is_loose && tight > 0) continue; /* counted only */
             const int64_t others = pf_ws_row_len(ws, i) - 1;
-            Pair pair = {order_key(others * receiving + others * in_q, quadratic,
-                                   fabs(a[p]) / s->largest[i]),
-                         i,
-                         j,
-                         (uint8_t) *free,
-                         0,
-                         is_loose,
-                         0};
+            Pair pair = {
+                order_key(others * receiving, quadratic, fabs(a[p]) / s->largest[i]),
+                i,
+                j,
+                (uint8_t) *free,
+                0,
+                is_loose,
+                0};
             if (after)
             {
                 if (is_loose && before(after, &pair) &&
@@ -818,9 +819,9 @@ static void gained_extremes(const Scan *s, const PfMatrix *M, const PfMatrix *T,
  * pf_eliminate refuses. The entries row r gains, |scale a_ik|, lie within |scale|
  * [low, high], the extremes of row i; they are looked at one by one only when
  * those bounds do not settle the test. */
-static bool combination(const Scan *s, const PfMatrix *M, const PfMatrix *T,
-                        int32_t r, int32_t i, int32_t j, double scale, double low,
-                        double high, int64_t *fill)
+static inline bool combination(const Scan *s, const PfMatrix *M, const PfMatrix *T,
+                               int32_t r, int32_t i, int32_t j, double scale,
+                               double low, double high, int64_t *fill)
 {
     const PfWorkspace *ws = s->ws;
     const int32_t *at = pf_matrix_cols(M, r);

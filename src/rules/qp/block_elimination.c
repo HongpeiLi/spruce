@@ -184,8 +184,8 @@ static bool admitted(Scan *s, const Pair *p)
  * takes `scale` times row i and loses x_j, entry by entry through pf_combine as
  * pf_ws_combine_fill and pf_ws_affine_fill count it; false when it would write an
  * entry below nm.tiny times the largest of row r. */
-static bool combination(Scan *s, const PfMatrix *M, int32_t r, int32_t i, int32_t j,
-                        double scale, int64_t *fill)
+static inline bool combination(Scan *s, const PfMatrix *M, int32_t r, int32_t i,
+                               int32_t j, double scale, int64_t *fill)
 {
     const PfWorkspace *ws = s->ws;
     const int64_t stamp = next_stamp(s);

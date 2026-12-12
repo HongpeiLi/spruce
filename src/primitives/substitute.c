@@ -305,29 +305,6 @@ static PfStatus moved_bounds(const PfWorkspace *ws, int32_t k, double ak, double
 
 /* ---- Fill --------------------------------------------------------------- */
 
-PfSubstitution pf_live_substitution(const PfWorkspace *ws, int32_t j, int32_t row,
-                                    double pivot)
-{
-    PfSubstitution u = {0};
-    u.j = j;
-    u.pivot = pivot;
-    u.ne = pf_ws_row_len(ws, row);
-    u.col_e = pf_matrix_cols(&ws->A, row);
-    u.a = pf_matrix_vals(&ws->A, row);
-    u.ng = pf_ws_col_affine_len(ws, j);
-    if (u.ng > 0)
-    {
-        u.row_g = pf_matrix_cols(&ws->GT, j);
-        u.g = pf_matrix_vals(&ws->GT, j);
-    }
-    if (ws->Q.rows == 0) return u;
-    u.qjj = pf_ws_quad(ws, j, j);
-    u.nq = pf_matrix_len(&ws->Q, j);
-    u.col_q = pf_matrix_cols(&ws->Q, j);
-    u.q = pf_matrix_vals(&ws->Q, j);
-    return u;
-}
-
 /* Whether the change of nnz(A) + nnz(upper triangle of Q) + nnz(G) stays within
  * `limit`. The row goes, or keeps all but x_j; each other row i of x_j, and each
  * row of G that holds it, changes by its combination with the row; Q loses the
