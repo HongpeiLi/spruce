@@ -14,14 +14,18 @@
  * entries, left the result 14 and 27 entries larger), and where nothing else
  * makes progress it preempts nothing. After a block the loop starts again.
  *
- * Candidates. Pairs of an equality row i and a column x_j of Q that pf_eliminate
- * would take but for its count: x_j substitutable and implied free, the pivot
- * acceptable against the row (pf_substitution_pivot) and against column j. Only
- * columns of Q: the members of a block combine into rows no other member touches,
- * so outside Q a block changes nnz(A) by the sum of its members' changes, and
- * elimination takes those one at a time. A column keeps its best row, the
- * shortest, then the one with the larger pivot relative to it. Candidates are the
- * columns that changed and the columns of the rows that changed, those of Q.
+ * Candidates. Pairs of an equality row i and a column x_j of Q, by structure: x_j
+ * substitutable, row i its shortest equality row of two entries or more (then the
+ * one with the larger pivot). Only columns of Q: the members of a block combine
+ * into rows no other member touches, so outside Q a block changes nnz(A) by the
+ * sum of its members' changes, and elimination takes those one at a time.
+ * Candidates are the columns that changed and the columns of the rows that
+ * changed, those of Q. The tests that need values, pf_eliminate's precondition but
+ * for its count (the pivot against the row, pf_substitution_pivot, and against
+ * column j; x_j implied free; no tiny entry written), run only for the members of
+ * components of two or more, which drop the members that fail: on bdry3, 998,001
+ * columns of Q pass them and every component has one member, and running them on
+ * every candidate read all of A, 0.15 s of the rule's 0.2 s.
  *
  * Independence. In the order of the columns, a pair joins unless a row of its
  * column holds a column taken before or its column shares an entry of Q with one:
@@ -32,7 +36,7 @@
  * one member is left to elimination or to the singleton columns.
  *
  * Prediction. Per component: the change of nnz(A) of each member, counted as the
- * primitive counts it (a member whose combinations write a tiny entry leaves);
+ * primitive counts it;
  * less the members' entries of Q; plus what the updates e_i q_i' + q_i e_i' + q_jj
  * e_i e_i' add to Q, symbolically, without the cancellations, which only lower the
  * count. First a bound: the updates reach C columns, whose C (C + 1) / 2 pairs,
@@ -45,8 +49,8 @@
  * such block, two rows of three entries, left the dependent rows three fewer to
  * find and the result 11 entries larger.
  *
- * Work. Screening reads each candidate column and its rows; a component costs its
- * members' combinations, the bound, and, when the union is counted, about sum
+ * Work. Screening reads each candidate column; a component costs its members'
+ * tests and combinations, the bound, and, when the union is counted, about sum
  * (|row i| + |Q_j|)^2; a proposed block costs the pairs of its commit. A run
  * spends up to elimination_work times nnz(A) + nnz(Q), the last component taken
  * possibly beyond; a union is counted only within it. Without Q the rule does
@@ -79,18 +83,18 @@ typedef struct
     bool in_row, with_q;
 } Reach;
 
-/* The scratch of one run. Per column: flags, the member whose pivot it is, the
- * first member reaching it (components), a stamp and a value; per row: flags, the
- * member whose column holds it, and its largest entry and sum of entries once
- * read. */
+/* The scratch of one run. Per column: flags, the member whose pivot it is and the
+ * first member reaching it (components), each as its index plus one, zero for
+ * none; a stamp and a value, allocated when a component is predicted. Per row:
+ * the member whose column holds it, plus one. Zeroed allocations cost nothing
+ * until a line is touched. */
 typedef struct
 {
     const PfWorkspace *ws;
-    uint8_t *col_flag, *row_flag;
+    uint8_t *col_flag;
     int32_t *col_owner, *row_owner, *first;
     int64_t *mark, stamp;
     double *value;
-    double *largest, *sum;
     Pair *pairs;
     int64_t n_pairs, pair_capacity;
     int32_t *parent; /* union-find over the members */
@@ -105,14 +109,11 @@ enum
 static void close_scan(Scan *s)
 {
     free(s->col_flag);
-    free(s->row_flag);
     free(s->col_owner);
     free(s->row_owner);
     free(s->first);
     free(s->mark);
     free(s->value);
-    free(s->largest);
-    free(s->sum);
     free(s->pairs);
     free(s->parent);
 }
@@ -126,21 +127,19 @@ static bool open_scan(Scan *s, const PfContext *ctx)
     const size_t m = (size_t) (ws->m > 0 ? ws->m : 1);
     const size_t n = (size_t) (ws->n > 0 ? ws->n : 1);
     s->col_flag = calloc(n, 1);
-    s->row_flag = calloc(m, 1);
-    s->col_owner = malloc(n * sizeof(int32_t));
-    s->row_owner = malloc(m * sizeof(int32_t));
-    s->first = malloc(n * sizeof(int32_t));
-    s->mark = calloc(n, sizeof(int64_t));
-    s->value = malloc(n * sizeof(double));
-    s->largest = malloc(m * sizeof(double));
-    s->sum = malloc(m * sizeof(double));
-    if (!s->col_flag || !s->row_flag || !s->col_owner || !s->row_owner ||
-        !s->first || !s->mark || !s->value || !s->largest || !s->sum)
-        return false;
-    memset(s->col_owner, 0xff, n * sizeof(int32_t)); /* -1 */
-    memset(s->row_owner, 0xff, m * sizeof(int32_t));
-    memset(s->first, 0xff, n * sizeof(int32_t));
-    return true;
+    s->col_owner = calloc(n, sizeof(int32_t));
+    s->row_owner = calloc(m, sizeof(int32_t));
+    s->first = calloc(n, sizeof(int32_t));
+    return s->col_flag && s->col_owner && s->row_owner && s->first;
+}
+
+/* The marks and values over the columns, for predicting components. */
+static bool open_marks(Scan *s)
+{
+    const size_t n = (size_t) (s->ws->n > 0 ? s->ws->n : 1);
+    if (!s->mark) s->mark = calloc(n, sizeof(int64_t));
+    if (!s->value) s->value = malloc(n * sizeof(double));
+    return s->mark && s->value;
 }
 
 /* A fresh stamp for the marks over the columns. */
@@ -151,35 +150,28 @@ static int64_t next_stamp(Scan *s)
 
 /* ---- Candidates --------------------------------------------------------- */
 
-/* Reads row i once per run: its largest |entry| and the sum of them, in the order
- * pf_substitute's own pivot test sums them. */
-static void read_row(Scan *s, int32_t i)
-{
-    if (s->row_flag[i] & SEEN) return;
-    s->row_flag[i] |= SEEN;
-    const double *vals = pf_matrix_vals(&s->ws->A, i);
-    double largest = 0.0, sum = 0.0;
-    for (int64_t k = 0; k < pf_ws_row_len(s->ws, i); ++k)
-    {
-        largest = pf_max(largest, fabs(vals[k]));
-        sum += fabs(vals[k]);
-    }
-    s->largest[i] = largest;
-    s->sum[i] = sum;
-}
-
-/* Whether pf_eliminate would accept x_j, with coefficient a, and row i, but for
- * the count and implied freedom: an equality with a finite side whose pivot test
- * x_j passes against the row and against `largest`, the largest entry of column
- * j. */
-static bool acceptable(Scan *s, int32_t i, int32_t j, double a, double largest)
+/* Whether pf_eliminate's precondition holds for the pair but for its count: the
+ * pivot test against the row (pf_substitution_pivot, with the row's largest entry
+ * and the sum of the others in the order pf_substitute sums them) and against the
+ * largest entry of column j, and x_j implied free. */
+static bool admitted(Scan *s, const Pair *p)
 {
     const PfWorkspace *ws = s->ws;
-    if (!(ws->row_tag[i] & PF_ROW_EQ) || !pf_finite(ws->row_lo[i]) ||
-        pf_ws_row_len(ws, i) < 2 || fabs(a) < ws->nm.pivot * largest)
-        return false;
-    read_row(s, i);
-    return pf_substitution_pivot(ws, j, a, s->largest[i], s->sum[i] - fabs(a));
+    const double *in_col = pf_matrix_vals(&ws->AT, p->col);
+    const double *in_row = pf_matrix_vals(&ws->A, p->row);
+    double column = 0.0, largest = 0.0, sum = 0.0;
+    for (int64_t q = 0; q < pf_ws_col_len(ws, p->col); ++q)
+        column = pf_max(column, fabs(in_col[q]));
+    for (int64_t k = 0; k < pf_ws_row_len(ws, p->row); ++k)
+    {
+        largest = pf_max(largest, fabs(in_row[k]));
+        sum += fabs(in_row[k]);
+    }
+    s->work += (double) (pf_ws_col_len(ws, p->col) + pf_ws_row_len(ws, p->row));
+    return fabs(p->pivot) >= ws->nm.pivot * column &&
+           pf_substitution_pivot(ws, p->col, p->pivot, largest,
+                                 sum - fabs(p->pivot)) &&
+           pf_implied_free(ws, p->col);
 }
 
 /* The change of nnz(A) that row r undergoes when it takes `scale` times row i and
@@ -241,8 +233,9 @@ static bool push_pair(Scan *s, Pair pair)
     return true;
 }
 
-/* Screens column j: its best acceptable row, if it is implied free. False when
- * memory runs out. */
+/* Screens column j by structure: its shortest equality row with a finite side and
+ * two entries or more, then the one with the larger pivot. False when memory runs
+ * out. */
 static bool screen(Scan *s, int32_t j)
 {
     const PfWorkspace *ws = s->ws;
@@ -252,25 +245,21 @@ static bool screen(Scan *s, int32_t j)
         return true;
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *a = pf_matrix_vals(&ws->AT, j);
-    double largest = 0.0;
-    for (int64_t p = 0; p < len; ++p) largest = pf_max(largest, fabs(a[p]));
-    int64_t best = -1;
+    int64_t best = -1, shortest = 0;
     for (int64_t p = 0; p < len; ++p)
     {
-        if (!acceptable(s, rows[p], j, a[p], largest)) continue;
-        if (best >= 0)
-        {
-            const int64_t lb = pf_ws_row_len(ws, rows[best]),
-                          lp = pf_ws_row_len(ws, rows[p]);
-            if (lp > lb || (lp == lb && fabs(a[p]) / s->largest[rows[p]] <=
-                                            fabs(a[best]) / s->largest[rows[best]]))
-                continue;
-        }
+        const int32_t i = rows[p];
+        const int64_t length = pf_ws_row_len(ws, i);
+        if (!(ws->row_tag[i] & PF_ROW_EQ) || !pf_finite(ws->row_lo[i]) || length < 2)
+            continue;
+        if (best >= 0 && (length > shortest ||
+                          (length == shortest && fabs(a[p]) <= fabs(a[best]))))
+            continue;
         best = p;
+        shortest = length;
     }
     s->work += (double) len;
-    if (best < 0 || !pf_implied_free(ws, j)) return true;
-    return push_pair(s, (Pair) {j, rows[best], a[best], 0});
+    return best < 0 || push_pair(s, (Pair) {j, rows[best], a[best], 0});
 }
 
 static int by_index(const void *x, const void *y)
@@ -343,13 +332,13 @@ static void independent(Scan *s)
         const int32_t *partners = pf_matrix_cols(&ws->Q, j);
         bool free_ = true;
         for (int64_t p = 0; p < pf_ws_col_len(ws, j) && free_; ++p)
-            free_ = s->row_owner[rows[p]] < 0;
+            free_ = s->row_owner[rows[p]] == 0;
         for (int64_t p = 0; p < pf_matrix_len(&ws->Q, j) && free_; ++p)
-            free_ = s->col_owner[partners[p]] < 0;
+            free_ = s->col_owner[partners[p]] == 0;
         if (!free_) continue;
         for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
-            s->row_owner[rows[p]] = (int32_t) kept;
-        s->col_owner[j] = (int32_t) kept;
+            s->row_owner[rows[p]] = (int32_t) kept + 1;
+        s->col_owner[j] = (int32_t) kept + 1;
         s->pairs[kept++] = s->pairs[k];
     }
     s->n_pairs = kept;
@@ -364,12 +353,12 @@ static int32_t root(int32_t *parent, int32_t x)
 /* Joins member k with the first member that reached column c. */
 static void reach(Scan *s, int32_t k, int32_t c)
 {
-    if (s->first[c] < 0)
+    if (s->first[c] == 0)
     {
-        s->first[c] = k;
+        s->first[c] = k + 1;
         return;
     }
-    const int32_t a = root(s->parent, k), b = root(s->parent, s->first[c]);
+    const int32_t a = root(s->parent, k), b = root(s->parent, s->first[c] - 1);
     if (a != b) s->parent[a < b ? b : a] = a < b ? a : b;
 }
 
@@ -387,7 +376,7 @@ static void for_reached(Scan *s, int32_t k, bool clear)
         {
             if (cols[q] == p->col) continue;
             if (clear)
-                s->first[cols[q]] = -1;
+                s->first[cols[q]] = 0;
             else
                 reach(s, (int32_t) k, cols[q]);
         }
@@ -623,8 +612,9 @@ static void costs(const Scan *s, const Component *c, double *count, double *comm
     }
 }
 
-/* Whether the component's block is predicted to shrink the problem. Members
- * whose combinations write a tiny entry leave it first. The bound of the clique
+/* Whether the component's block is predicted to shrink the problem. Members that
+ * fail pf_eliminate's precondition, or whose combinations write a tiny entry,
+ * leave it first. The bound of the clique
  * settles most components; the union is counted when it does not and the count
  * fits the budget. False also when memory runs out (*failed). */
 static bool predict(Scan *s, Component *c, bool *failed)
@@ -632,10 +622,17 @@ static bool predict(Scan *s, Component *c, bool *failed)
     const PfWorkspace *ws = s->ws;
     int64_t fill = 0;
     int32_t kept = 0;
+    if (!open_marks(s))
+    {
+        *failed = true;
+        return false;
+    }
     for (int32_t t = 0; t < c->count && s->work <= s->budget; ++t)
     {
         Pair *p = &s->pairs[c->member[t]];
-        if (!linear_change(s, p->row, p->col, p->pivot, &p->linear)) continue;
+        if (!admitted(s, p) ||
+            !linear_change(s, p->row, p->col, p->pivot, &p->linear))
+            continue;
         fill += p->linear - pf_matrix_len(&ws->Q, p->col);
         c->member[kept++] = c->member[t];
     }
