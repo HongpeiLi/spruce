@@ -25,7 +25,8 @@ typedef enum
     PF_STEP_FIX_AT_INFINITY,
     PF_STEP_INFEASIBLE_ROW,
     PF_STEP_UNBOUNDED_COLUMN,
-    PF_STEP_PROJECT
+    PF_STEP_PROJECT,
+    PF_STEP_ELIMINATE
 } PfStepKind;
 
 /* The arguments of one primitive call; see the pf_plan_* helpers for their meaning.
@@ -71,6 +72,8 @@ void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why,
                       const PfCombination *proof);
 /* fill_limit: the most nnz(A) + nnz(upper triangle of Q) may grow (design §8). */
 void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limit);
+/* pf_eliminate: pf_substitute that leaves nothing of the row. */
+void pf_plan_eliminate(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limit);
 void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale);
 void pf_plan_fix_at_infinity(PfPlans *plans, int32_t j, PfSide side);
 void pf_plan_infeasible_row(PfPlans *plans, int32_t i);

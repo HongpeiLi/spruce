@@ -205,10 +205,20 @@ void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value);
 void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate);
 
+/* The magnitudes a combination leaves in its target: the smallest nonzero entry
+ * it writes, and at least the largest entry of the target afterwards (the larger
+ * of the largest it writes and the largest the target held). */
+typedef struct
+{
+    double smallest, largest;
+} PfWritten;
+
 /* The change of the length of row `target` that pf_ws_combine_rows would make with
- * the same arguments: the same lookups and the same cancellation, and no writes. */
+ * the same arguments: the same lookups and the same cancellation, and no writes.
+ * With `written`, also the magnitudes it would leave, for one more pass over the
+ * target. */
 int64_t pf_ws_combine_fill(PfWorkspace *ws, int32_t target, double scale,
-                           int32_t source, int32_t eliminate);
+                           int32_t source, int32_t eliminate, PfWritten *written);
 
 /* A substitution x_j = e_0 + e'x in the quadratic terms (design §7): e_0 = rhs /
  * pivot and e_k = -a_k / pivot over the `ne` entries (col_e, a) of its row; q the

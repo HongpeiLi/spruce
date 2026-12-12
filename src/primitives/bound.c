@@ -21,20 +21,6 @@
 
 #include "primitives.h"
 
-/* The bound on x_j that row i implies, given the current bounds of its other
- * columns. */
-static double implied_bound(const PfWorkspace *ws, int32_t i, int32_t j, double a,
-                            PfSide side)
-{
-    const bool upper_from_hi = (side == PF_UPPER) == (a > 0.0);
-    const double row_side = upper_from_hi ? ws->row_hi[i] : ws->row_lo[i];
-    const double rest = upper_from_hi ? pf_ws_min_activity_without(ws, i, j, a)
-                                      : pf_ws_max_activity_without(ws, i, j, a);
-    const double none = side == PF_UPPER ? PF_INF : -PF_INF;
-    if (!pf_finite(row_side) || !pf_finite(rest)) return none;
-    return (row_side - rest) / a;
-}
-
 static bool implies(double implied, double bound, PfSide side, const PfNumerics *nm)
 {
     return side == PF_UPPER ? pf_le(implied, bound, nm) : pf_ge(implied, bound, nm);
@@ -63,7 +49,7 @@ PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
     const double current = side == PF_LOWER ? ws->col_lo[j] : ws->col_hi[j];
     const double other = side == PF_LOWER ? ws->col_hi[j] : ws->col_lo[j];
     const bool tighter = side == PF_UPPER ? value < current : value > current;
-    const double implied = implied_bound(ws, proof, j, a, side);
+    const double implied = pf_implied_bound(ws, proof, j, a, side);
     if (!implies(implied, tighter ? value : current, side, &ws->nm) ||
         value == current)
         return PF_REJECTED;

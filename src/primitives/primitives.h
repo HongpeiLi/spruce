@@ -96,6 +96,36 @@ PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_lim
  * settles a side of the row for pf_substitute (the pivot test aside). */
 bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row);
 
+/* pf_substitute that leaves nothing of the row (design §8, EXHAUSTIVE): `row` is
+ * an equality, x_j is implied free (pf_implied_free), so the row goes without a
+ * bound row, and the pivot reaches nm.pivot of the largest entry of column j as
+ * well as of the row. Rejected otherwise, or beyond the fill limit, with nothing
+ * changed. */
+PfStatus pf_eliminate(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
+
+/* The bound on x_j, with coefficient a in row i, that row i implies on `side` from
+ * the current bounds of its other columns: the side of the row that bounds a x_j
+ * that way, less the extreme activity of the others, divided by a; infinite when
+ * either is. */
+static inline double pf_implied_bound(const PfWorkspace *ws, int32_t i, int32_t j,
+                                      double a, PfSide side)
+{
+    const bool upper_from_hi = (side == PF_UPPER) == (a > 0.0);
+    const double row_side = upper_from_hi ? ws->row_hi[i] : ws->row_lo[i];
+    const double rest = upper_from_hi ? pf_ws_min_activity_without(ws, i, j, a)
+                                      : pf_ws_max_activity_without(ws, i, j, a);
+    const double none = side == PF_UPPER ? PF_INF : -PF_INF;
+    if (!pf_finite(row_side) || !pf_finite(rest)) return none;
+    return (row_side - rest) / a;
+}
+
+/* Whether each finite bound of x_j is implied by one of its rows (pf_implied_bound),
+ * within tolerance at the scale of x_j: the rows hold x_j within its bounds, so a
+ * substitution may leave them out. The comparison is made on x_j, not on the rows:
+ * a row in which x_j has a small coefficient implies its bounds only as far as
+ * the row's tolerance, divided by that coefficient, allows. */
+bool pf_implied_free(const PfWorkspace *ws, int32_t j);
+
 /* A singleton column without finite bounds outside the quadratic terms, whose pivot
  * pf_substitute does not test: nothing of its row is left, no other row, nor Q or R,
  * receives it, and x_j, computed from the row in recovery, has no bound that a small

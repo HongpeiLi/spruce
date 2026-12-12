@@ -318,7 +318,7 @@ static double target_entry(const Combination *c, int32_t col)
 }
 
 int64_t pf_ws_combine_fill(PfWorkspace *ws, int32_t target, double scale,
-                           int32_t source, int32_t eliminate)
+                           int32_t source, int32_t eliminate, PfWritten *written)
 {
     Combination c = {ws, target, scale,
                      by_map(ws, target, source) ? ws->scatter : NULL, 0};
@@ -334,9 +334,17 @@ int64_t pf_ws_combine_fill(PfWorkspace *ws, int32_t target, double scale,
             cols[q] == eliminate ? 0.0 : pf_combine(old, scale, vals[q], &ws->nm);
         eliminated = eliminated || cols[q] == eliminate;
         fill += (value != 0.0) - (old != 0.0);
+        if (written && value != 0.0 && value != old)
+        {
+            written->smallest = pf_min(written->smallest, fabs(value));
+            written->largest = pf_max(written->largest, fabs(value));
+        }
     }
     if (eliminate >= 0 && !eliminated) fill -= target_entry(&c, eliminate) != 0.0;
     if (c.map) pf_matrix_gather(&ws->A, target, c.map);
+    const double *vals_t = pf_matrix_vals(&ws->A, target);
+    for (int64_t k = 0; written && k < pf_ws_row_len(ws, target); ++k)
+        written->largest = pf_max(written->largest, fabs(vals_t[k]));
     return fill;
 }
 

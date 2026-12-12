@@ -84,6 +84,11 @@ void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row, int32_t fill_lim
     add(plans, (PfStep) {PF_STEP_SUBSTITUTE, j, row, fill_limit, 0.0, 0.0, 0});
 }
 
+void pf_plan_eliminate(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limit)
+{
+    add(plans, (PfStep) {PF_STEP_ELIMINATE, j, row, fill_limit, 0.0, 0.0, 0});
+}
+
 void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale)
 {
     add(plans, (PfStep) {PF_STEP_MERGE, keep, drop, 0, scale, 0.0, 0});
@@ -164,6 +169,8 @@ PfStatus pf_step_apply(PfWorkspace *ws, const PfPlans *plans, int64_t step)
             return pf_prove_unbounded_column(ws, s->a);
         case PF_STEP_PROJECT:
             return pf_project(ws, s->a, (int64_t) s->x, s->b, s->c);
+        case PF_STEP_ELIMINATE:
+            return pf_eliminate(ws, s->a, s->b, s->c);
     }
     return PF_REJECTED;
 }
