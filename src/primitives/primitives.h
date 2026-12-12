@@ -105,6 +105,18 @@ bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row);
  * changed. */
 PfStatus pf_eliminate(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
 
+/* Eliminates `count` columns as one decision (design §8): cols[k] through the
+ * equality row rows[k], as pf_eliminate would take each with x_j implied free, so
+ * that nothing of the rows is left, for members that do not
+ * read what another writes: no row of a pivot column holds another pivot column,
+ * and no two pivot columns share an entry of Q. Commits only when the change of
+ * nnz(A) + nnz(upper triangle of Q) of the whole block, counted exactly before
+ * anything is written, is at most `fill_limit`, and the composition keeps the
+ * Hessian within nm.growth (eliminate_block.c); then applies the members in order,
+ * one substitution record each. Rejected otherwise, with nothing changed. */
+PfStatus pf_eliminate_block(PfWorkspace *ws, int32_t count, const int32_t *cols,
+                            const int32_t *rows, int64_t fill_limit);
+
 /* The bound on x_j, with coefficient a in row i, that row i implies on `side` from
  * the current bounds of its other columns: the side of the row that bounds a x_j
  * that way, less the extreme activity of the others, divided by a; infinite when
