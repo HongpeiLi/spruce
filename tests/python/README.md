@@ -36,7 +36,7 @@ LPs only and is `unavailable` on QPs.
 | `build_pslp.sh` | builds upstream PSLP into `/scratch/tqd3850/prefos-v2/pslp/libPSLP.so` |
 | `corpus_smoke.txt`, `corpus_regression.txt` | LP model lists (one path per line, `#` comments) |
 | `corpus_qp_mm.txt`, `corpus_qp_qplib.txt`, `corpus_qp_large.txt` | QP lists: Maros-Meszaros (134), QPLIB up to about 2e6 nonzeros (17), four QPLIB models of 5e6 to 2e7 nonzeros |
-| `corpus_conic_sos.txt`, `corpus_conic_sdplib.txt`, `corpus_conic_cblib.txt` | conic lists: ChainSDP's PushT SOS models (7), SDPLIB (92), a continuous CBLIB subset (see "Conic models") |
+| `corpus_conic_sos.txt`, `corpus_conic_sdplib.txt`, `corpus_conic_sdplib_lmi.txt`, `corpus_conic_cblib.txt` | conic lists: ChainSDP's PushT SOS models (7), SDPLIB (92) in the primal and in the LMI form, a continuous CBLIB subset (see "Conic models") |
 | `optima_mm.txt`, `optima_sdplib.txt` | official optima of the Maros-Meszaros and SDPLIB models (`NAME VALUE`, for `--optima`; see "Known optima") |
 | `header_probe.py` | header parser and `sizeof`/`offsetof` probe used by the layout tests |
 | `test_*.py` | unit tests (`unittest`; `test_conic.py`: readers, conic solves, sizes, the conic pipeline) |
@@ -140,6 +140,7 @@ Each model runs in a child process; a hang or crash in a C library becomes a `ti
 |---|---|---|
 | `read_cbf` | `.cbf`, `.cbf.gz` (CBF 1 to 3) | variable cones are direct cones, constraint cones affine cones `Gx + h in K` |
 | `read_sdpa` | `.dat-s` | `max <F0, X> s.t. <Fi, X> = ci, X psd` (SDPA's dual: the problem SDPLIB's values and ChainSDP's parser refer to), one direct cone per block |
+| `read_sdpa(form='lmi')` | `.lmi.dat-s` (a symlink to the `.dat-s`) | `min c'x s.t. sum_i x_i Fi - F0 psd` (SDPA's primal), one affine cone per block; named `NAME.lmi` |
 | `read_sos_npz` | `.npz` | ChainSDP's SOS models as its PreFOS route reads them: free columns, then each block's svec |
 
 CBF: F, L+, L-, L= variables become bounds, Q, QR, EXP and three-dimensional POW (two

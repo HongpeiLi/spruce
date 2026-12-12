@@ -814,8 +814,9 @@ def _coo_csr(rows, cols, values, shape):
     return canonical_csr(sp.coo_matrix((values, (rows, cols)), shape=shape))
 
 
-def read_sdpa(path, name=None):
-    """Read an SDPA sparse file (.dat-s) in the primal form of the PSD variable X:
+def read_sdpa(path, name=None, form="primal"):
+    """Read an SDPA sparse file (.dat-s). ``form='primal'``: the primal form of the PSD
+    variable X,
 
         maximize <F0, X>  subject to  <Fi, X> = c_i (i = 1..m),  X psd (block diagonal)
 
@@ -823,6 +824,13 @@ def read_sdpa(path, name=None):
     is stored as the minimization of -<F0, X>, objective_sign -1). Each block of X is a
     direct cone: a PSD cone on its svec for a positive size of 2 or more, a nonnegative
     cone for a negative size (a diagonal block: one column per diagonal entry) or size 1.
+
+    ``form='lmi'``: SDPA's primal problem, a linear matrix inequality in m free columns,
+
+        minimize c'x  subject to  sum_i x_i Fi - F0 psd,
+
+    with each block an affine cone (PSD, or nonnegative for diagonal and order-1 blocks)
+    whose rows are the svec of the block. Both forms have the same optimal value.
     Entries are given for one triangle (svec_scale applies); duplicates are summed.
     """
     path = Path(path)
@@ -869,6 +877,10 @@ def read_sdpa(path, name=None):
         raise ValueError(f"{path}: off-diagonal entry in a diagonal block")
     col = offsets[block] + np.where(diagonal, i, svec_index(i, j))
     value = entries[:, 4] * np.where(diagonal, 1.0, svec_scale(i, j))
+    if form == "lmi":
+        return _sdpa_lmi(path, name, m, sizes, dims, rhs, matrix, col, value)
+    if form != "primal":
+        raise ValueError(f"form is 'primal' or 'lmi', not {form!r}")
     objective = matrix == 0
     c = np.zeros(n)
     np.add.at(c, col[objective], -value[objective])  # minimize -<F0, X>
@@ -884,6 +896,21 @@ def read_sdpa(path, name=None):
                  col_upper=np.full(n, np.inf), c=c, cones=cones, name=name or model_name(path),
                  source=str(path), objective_sign=-1.0,
                  meta={"format": "sdpa", "blocks": int(n_blocks)})
+
+
+def _sdpa_lmi(path, name, m, sizes, dims, c, matrix, row, value):
+    """SDPA's primal: min c'x s.t. sum_i x_i Fi - F0 in the block cones (see read_sdpa)."""
+    n_rows = int(np.sum(dims))
+    offset = matrix == 0
+    G = _coo_csr([row[~offset]], [matrix[~offset] - 1], [value[~offset]], (n_rows, m))
+    h = np.zeros(n_rows)
+    np.add.at(h, row[offset], -value[offset])
+    affine = [Cone("PSD", int(dim), order=int(size)) if size >= 2
+              else Cone("NONNEGATIVE", int(dim)) for size, dim in zip(sizes, dims)]
+    return Model(A=sp.csr_matrix((0, m)), row_lower=np.zeros(0), row_upper=np.zeros(0),
+                 col_lower=np.full(m, -np.inf), col_upper=np.full(m, np.inf), c=c, G=G, h=h,
+                 affine=affine, name=name or model_name(path), source=str(path),
+                 meta={"format": "sdpa-lmi", "blocks": int(len(sizes))})
 
 
 def read_sos_npz(path, name=None):
@@ -952,14 +979,15 @@ def read_sos_npz(path, name=None):
 
 
 def load_model(path, name=None):
-    """Read a model file by its name: .cbf (read_cbf), .dat-s (read_sdpa), .npz
-    (read_sos_npz), each optionally .gz (not .npz); anything else as MPS (load_mps)."""
+    """Read a model file by its name: .cbf (read_cbf), .dat-s (read_sdpa; .lmi.dat-s in
+    the LMI form, named NAME.lmi), .npz (read_sos_npz), each optionally .gz (not .npz);
+    anything else as MPS (load_mps)."""
     lower = str(path).lower()
     stem = lower[:-3] if lower.endswith(".gz") else lower
     if stem.endswith(".cbf"):
         return read_cbf(path, name)
     if stem.endswith(".dat-s"):
-        return read_sdpa(path, name)
+        return read_sdpa(path, name, form="lmi" if stem.endswith(".lmi.dat-s") else "primal")
     if stem.endswith(".npz"):
         return read_sos_npz(path, name)
     return load_mps(path, name)

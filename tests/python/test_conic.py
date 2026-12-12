@@ -400,6 +400,16 @@ class Readers(unittest.TestCase):
         self.assertTrue(chainsdp_form(model))
         solution = self.solve_and_check(model, 2.0 + math.sqrt(5.0) + 6.0, "sdpa")
         self.assertLess(chainsdp_audit(model, solution.x, solution.y)["max"], 1e-7)
+        # the LMI form: min x1 + 3 x2 s.t. x1 I2 - F0_1 psd, diag(x2 - 1, x2 - 2) >= 0
+        lmi_path = self.path / "small.lmi.dat-s"
+        lmi_path.symlink_to(path)
+        lmi = load_model(lmi_path)
+        self.assertEqual(lmi.name, "small.lmi")
+        self.assertEqual((lmi.n, lmi.m, lmi.G.shape[0]), (2, 0, 5))
+        self.assertEqual([c.type for c in lmi.affine], ["PSD", "NONNEGATIVE"])
+        np.testing.assert_allclose(lmi.h, [-1.0, -2.0 * math.sqrt(2.0), -3.0, -1.0, -2.0])
+        self.assertEqual(lmi.size()["affine_dim"], 5)
+        self.solve_and_check(lmi, 2.0 + math.sqrt(5.0) + 6.0, "sdpa lmi")
 
     @unittest.skipUnless(Path("/projects/p53143/tqd3850/datasets/sdplib/data/theta1.dat-s").exists(),
                          "SDPLIB not available")
