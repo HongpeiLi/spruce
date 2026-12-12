@@ -96,10 +96,12 @@ PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_lim
  * settles a side of the row for pf_substitute (the pivot test aside). */
 bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row);
 
-/* pf_substitute that leaves nothing of the row (design §8, EXHAUSTIVE): `row` is
- * an equality, x_j is implied free (pf_implied_free), so the row goes without a
- * bound row, and the pivot reaches nm.pivot of the largest entry of column j as
- * well as of the row. Rejected otherwise, or beyond the fill limit, with nothing
+/* pf_substitute for EXHAUSTIVE elimination (design §8): `row` is an equality and
+ * the pivot reaches nm.pivot of the largest entry of column j as well as of the
+ * row. The bounds of x_j that its rows imply (pf_implied_sides) are left out: with
+ * none left the row goes, otherwise it stays as a bound row. No combination may
+ * write an entry below nm.tiny times the largest entry of its row. Rejected
+ * otherwise, or beyond the fill limit (the kept row counted), with nothing
  * changed. */
 PfStatus pf_eliminate(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
 
@@ -119,12 +121,21 @@ static inline double pf_implied_bound(const PfWorkspace *ws, int32_t i, int32_t 
     return (row_side - rest) / a;
 }
 
-/* Whether each finite bound of x_j is implied by one of its rows (pf_implied_bound),
- * within tolerance at the scale of x_j: the rows hold x_j within its bounds, so a
- * substitution may leave them out. The comparison is made on x_j, not on the rows:
- * a row in which x_j has a small coefficient implies its bounds only as far as
- * the row's tolerance, divided by that coefficient, allows. */
-bool pf_implied_free(const PfWorkspace *ws, int32_t j);
+/* Which bounds of x_j are implied by one of its rows (pf_implied_bound), within
+ * tolerance at the scale of x_j; an infinite bound counts as implied. The rows
+ * hold x_j within such a bound, so a substitution may leave it out. The
+ * comparison is made on x_j, not on the rows: a row in which x_j has a small
+ * coefficient implies its bounds only as far as the row's tolerance, divided by
+ * that coefficient, allows. */
+void pf_implied_sides(const PfWorkspace *ws, int32_t j, bool *lower, bool *upper);
+
+/* Whether both bounds of x_j are implied (pf_implied_sides): x_j is implied free. */
+static inline bool pf_implied_free(const PfWorkspace *ws, int32_t j)
+{
+    bool lower, upper;
+    pf_implied_sides(ws, j, &lower, &upper);
+    return lower && upper;
+}
 
 /* A singleton column without finite bounds outside the quadratic terms, whose pivot
  * pf_substitute does not test: nothing of its row is left, no other row, nor Q or R,

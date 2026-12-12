@@ -527,7 +527,8 @@ static PreFOSOptions *dependent_alone(void)
                                          "rule_parallel_rows",
                                          "rule_parallel_columns",
                                          "relax_bounds",
-                                         "rule_projection"};
+                                         "rule_projection",
+                                         "rule_elimination"};
     PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
         if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)

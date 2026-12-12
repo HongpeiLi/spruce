@@ -140,9 +140,7 @@ void pf_ws_destroy(PfWorkspace *ws)
     free(ws->act);
     free(ws->locks);
     free(ws->scatter);
-    pf_dbl_free(&ws->quad_qe);
-    pf_int_free(&ws->quad_eq);
-    pf_int_free(&ws->quad_only);
+    pf_quad_scratch_free(&ws->quad);
     free(ws);
 }
 
