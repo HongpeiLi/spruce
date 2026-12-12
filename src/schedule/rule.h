@@ -4,11 +4,11 @@
  */
 
 /* Rules (design §8): detectors of reductions. A rule reads the workspace and
- * proposes plans; it never writes the workspace, only its own memo. The schedule hands it the rows and columns that
- * changed in the ways it watches since it last ran, each once, in the order of
- * their first change — on its first run, every live row if it watches a kind of row
- * change and every live column if it watches a kind of column change — and commits
- * its plans afterwards. */
+ * proposes plans; it never writes the workspace, only its own memo and state. The
+ * schedule hands it the rows and columns that changed in the ways it watches since
+ * it last ran, each once, in the order of their first change — on its first run,
+ * every live row if it watches a kind of row change and every live column if it
+ * watches a kind of column change — and commits its plans afterwards. */
 
 #ifndef PF_RULE_H
 #define PF_RULE_H
@@ -26,6 +26,16 @@ typedef enum
     PF_LEVELS
 } PfLevel;
 
+/* A rule's own state, kept from run to run: scratch, so that a run costs what it
+ * reads and not the size of the problem, and work left for a later run. The rule
+ * makes it on a run that finds none; the schedule calls `release` at the end. It
+ * holds no fact that a proposal relies on (the memo does): a run may always start
+ * from a new one, and loses only the work left. */
+typedef struct PfRuleState
+{
+    void (*release)(struct PfRuleState *state);
+} PfRuleState;
+
 typedef struct
 {
     const PfWorkspace *ws;
@@ -41,6 +51,7 @@ typedef struct
     const int32_t *altered_rows, *altered_cols;
     int64_t n_altered_rows, n_altered_cols;
     uint8_t *memo;
+    PfRuleState **state; /* the rule's state, or NULL: none kept */
 } PfContext;
 
 typedef struct

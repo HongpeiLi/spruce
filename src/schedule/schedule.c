@@ -23,6 +23,7 @@ typedef struct
     int32_t *subscriber; /* per rule: its subscriber number; -1 before it runs */
     int32_t *altering;   /* per rule with a memo: the subscriber to them, or -1 */
     uint8_t **memo;      /* per rule with a memo: its memo, one byte per column */
+    PfRuleState **state; /* per rule: its state, or NULL */
     PfIntVec rows, cols, altered_rows, altered_cols;
     PfPlans plans;
     PfScheduleStats *stats;
@@ -51,7 +52,7 @@ static PfStatus gather(PfRun *run, int32_t r)
         pf_changes_take(&ws->changes, run->subscriber[r], &run->rows, &run->cols);
         if (run->altering[r] >= 0)
             pf_changes_take(&ws->changes, run->altering[r], &run->altered_rows,
-                             &run->altered_cols);
+                            &run->altered_cols);
         return PF_OK;
     }
     run->rows.count = run->cols.count = 0;
@@ -118,7 +119,8 @@ static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
                            run->altered_cols.data,
                            run->altered_rows.count,
                            run->altered_cols.count,
-                           run->memo[r]};
+                           run->memo[r],
+                           &run->state[r]};
     rule->find(&ctx);
     ++stats->calls;
     stats->plans += run->plans.n_plans;
@@ -214,7 +216,10 @@ static PfStatus run_levels(PfRun *run)
 static void free_run(PfRun *run)
 {
     for (int32_t r = 0; run->memo && r < run->n_rules; ++r) free(run->memo[r]);
+    for (int32_t r = 0; run->state && r < run->n_rules; ++r)
+        if (run->state[r]) run->state[r]->release(run->state[r]);
     free(run->memo);
+    free(run->state);
     free(run->altering);
     free(run->subscriber);
     pf_int_free(&run->rows);
@@ -239,8 +244,9 @@ PfStatus pf_schedule(PfWorkspace *ws, const PfOptions *options,
     run.subscriber = malloc(rules * sizeof(int32_t));
     run.altering = malloc(rules * sizeof(int32_t));
     run.memo = calloc(rules, sizeof(uint8_t *));
+    run.state = calloc(rules, sizeof(PfRuleState *));
     stats->rules = calloc(rules, sizeof(PfRuleStats));
-    if (!run.subscriber || !run.altering || !run.memo || !stats->rules)
+    if (!run.subscriber || !run.altering || !run.memo || !run.state || !stats->rules)
     {
         free_run(&run);
         return PF_NO_MEMORY;
