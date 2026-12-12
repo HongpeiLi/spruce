@@ -193,7 +193,7 @@ One JSON object per line and (model, presolver). Main fields:
 | `rows`, `cols`, `nnz`, `nnz_q`, `nnz_total` | original size: nnz(A), nnz(Q) of the upper triangle, their sum with nnz(G) |
 | `nnz_g`, `cone_dim`, `affine_dim`, `psd_order_sum`, `psd_order_sq_sum` | conic models: see "Conic models" (also `reduced_*`) |
 | `corpus`, `model_meta` | the list the model came from; the reader's notes (format, dual cones converted, free rows dropped) |
-| `reference_status`, `reference_objective` | direct solve |
+| `reference_status`, `reference_objective`, `reference_audit_max_measure` | direct solve, and its audit |
 | `official_objective` | the known optimum from `--optima`, in the stored (minimization) sense; null without one |
 | `reference_official_rel_diff` | the direct solve's deviation from it, as `objective_rel_diff` measures (only with a known optimum) |
 | `presolve_status` | `reduced`, `unchanged`, `infeasible`, `unbounded_or_infeasible` |
@@ -238,7 +238,10 @@ recovered point that fails the audit is still a `fail`; one that passes it is `u
 (the objective cannot be compared). Two failed solves never make a pass. A failure whose
 reduced point already fails the audit on the reduced model is `inaccurate`: the solver
 missed the tolerance before recovery began, and recovery promises nothing for such a
-point. Only a `fail` points at the presolver.
+point. A direct solve that fails its own audit is no basis either: a recovered point that
+passes the audit and differs from it only in the objective is `unsolved` (SOS models, where
+Clarabel stalls short of 1e-6 and the presolved models solve better). Only a `fail` points
+at the presolver.
 
 The summary has one row per model (sizes as `rows x cols (nnz(A)+nnz(Q)+G nnz(G))`, time, objective
 agreement, audit, outcome per presolver) and one aggregate row per presolver; size ratios

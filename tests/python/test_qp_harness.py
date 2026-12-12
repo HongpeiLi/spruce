@@ -97,6 +97,19 @@ class UnsolvedReference(unittest.TestCase):
                 record = run_pipeline(Identity(), self.model, reference)
             self.assertEqual(record["outcome"], "unsolved", status)
 
+    def test_reference_failing_its_audit(self):
+        """A direct solve that fails its own audit cannot fail an audited recovered point on
+        the objective alone; with an audit that passes (or none given) it still does."""
+        off = {**self.optimal, "objective": self.optimal["objective"] + 1.0}
+        record = run_pipeline(Identity(), self.model, {**off, "audit": 1e-3})
+        self.assertEqual(record["outcome"], "unsolved")
+        self.assertIn("fails its own audit", record["error"])
+        self.assertEqual(record["reference_audit_max_measure"], 1e-3)
+        for audited in ({**off, "audit": 1e-9}, off):
+            self.assertEqual(run_pipeline(Identity(), self.model, audited)["outcome"], "fail")
+        record = run_pipeline(Perturbed(), self.model, {**off, "audit": 1e-3})
+        self.assertEqual(record["outcome"], "fail")
+
     def test_reduced_solve_error_against_a_reference(self):
         with solver_returning("error"):
             record = run_pipeline(Identity(), self.model, self.optimal)

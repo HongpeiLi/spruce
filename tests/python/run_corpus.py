@@ -116,7 +116,8 @@ def worker(args):
         emit({"event": "record", "record": record})
         if name == "none":
             reference = {"status": record.get("reference_status"),
-                         "objective": record.get("reference_objective")}
+                         "objective": record.get("reference_objective"),
+                         "audit": record.get("audit_max_measure")}
     return 0
 
 
@@ -206,7 +207,8 @@ def run_model(args, model_path, presolvers, write, optima=None, corpus=None):
                     break
                 if record["presolver"] == "none":
                     reference = {"status": record.get("reference_status"),
-                                 "objective": record.get("reference_objective")}
+                                 "objective": record.get("reference_objective"),
+                                 "audit": record.get("audit_max_measure")}
                 if record["presolver"] in remaining:
                     remaining.remove(record["presolver"])
                 current = None

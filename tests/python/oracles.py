@@ -566,8 +566,12 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
     its deviation from the known optimum in ``reference_official_rel_diff``: a solver can
     pass the audit and still miss the optimum (UBH1, by 5.6e-4).
 
+    A direct solve that fails its own audit (``reference`` has its ``audit``) is no basis
+    either: a recovered point that passes the audit but whose objective differs from such
+    a direct solve's is 'unsolved' (``reference_audit_max_measure`` in the record).
+
     Returns a flat record whose ``outcome`` is pass, fail, inaccurate, error, unavailable,
-    timeout or unsolved. 'unsolved' means there is nothing to compare with: no known
+    timeout, unsolved or sized. 'unsolved' means there is nothing to compare with: no known
     optimum, and a reference solve that ended without settling the model (an error, an
     iteration or time limit; see oracles.solved), while the presolver's own result does not
     show a failure either. A recovered point that fails the audit or the objective
@@ -588,6 +592,8 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
         record["reference_status"] = reference.get("reference_status", reference.get("status"))
         record["reference_objective"] = reference.get("reference_objective",
                                                       reference.get("objective"))
+        record["reference_audit_max_measure"] = reference.get("audit_max_measure",
+                                                              reference.get("audit"))
     try:
         run = oracle.presolve(model)
     except Unavailable as error:
@@ -704,6 +710,18 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
             objective_rel_diff=relative_difference(recovered, basis),
             reduced_objective_rel_diff=relative_difference(solution.objective, basis),
         )
+        # A direct solve that fails its own audit is no basis for failing a recovered point
+        # that passes it: the objectives cannot be compared, as without a reference.
+        reference_audit = record.get("reference_audit_max_measure")
+        if (oracle.name != "none" and basis_name == "reference" and reference_audit is not None
+                and not reference_audit <= audit_tolerance
+                and result.max_measure() <= audit_tolerance
+                and not record["objective_rel_diff"] <= objective_tolerance):
+            record.update(outcome="unsolved", error=(
+                f"the direct solve fails its own audit ({reference_audit:.2e}); the recovered "
+                f"point passes the audit, its objective differs from the direct solve's by "
+                f"{record['objective_rel_diff']:.2e}"))
+            return record
         problems = []
         if basis_name is not None and not record["objective_rel_diff"] <= objective_tolerance:
             against = " from the official optimum" if basis_name == "official" else ""
