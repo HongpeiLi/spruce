@@ -682,9 +682,24 @@ static int factor_substitution(void)
     return 0;
 }
 
+/* The columns EXHAUSTIVE elimination removes from a problem. */
+static double elimination_steps(const PreFOSProblem *problem, PreFOSPreset preset)
+{
+    PreFOSOptions *o = prefos_options_create(preset);
+    PreFOSPresolver *p = NULL;
+    double steps = -1.0;
+    if (o && prefos_create(problem, o, &p) == PREFOS_OK &&
+        prefos_presolve(p) == PREFOS_OK)
+        prefos_stat(p, "elimination.steps", &steps);
+    prefos_free(p);
+    prefos_options_free(o);
+    return steps;
+}
+
 static int planted_factor(enum PlantedForm form)
 {
     int reduced = 0;
+    double eliminated = 0.0;
     for (uint64_t seed = 1; seed <= 30; ++seed)
         for (int preset = 0; preset < 2; ++preset)
         {
@@ -696,8 +711,14 @@ static int planted_factor(enum PlantedForm form)
                   1e-9);
             for (int32_t j = 0; j < t.p.n; ++j) CHECK(fabs(x[j] - x_star[j]) < 1e-8);
             reduced += cols < t.p.n;
+            const double steps = elimination_steps(&t.p, (PreFOSPreset) preset);
+            CHECK(steps >= 0.0);
+            eliminated += steps;
         }
     CHECK(reduced >= 40);
+    if (getenv("PF_TEST_VERBOSE"))
+        printf("  planted form %d: %g eliminations\n", (int) form, eliminated);
+    CHECK(eliminated > 0.0); /* the Q + R'DR form reaches EXHAUSTIVE elimination */
     return 0;
 }
 
