@@ -3,18 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Block elimination (design §8): the primitive pf_eliminate_block. Its refusals
- * (dependent members, a positive change, the Hessian bounds in Q and in R, tiny
- * entries, a member that is not admitted), each leaving the workspace as it was;
- * the exact count of the composition, cancellations included; a block like
- * DPKLO1's that no single step takes and the block does. Planted LPs and QPs, with
- * Q or a factor term whose D has both signs: a planted KKT point of the reduced
- * problem, recovered and audited on the original by prefos_evaluate, exact and
- * perturbed. */
+/* Block elimination (design §8): the primitive pf_eliminate_block and the rule
+ * that proposes it. Primitive: its refusals (dependent members, a positive change,
+ * the Hessian bounds in Q and in R, tiny entries, a member that is not admitted),
+ * each leaving the workspace as it was; the exact count of the composition,
+ * cancellations included; a block like DPKLO1's that no single step takes and the
+ * block does. Rule: one block per component, independence, components of one left
+ * alone, a growing union left out. Planted LPs and QPs, with Q or a factor term
+ * whose D has both signs: a planted KKT point of the reduced problem, recovered
+ * and audited on the original by prefos_evaluate, exact and perturbed. Through the
+ * public interface: a block that only the block rule takes. */
 
 #include "primitives/primitives.h"
 #include "recover/recover.h"
-#include "schedule/plan.h"
+#include "schedule/rule.h"
 #include "support.h"
 #include "test.h"
 
@@ -362,6 +364,169 @@ static int no_single_step(void)
     return 0;
 }
 
+/* ---- The rule ----------------------------------------------------------- */
+
+extern const PfRule pf_rule_block_elimination;
+
+/* The blocks the rule proposes on its first run: their members, in order, as
+ * (column, row), and the number of members of each; -1 if a block allows the
+ * problem anything but to shrink. */
+static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows,
+                        int32_t *sizes)
+{
+    PfOptions options;
+    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    int32_t all_rows[T_MAX], all_cols[T_MAX];
+    for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
+    for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
+    PfPlans plans = {0};
+    const PfContext ctx = {f->ws,    &options, all_rows, all_cols,
+                           f->ws->m, f->ws->n, &plans};
+    pf_rule_block_elimination.find(&ctx);
+    int64_t blocks = 0, members = 0;
+    bool loose = false;
+    for (int64_t s = 0; s < plans.n_steps; ++s)
+    {
+        const PfStep *step = &plans.steps[s];
+        if (step->kind != PF_STEP_ELIMINATE_BLOCK) continue;
+        loose = loose || step->b != -1;
+        const int32_t *payload = plans.payload_idx.data + step->data;
+        for (int32_t k = 0; k < step->a; ++k)
+        {
+            cols[members] = payload[k];
+            rows[members++] = payload[step->a + k];
+        }
+        sizes[blocks++] = step->a;
+    }
+    const bool failed = plans.failed;
+    pf_plans_free(&plans);
+    return failed || loose ? -1 : blocks;
+}
+
+/* The DPKLO1 block in small is proposed whole, with limit -1. */
+static int rule_block(void)
+{
+    Fixture f;
+    dpklo_problem(&f.t, dpk_x, dpk_y);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX], sizes[T_MAX];
+    CHECK(proposed(&f, cols, rows, sizes) == 1 && sizes[0] == 4);
+    for (int32_t k = 0; k < 4; ++k) CHECK(cols[k] == k && rows[k] == k);
+    close_fixture(&f);
+    return 0;
+}
+
+/* What the rule leaves out. Free columns, Q_jj = 1 on the pivots x0 to x2:
+ *   row 0: x0 + x3 + x4 + x5 = 1    alone, +1: the clique of (x3, x4, x5), 6,
+ *   row 1: x1 + x5 + x6 + x7 = 0    against the row and Q_jj, 5; together +1,
+ *                                   since they share only (x5, x5)
+ *   row 2: x2 + x8 + x9 = 0         alone, -1: a component of one, left to the
+ *                                   singleton columns
+ * With x3 to x7 in Q already as a full clique, the updates add nothing and the
+ * block of x0 and x1 is proposed: -10. */
+static void left_out_problem(TestProblem *t, bool clique)
+{
+    double A[3 * 10] = {0};
+    A[0 * 10 + 0] = A[0 * 10 + 3] = A[0 * 10 + 4] = A[0 * 10 + 5] = 1;
+    A[1 * 10 + 1] = A[1 * 10 + 5] = A[1 * 10 + 6] = A[1 * 10 + 7] = 1;
+    A[2 * 10 + 2] = A[2 * 10 + 8] = A[2 * 10 + 9] = 1;
+    const double rl[] = {1, 0, 0}, ru[] = {1, 0, 0};
+    double cl[10], cu[10], c[10] = {0};
+    free_columns(cl, cu, 10);
+    test_problem(t, 3, 10, A, rl, ru, cl, cu, c);
+    double Q[100] = {0};
+    Q[0] = Q[11] = Q[22] = 1;
+    for (int32_t i = 3; clique && i < 8; ++i)
+        for (int32_t j = 3; j < 8; ++j) Q[i * 10 + j] = i == j ? 4.0 : 0.5;
+    test_quadratic(t, Q);
+}
+
+static int rule_left_out(void)
+{
+    int32_t cols[T_MAX], rows[T_MAX], sizes[T_MAX];
+    Fixture f;
+    left_out_problem(&f.t, false);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(proposed(&f, cols, rows, sizes) == 0);
+    const int32_t pair_cols[] = {0, 1}, pair_rows[] = {0, 1};
+    const Snapshot grows = snapshot(&f);
+    CHECK(block(&f, 2, pair_cols, pair_rows, 0) == PF_REJECTED);
+    CHECK(unchanged(&f, grows));
+    close_fixture(&f);
+    left_out_problem(&f.t, true);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(proposed(&f, cols, rows, sizes) == 1 && sizes[0] == 2);
+    CHECK(cols[0] == 0 && cols[1] == 1 && rows[0] == 0 && rows[1] == 1);
+    const Snapshot before = snapshot(&f);
+    CHECK(block(&f, 2, cols, rows, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(size_of(f.ws) == before.size - 10);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Blocks that leave the size as it was are not proposed. Free columns, Q_jj = 1
+ * on the pivots x0, x1:
+ *   row 0: x0 + x2 + x3 + x4 = 1
+ *   row 1: x1 + x3 + x4 + x5 = 0
+ *   row 2: x0 + 2 x2 + x6 <= 1      gains x3 and x4 and loses x0: +1
+ * The rows and Q_jj go, -10, row 2 gains 1, and the cliques of (x2, x3, x4) and
+ * (x3, x4, x5) share three entries: 6 + 6 - 3 = 9. In all 0. */
+static int rule_strict(void)
+{
+    Fixture f;
+    double A[3 * 7] = {0};
+    A[0 * 7 + 0] = A[0 * 7 + 2] = A[0 * 7 + 3] = A[0 * 7 + 4] = 1;
+    A[1 * 7 + 1] = A[1 * 7 + 3] = A[1 * 7 + 4] = A[1 * 7 + 5] = 1;
+    A[2 * 7 + 0] = A[2 * 7 + 6] = 1, A[2 * 7 + 2] = 2;
+    const double rl[] = {1, 0, -INFINITY}, ru[] = {1, 0, 1};
+    double cl[7], cu[7], c[7] = {0};
+    free_columns(cl, cu, 7);
+    test_problem(&f.t, 3, 7, A, rl, ru, cl, cu, c);
+    double Q[49] = {0};
+    Q[0] = Q[8] = 1;
+    test_quadratic(&f.t, Q);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX], sizes[T_MAX];
+    CHECK(proposed(&f, cols, rows, sizes) == 0);
+    const int32_t pair_cols[] = {0, 1}, pair_rows[] = {0, 1};
+    const Snapshot before = snapshot(&f);
+    CHECK(block(&f, 2, pair_cols, pair_rows, -1) == PF_REJECTED);
+    CHECK(unchanged(&f, before));
+    CHECK(block(&f, 2, pair_cols, pair_rows, 0) == PF_OK);
+    CHECK(size_of(f.ws) == before.size);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Independence in the rule: x0 in the row of x1, both free with Q_jj = 1 and in
+ * the clique below, so that either alone would join a block:
+ *   row 0: x0 + x2 + x3 = 0
+ *   row 1: x1 + x0 + x2 = 0       (x1, 1) holds x0, taken first: left out
+ *   row 2: x4 + x2 + x3 = 0       (x4, 2) joins x0 */
+static int rule_independent(void)
+{
+    Fixture f;
+    double A[3 * 5] = {0};
+    A[0 * 5 + 0] = A[0 * 5 + 2] = A[0 * 5 + 3] = 1;
+    A[1 * 5 + 1] = A[1 * 5 + 0] = A[1 * 5 + 2] = 1;
+    A[2 * 5 + 4] = A[2 * 5 + 2] = A[2 * 5 + 3] = 1;
+    const double rl[] = {0, 0, 0}, ru[] = {0, 0, 0};
+    double cl[5], cu[5], c[5] = {0};
+    free_columns(cl, cu, 5);
+    test_problem(&f.t, 3, 5, A, rl, ru, cl, cu, c);
+    double Q[25] = {0};
+    Q[0] = Q[6] = Q[24] = 1;
+    Q[2 * 5 + 2] = Q[3 * 5 + 3] = 2, Q[2 * 5 + 3] = Q[3 * 5 + 2] = 1;
+    test_quadratic(&f.t, Q);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX], sizes[T_MAX];
+    /* x0's best row is row 0 (shorter than none, the first of equal length). */
+    CHECK(proposed(&f, cols, rows, sizes) == 1 && sizes[0] == 2);
+    CHECK(cols[0] == 0 && rows[0] == 0 && cols[1] == 4 && rows[1] == 2);
+    close_fixture(&f);
+    return 0;
+}
+
 /* ---- Planted problems --------------------------------------------------- */
 
 static uint64_t next_random(uint64_t *s)
@@ -604,6 +769,46 @@ static int planted(void)
     return 0;
 }
 
+/* ---- Through the public interface --------------------------------------- */
+
+/* The DPKLO1 block in small through prefos_presolve: x4 to x7 are bounded, so no
+ * row implies them and elimination leaves them; one step of a pivot grows the
+ * problem, so the singleton columns leave the pivots; the block takes all four
+ * rows. The reduced problem is x4 to x7 under Q = sum_r e_r e_r', whose minimizer
+ * inside the bounds is the planted point; recovered, it passes the audit. */
+static int through_api(void)
+{
+    TestProblem t;
+    dpklo_problem(&t, dpk_x, dpk_y);
+    for (int preset = 0; preset < 2; ++preset)
+    {
+        PreFOSOptions *o = prefos_options_create(preset ? PREFOS_PRESET_FIRST_ORDER
+                                                        : PREFOS_PRESET_IPM);
+        PreFOSPresolver *p = NULL;
+        CHECK(o && prefos_create(&t.p, o, &p) == PREFOS_OK);
+        CHECK(prefos_presolve(p) == PREFOS_OK);
+        double steps = 0.0;
+        CHECK(prefos_stat(p, "block_elimination.steps", &steps) == PREFOS_OK &&
+              steps == 1);
+        const PreFOSProblem *r = prefos_reduced(p);
+        CHECK(r && r->A.rows == 0 && r->n == 4 && r->Q.nnz == 10);
+        double xr[T_MAX], zr[T_MAX] = {0};
+        for (int32_t k = 0; k < r->n; ++k) xr[k] = dpk_x[4 + k];
+        double x[T_MAX], y[T_MAX], z[T_MAX];
+        const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
+        const PreFOSPointView view = {xr, NULL, zr, NULL};
+        PreFOSPoint out = {x, y, z, NULL};
+        CHECK(prefos_recover(p, &request, &view, &out) == PREFOS_OK);
+        CHECK(audit(&t.p, x, y, z) < 1e-12);
+        CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
+        for (int32_t k = 0; k < 8; ++k) CHECK(fabs(x[k] - dpk_x[k]) < 1e-12);
+        for (int32_t r4 = 0; r4 < 4; ++r4) CHECK(fabs(y[r4] - dpk_y[r4]) < 1e-12);
+        prefos_free(p);
+        prefos_options_free(o);
+    }
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -613,6 +818,11 @@ int main(void)
     RUN(tiny_entries, failures);
     RUN(exact_count, failures);
     RUN(no_single_step, failures);
+    RUN(rule_block, failures);
+    RUN(rule_left_out, failures);
+    RUN(rule_strict, failures);
+    RUN(rule_independent, failures);
     RUN(planted, failures);
+    RUN(through_api, failures);
     return failures != 0;
 }

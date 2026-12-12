@@ -45,6 +45,7 @@ set(PREFOS_SOURCES
   src/rules/lp/singleton_columns.c
   src/rules/lp/singleton_inequalities.c
   src/rules/lp/trivial.c
+  src/rules/qp/block_elimination.c
   src/rules/qp/dependent_rows.c
   src/rules/qp/elimination.c
   src/rules/qp/projection.c

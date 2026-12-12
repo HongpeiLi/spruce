@@ -22,7 +22,8 @@ typedef enum
     PF_FAST,
     PF_MEDIUM,
     PF_EXHAUSTIVE,
-    PF_FINAL, /* once, at the end */
+    PF_STALLED, /* when the others find nothing more, before FINAL */
+    PF_FINAL,   /* once, at the end */
     PF_LEVELS
 } PfLevel;
 
