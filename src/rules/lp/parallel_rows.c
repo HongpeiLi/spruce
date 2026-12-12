@@ -344,15 +344,16 @@ static bool widen(void **array, int64_t count, int64_t wider, size_t size, int f
     return true;
 }
 
-/* Covers the lines and columns of M. The arrays of entries hold a line twice at
- * most (sorted and delta) plus one run of hashes. */
+/* Covers the lines and columns of M. */
 static bool fit(Index *x, const PfMatrix *M)
 {
     const int64_t lines = M->rows > 0 ? M->rows : 1,
                   cols = M->cols > 0 ? M->cols : 1;
     if (lines > x->lines)
     {
-        const int64_t had = x->lines, entries = 2 * lines;
+        /* sorted and delta: a line once, and the delta an eighth more (rebuilt
+         * beyond); scratch: a run of hashes and the scratch of its sort */
+        const int64_t had = x->lines, entries = lines + lines / 8 + 16;
         if (!widen((void **) &x->hash, had, lines, sizeof(uint32_t), 0) ||
             !widen((void **) &x->pivot, had, lines, sizeof(double), 0) ||
             !widen((void **) &x->indexed, had, lines, 1, 0) ||
@@ -361,7 +362,7 @@ static bool fit(Index *x, const PfMatrix *M)
             !widen((void **) &x->taken, had, lines, 1, 0) ||
             !widen((void **) &x->sorted, x->capacity, entries, sizeof(Keyed), -1) ||
             !widen((void **) &x->delta, x->capacity, entries, sizeof(Keyed), -1) ||
-            !widen((void **) &x->scratch, x->capacity, entries, sizeof(Keyed), -1))
+            !widen((void **) &x->scratch, 2 * had, 2 * lines, sizeof(Keyed), -1))
             return false;
         x->lines = lines;
         x->capacity = entries;
