@@ -112,8 +112,8 @@ PfStatus pf_eliminate(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limi
  * and no two pivot columns share an entry of Q. Commits only when the change of
  * nnz(A) + nnz(upper triangle of Q) of the whole block, counted exactly before
  * anything is written, is at most `fill_limit`, and the composition keeps the
- * Hessian within nm.growth (eliminate_block.c); then applies the members in order,
- * one substitution record each. Rejected otherwise, with nothing changed. */
+ * Hessian within nm.hessian_growth (eliminate_block.c); then applies the members in
+ * order, one substitution record each. Rejected otherwise, with nothing changed. */
 PfStatus pf_eliminate_block(PfWorkspace *ws, int32_t count, const int32_t *cols,
                             const int32_t *rows, int64_t fill_limit);
 
@@ -165,8 +165,9 @@ static inline bool pf_free_singleton(const PfWorkspace *ws, int32_t j)
  * rows receive the row, the substitution coefficients a_k / a_j, which scale their
  * entries, must sum to at most `growth`; and when Q or R receives it, the reduced
  * Hessian T'HT, T = [I; e'], whose entries grow by up to (1 + max |a_k / a_j|)^2
- * times the largest they combine, must stay within `growth` too. A free singleton
- * column outside the quadratic terms needs none of it (pf_free_singleton). */
+ * times the largest they combine, must stay within `hessian_growth`. A free
+ * singleton column outside the quadratic terms needs none of it
+ * (pf_free_singleton). */
 static inline bool pf_substitution_pivot(const PfWorkspace *ws, int32_t j, double a,
                                          double largest, double others)
 {
@@ -177,7 +178,7 @@ static inline bool pf_substitution_pivot(const PfWorkspace *ws, int32_t j, doubl
     if ((pf_ws_col_len(ws, j) > 1 || quadratic) && others > ws->nm.growth * pivot)
         return false;
     const double spread = 1.0 + largest / pivot;
-    return !quadratic || spread * spread <= ws->nm.growth;
+    return !quadratic || spread * spread <= ws->nm.hessian_growth;
 }
 
 /* Merges parallel columns: column `drop` is `scale` times column `keep` in A and in
