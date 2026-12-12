@@ -136,9 +136,10 @@ typedef struct
 {
     uint32_t key;
     int32_t row, col;
-    uint8_t free;  /* x_j implied free: the row goes */
-    uint8_t pairs; /* pairs the column may enter in a run, at most 255 */
-    uint8_t loose; /* a pivot that only nm.hessian_growth admits (rank_pairs) */
+    uint8_t free;    /* x_j implied free: the row goes */
+    uint8_t pairs;   /* pairs the column may enter in a run, at most 255 */
+    uint8_t loose;   /* a pivot that only nm.hessian_growth admits (rank_pairs) */
+    uint8_t follows; /* the column has loose pivots: its entered pairs are noted */
 } Pair;
 
 typedef struct
@@ -501,7 +502,8 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
                          j,
                          (uint8_t) *free,
                          0,
-                         is_loose};
+                         is_loose,
+                         0};
             if (after)
             {
                 if (is_loose && before(after, &pair) &&
@@ -529,7 +531,10 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
                   : 0;
     const int64_t total = first + loose;
     for (int t = 0; t < kept; ++t)
+    {
         best[t].pairs = (uint8_t) (total < 255 ? total : 255);
+        best[t].follows = loose > 0;
+    }
     return kept;
 }
 
@@ -574,7 +579,7 @@ static bool screen(Scan *s, int32_t j)
     if (kept == 0 && !unpeeled) s->memo[j] = MEMO_REFUSED;
     for (int t = 0; t < kept; ++t)
     {
-        if (free) enter(s, j, &best[t]);
+        if (free && best[t].follows) enter(s, j, &best[t]);
         if (!(free ? push_pair(s, best[t]) : postpone(s, best[t]))) return false;
     }
     return true;
@@ -690,7 +695,7 @@ static bool bound_rows(Scan *s)
         if (current(s, w) && pf_ws_col_live(s->ws, j) && s->memo[j] == 0 &&
             (!s->peel || peelable(s, w->pair.row)))
         {
-            enter(s, j, &w->pair);
+            if (w->pair.follows) enter(s, j, &w->pair);
             ok = push_pair(s, w->pair);
         }
     }
@@ -940,7 +945,7 @@ static Pair pop_next(Scan *s)
 static bool follow(Scan *s, const Pair *refused)
 {
     const int32_t j = refused->col;
-    if (s->tried_run[j] != s->run ||
+    if (!refused->follows || s->tried_run[j] != s->run ||
         (s->refused[j] & REFUSED_COUNT) != s->tried[j] ||
         s->tried[j] >= refused->pairs)
         return true;
