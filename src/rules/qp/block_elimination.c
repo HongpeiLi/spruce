@@ -281,7 +281,8 @@ static int by_index(const void *x, const void *y)
 
 /* The columns that changed and those of the rows that changed (none more when
  * every live column changed, as on the first run), each once and in increasing
- * order, screened. */
+ * order, screened: the list sorted, or, when it holds more than a sixteenth of
+ * the columns, the marks scanned. */
 static bool screen_candidates(Scan *s, const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
@@ -314,9 +315,15 @@ static bool screen_candidates(Scan *s, const PfContext *ctx)
                 list[count++] = cols[q];
             }
     }
-    qsort(list, (size_t) count, sizeof(int32_t), by_index);
     bool ok = true;
-    for (int64_t k = 0; k < count && ok; ++k) ok = screen(s, list[k]);
+    if (16 * count > ws->n)
+        for (int32_t j = 0; j < ws->n && ok; ++j)
+            ok = !(s->col_flag[j] & SEEN) || screen(s, j);
+    else
+    {
+        qsort(list, (size_t) count, sizeof(int32_t), by_index);
+        for (int64_t k = 0; k < count && ok; ++k) ok = screen(s, list[k]);
+    }
     free(list);
     return ok;
 }
