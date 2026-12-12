@@ -19,45 +19,61 @@
  * The credit of the row, removed or kept, depends on implied freeness, that is on
  * the activities of the rows of x_j and on the bounds of x_j. The rule keeps, per
  * column, a memo of what the coefficients alone settle (design §2, principle 6):
- * MEMO_REFUSED, its pairs grow the problem even with the row removed or write a
- * tiny entry; MEMO_BOUNDED, they grow it with the row kept but not removed. A run
- * first clears the memo of the columns of the altered lines. A refused column is
- * then skipped until its lines change; a bounded one is counted again only once it
- * is implied free. Activities that move, which propagation makes everywhere, cost
- * a look at each candidate column and nothing more.
+ * MEMO_REFUSED, no row passes the pivot test, or its pairs grow the problem even
+ * with the row removed or write a tiny entry; MEMO_BOUNDED, they grow it with the
+ * row kept but not removed. A run first clears the memo of the columns of the
+ * altered lines. A refused column is then skipped until its lines change; a bounded
+ * one is counted again only once it is implied free. Activities that move, which
+ * propagation makes everywhere, cost a look at each candidate column and nothing
+ * more. The fill in Q depends on the entries of Q in the columns of row i, which
+ * are not lines of the column: a pair refused there is not remembered.
  *
  * Candidates are the columns that changed and the columns of the rows that
  * changed, screened in index order: a column of two entries or more in an equality
  * row of three or more, with each row whose pivot passes. Rows of two entries and
  * columns of one belong to the doubleton and singleton rules (FAST). A column keeps
- * its best PF_ELIMINATION_TRIES pairs.
+ * its best PF_ELIMINATION_TRIES pairs. When dependent equality rows are removed
+ * (the interior-point preset), a bound row is made only of a row that the
+ * dependent-row rule peels, one with a column in no other equality row: such a row
+ * is in no vanishing combination of equalities, while another could be one and, as
+ * a bound row, would no longer go (nursesched-sprint02 grew by 2,560 nonzeros that
+ * way). Either way the other rows keep their dependences: they absorb multiples
+ * of the row, and the coefficient of x_j vanishes in any combination of them.
  *
- * Order. The implied-free columns, whose row goes, before the others; then
- * Markowitz: (|row i| - 1)(|col j| - 1) + (|row i| - 1) |Q_j|; then the columns
- * outside Q and R, then the larger pivot relative to its row (order_key); then the
- * lower column, and the order of the rows within it. A stable radix sort of the
- * keys gives it. Bound rows thus take only the rows and columns that removed rows
- * leave: interleaved by count, they took rows from better pivots (CONT-300 lost
- * 296 nonzeros that way).
+ * Bound rows wait. The pairs of an implied-free column are proposed in the run
+ * that screens them; those of another column wait, in the rule's state, for a run
+ * that proposes no free pivot, and are proposed then if their column was not
+ * screened again since. A row kept now could be removed later by a column that the
+ * eliminations around it make implied free (QSCAGR7 grew by 2 nonzeros that way),
+ * and a bound row takes only rows and columns that no removed row wants
+ * (interleaved by count, CONT-300 lost 296 nonzeros).
+ *
+ * Order. Markowitz: (|row i| - 1)(|col j| - 1) + (|row i| - 1) |Q_j|; then the
+ * columns outside Q and R, then the larger pivot relative to its row (order_key);
+ * then the lower column, and the order of the rows within it. A stable radix sort
+ * of the keys gives it.
  *
  * Selection. In that order, a row or a column is tried at most
  * PF_ELIMINATION_TRIES times per run and pivots once at most. A pair is counted as
- * the primitive counts it, entry by entry through pf_combine, less the entries of
- * Q_j and the credit of its row; the update of Q is left to the primitive. A pair
- * that fails is passed over, and its row and column stay free for their next
- * pairs. The footprint of a plan, the lines its commit writes, is the rows of
- * x_j (in A), the columns of row i and of Q_j (their lines of A' and Q, costs and
- * locks) and the rows of R that hold x_j. A plan's batch is one more than the
- * latest batch of any line of its footprint (level scheduling, design §12.6);
- * plans go out batch by batch. A plan of a later batch was counted on rows an
- * earlier batch may rewrite, and rejects itself at commit if it no longer holds;
- * half do on grid models, at the cost of one count each. Leaving them to the next
- * run instead lost reductions: FAST acts on the rewritten rows in between.
+ * the primitive counts it: entry by entry through pf_combine in A, less the entries
+ * of Q_j and the credit of its row, then the update of Q by the primitive's own
+ * walk (pf_quad_fill). A pair that fails is passed over, and its row and column
+ * stay free for their next pairs. The footprint of a plan, the lines its commit
+ * writes, is the rows of x_j (in A), the columns of row i and of Q_j (their lines
+ * of A' and Q, costs and locks) and the rows of R that hold x_j. A plan's batch is
+ * one more than the latest batch of any line of its footprint (level scheduling,
+ * design §12.6); plans go out batch by batch. A plan of a later batch was counted
+ * on rows an earlier batch may rewrite, and rejects itself at commit if it no
+ * longer holds: half do on grid models (CONT-300, QPLIB_8500), at the cost of one
+ * count each, and none elsewhere. Holding them back instead, with or without their
+ * lines, lost reductions (design §8).
  *
- * Work. Counting a pair reads row i and the rows of x_j. Committing it costs about
- * |row i| + |row r| for each other row r of x_j, and, in Q, (|row i| - 1)(|row i|
- * - 1 + |Q_j|). A run spends up to elimination_work times nnz(A) + nnz(Q) on both;
- * the pairs beyond wait until they change again. */
+ * Work. A run costs what it reads, not the size of the problem: its scratch is kept
+ * from run to run, and it clears what it set. Counting a pair reads row i and the
+ * rows of x_j. Committing it costs about |row i| + |row r| for each other row r of
+ * x_j, and, in Q, (|row i| - 1)(|row i| - 1 + |Q_j|). A run spends up to
+ * elimination_work times nnz(A) + nnz(Q) on both; the pairs beyond wait until they
+ * change again. */
 
 #include "schedule/rule.h"
 
@@ -75,14 +91,20 @@ enum
 
 enum
 {
-    SEEN = 1, /* a candidate column, or a row read, in this run */
-    USED = 2, /* a row or column that is the pivot of a plan */
-    TRY = 4   /* bits 2 and up count the pairs of a line tried */
+    SEEN = 1,         /* a candidate column, or a row read, in this run */
+    USED = 2,         /* a row or column that is the pivot of a plan */
+    ONE_EQUALITY = 4, /* a column in one equality row or none */
+    EQUALITIES = 8,   /* a column in two equality rows or more */
+    PEEL_KNOWN = 4,   /* a row whose peelable() is known */
+    PEELS = 8,        /* a row that the dependent-row rule peels */
+    TRY = 16          /* bits 4 and up count the pairs of a line tried */
 };
 
-/* A column's pairs refused in this run, and whether one was refused only because
- * its row stays. */
-#define REFUSED_COUNT 0x7f
+/* A column's pairs refused in this run; whether one was refused through the update
+ * of Q, which the memo does not follow; whether one was refused only because its
+ * row stays. */
+#define REFUSED_COUNT 0x3f
+#define REFUSED_QUADRATIC 0x40
 #define REFUSED_BOUNDED 0x80
 
 static int32_t later(int32_t a, int32_t b)
@@ -112,70 +134,171 @@ typedef struct
     int32_t row, col, batch;
 } Choice;
 
-/* Counts a try of the line with this flag; false once it has had its tries. */
-static bool try_line(uint8_t *flag)
-{
-    if (*flag / TRY >= PF_ELIMINATION_TRIES) return false;
-    *flag = (uint8_t) (*flag + TRY);
-    return true;
-}
-
-/* The scratch of one run. Rows cover ws->m; largest[i] and sum[i] hold once row i
- * has SEEN. Only the flags, the counts of refusals and the levels start cleared: a
- * run touches the rest only where it reads. */
+/* A pair of a column that is not implied free, which waits for the free pivots to
+ * run out, and the generation of its column when it was screened. */
 typedef struct
 {
+    Pair pair;
+    uint32_t generation;
+} Waiting;
+
+/* The scratch of the rule, kept from run to run (PfRuleState) so that a run costs
+ * what it reads: rows up to row_capacity >= ws->m, columns up to col_capacity >=
+ * ws->n. Between runs the flags, the counts of refusals and the levels are clear
+ * and the map is all -1; a run clears what it set (tidy): the lines it flagged and
+ * the footprints of its choices. largest[i] and sum[i] hold once row i has SEEN in
+ * the run; the marks compare with a stamp that only grows. */
+typedef struct
+{
+    PfRuleState base;
     const PfWorkspace *ws;
     uint8_t *memo; /* the rule's, per column, from run to run */
+    bool peel;     /* bound rows only through rows that dependent rows peel */
+    int64_t row_capacity, col_capacity, factor_capacity;
     uint8_t *row_flag, *col_flag, *refused;
+    int32_t *flagged_rows, *flagged_cols; /* the lines flagged in this run */
+    int64_t n_flagged_rows, n_flagged_cols;
     double *largest, *sum; /* per row: its largest |entry| and its sum of them */
     int32_t *row_level, *col_level, *factor_level; /* latest batch per line */
     int32_t *mark, stamp; /* per column: the stamp of the row last marked */
     double *value;        /* per column: its entry in that row */
+    int32_t *map;         /* per column, -1: the position map of the count of Q */
+    int32_t *list;        /* the candidate columns */
+    uint32_t *generation; /* per column: how often it was screened */
+    Waiting *waiting;     /* the bound rows that wait, from run to run */
+    int64_t n_waiting, waiting_capacity;
+    double work; /* spent in this run */
+    PfQuadScratch quad;
     Pair *pairs;
     int64_t n_pairs, pair_capacity;
     Choice *choices;
-    int64_t n_choices;
+    int64_t n_choices, choice_capacity;
 } Scan;
 
-static void close_scan(Scan *s)
+static void release(PfRuleState *state)
 {
+    Scan *s = (Scan *) state;
     free(s->row_flag);
     free(s->col_flag);
     free(s->refused);
-    free(s->mark);
-    free(s->value);
+    free(s->flagged_rows);
+    free(s->flagged_cols);
     free(s->largest);
     free(s->sum);
     free(s->row_level);
     free(s->col_level);
     free(s->factor_level);
+    free(s->mark);
+    free(s->value);
+    free(s->map);
+    free(s->list);
+    free(s->generation);
+    free(s->waiting);
+    pf_quad_scratch_free(&s->quad);
     free(s->pairs);
     free(s->choices);
+    free(s);
 }
 
-static bool open_scan(Scan *s, const PfContext *ctx)
+/* Widens an array of `count` elements of `size` bytes to `wider`, the new bytes set
+ * to `fill`, or left as they come with a negative `fill`. */
+static bool widen(void **array, int64_t count, int64_t wider, size_t size, int fill)
 {
-    const PfWorkspace *ws = ctx->ws;
-    memset(s, 0, sizeof(*s));
-    s->ws = ws;
+    char *p = realloc(*array, (size_t) wider * size);
+    if (!p) return false;
+    if (fill >= 0)
+        memset(p + (size_t) count * size, fill, (size_t) (wider - count) * size);
+    *array = p;
+    return true;
+}
+
+/* Widens the scratch to the lines of the workspace. */
+static bool fit(Scan *s, const PfWorkspace *ws)
+{
+    const int64_t m = ws->m > 0 ? ws->m : 1, n = ws->n > 0 ? ws->n : 1;
+    const int64_t r = ws->R.rows > 0 ? ws->R.rows : 1, rows = s->row_capacity;
+    if (m > rows)
+    {
+        if (!widen((void **) &s->row_flag, rows, m, 1, 0) ||
+            !widen((void **) &s->flagged_rows, rows, m, sizeof(int32_t), -1) ||
+            !widen((void **) &s->largest, rows, m, sizeof(double), -1) ||
+            !widen((void **) &s->sum, rows, m, sizeof(double), -1) ||
+            !widen((void **) &s->row_level, rows, m, sizeof(int32_t), 0))
+            return false;
+        s->row_capacity = m;
+    }
+    const int64_t cols = s->col_capacity;
+    if (n > cols)
+    {
+        if (!widen((void **) &s->col_flag, cols, n, 1, 0) ||
+            !widen((void **) &s->refused, cols, n, 1, 0) ||
+            !widen((void **) &s->flagged_cols, cols, n, sizeof(int32_t), -1) ||
+            !widen((void **) &s->col_level, cols, n, sizeof(int32_t), 0) ||
+            !widen((void **) &s->mark, cols, n, sizeof(int32_t), 0) ||
+            !widen((void **) &s->value, cols, n, sizeof(double), -1) ||
+            !widen((void **) &s->map, cols, n, sizeof(int32_t), 0xff) || /* -1 */
+            !widen((void **) &s->list, cols, n, sizeof(int32_t), -1) ||
+            !widen((void **) &s->generation, cols, n, sizeof(uint32_t), 0))
+            return false;
+        s->col_capacity = n;
+    }
+    if (r > s->factor_capacity)
+    {
+        if (!widen((void **) &s->factor_level, s->factor_capacity, r,
+                   sizeof(int32_t), 0))
+            return false;
+        s->factor_capacity = r;
+    }
+    return true;
+}
+
+/* The rule's scratch for this run, the one kept or a new one; NULL when memory runs
+ * out. */
+static Scan *open_scan(const PfContext *ctx)
+{
+    Scan *s = ctx->state ? (Scan *) *ctx->state : NULL;
+    if (!s)
+    {
+        s = calloc(1, sizeof(Scan));
+        if (!s) return NULL;
+        s->base.release = release;
+        if (ctx->state) *ctx->state = &s->base;
+    }
+    if (!fit(s, ctx->ws) || !ctx->memo) return NULL;
+    s->ws = ctx->ws;
     s->memo = ctx->memo;
-    const size_t m = (size_t) (ws->m > 0 ? ws->m : 1);
-    const size_t n = (size_t) (ws->n > 0 ? ws->n : 1);
-    const size_t r = (size_t) (ws->R.rows > 0 ? ws->R.rows : 1);
-    s->row_flag = calloc(m, 1);
-    s->col_flag = calloc(n, 1);
-    s->refused = calloc(n, 1);
-    s->mark = calloc(n, sizeof(int32_t));
-    s->value = malloc(n * sizeof(double));
-    s->largest = malloc(m * sizeof(double));
-    s->sum = malloc(m * sizeof(double));
-    s->row_level = calloc(m, sizeof(int32_t));
-    s->col_level = calloc(n, sizeof(int32_t));
-    s->factor_level = calloc(r, sizeof(int32_t));
-    return s->memo && s->row_flag && s->col_flag && s->refused && s->mark &&
-           s->value && s->largest && s->sum && s->row_level && s->col_level &&
-           s->factor_level;
+    s->peel = ctx->options->remove_dependent_rows != 0.0;
+    s->n_pairs = s->n_choices = 0;
+    s->work = 0.0;
+    return s;
+}
+
+/* Sets the flag of row i or column j, listing the line when its flag was clear. */
+static void set_row(Scan *s, int32_t i, unsigned flag)
+{
+    if (!s->row_flag[i]) s->flagged_rows[s->n_flagged_rows++] = i;
+    s->row_flag[i] = (uint8_t) flag;
+}
+
+static void set_col(Scan *s, int32_t j, unsigned flag)
+{
+    if (!s->col_flag[j]) s->flagged_cols[s->n_flagged_cols++] = j;
+    s->col_flag[j] = (uint8_t) flag;
+}
+
+/* Counts a try of row i or column j; false once it has had its tries. */
+static bool try_row(Scan *s, int32_t i)
+{
+    if (s->row_flag[i] / TRY >= PF_ELIMINATION_TRIES) return false;
+    set_row(s, i, s->row_flag[i] + TRY);
+    return true;
+}
+
+static bool try_col(Scan *s, int32_t j)
+{
+    if (s->col_flag[j] / TRY >= PF_ELIMINATION_TRIES) return false;
+    set_col(s, j, s->col_flag[j] + TRY);
+    return true;
 }
 
 /* Clears the memo of the altered columns and of the columns of the altered rows:
@@ -199,7 +322,7 @@ static void forget(const PfContext *ctx)
 static void read_row(Scan *s, int32_t i)
 {
     if (s->row_flag[i] & SEEN) return;
-    s->row_flag[i] |= SEEN;
+    set_row(s, i, s->row_flag[i] | SEEN);
     const double *vals = pf_matrix_vals(&s->ws->A, i);
     double largest = 0.0, sum = 0.0;
     for (int64_t k = 0; k < pf_ws_row_len(s->ws, i); ++k)
@@ -211,12 +334,65 @@ static void read_row(Scan *s, int32_t i)
     s->sum[i] = sum;
 }
 
+/* Whether column k is in two equality rows or more, counted once per run. */
+static bool shared_column(Scan *s, int32_t k)
+{
+    if (s->col_flag[k] & (ONE_EQUALITY | EQUALITIES))
+        return (s->col_flag[k] & EQUALITIES) != 0;
+    const int32_t *rows = pf_matrix_cols(&s->ws->AT, k);
+    int64_t count = 0;
+    for (int64_t p = 0; p < pf_ws_col_len(s->ws, k) && count < 2; ++p)
+        count += (s->ws->row_tag[rows[p]] & PF_ROW_EQ) != 0;
+    set_col(s, k, s->col_flag[k] | (count > 1 ? EQUALITIES : ONE_EQUALITY));
+    return count > 1;
+}
+
+/* Whether the dependent-row rule peels row i, an equality: one of its columns is in
+ * no other equality row, so row i is in no vanishing combination of equalities.
+ * Known once per run. */
+static bool peelable(Scan *s, int32_t i)
+{
+    if (s->row_flag[i] & PEEL_KNOWN) return (s->row_flag[i] & PEELS) != 0;
+    const int32_t *cols = pf_matrix_cols(&s->ws->A, i);
+    bool peels = false;
+    for (int64_t q = 0; q < pf_ws_row_len(s->ws, i) && !peels; ++q)
+        peels = !shared_column(s, cols[q]);
+    set_row(s, i, s->row_flag[i] | PEEL_KNOWN | (peels ? PEELS : 0));
+    return peels;
+}
+
 static bool push_pair(Scan *s, Pair pair)
 {
     if (pf_grow((void **) &s->pairs, &s->pair_capacity, s->n_pairs + 1,
                 sizeof(Pair)) != PF_OK)
         return false;
     s->pairs[s->n_pairs++] = pair;
+    return true;
+}
+
+/* Whether a waiting pair still holds as it was screened: its column was not screened
+ * again since, which every change of its lines, its activities or its bounds
+ * brings about. */
+static bool current(const Scan *s, const Waiting *w)
+{
+    return s->generation[w->pair.col] == w->generation;
+}
+
+/* Puts a pair of a column that is not implied free in the waiting list, which keeps
+ * the current pairs only once it outgrows twice the pairs a column may keep. */
+static bool postpone(Scan *s, Pair pair)
+{
+    if (s->n_waiting >= 2 * PF_ELIMINATION_TRIES * s->col_capacity)
+    {
+        int64_t kept = 0;
+        for (int64_t k = 0; k < s->n_waiting; ++k)
+            if (current(s, &s->waiting[k])) s->waiting[kept++] = s->waiting[k];
+        s->n_waiting = kept;
+    }
+    if (pf_grow((void **) &s->waiting, &s->waiting_capacity, s->n_waiting + 1,
+                sizeof(Waiting)) != PF_OK)
+        return false;
+    s->waiting[s->n_waiting++] = (Waiting) {pair, s->generation[pair.col]};
     return true;
 }
 
@@ -233,27 +409,28 @@ static bool acceptable(Scan *s, int32_t i, int32_t j, double a, double largest)
     return pf_substitution_pivot(ws, j, a, s->largest[i], s->sum[i] - fabs(a));
 }
 
-/* The order of the pairs as one key: the implied-free columns, whose row goes,
- * before the others, so that bound rows take only what removed rows leave; then
- * the Markowitz count (|row i| - 1)(|col j| - 1) + (|row i| - 1) |Q_j|, then the
- * columns outside Q and R, then the larger pivot relative to its row, in 8 bits.
- * Counts beyond 2^22 compare as equal. */
-static uint32_t order_key(int64_t count, bool free, bool quadratic, double ratio)
+/* The order of the pairs as one key: the Markowitz count (|row i| - 1)(|col j| -
+ * 1) + (|row i| - 1) |Q_j|, then the columns outside Q and R, then the larger pivot
+ * relative to its row, in 8 bits. Counts beyond 2^23 compare as equal. */
+static uint32_t order_key(int64_t count, bool quadratic, double ratio)
 {
-    const int64_t limit = ((int64_t) 1 << 22) - 1;
+    const int64_t limit = ((int64_t) 1 << 23) - 1;
     const uint32_t capped = (uint32_t) (count < limit ? count : limit);
     const uint32_t steps = (uint32_t) (pf_min(ratio, 1.0) * 255.0);
-    return (uint32_t) !free << 31 | capped << 9 | (uint32_t) quadratic << 8 |
-           (255 - steps);
+    return capped << 9 | (uint32_t) quadratic << 8 | (255 - steps);
 }
 
 /* Screens column j with each of its rows and keeps its best PF_ELIMINATION_TRIES
- * pairs (no pair after them is tried, below), unless its memo settles it; false
- * when memory runs out. */
+ * pairs (no pair after them is tried, below), unless its memo settles it: for this
+ * run if x_j is implied free, in the waiting list if not; false when memory runs
+ * out. Implied freeness is looked at first, the peeling of a row only for a row
+ * that passes the pivot test. A column with no row that passes the pivot test is
+ * refused in the memo. */
 static bool screen(Scan *s, int32_t j)
 {
     const PfWorkspace *ws = s->ws;
     const int64_t len = pf_ws_col_len(ws, j);
+    ++s->generation[j];
     if (s->memo[j] == MEMO_REFUSED || !pf_ws_col_live(ws, j) ||
         !pf_col_substitutable(ws->col_tag[j]) || len < 2)
         return true;
@@ -269,17 +446,24 @@ static bool screen(Scan *s, int32_t j)
     }
     if (!equality) return true;
     const bool free = pf_implied_free(ws, j);
-    if (s->memo[j] == MEMO_BOUNDED && !free) return true;
+    if (!free && s->memo[j] == MEMO_BOUNDED) return true;
+    const bool peel = !free && s->peel; /* bound rows: peelable rows only */
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
     const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
     Pair best[PF_ELIMINATION_TRIES];
     int kept = 0;
+    bool unpeeled = false; /* a row passed over as not peelable */
     for (int64_t p = 0; p < len; ++p)
     {
         const int32_t i = rows[p];
         if (!acceptable(s, i, j, a[p], largest)) continue;
+        if (peel && !peelable(s, i))
+        {
+            unpeeled = true;
+            continue;
+        }
         const int64_t others = pf_ws_row_len(ws, i) - 1;
-        Pair pair = {order_key(others * (len - 1) + others * in_q, free, quadratic,
+        Pair pair = {order_key(others * (len - 1) + others * in_q, quadratic,
                                fabs(a[p]) / s->largest[i]),
                      i, j, free, 0};
         for (int t = 0; t < kept; ++t) /* into the best, in order of key and row */
@@ -292,10 +476,11 @@ static bool screen(Scan *s, int32_t j)
             }
         if (kept < PF_ELIMINATION_TRIES) best[kept++] = pair;
     }
+    if (kept == 0 && !unpeeled) s->memo[j] = MEMO_REFUSED;
     for (int t = 0; t < kept; ++t)
     {
         best[t].pairs = (uint8_t) kept;
-        if (!push_pair(s, best[t])) return false;
+        if (!(free ? push_pair(s, best[t]) : postpone(s, best[t]))) return false;
     }
     return true;
 }
@@ -348,11 +533,11 @@ static int by_index(const void *x, const void *y)
 }
 
 /* Marks column j a candidate and lists it, once. */
-static void add_candidate(Scan *s, int32_t j, int32_t *list, int64_t *count)
+static void add_candidate(Scan *s, int32_t j, int64_t *count)
 {
     if (s->col_flag[j] & SEEN) return;
-    s->col_flag[j] |= SEEN;
-    list[(*count)++] = j;
+    set_col(s, j, s->col_flag[j] | SEEN);
+    s->list[(*count)++] = j;
 }
 
 /* The columns that changed and those of the rows that changed, each once and in
@@ -362,26 +547,18 @@ static void add_candidate(Scan *s, int32_t j, int32_t *list, int64_t *count)
 static bool screen_candidates(Scan *s, const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
-    int64_t entries = ctx->n_cols, live = 0;
+    int64_t live = 0, count = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
         live += pf_ws_col_live(ws, ctx->cols[k]);
     const bool every = live >= ws->live_cols;
-    for (int64_t k = 0; k < ctx->n_rows && !every; ++k)
-        if (pf_ws_row_live(ws, ctx->rows[k]))
-            entries += pf_ws_row_len(ws, ctx->rows[k]);
-    if (entries > ws->n) entries = ws->n;
-    int32_t *list = malloc((size_t) (entries > 0 ? entries : 1) * sizeof(int32_t));
-    if (!list) return false;
-    int64_t count = 0;
-    for (int64_t k = 0; k < ctx->n_cols; ++k)
-        add_candidate(s, ctx->cols[k], list, &count);
+    for (int64_t k = 0; k < ctx->n_cols; ++k) add_candidate(s, ctx->cols[k], &count);
     for (int64_t k = 0; k < ctx->n_rows && !every; ++k)
     {
         const int32_t i = ctx->rows[k];
         if (!pf_ws_row_live(ws, i)) continue;
         const int32_t *cols = pf_matrix_cols(&ws->A, i);
         for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q)
-            add_candidate(s, cols[q], list, &count);
+            add_candidate(s, cols[q], &count);
     }
     bool ok = true;
     if (16 * count > ws->n)
@@ -389,30 +566,53 @@ static bool screen_candidates(Scan *s, const PfContext *ctx)
             ok = !(s->col_flag[j] & SEEN) || screen(s, j);
     else
     {
-        qsort(list, (size_t) count, sizeof(int32_t), by_index);
-        for (int64_t k = 0; k < count && ok; ++k) ok = screen(s, list[k]);
+        qsort(s->list, (size_t) count, sizeof(int32_t), by_index);
+        for (int64_t k = 0; k < count && ok; ++k) ok = screen(s, s->list[k]);
     }
-    free(list);
+    return ok && sort_pairs(s);
+}
+
+/* The bound rows, once no implied-free pivot is left: the waiting pairs that still
+ * hold, whose row the dependent-row rule still peels if it must, in the order they
+ * came. They leave the list; the lines tried in the run may be tried again. */
+static bool bound_rows(Scan *s)
+{
+    for (int64_t k = 0; k < s->n_flagged_rows; ++k)
+        s->row_flag[s->flagged_rows[k]] &= TRY - 1;
+    for (int64_t k = 0; k < s->n_flagged_cols; ++k)
+        s->col_flag[s->flagged_cols[k]] &= TRY - 1;
+    s->n_pairs = 0;
+    bool ok = true;
+    for (int64_t k = 0; k < s->n_waiting && ok; ++k)
+    {
+        const Waiting *w = &s->waiting[k];
+        const int32_t j = w->pair.col;
+        if (current(s, w) && pf_ws_col_live(s->ws, j) && s->memo[j] == 0 &&
+            (!s->peel || peelable(s, w->pair.row)))
+            ok = push_pair(s, w->pair);
+    }
+    s->n_waiting = 0;
     return ok && sort_pairs(s);
 }
 
 /* The latest batch among the lines that `line` of `matrix` names in `level`, or,
- * with `batch` > 0, puts them in that batch. */
+ * with `batch` > 0, puts them in that batch, or, with CLEAR, clears them. */
+#define CLEAR (-1)
 static int32_t levels(int32_t *level, const PfMatrix *matrix, int32_t line,
                       int32_t batch)
 {
     const int32_t *ids = pf_matrix_cols(matrix, line);
     int32_t latest = 0;
     for (int64_t p = 0; p < pf_matrix_len(matrix, line); ++p)
-        if (batch > 0)
-            level[ids[p]] = batch;
+        if (batch != 0)
+            level[ids[p]] = batch > 0 ? batch : 0;
         else if (level[ids[p]] > latest)
             latest = level[ids[p]];
     return latest;
 }
 
 /* The latest batch of the lines in the footprint of pivot (i, j), and, with
- * `batch` > 0, puts them in that batch. */
+ * `batch` > 0, puts them in that batch, or, with CLEAR, clears them. */
 static int32_t footprint(Scan *s, int32_t i, int32_t j, int32_t batch)
 {
     const PfWorkspace *ws = s->ws;
@@ -432,7 +632,7 @@ static void mark_row(Scan *s, int32_t i, int32_t j, double *low, double *high)
     const PfWorkspace *ws = s->ws;
     if (s->stamp == INT32_MAX)
     {
-        memset(s->mark, 0, (size_t) ws->n * sizeof(int32_t));
+        memset(s->mark, 0, (size_t) s->col_capacity * sizeof(int32_t));
         s->stamp = 0;
     }
     ++s->stamp;
@@ -509,10 +709,9 @@ static bool combination(const Scan *s, int32_t r, int32_t i, int32_t j, double s
     return !(pf_min(smallest, gained_low) < tiny * pf_max(largest, gained_high));
 }
 
-/* The structural fill of eliminating x_j through row i: the change of nnz(A) the
- * combinations make, less the entries of Q_j, before the credit of the row; the
- * update of Q is left to the primitive. INT64_MAX when a combination writes a tiny
- * entry. The rows read go to *work. */
+/* The fill in A of eliminating x_j through row i: the change of nnz(A) the
+ * combinations make, less the entries of Q_j, before the credit of the row.
+ * INT64_MAX when a combination writes a tiny entry. The rows read go to *work. */
 static int64_t fill_of(Scan *s, int32_t i, int32_t j, double *work)
 {
     const PfWorkspace *ws = s->ws;
@@ -533,6 +732,29 @@ static int64_t fill_of(Scan *s, int32_t i, int32_t j, double *work)
     return fill;
 }
 
+/* The fill of the update of Q when x_j goes through row i, which the mark holds,
+ * counted by the primitive's own walk (pf_quad_fill) until it is sure to exceed
+ * `budget`; the pairs it may walk go to *work. False when memory runs out. */
+static bool quad_fill(Scan *s, int32_t i, int32_t j, int64_t budget, double *work,
+                      int64_t *fill)
+{
+    const PfWorkspace *ws = s->ws;
+    *fill = 0;
+    if (ws->Q.rows == 0 || pf_matrix_len(&ws->Q, j) == 0) return true;
+    PfSubstitution u = {0};
+    u.j = j;
+    u.pivot = s->value[j];
+    u.ne = pf_ws_row_len(ws, i);
+    u.col_e = pf_matrix_cols(&ws->A, i);
+    u.a = pf_matrix_vals(&ws->A, i);
+    u.qjj = pf_ws_quad(ws, j, j);
+    u.nq = pf_matrix_len(&ws->Q, j);
+    u.col_q = pf_matrix_cols(&ws->Q, j);
+    u.q = pf_matrix_vals(&ws->Q, j);
+    *work += (double) (u.ne - 1) * (double) (u.ne - 1 + u.nq);
+    return pf_quad_fill(ws, s->map, &s->quad, &u, budget, fill) == PF_OK;
+}
+
 /* The work of committing pivot (i, j), or of finding that its fill is refused. */
 static int64_t work_of(const PfWorkspace *ws, int32_t i, int32_t j)
 {
@@ -545,17 +767,17 @@ static int64_t work_of(const PfWorkspace *ws, int32_t i, int32_t j)
     return work + (in_q > 0 ? (len - 1) * (len - 1 + in_q) : 0);
 }
 
-/* Records a refused pair; once every pair of its column is refused, the memo keeps
- * why: refused with the row removed, or, for a column that is not implied free,
- * for one of them only with the row kept. */
-static void refuse(Scan *s, const Pair *pair, bool removed_too)
+/* Records a refused pair, `why` REFUSED_QUADRATIC, REFUSED_BOUNDED or neither (it
+ * grows A with the row removed, or writes a tiny entry). Once every pair of its
+ * column is refused, the memo keeps why, unless the update of Q refused one: the
+ * entries of Q in the columns of row i are not lines the memo follows. */
+static void refuse(Scan *s, const Pair *pair, uint8_t why)
 {
     uint8_t *r = &s->refused[pair->col];
-    const uint8_t bounded =
-        (uint8_t) ((*r | (removed_too ? 0 : REFUSED_BOUNDED)) & REFUSED_BOUNDED);
-    *r = (uint8_t) (((*r & REFUSED_COUNT) + 1) | bounded);
-    if ((*r & REFUSED_COUNT) == pair->pairs)
-        s->memo[pair->col] = bounded ? MEMO_BOUNDED : MEMO_REFUSED;
+    const uint8_t reasons = (uint8_t) ((*r | why) & ~REFUSED_COUNT);
+    *r = (uint8_t) (((*r & REFUSED_COUNT) + 1) | reasons);
+    if ((*r & REFUSED_COUNT) == pair->pairs && !(reasons & REFUSED_QUADRATIC))
+        s->memo[pair->col] = reasons & REFUSED_BOUNDED ? MEMO_BOUNDED : MEMO_REFUSED;
 }
 
 static int by_batch(const void *x, const void *y)
@@ -570,48 +792,82 @@ static int by_batch(const void *x, const void *y)
  * is not positive, until the work reaches the budget, and gives each its batch. */
 static bool select_pivots(Scan *s, double budget)
 {
-    s->choices = malloc((size_t) (s->n_pairs > 0 ? s->n_pairs : 1) * sizeof(Choice));
-    if (!s->choices) return false;
-    double work = 0.0;
+    double work = s->work;
+    if (pf_grow((void **) &s->choices, &s->choice_capacity, s->n_pairs,
+                sizeof(Choice)) != PF_OK)
+        return false;
     for (int64_t k = 0; k < s->n_pairs && work <= budget; ++k)
     {
         const Pair *pair = &s->pairs[k];
         const int32_t i = pair->row, j = pair->col;
-        if ((s->row_flag[i] & USED) || (s->col_flag[j] & USED) ||
-            !try_line(&s->row_flag[i]) || !try_line(&s->col_flag[j]))
+        if ((s->row_flag[i] & USED) || (s->col_flag[j] & USED) || !try_row(s, i) ||
+            !try_col(s, j))
             continue;
-        const int64_t len = pf_ws_row_len(s->ws, i);
+        const int64_t len = pf_ws_row_len(s->ws, i), credit = pair->free ? len : 1;
         const int64_t fill = fill_of(s, i, j, &work);
-        if (fill > (pair->free ? len : 1))
+        if (fill > credit)
         {
-            refuse(s, pair, fill > len);
+            refuse(s, pair, fill > len ? 0 : REFUSED_BOUNDED);
+            continue;
+        }
+        int64_t quadratic;
+        if (!quad_fill(s, i, j, credit - fill, &work, &quadratic)) return false;
+        if (fill + quadratic > credit)
+        {
+            refuse(s, pair, REFUSED_QUADRATIC);
             continue;
         }
         const int32_t batch = footprint(s, i, j, 0) + 1;
-        s->row_flag[i] |= USED;
-        s->col_flag[j] |= USED;
+        set_row(s, i, s->row_flag[i] | USED);
+        set_col(s, j, s->col_flag[j] | USED);
         footprint(s, i, j, batch);
         work += (double) work_of(s->ws, i, j);
         s->choices[s->n_choices++] = (Choice) {k, i, j, batch};
     }
     if (s->n_choices > 1)
         qsort(s->choices, (size_t) s->n_choices, sizeof(Choice), by_batch);
+    s->work = work;
     return true;
+}
+
+/* Clears what the run set, for the next. */
+static void tidy(Scan *s)
+{
+    for (int64_t k = 0; k < s->n_flagged_rows; ++k)
+        s->row_flag[s->flagged_rows[k]] = 0;
+    for (int64_t k = 0; k < s->n_flagged_cols; ++k)
+    {
+        s->col_flag[s->flagged_cols[k]] = 0;
+        s->refused[s->flagged_cols[k]] = 0;
+    }
+    s->n_flagged_rows = s->n_flagged_cols = 0;
+    for (int64_t k = 0; k < s->n_choices; ++k)
+        footprint(s, s->choices[k].row, s->choices[k].col, CLEAR);
 }
 
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
-    Scan s;
     const double budget =
         ctx->options->elimination_work * (double) (ws->A.nnz + ws->Q.nnz);
-    bool ok = open_scan(&s, ctx);
+    Scan *s = open_scan(ctx);
+    bool ok = s != NULL;
     if (ok) forget(ctx);
-    ok = ok && screen_candidates(&s, ctx) && select_pivots(&s, budget);
-    for (int64_t k = 0; ok && k < s.n_choices; ++k)
-        pf_plan_eliminate(ctx->plans, s.choices[k].col, s.choices[k].row, 0);
+    ok = ok && screen_candidates(s, ctx) && select_pivots(s, budget);
+    if (ok && s->n_choices == 0 && s->n_waiting > 0)
+        ok = bound_rows(s) && select_pivots(s, budget);
+    for (int64_t k = 0; ok && k < s->n_choices; ++k)
+        pf_plan_eliminate(ctx->plans, s->choices[k].col, s->choices[k].row, 0);
     if (!ok) ctx->plans->failed = true;
-    close_scan(&s);
+    if (ok && ctx->state)
+        tidy(s);
+    else if (ctx->state && *ctx->state)
+    {
+        (*ctx->state)->release(*ctx->state); /* kept or new, s itself */
+        *ctx->state = NULL;
+    }
+    else if (s)
+        release(&s->base);
 }
 
 /* The changes that alter what the memo holds: the entries of a row or a column,

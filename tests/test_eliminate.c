@@ -310,11 +310,12 @@ static int stale_plans(void)
 
 extern const PfRule pf_rule_elimination;
 
-/* The pairs the rule proposes in one run with every line a candidate, in order, as
- * (column, row), with the memo given (one byte per column) and the rows given as
- * altered. */
-static int64_t run_rule(const Fixture *f, uint8_t *memo, const int32_t *altered,
-                        int64_t n_altered, int32_t *cols, int32_t *rows)
+/* The pairs the rule proposes in one run, in order, as (column, row), with the memo
+ * given (one byte per column), the state given (or none kept), the rows given as
+ * altered, and every line a candidate or, with `none`, none. */
+static int64_t run_rule_with(const Fixture *f, uint8_t *memo, PfRuleState **state,
+                             const int32_t *altered, int64_t n_altered, bool none,
+                             int32_t *cols, int32_t *rows)
 {
     PfOptions options;
     pf_options_preset(&options, PREFOS_PRESET_IPM);
@@ -322,8 +323,19 @@ static int64_t run_rule(const Fixture *f, uint8_t *memo, const int32_t *altered,
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
     PfPlans plans = {0};
-    const PfContext ctx = {f->ws,  &options, all_rows, all_cols,  f->ws->m, f->ws->n,
-                           &plans, altered,  NULL,     n_altered, 0,        memo};
+    const PfContext ctx = {f->ws,
+                           &options,
+                           all_rows,
+                           all_cols,
+                           none ? 0 : f->ws->m,
+                           none ? 0 : f->ws->n,
+                           &plans,
+                           altered,
+                           NULL,
+                           n_altered,
+                           0,
+                           memo,
+                           state};
     pf_rule_elimination.find(&ctx);
     int64_t count = 0;
     for (int64_t s = 0; s < plans.n_steps; ++s)
@@ -334,6 +346,12 @@ static int64_t run_rule(const Fixture *f, uint8_t *memo, const int32_t *altered,
         }
     pf_plans_free(&plans);
     return count;
+}
+
+static int64_t run_rule(const Fixture *f, uint8_t *memo, const int32_t *altered,
+                        int64_t n_altered, int32_t *cols, int32_t *rows)
+{
+    return run_rule_with(f, memo, NULL, altered, n_altered, false, cols, rows);
 }
 
 static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows)
@@ -350,12 +368,14 @@ static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows)
  *   row 4: x7 + x2 + x8 = 0      (x2, 4), (x7, 4), (x8, 4): 2
  *   row 5: x7 - x8 <= 1
  *   row 6: x9 + x10 + x11 = 0    (x9, 6): 2, x9 in [0, 1] not implied free, so
- *                                its row stays and it comes after the free ones;
- *                                x10 has pivot 1 against 200 in its column
+ *                                its row would stay: it waits for a run without
+ *                                free pivots; x10 has pivot 1 against 200 in its
+ *                                column
  *   row 7: x9 + 200 x10 <= 1
  * In order: (x0, 0); (x2, 4), whose rows and columns meet those of (x0, 0): batch
- * 2; (x3, 2), whose row 1 is (x0, 0)'s: batch 2; rows 2 and 4 are then taken, and
- * (x9, 6) is taken with its bound row, row 7 gaining x11 and losing x9: batch 1. */
+ * 2; (x3, 2), whose row 1 is (x0, 0)'s: batch 2; rows 2 and 4 are then taken. A run
+ * that screens nothing then proposes no free pivot and takes the waiting (x9, 6),
+ * row 7 gaining x11 and losing x9. Without a state kept, it is not remembered. */
 static int rule_screen(void)
 {
     Fixture f;
@@ -376,11 +396,19 @@ static int rule_screen(void)
     test_problem(&f.t, 8, 12, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX], rows[T_MAX];
-    CHECK(proposed(&f, cols, rows) == 4);
+    CHECK(proposed(&f, cols, rows) == 3);
     CHECK(cols[0] == 0 && rows[0] == 0);
-    CHECK(cols[1] == 9 && rows[1] == 6);
-    CHECK(cols[2] == 2 && rows[2] == 4);
-    CHECK(cols[3] == 3 && rows[3] == 2);
+    CHECK(cols[1] == 2 && rows[1] == 4);
+    CHECK(cols[2] == 3 && rows[2] == 2);
+    uint8_t memo[T_MAX] = {0};
+    PfRuleState *state = NULL;
+    CHECK(run_rule_with(&f, memo, &state, NULL, 0, false, cols, rows) == 3);
+    CHECK(state != NULL);
+    CHECK(run_rule_with(&f, memo, &state, NULL, 0, true, cols, rows) == 1);
+    CHECK(cols[0] == 9 && rows[0] == 6);
+    CHECK(run_rule_with(&f, memo, &state, NULL, 0, true, cols, rows) == 0);
+    CHECK(run_rule_with(&f, memo, NULL, NULL, 0, true, cols, rows) == 0);
+    state->release(state);
     close_fixture(&f);
     return 0;
 }
@@ -421,10 +449,11 @@ static int rule_order(void)
  *   row 7: x5 + x6 + x7 + x9 = 0      (x5, 7): Markowitz 3, its row kept
  *   row 8: x5 + x8 <= 3               gains x6, x7, x9, loses x5: +2 > 1, < 4
  * (x0, 0) grows the problem even with its row removed: x0 is remembered REFUSED;
- * (x1, 0) is taken; (x5, 7) grows it with its row kept, not removed: x5 is
- * remembered BOUNDED. A second run, with x1 called REFUSED though it would do,
- * skips x0, x1 and x5 and takes (x2, 0), which keeps its row. Once a row of x1 is
- * altered, x1 comes first again. Once x5 is free, it is counted again and goes. */
+ * (x1, 0) is taken, and the bound rows wait. A second run, with x1 called REFUSED
+ * though it would do, skips x0 and x1 and finds no free pivot: then (x5, 7) grows
+ * the problem with its row kept, not removed, so x5 is remembered BOUNDED, and
+ * (x2, 0) is taken, which keeps its row. Once a row of x1 is altered, x1 comes
+ * first again. Once x5 is free, it is counted again and goes. */
 static int rule_memo(void)
 {
     Fixture f;
@@ -446,9 +475,10 @@ static int rule_memo(void)
     uint8_t memo[T_MAX] = {0};
     int32_t cols[T_MAX], rows[T_MAX];
     CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 1 && cols[0] == 1);
-    CHECK(memo[0] == 1 && memo[1] == 0 && memo[5] == 2); /* REFUSED, BOUNDED */
+    CHECK(memo[0] == 1 && memo[1] == 0 && memo[5] == 0); /* REFUSED */
     memo[1] = 1;
     CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 1 && cols[0] == 2);
+    CHECK(memo[5] == 2); /* BOUNDED */
     const int32_t altered[] = {4};
     CHECK(run_rule(&f, memo, altered, 1, cols, rows) == 1 && cols[0] == 1);
     CHECK(memo[0] == 1 && memo[1] == 0 && memo[5] == 2);
