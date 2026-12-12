@@ -57,7 +57,7 @@ static void find(const PfContext *ctx)
     const PfWorkspace *ws = ctx->ws;
     PfParallelGroups groups;
     if (pf_parallel_find(ws, &ws->AT, ws->c, ctx->cols, ctx->n_cols, column_eligible,
-                         &groups) != PF_OK)
+                         ctx->state, &groups) != PF_OK)
         ctx->plans->failed = true;
     for (int64_t g = 0; g < groups.count; ++g)
         propose(ctx, groups.member + groups.start[g],

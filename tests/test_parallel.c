@@ -627,6 +627,145 @@ static int presolve_infeasible(void)
     return 0;
 }
 
+/* ---- The index kept from run to run --------------------------------------- */
+
+static bool test_row_eligible(const PfWorkspace *ws, int32_t i)
+{
+    return pf_ws_row_live(ws, i) && pf_ws_row_len(ws, i) > 0;
+}
+
+static bool test_column_eligible(const PfWorkspace *ws, int32_t j)
+{
+    return pf_ws_col_live(ws, j) && pf_ws_col_len(ws, j) > 0;
+}
+
+static bool same_groups(const PfParallelGroups *a, const PfParallelGroups *b)
+{
+    if (a->count != b->count) return false;
+    for (int64_t g = 0; g <= a->count && a->count > 0; ++g)
+        if (a->start[g] != b->start[g]) return false;
+    for (int64_t k = 0; a->count > 0 && k < a->start[a->count]; ++k)
+        if (a->member[k] != b->member[k]) return false;
+    return true;
+}
+
+static uint64_t next_state(uint64_t *s)
+{
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    return *s;
+}
+
+/* The index kept in a state finds, run after run, the groups that hashing every
+ * line finds, for rows and for columns with their costs: 400 rows of 60 columns,
+ * drawn from three patterns at five offsets times 1, 2 or -1, then edited, a row
+ * made a multiple of another or one entry changed, the edited rows and columns
+ * being the candidates. Few candidates go through the index; on the first run, and
+ * when they are many, every run of hashes is grouped. */
+#define BIG_ROWS 400
+#define BIG_COLS 60
+static int index_incremental(void)
+{
+    static int64_t start[BIG_ROWS + 1];
+    static int32_t col[BIG_ROWS * 4];
+    static double val[BIG_ROWS * 4], rl[BIG_ROWS], ru[BIG_ROWS], cl[BIG_COLS],
+        cu[BIG_COLS], c[BIG_COLS];
+    const double pattern[3][4] = {{1, 2, 0.5, 1}, {3, 1, 1, -1}, {3, 0.5, 1, 1}};
+    const double scale[3] = {1, 2, -1};
+    uint64_t seed = 0x9e3779b97f4a7c15ull;
+    start[0] = 0;
+    for (int32_t i = 0; i < BIG_ROWS; ++i)
+    {
+        const int p = (int) (next_state(&seed) % 3);
+        const int32_t at = (int32_t) (next_state(&seed) % 5) * 12;
+        const double times = scale[next_state(&seed) % 3];
+        for (int32_t k = 0; k < 4; ++k)
+        {
+            col[4 * i + k] = at + 3 * k;
+            val[4 * i + k] = times * pattern[p][k];
+        }
+        start[i + 1] = 4 * (i + 1);
+        rl[i] = -INFINITY, ru[i] = 10;
+    }
+    for (int32_t j = 0; j < BIG_COLS; ++j)
+        cl[j] = 0, cu[j] = 5, c[j] = (double) (j % 2);
+    PreFOSProblem problem = {0};
+    problem.n = BIG_COLS;
+    problem.A = (PreFOSSparse) {BIG_ROWS, BIG_COLS, start[BIG_ROWS], start, col, val};
+    problem.row_lower = rl, problem.row_upper = ru;
+    problem.col_lower = cl, problem.col_upper = cu, problem.c = c;
+    PfModel model;
+    PfTape tape = {0};
+    PfWorkspace *ws = NULL;
+    const PfNumerics nm = pf_numerics_default();
+    CHECK(pf_model_copy(&model, &problem) == PF_OK);
+    CHECK(pf_ws_create(&ws, &model, &nm, &tape) == PF_OK);
+    PfRuleState *rows_state = NULL, *cols_state = NULL;
+    static int32_t all[BIG_ROWS];
+    for (int32_t k = 0; k < BIG_ROWS; ++k) all[k] = k;
+    int64_t found = 0;
+    for (int round = 0; round < 300; ++round)
+    {
+        int32_t rows[BIG_COLS + 1], cols[BIG_COLS + 1];
+        const int32_t *row_list = rows, *col_list = cols;
+        int64_t n_rows = 0, n_cols = 0;
+        if (round == 0 || round == 150)
+        {
+            row_list = col_list = all;
+            n_rows = BIG_ROWS;
+            n_cols = BIG_COLS;
+        }
+        else if (round % 2)
+        {
+            /* row i becomes a multiple of row k */
+            const int32_t i = (int32_t) (next_state(&seed) % BIG_ROWS);
+            const int32_t k = (int32_t) (next_state(&seed) % BIG_ROWS);
+            const double times = scale[next_state(&seed) % 3];
+            for (int32_t j = 0; j < BIG_COLS && i != k; ++j)
+            {
+                const double v = times * pf_ws_coef(ws, k, j);
+                if (v == pf_ws_coef(ws, i, j)) continue;
+                pf_ws_set_coef(ws, i, j, v);
+                cols[n_cols++] = j;
+            }
+            rows[n_rows++] = i;
+        }
+        else
+        {
+            /* one entry changes */
+            const int32_t i = (int32_t) (next_state(&seed) % BIG_ROWS);
+            const int32_t j = (int32_t) (next_state(&seed) % BIG_COLS);
+            pf_ws_set_coef(ws, i, j, (double) ((int) (next_state(&seed) % 5) - 2));
+            rows[n_rows++] = i;
+            cols[n_cols++] = j;
+        }
+        PfParallelGroups kept, fresh;
+        CHECK(pf_parallel_find(ws, &ws->A, NULL, row_list, n_rows, test_row_eligible,
+                               &rows_state, &kept) == PF_OK);
+        CHECK(pf_parallel_find(ws, &ws->A, NULL, row_list, n_rows, test_row_eligible,
+                               NULL, &fresh) == PF_OK);
+        CHECK(same_groups(&kept, &fresh));
+        found += kept.count;
+        pf_parallel_groups_free(&kept);
+        pf_parallel_groups_free(&fresh);
+        CHECK(pf_parallel_find(ws, &ws->AT, ws->c, col_list, n_cols,
+                               test_column_eligible, &cols_state, &kept) == PF_OK);
+        CHECK(pf_parallel_find(ws, &ws->AT, ws->c, col_list, n_cols,
+                               test_column_eligible, NULL, &fresh) == PF_OK);
+        CHECK(same_groups(&kept, &fresh));
+        pf_parallel_groups_free(&kept);
+        pf_parallel_groups_free(&fresh);
+    }
+    CHECK(found > 100);
+    rows_state->release(rows_state);
+    cols_state->release(cols_state);
+    pf_ws_destroy(ws);
+    pf_tape_free(&tape);
+    pf_model_free(&model);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -646,5 +785,6 @@ int main(void)
     RUN(groups_tolerance_chain, failures);
     RUN(presolve_parallel, failures);
     RUN(presolve_infeasible, failures);
+    RUN(index_incremental, failures);
     return failures != 0;
 }
