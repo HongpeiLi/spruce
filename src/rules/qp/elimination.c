@@ -423,9 +423,9 @@ static uint32_t order_key(int64_t count, bool quadratic, double ratio)
 /* Screens column j with each of its rows and keeps its best PF_ELIMINATION_TRIES
  * pairs (no pair after them is tried, below), unless its memo settles it: for this
  * run if x_j is implied free, in the waiting list if not; false when memory runs
- * out. Implied freeness is looked at first, the peeling of a row only for a row
- * that passes the pivot test. A column with no row that passes the pivot test is
- * refused in the memo. */
+ * out. Implied freeness is looked at once a row passes the pivot test (first, for a
+ * column the memo bounds), the peeling of a row only for a bound row. A column with
+ * no row that passes the pivot test is refused in the memo. */
 static bool screen(Scan *s, int32_t j)
 {
     const PfWorkspace *ws = s->ws;
@@ -445,9 +445,8 @@ static bool screen(Scan *s, int32_t j)
                                 pf_ws_row_len(ws, rows[p]) >= 3);
     }
     if (!equality) return true;
-    const bool free = pf_implied_free(ws, j);
-    if (!free && s->memo[j] == MEMO_BOUNDED) return true;
-    const bool peel = !free && s->peel; /* bound rows: peelable rows only */
+    int free = -1; /* not looked at yet */
+    if (s->memo[j] == MEMO_BOUNDED && !(free = pf_implied_free(ws, j))) return true;
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
     const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
     Pair best[PF_ELIMINATION_TRIES];
@@ -457,7 +456,8 @@ static bool screen(Scan *s, int32_t j)
     {
         const int32_t i = rows[p];
         if (!acceptable(s, i, j, a[p], largest)) continue;
-        if (peel && !peelable(s, i))
+        if (free < 0) free = pf_implied_free(ws, j);
+        if (!free && s->peel && !peelable(s, i))
         {
             unpeeled = true;
             continue;
@@ -465,7 +465,7 @@ static bool screen(Scan *s, int32_t j)
         const int64_t others = pf_ws_row_len(ws, i) - 1;
         Pair pair = {order_key(others * (len - 1) + others * in_q, quadratic,
                                fabs(a[p]) / s->largest[i]),
-                     i, j, free, 0};
+                     i, j, (uint8_t) free, 0};
         for (int t = 0; t < kept; ++t) /* into the best, in order of key and row */
             if (pair.key < best[t].key ||
                 (pair.key == best[t].key && i < best[t].row))
