@@ -489,6 +489,45 @@ static int rule_memo(void)
     return 0;
 }
 
+/* Loose pivots follow. x0 is free and in Q; its rows:
+ *   row 0: x0 + x1 + x2 + x3 = 0          (x0, 0): Markowitz 3 * 6 + 3 = 21
+ *   row 1: x0 + 9 x4 + x5 = 1             (x0, 1): 2 * 6 + 2 = 14, but its pivot is
+ * a row 2: x0 + 9 x6 + x7 = 1               ninth of its row's largest entry: spread
+ *   rows 3 to 6: x0 + x1 + x2 + x3 <= 5      10, admitted at hessian_growth >= 100
+ * (x0, 1) and (x0, 2) add x4, x5 (x6, x7) to the six other rows: +5 > 3, refused.
+ * (x0, 0) cancels rows 3 to 6 and adds x1, x2, x3 to rows 1 and 2: -1, taken.
+ * x1, x2, x3 lie in [0, 1], not implied free: their pairs wait. With
+ * hessian_growth 400 the loose pairs come after (x0, 0), which goes; ranked with it
+ * by count, they took both of x0's places and x0 stayed. */
+static int rule_loose(void)
+{
+    Fixture f;
+    double A[7 * 8] = {0};
+    for (int32_t k = 0; k < 4; ++k) A[0 * 8 + k] = 1;
+    A[1 * 8 + 0] = 1, A[1 * 8 + 4] = 9, A[1 * 8 + 5] = 1;
+    A[2 * 8 + 0] = 1, A[2 * 8 + 6] = 9, A[2 * 8 + 7] = 1;
+    for (int32_t i = 3; i < 7; ++i)
+        for (int32_t k = 0; k < 4; ++k) A[i * 8 + k] = 1;
+    const double rl[] = {0, 1, 1, -INFINITY, -INFINITY, -INFINITY, -INFINITY};
+    const double ru[] = {0, 1, 1, 5, 5, 5, 5};
+    double cl[8], cu[8], c[8] = {0};
+    for (int32_t j = 0; j < 8; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
+    for (int32_t j = 1; j <= 3; ++j)
+        cl[j] = 0, cu[j] = 1; /* their bound rows wait */
+    test_problem(&f.t, 7, 8, A, rl, ru, cl, cu, c);
+    double Q[64] = {0};
+    Q[0] = 1;
+    test_quadratic(&f.t, Q);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX];
+    f.ws->nm.hessian_growth = 64.0; /* the loose pivots are not admitted */
+    CHECK(proposed(&f, cols, rows) == 1 && cols[0] == 0 && rows[0] == 0);
+    f.ws->nm.hessian_growth = 400.0;
+    CHECK(proposed(&f, cols, rows) == 1 && cols[0] == 0 && rows[0] == 0);
+    close_fixture(&f);
+    return 0;
+}
+
 /* ---- Planted problems --------------------------------------------------- */
 
 static uint64_t next_random(uint64_t *s)
@@ -790,6 +829,7 @@ int main(void)
     RUN(rule_screen, failures);
     RUN(rule_order, failures);
     RUN(rule_memo, failures);
+    RUN(rule_loose, failures);
     RUN(planted, failures);
     RUN(through_api, failures);
     return failures != 0;

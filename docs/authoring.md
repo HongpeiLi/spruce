@@ -87,8 +87,10 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
   whole problem, because the schedule runs MEDIUM O(log nnz) times (each further
   cycle must remove 5% of the nonzeros), and FINAL rules run once. A rule that scans
   still skips a run without candidates, which has nothing new to find, and acts only
-  on what changed: parallel rows hash every row but propose only the groups that hold
-  a candidate.
+  on what changed: parallel rows propose only the groups that hold a candidate. What a
+  later run would compute again for unchanged lines belongs in the rule's state
+  (`PfRuleState`): parallel rows keep their hashes there and rehash only the rows
+  that changed.
 - **Memory.** A rule that cannot allocate its scratch memory sets `ctx->plans->failed`
   and returns; the schedule then stops with `PF_NO_MEMORY`.
 

@@ -28,10 +28,12 @@
  *
  * Candidates are the rows whose coefficients changed. A group without one was
  * there, unchanged, on an earlier run, so only groups with a candidate are
- * proposed, in the order of their first rows, which does not depend on the hash; a
- * run without candidates hashes nothing. A run costs O(nnz), as a MEDIUM rule may
- * (docs/authoring.md). The same machinery finds parallel columns through A'
- * (parallel.h). */
+ * proposed, in the order of their first rows, which does not depend on the hash.
+ * The hashes are kept in the rule's state: the first run hashes every row, a later
+ * run its candidates, and compares a candidate only with the rows of its hash, so
+ * that a run costs about what changed, not O(nnz) (a MEDIUM rerun after
+ * EXHAUSTIVE cost QPLIB 8547 0.13 s for nothing). The same machinery finds
+ * parallel columns through A' (parallel.h). */
 
 #include "parallel.h"
 #include "schedule/rule.h"
@@ -146,7 +148,9 @@ typedef struct
 {
     const PfMatrix *M;
     const double *extra;
-    const uint8_t *marked;
+    const uint8_t *marked;   /* per line, or NULL */
+    const uint32_t *stamped; /* or per line: marked when equal to `stamp` */
+    uint32_t stamp;
     const PfNumerics *nm;
     double *pivot; /* [M->rows]: the pivots of the lines grouped */
     int32_t *map;  /* [M->cols]: a position map, all -1 between leaders */
@@ -170,11 +174,13 @@ void pf_parallel_groups_free(PfParallelGroups *groups)
 }
 
 /* Whether a group holds a marked line; every group does without marks. */
-static bool holds_marked(const uint8_t *marked, const int32_t *member, int64_t size)
+static bool holds_marked(const Grouping *g, const int32_t *member, int64_t size)
 {
-    if (!marked) return true;
+    if (!g->marked && !g->stamped) return true;
     for (int64_t k = 0; k < size; ++k)
-        if (marked[member[k]]) return true;
+        if (g->marked ? g->marked[member[k]] != 0
+                      : g->stamped[member[k]] == g->stamp)
+            return true;
     return false;
 }
 
@@ -201,8 +207,7 @@ static void group_run(const Grouping *g, const Keyed *run, int64_t size,
                 out->member[end++] = run[u].line;
             }
         pf_matrix_gather(g->M, leader, g->map);
-        if (end - first >= 2 &&
-            holds_marked(g->marked, out->member + first, end - first))
+        if (end - first >= 2 && holds_marked(g, out->member + first, end - first))
             out->start[++out->count] = end;
         else
             end = first;
@@ -245,6 +250,8 @@ PfStatus pf_parallel_groups(const PfMatrix *M, const double *extra,
     Grouping g = {M,
                   extra,
                   marked,
+                  NULL,
+                  0,
                   nm,
                   malloc((size_t) (M->rows > 0 ? M->rows : 1) * sizeof(double)),
                   malloc((size_t) (M->cols > 0 ? M->cols : 1) * sizeof(int32_t))};
@@ -283,35 +290,307 @@ PfStatus pf_parallel_groups(const PfMatrix *M, const double *extra,
     return status;
 }
 
+/* ---- The index --------------------------------------------------------- */
+
+/* The hashes of the eligible lines of M, kept in a rule's state from run to run:
+ * per line its hash and pivot; `sorted`, the (hash, line) of every line indexed
+ * when it was last rebuilt, by hash and then line; `delta`, those of the lines
+ * rehashed since. A later run rehashes only its candidates, the lines that changed,
+ * into the delta, and looks up each candidate's hash in both; an entry whose line
+ * has since changed its hash, or is no longer indexed, is passed over. The index is
+ * rebuilt, from the hashes it holds, once the delta outgrows an eighth of it. */
+typedef struct
+{
+    PfRuleState base;
+    bool built;
+    int64_t lines, cols; /* the lines and columns of M covered */
+    uint32_t *hash;      /* per line, while indexed */
+    double *pivot;       /* per line, while indexed */
+    uint8_t *indexed;    /* per line */
+    Keyed *sorted, *delta, *scratch;
+    int64_t n_sorted, n_delta, capacity; /* the arrays of Keyed hold `capacity` */
+    uint32_t *marked;  /* per line: the run that marked it a candidate */
+    uint32_t *grouped; /* per line: the run that took it into a run of hashes */
+    uint32_t run;
+    int32_t *map; /* per column: -1 between uses */
+    uint8_t *taken;
+} Index;
+
+static void release_index(PfRuleState *state)
+{
+    Index *x = (Index *) state;
+    free(x->hash);
+    free(x->pivot);
+    free(x->indexed);
+    free(x->sorted);
+    free(x->delta);
+    free(x->scratch);
+    free(x->marked);
+    free(x->grouped);
+    free(x->map);
+    free(x->taken);
+    free(x);
+}
+
+/* Grows an array of `count` elements of `size` bytes to `wider`, the new bytes set
+ * to `fill`, or left as they come with a negative `fill`. */
+static bool widen(void **array, int64_t count, int64_t wider, size_t size, int fill)
+{
+    char *p = realloc(*array, (size_t) wider * size);
+    if (!p) return false;
+    if (fill >= 0)
+        memset(p + (size_t) count * size, fill, (size_t) (wider - count) * size);
+    *array = p;
+    return true;
+}
+
+/* Covers the lines and columns of M. */
+static bool fit(Index *x, const PfMatrix *M)
+{
+    const int64_t lines = M->rows > 0 ? M->rows : 1,
+                  cols = M->cols > 0 ? M->cols : 1;
+    if (lines > x->lines)
+    {
+        /* sorted and delta: a line once, and the delta an eighth more (rebuilt
+         * beyond); scratch: a run of hashes and the scratch of its sort */
+        const int64_t had = x->lines, entries = lines + lines / 8 + 16;
+        if (!widen((void **) &x->hash, had, lines, sizeof(uint32_t), 0) ||
+            !widen((void **) &x->pivot, had, lines, sizeof(double), 0) ||
+            !widen((void **) &x->indexed, had, lines, 1, 0) ||
+            !widen((void **) &x->marked, had, lines, sizeof(uint32_t), 0) ||
+            !widen((void **) &x->grouped, had, lines, sizeof(uint32_t), 0) ||
+            !widen((void **) &x->taken, had, lines, 1, 0) ||
+            !widen((void **) &x->sorted, x->capacity, entries, sizeof(Keyed), -1) ||
+            !widen((void **) &x->delta, x->capacity, entries, sizeof(Keyed), -1) ||
+            !widen((void **) &x->scratch, 2 * had, 2 * lines, sizeof(Keyed), -1))
+            return false;
+        x->lines = lines;
+        x->capacity = entries;
+    }
+    if (cols > x->cols)
+    {
+        if (!widen((void **) &x->map, x->cols, cols, sizeof(int32_t), 0xff)) /* -1 */
+            return false;
+        x->cols = cols;
+    }
+    return true;
+}
+
+/* The index of the rule's state, made or widened; NULL when memory runs out, the
+ * state then released. */
+static Index *index_of(PfRuleState **state, const PfMatrix *M)
+{
+    Index *x = state ? (Index *) *state : NULL;
+    if (!x)
+    {
+        x = calloc(1, sizeof(Index));
+        if (!x) return NULL;
+        x->base.release = release_index;
+        if (state) *state = &x->base;
+    }
+    if (fit(x, M)) return x;
+    if (state) *state = NULL;
+    release_index(&x->base);
+    return NULL;
+}
+
+/* Rebuilds `sorted` from the hashes of the indexed lines, in increasing order of
+ * lines, so that a stable sort leaves each run of hashes in increasing order. */
+static void rebuild(Index *x, const PfMatrix *M)
+{
+    int64_t n = 0;
+    for (int32_t i = 0; i < M->rows; ++i)
+        if (x->indexed[i]) x->sorted[n++] = (Keyed) {x->hash[i], i};
+    sort_by_key(x->sorted, x->scratch, n);
+    x->n_sorted = n;
+    x->n_delta = 0;
+}
+
+/* The first entry of `a` (n entries, sorted by key) whose key is not below `key`. */
+static int64_t lower_bound(const Keyed *a, int64_t n, uint32_t key)
+{
+    int64_t lo = 0, hi = n;
+    while (lo < hi)
+    {
+        const int64_t mid = lo + (hi - lo) / 2;
+        if (a[mid].key < key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+/* Appends to `run` (count entries) the current, eligible lines of a[from..] whose
+ * hash is `key`, each once per run. */
+static int64_t collect(Index *x, const PfWorkspace *ws,
+                       bool (*eligible)(const PfWorkspace *ws, int32_t line),
+                       const Keyed *a, int64_t n, int64_t from, uint32_t key,
+                       Keyed *run, int64_t count)
+{
+    for (int64_t t = from; t < n && a[t].key == key; ++t)
+    {
+        const int32_t l = a[t].line;
+        if (!x->indexed[l] || x->hash[l] != key || x->grouped[l] == x->run) continue;
+        if (!eligible(ws, l))
+        {
+            x->indexed[l] = 0;
+            continue;
+        }
+        x->grouped[l] = x->run;
+        run[count++] = (Keyed) {(uint32_t) l, l};
+    }
+    return count;
+}
+
+/* Groups one run of lines that share a hash (`size` lines of `run`, keyed by line
+ * and sorted into increasing order unless `ordered` already), appending the groups
+ * to `groups`, whose start holds groups->count + 1 offsets. */
+static PfStatus group(Index *x, const Grouping *g, Keyed *run, int64_t size,
+                      bool ordered, PfParallelGroups *groups,
+                      int64_t *member_capacity, int64_t *group_capacity)
+{
+    if (size < 2) return PF_OK;
+    if (!ordered) sort_by_key(run, x->scratch + x->lines, size);
+    const int64_t members = groups->start[groups->count] + size;
+    if (members > *member_capacity)
+    {
+        int64_t capacity = *member_capacity > 0 ? 2 * *member_capacity : 64;
+        while (capacity < members) capacity *= 2;
+        int32_t *member =
+            realloc(groups->member, (size_t) capacity * sizeof(int32_t));
+        if (!member) return PF_NO_MEMORY;
+        groups->member = member;
+        *member_capacity = capacity;
+    }
+    if (groups->count + size / 2 + 2 > *group_capacity)
+    {
+        const int64_t capacity = 2 * *group_capacity + size / 2 + 2;
+        int64_t *start = realloc(groups->start, (size_t) capacity * sizeof(int64_t));
+        if (!start) return PF_NO_MEMORY;
+        groups->start = start;
+        *group_capacity = capacity;
+    }
+    memset(x->taken, 0, (size_t) size);
+    group_run(g, run, size, x->taken, groups);
+    return PF_OK;
+}
+
 PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
                           const double *extra, const int32_t *candidates,
                           int64_t count,
                           bool (*eligible)(const PfWorkspace *ws, int32_t line),
-                          PfParallelGroups *groups)
+                          PfRuleState **state, PfParallelGroups *groups)
 {
     memset(groups, 0, sizeof(*groups));
-    const size_t rows = (size_t) (M->rows > 0 ? M->rows : 1);
-    uint8_t *marked = calloc(rows, 1);
-    if (!marked) return PF_NO_MEMORY;
-    bool any = false;
-    for (int64_t k = 0; k < count; ++k)
-        if (eligible(ws, candidates[k]))
-        {
-            marked[candidates[k]] = 1;
-            any = true;
-        }
-    int32_t *lines = any ? malloc(rows * sizeof(int32_t)) : NULL;
-    PfStatus status = any && !lines ? PF_NO_MEMORY : PF_OK;
-    if (lines)
+    Index *x = index_of(state, M);
+    if (!x) return PF_NO_MEMORY;
+    if (++x->run == 0) /* the stamps wrap: clear them */
     {
-        int64_t n = 0;
-        for (int32_t i = 0; i < M->rows; ++i)
-            if (eligible(ws, i)) lines[n++] = i;
-        status = pf_parallel_groups(M, extra, lines, n, marked, &ws->nm, groups);
+        memset(x->marked, 0, (size_t) x->lines * sizeof(uint32_t));
+        memset(x->grouped, 0, (size_t) x->lines * sizeof(uint32_t));
+        x->run = 1;
     }
-    free(marked);
-    free(lines);
-    return status;
+    if (!x->built)
+    {
+        for (int32_t i = 0; i < M->rows; ++i)
+            if ((x->indexed[i] = eligible(ws, i)) != 0)
+                x->hash[i] = line_hash(M, i, extra ? extra[i] : 0.0, &x->pivot[i]);
+        x->n_sorted = x->n_delta = 0;
+    }
+    else
+        for (int64_t k = 0; k < count; ++k)
+        {
+            const int32_t i = candidates[k];
+            if (i >= M->rows || x->marked[i] == x->run) continue;
+            x->marked[i] = x->run; /* rehashed once */
+            if ((x->indexed[i] = eligible(ws, i)) == 0) continue;
+            x->hash[i] = line_hash(M, i, extra ? extra[i] : 0.0, &x->pivot[i]);
+            x->delta[x->n_delta++] = (Keyed) {x->hash[i], i};
+        }
+    if (++x->run == 0) /* a new stamp for the marks of this run's candidates */
+    {
+        memset(x->marked, 0, (size_t) x->lines * sizeof(uint32_t));
+        memset(x->grouped, 0, (size_t) x->lines * sizeof(uint32_t));
+        x->run = 1;
+    }
+    int64_t marked = 0;
+    for (int64_t k = 0; k < count; ++k)
+    {
+        const int32_t i = candidates[k];
+        if (i < M->rows && x->indexed[i] && x->marked[i] != x->run)
+        {
+            x->marked[i] = x->run;
+            ++marked;
+        }
+    }
+    /* Many candidates: every run of hashes in order, as a full pass does. */
+    const bool full = 16 * marked > x->n_sorted + x->n_delta;
+    if (!x->built || full || x->n_delta > x->n_sorted / 8)
+        rebuild(x, M);
+    else
+        sort_by_key(x->delta, x->scratch, x->n_delta);
+    x->built = true;
+    PfStatus status = PF_OK;
+    int64_t member_capacity = 0, group_capacity = 1;
+    groups->start = calloc(1, sizeof(int64_t));
+    if (!groups->start) status = PF_NO_MEMORY;
+    const Grouping g = {M,      extra,   NULL,     x->marked,
+                        x->run, &ws->nm, x->pivot, x->map};
+    Keyed *run = x->scratch; /* a run of hashes, keyed by line */
+    if (status == PF_OK && marked > 0 && full)
+    {
+        for (int64_t b = 0, e; b < x->n_sorted && status == PF_OK; b = e)
+        {
+            for (e = b + 1; e < x->n_sorted && x->sorted[e].key == x->sorted[b].key;)
+                ++e;
+            if (e - b < 2) continue;
+            const int64_t size = collect(x, ws, eligible, x->sorted, x->n_sorted, b,
+                                         x->sorted[b].key, run, 0);
+            status = group(x, &g, run, size, true, groups, &member_capacity,
+                           &group_capacity);
+        }
+    }
+    else
+        for (int64_t k = 0; k < count && status == PF_OK; ++k)
+        {
+            const int32_t i = candidates[k];
+            if (i >= M->rows || x->marked[i] != x->run || x->grouped[i] == x->run)
+                continue;
+            const uint32_t key = x->hash[i];
+            int64_t size =
+                collect(x, ws, eligible, x->sorted, x->n_sorted,
+                        lower_bound(x->sorted, x->n_sorted, key), key, run, 0);
+            size = collect(x, ws, eligible, x->delta, x->n_delta,
+                           lower_bound(x->delta, x->n_delta, key), key, run, size);
+            status = group(x, &g, run, size, false, groups, &member_capacity,
+                           &group_capacity);
+        }
+    if (status == PF_OK && groups->count > 1)
+    {
+        PfParallelGroups ordered = {0};
+        Keyed *order = malloc((size_t) groups->count * sizeof(Keyed));
+        Keyed *scratch = malloc((size_t) groups->count * sizeof(Keyed));
+        status = order && scratch ? by_leader(groups, order, scratch, &ordered)
+                                  : PF_NO_MEMORY;
+        free(order);
+        free(scratch);
+        pf_parallel_groups_free(groups);
+        *groups = ordered;
+    }
+    if (status != PF_OK)
+    {
+        pf_parallel_groups_free(groups);
+        if (state && *state)
+        {
+            (*state)->release(*state);
+            *state = NULL;
+        }
+        return status;
+    }
+    if (groups->count == 0) pf_parallel_groups_free(groups);
+    if (!state) release_index(&x->base);
+    return PF_OK;
 }
 
 /* ---- The rule ----------------------------------------------------------- */
@@ -396,12 +675,18 @@ static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
     PfParallelGroups groups;
-    int32_t *map = malloc((size_t) (ws->n > 0 ? ws->n : 1) * sizeof(int32_t));
-    if (!map || pf_parallel_find(ws, &ws->A, NULL, ctx->rows, ctx->n_rows,
-                                 row_eligible, &groups) != PF_OK)
+    if (pf_parallel_find(ws, &ws->A, NULL, ctx->rows, ctx->n_rows, row_eligible,
+                         ctx->state, &groups) != PF_OK)
     {
         ctx->plans->failed = true;
-        free(map);
+        return;
+    }
+    if (groups.count == 0) return;
+    int32_t *map = malloc((size_t) (ws->n > 0 ? ws->n : 1) * sizeof(int32_t));
+    if (!map)
+    {
+        ctx->plans->failed = true;
+        pf_parallel_groups_free(&groups);
         return;
     }
     for (int32_t j = 0; j < ws->n; ++j) map[j] = -1;

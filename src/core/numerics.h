@@ -42,6 +42,9 @@ typedef struct
                           to its largest term */
     double weight;     /* dependent rows: largest |weight| of the combination */
     bool strict;       /* tests: no tolerance-based model changes */
+    /* substitution into Q or R: entries of the Hessian grow by at most this factor
+     * of those they combine (design §7) */
+    double hessian_growth;
 } PfNumerics;
 
 static inline PfNumerics pf_numerics_default(void)
@@ -53,6 +56,7 @@ static inline PfNumerics pf_numerics_default(void)
     nm.huge = 1e8;
     nm.pivot = 1e-2;
     nm.growth = 64.0;
+    nm.hessian_growth = 64.0;
     nm.tiny = 1e-6;
     nm.gain_abs = 1e-3;
     nm.gain_rel = 1e-2;

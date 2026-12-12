@@ -12,6 +12,7 @@
 #define PF_RULES_PARALLEL_H
 
 #include "core/workspace.h"
+#include "schedule/rule.h"
 
 /* Groups of lines (rows of a matrix) that are multiples of each other. Every group
  * has at least two members, in increasing order; the first is its leader. Groups
@@ -42,12 +43,15 @@ PfStatus pf_parallel_groups(const PfMatrix *M, const double *extra,
 
 /* The groups a rule acts on: the groups of all eligible lines of M that hold an
  * eligible candidate. Other groups were there, unchanged, when the rule last ran.
- * Without an eligible candidate nothing is hashed. */
+ * The hashes are kept in the rule's state (`state`, or none with NULL): the first
+ * run hashes every eligible line, a later one its candidates only, which are all
+ * the lines whose entries (or extra coefficient, or eligibility) changed since, and
+ * compares only the lines that share a candidate's hash. */
 PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
                           const double *extra, const int32_t *candidates,
                           int64_t count,
                           bool (*eligible)(const PfWorkspace *ws, int32_t line),
-                          PfParallelGroups *groups);
+                          PfRuleState **state, PfParallelGroups *groups);
 
 void pf_parallel_groups_free(PfParallelGroups *groups);
 

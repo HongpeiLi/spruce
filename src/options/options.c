@@ -58,6 +58,7 @@ PfNumerics pf_options_numerics(const PfOptions *options)
 {
     PfNumerics nm = pf_numerics_default();
     nm.feasibility = options->feasibility_tolerance;
+    nm.hessian_growth = options->hessian_growth;
     return nm;
 }
 
