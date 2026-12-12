@@ -442,60 +442,37 @@ static int64_t collect(Index *x, const PfWorkspace *ws,
     return count;
 }
 
-/* Appends a group set to `out`, whose start holds out->count + 1 offsets. */
-static bool add_groups(PfParallelGroups *out, int64_t *member_capacity,
-                       int64_t *group_capacity, const PfParallelGroups *more)
-{
-    if (more->count == 0) return true;
-    const int64_t members = out->start[out->count] + more->start[more->count];
-    if (members > *member_capacity)
-    {
-        int64_t capacity = *member_capacity > 0 ? 2 * *member_capacity : 16;
-        while (capacity < members) capacity *= 2;
-        int32_t *member = realloc(out->member, (size_t) capacity * sizeof(int32_t));
-        if (!member) return false;
-        out->member = member;
-        *member_capacity = capacity;
-    }
-    if (out->count + more->count + 1 > *group_capacity)
-    {
-        const int64_t capacity = 2 * *group_capacity + more->count + 1;
-        int64_t *start = realloc(out->start, (size_t) capacity * sizeof(int64_t));
-        if (!start) return false;
-        out->start = start;
-        *group_capacity = capacity;
-    }
-    const int64_t base = out->start[out->count];
-    memcpy(out->member + base, more->member,
-           (size_t) more->start[more->count] * sizeof(int32_t));
-    for (int64_t g = 1; g <= more->count; ++g)
-        out->start[out->count + g] = base + more->start[g];
-    out->count += more->count;
-    return true;
-}
-
 /* Groups one run of lines that share a hash (`size` lines of `run`, keyed by line
- * and so sorted into increasing order), into `groups`. */
+ * and sorted into increasing order unless `ordered` already), appending the groups
+ * to `groups`, whose start holds groups->count + 1 offsets. */
 static PfStatus group(Index *x, const Grouping *g, Keyed *run, int64_t size,
-                      PfParallelGroups *groups, int64_t *member_capacity,
-                      int64_t *group_capacity)
+                      bool ordered, PfParallelGroups *groups,
+                      int64_t *member_capacity, int64_t *group_capacity)
 {
     if (size < 2) return PF_OK;
-    sort_by_key(run, x->scratch + x->lines, size);
-    PfParallelGroups found = {0};
-    found.member = malloc((size_t) size * sizeof(int32_t));
-    found.start = malloc((size_t) (size / 2 + 2) * sizeof(int64_t));
-    PfStatus status = PF_NO_MEMORY;
-    if (found.member && found.start)
+    if (!ordered) sort_by_key(run, x->scratch + x->lines, size);
+    const int64_t members = groups->start[groups->count] + size;
+    if (members > *member_capacity)
     {
-        found.start[0] = 0;
-        memset(x->taken, 0, (size_t) size);
-        group_run(g, run, size, x->taken, &found);
-        if (add_groups(groups, member_capacity, group_capacity, &found))
-            status = PF_OK;
+        int64_t capacity = *member_capacity > 0 ? 2 * *member_capacity : 64;
+        while (capacity < members) capacity *= 2;
+        int32_t *member =
+            realloc(groups->member, (size_t) capacity * sizeof(int32_t));
+        if (!member) return PF_NO_MEMORY;
+        groups->member = member;
+        *member_capacity = capacity;
     }
-    pf_parallel_groups_free(&found);
-    return status;
+    if (groups->count + size / 2 + 2 > *group_capacity)
+    {
+        const int64_t capacity = 2 * *group_capacity + size / 2 + 2;
+        int64_t *start = realloc(groups->start, (size_t) capacity * sizeof(int64_t));
+        if (!start) return PF_NO_MEMORY;
+        groups->start = start;
+        *group_capacity = capacity;
+    }
+    memset(x->taken, 0, (size_t) size);
+    group_run(g, run, size, x->taken, groups);
+    return PF_OK;
 }
 
 PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
@@ -569,8 +546,8 @@ PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
             if (e - b < 2) continue;
             const int64_t size = collect(x, ws, eligible, x->sorted, x->n_sorted, b,
                                          x->sorted[b].key, run, 0);
-            status =
-                group(x, &g, run, size, groups, &member_capacity, &group_capacity);
+            status = group(x, &g, run, size, true, groups, &member_capacity,
+                           &group_capacity);
         }
     }
     else
@@ -585,8 +562,8 @@ PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
                         lower_bound(x->sorted, x->n_sorted, key), key, run, 0);
             size = collect(x, ws, eligible, x->delta, x->n_delta,
                            lower_bound(x->delta, x->n_delta, key), key, run, size);
-            status =
-                group(x, &g, run, size, groups, &member_capacity, &group_capacity);
+            status = group(x, &g, run, size, false, groups, &member_capacity,
+                           &group_capacity);
         }
     if (status == PF_OK && groups->count > 1)
     {
