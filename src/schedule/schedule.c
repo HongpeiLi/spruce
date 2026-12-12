@@ -25,6 +25,7 @@ typedef struct
     uint8_t **memo;      /* per rule with a memo: its memo, one byte per column */
     PfRuleState **state; /* per rule: its state, or NULL */
     PfIntVec rows, cols, altered_rows, altered_cols;
+    PfIntVec cones, affine, altered_cones, altered_affine;
     PfPlans plans;
     PfScheduleStats *stats;
     double deadline;
@@ -38,10 +39,37 @@ static PfStatus memory_status(const PfRun *run)
                : PF_OK;
 }
 
-/* The rows and columns rule r should look at: what changed in the ways it watches
- * since it last ran or, on its first run, every live line it could receive (rows
- * if it watches a kind of row change, columns if a kind of column change), after
- * which it subscribes. */
+/* What a subscriber has pending: its rows and columns, and its cones and rows of G
+ * when it watches a kind of theirs. */
+static void take(PfRun *run, int32_t subscriber, uint32_t kinds, PfIntVec *rows,
+                 PfIntVec *cols, PfIntVec *cones, PfIntVec *affine)
+{
+    PfChanges *changes = &run->ws->changes;
+    pf_changes_take(changes, subscriber, rows, cols);
+    cones->count = affine->count = 0;
+    if (kinds & (PF_CONE_CHANGES | PF_AFFINE_CHANGES))
+        pf_changes_take_conic(changes, subscriber, cones, affine);
+}
+
+/* Every live cone and every live row of G, for the first run of a rule that
+ * watches a kind of theirs. */
+static PfStatus every_conic_line(PfRun *run, uint32_t watches)
+{
+    const PfWorkspace *ws = run->ws;
+    PfStatus status = PF_OK;
+    if (watches & PF_CONE_CHANGES)
+        for (int32_t k = 0; k < ws->cones.count && status == PF_OK; ++k)
+            if (ws->cones.cone[k].live) status = pf_int_push(&run->cones, k);
+    if (watches & PF_AFFINE_CHANGES)
+        for (int32_t t = 0; t < ws->G.rows && status == PF_OK; ++t)
+            if (pf_ws_affine_live(ws, t)) status = pf_int_push(&run->affine, t);
+    return status;
+}
+
+/* The lines rule r should look at: what changed in the ways it watches since it
+ * last ran or, on its first run, every live line it could receive (rows if it
+ * watches a kind of row change, columns if a kind of column change, and so for
+ * cones and rows of G), after which it subscribes. */
 static PfStatus gather(PfRun *run, int32_t r)
 {
     PfWorkspace *ws = run->ws;
@@ -49,14 +77,17 @@ static PfStatus gather(PfRun *run, int32_t r)
     const uint32_t alters = pf_rule_alters(run->rules[r]);
     if (run->subscriber[r] >= 0)
     {
-        pf_changes_take(&ws->changes, run->subscriber[r], &run->rows, &run->cols);
+        take(run, run->subscriber[r], watches, &run->rows, &run->cols, &run->cones,
+             &run->affine);
         if (run->altering[r] >= 0)
-            pf_changes_take(&ws->changes, run->altering[r], &run->altered_rows,
-                            &run->altered_cols);
+            take(run, run->altering[r], alters, &run->altered_rows,
+                 &run->altered_cols, &run->altered_cones, &run->altered_affine);
         return PF_OK;
     }
     run->rows.count = run->cols.count = 0;
     run->altered_rows.count = run->altered_cols.count = 0;
+    run->cones.count = run->affine.count = 0;
+    run->altered_cones.count = run->altered_affine.count = 0;
     if (alters)
     {
         run->memo[r] = calloc((size_t) (ws->n > 0 ? ws->n : 1), 1);
@@ -70,6 +101,7 @@ static PfStatus gather(PfRun *run, int32_t r)
     if (watches & PF_COL_CHANGES)
         for (int32_t j = 0; j < ws->n && status == PF_OK; ++j)
             if (pf_ws_col_live(ws, j)) status = pf_int_push(&run->cols, j);
+    if (status == PF_OK) status = every_conic_line(run, watches);
     run->subscriber[r] = pf_changes_subscribe(&ws->changes, watches);
     return run->subscriber[r] < 0 ? PF_NO_MEMORY : status;
 }
@@ -103,7 +135,8 @@ static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
     const PfRule *rule = run->rules[r];
     if (!rule->enabled(run->options)) return PF_OK;
     PfStatus status = gather(run, r);
-    if (status != PF_OK || (run->rows.count == 0 && run->cols.count == 0))
+    if (status != PF_OK || (run->rows.count == 0 && run->cols.count == 0 &&
+                            run->cones.count == 0 && run->affine.count == 0))
         return status;
     PfRuleStats *stats = &run->stats->rules[r];
     const double started = pf_seconds();
@@ -120,7 +153,13 @@ static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
                            run->altered_rows.count,
                            run->altered_cols.count,
                            run->memo[r],
-                           &run->state[r]};
+                           &run->state[r],
+                           run->cones.data,
+                           run->affine.data,
+                           run->altered_affine.data,
+                           run->cones.count,
+                           run->affine.count,
+                           run->altered_affine.count};
     rule->find(&ctx);
     ++stats->calls;
     stats->plans += run->plans.n_plans;
@@ -159,11 +198,18 @@ static bool reduced_enough(int64_t before, int64_t after)
            before > after;
 }
 
+/* The nonzeros the progress of a round is measured on (design §9): those of the
+ * constraints, nnz(A) + nnz(G). */
+static int64_t nonzeros(const PfRun *run)
+{
+    return run->ws->A.nnz + run->ws->G.nnz;
+}
+
 /* Progress of a FAST round (design §9): it removed PF_PROGRESS of the nonzeros or
  * eliminated a column. */
 static bool progressed(const PfRun *run, int64_t nnz, int32_t cols)
 {
-    return reduced_enough(nnz, run->ws->A.nnz) || run->ws->live_cols < cols;
+    return reduced_enough(nnz, nonzeros(run)) || run->ws->live_cols < cols;
 }
 
 /* The level loop of design §9. FAST, whose rules work on what changed, runs to a
@@ -184,7 +230,7 @@ static PfStatus run_levels(PfRun *run)
     while (level != PF_FINAL && pf_seconds() < run->deadline)
     {
         PfStatus status = run_trivial(run);
-        const int64_t before = run->ws->A.nnz;
+        const int64_t before = nonzeros(run);
         const int32_t cols = run->ws->live_cols;
         int64_t committed = 0;
         if (status == PF_OK) status = run_level(run, level, &committed);
@@ -200,14 +246,14 @@ static PfStatus run_levels(PfRun *run)
             const PfLevel stalled = level == PF_EXHAUSTIVE ? PF_STALLED : PF_FINAL;
             level = committed > 0 ? PF_FAST : unseen ? PF_MEDIUM : stalled;
             unseen = committed > 0;
-            if (level == PF_MEDIUM) cycle_start = run->ws->A.nnz;
+            if (level == PF_MEDIUM) cycle_start = nonzeros(run);
         }
         else if (!progressed(run, before, cols))
         {
             const bool cycle =
-                cycle_start < 0 || reduced_enough(cycle_start, run->ws->A.nnz);
+                cycle_start < 0 || reduced_enough(cycle_start, nonzeros(run));
             level = cycle ? PF_MEDIUM : PF_EXHAUSTIVE;
-            if (cycle) cycle_start = run->ws->A.nnz;
+            if (cycle) cycle_start = nonzeros(run);
         }
     }
     PfStatus status = PF_OK;
@@ -229,6 +275,10 @@ static void free_run(PfRun *run)
     pf_int_free(&run->cols);
     pf_int_free(&run->altered_rows);
     pf_int_free(&run->altered_cols);
+    pf_int_free(&run->cones);
+    pf_int_free(&run->affine);
+    pf_int_free(&run->altered_cones);
+    pf_int_free(&run->altered_affine);
     pf_plans_free(&run->plans);
 }
 

@@ -4,12 +4,19 @@
  */
 
 /* What substitute.c shares with the block elimination (eliminate_block.c): the
- * precondition of pf_eliminate without its count, and its commit. */
+ * substitution of the live lines, the precondition of pf_eliminate without its
+ * count, and its commit. */
 
 #ifndef PF_SUBSTITUTE_H
 #define PF_SUBSTITUTE_H
 
 #include "primitives.h"
+
+/* The substitution of x_j through `row`, whose entry of x_j is `pivot`, from the
+ * live lines: the row, and the lines of column j in Q (none without Q) and G. Its
+ * arrays are those of the workspace: valid until it changes. */
+PfSubstitution pf_live_substitution(const PfWorkspace *ws, int32_t j, int32_t row,
+                                    double pivot);
 
 /* Whether pf_eliminate's precondition holds for x_j and `row`, but for what its
  * count decides (the fill, and the tiny entries of the combinations), and whether

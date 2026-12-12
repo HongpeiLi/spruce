@@ -15,7 +15,9 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(PREFOS_SOURCES
   src/api/presolver.c
+  src/core/affine.c
   src/core/changes.c
+  src/core/cones.c
   src/core/maintain.c
   src/core/matrix.c
   src/core/model.c
@@ -30,6 +32,7 @@ set(PREFOS_SOURCES
   src/primitives/merge.c
   src/primitives/project.c
   src/primitives/registry.c
+  src/primitives/restrict_cone.c
   src/primitives/side.c
   src/primitives/snapshot.c
   src/primitives/substitute.c
@@ -102,7 +105,8 @@ if(PREFOS_BUILD_TESTING)
   endif()
   foreach(name numerics matrix workspace primitives snapshot presolve dual_fixing cones
                evaluate parallel merge substitute elimination propagation dependent
-               quadratic project eliminate eliminate_block)
+               quadratic project eliminate eliminate_block conic_workspace
+               affine_substitute)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

@@ -5,17 +5,20 @@
 
 /* Elimination (design §8, EXHAUSTIVE): proposes pf_eliminate(j, i, 0) for pairs of
  * an equality row i and a substitutable column x_j of it whose substitution does
- * not grow nnz(A) + nnz(Q). When x_j is implied free (pf_implied_free) the row
- * goes; otherwise the bounds that its rows do not imply stay as sides of what is
- * left of the row, a bound row, which the count keeps. The pivot passes the shared
- * test of pf_substitution_pivot against the row (size, growth, the Hessian) and
- * reaches nm.pivot of the largest entry of column j. The primitive checks all of
- * it again at commit, with the exact fill.
+ * not grow nnz(A) + nnz(Q) + nnz(G). When x_j is implied free (pf_implied_free) the
+ * row goes; otherwise the bounds that its rows do not imply stay as sides of what
+ * is left of the row, a bound row, which the count keeps. The pivot passes the
+ * shared test of pf_substitution_pivot against the row (size, growth, the Hessian)
+ * and reaches nm.pivot of the largest entry of column j. The primitive checks all
+ * of it again at commit, with the exact fill. The rows of G that hold x_j receive
+ * the row as its other rows of A do (design §7): they count in the fill, the tiny
+ * entries and the footprint.
  *
- * What a pair depends on. Its count of fill in A and its test of tiny entries
- * depend on the coefficients of row i and of the other rows of x_j, and on |Q_j|:
- * they change only when one of these lines changes its entries or Q_j its length
- * (`alters`: sizes, coefficients and sides of rows, sizes and locks of columns).
+ * What a pair depends on. Its count of fill in A and G and its test of tiny entries
+ * depend on the coefficients of row i and of the other rows of x_j, in A and in G,
+ * and on |Q_j|: they change only when one of these lines changes its entries or Q_j
+ * its length (`alters`: sizes, coefficients and sides of rows, coefficients of
+ * rows of G, sizes and locks of columns).
  * The credit of the row, removed or kept, depends on implied freeness, that is on
  * the activities of the rows of x_j and on the bounds of x_j. The rule keeps, per
  * column, a memo of what the coefficients alone settle (design §2, principle 6):
@@ -48,8 +51,9 @@
  * and a bound row takes only rows and columns that no removed row wants
  * (interleaved by count, CONT-300 lost 296 nonzeros).
  *
- * Order. Markowitz: (|row i| - 1)(|col j| - 1) + (|row i| - 1) |Q_j|; then the
- * columns outside Q and R, then the larger pivot relative to its row (order_key);
+ * Order. Markowitz: (|row i| - 1)(|col j| - 1 + |G_j|) + (|row i| - 1) |Q_j|, the
+ * rows of G of x_j counted with its other rows; then the columns outside Q and R,
+ * then the larger pivot relative to its row (order_key);
  * then the lower column, and the order of the rows within it. A stable radix sort
  * of the keys gives it.
  *
@@ -70,8 +74,9 @@
  * of Q_j and the credit of its row, then the update of Q by the primitive's own
  * walk (pf_quad_fill). A pair that fails is passed over, and its row and column
  * stay free for their next pairs. The footprint of a plan, the lines its commit
- * writes, is the rows of x_j (in A), the columns of row i and of Q_j (their lines
- * of A' and Q, costs and locks) and the rows of R that hold x_j. A plan's batch is
+ * writes, is the rows of x_j (in A and in G), the columns of row i and of Q_j
+ * (their lines of A', G' and Q, costs and locks) and the rows of R that hold x_j. A
+ * plan's batch is
  * one more than the latest batch of any line of its footprint (level scheduling,
  * design §12.6); plans go out batch by batch. A plan of a later batch was counted
  * on rows an earlier batch may rewrite, and rejects itself at commit if it no
@@ -82,9 +87,9 @@
  * Work. A run costs what it reads, not the size of the problem: its scratch is kept
  * from run to run, and it clears what it set. Counting a pair reads row i and the
  * rows of x_j. Committing it costs about |row i| + |row r| for each other row r of
- * x_j, and, in Q, (|row i| - 1)(|row i| - 1 + |Q_j|). A run spends up to
- * elimination_work times nnz(A) + nnz(Q) on both; the pairs beyond wait until they
- * change again. */
+ * x_j, in A and in G, and, in Q, (|row i| - 1)(|row i| - 1 + |Q_j|). A run spends
+ * up to elimination_work times nnz(A) + nnz(Q) + nnz(G) on both; the pairs beyond
+ * wait until they change again. */
 
 #include "schedule/rule.h"
 
@@ -168,12 +173,12 @@ typedef struct
     const PfWorkspace *ws;
     uint8_t *memo; /* the rule's, per column, from run to run */
     bool peel;     /* bound rows only through rows that dependent rows peel */
-    int64_t row_capacity, col_capacity, factor_capacity;
+    int64_t row_capacity, col_capacity, factor_capacity, affine_capacity;
     uint8_t *row_flag, *col_flag, *refused;
     int32_t *flagged_rows, *flagged_cols; /* the lines flagged in this run */
     int64_t n_flagged_rows, n_flagged_cols;
     double *largest, *sum; /* per row: its largest |entry| and its sum of them */
-    int32_t *row_level, *col_level, *factor_level; /* latest batch per line */
+    int32_t *row_level, *col_level, *factor_level, *affine_level; /* latest batch */
     int32_t *mark, stamp; /* per column: the stamp of the row last marked */
     double *value;        /* per column: its entry in that row */
     int32_t *map;         /* per column, -1: the position map of the count of Q */
@@ -209,6 +214,7 @@ static void release(PfRuleState *state)
     free(s->row_level);
     free(s->col_level);
     free(s->factor_level);
+    free(s->affine_level);
     free(s->mark);
     free(s->value);
     free(s->map);
@@ -277,6 +283,14 @@ static bool fit(Scan *s, const PfWorkspace *ws)
             return false;
         s->factor_capacity = r;
     }
+    const int64_t g = ws->G.rows > 0 ? ws->G.rows : 1;
+    if (g > s->affine_capacity)
+    {
+        if (!widen((void **) &s->affine_level, s->affine_capacity, g,
+                   sizeof(int32_t), 0))
+            return false;
+        s->affine_capacity = g;
+    }
     return true;
 }
 
@@ -328,8 +342,8 @@ static bool try_row(Scan *s, int32_t i)
     return true;
 }
 
-/* Clears the memo of the altered columns and of the columns of the altered rows:
- * what their coefficients settled may no longer hold. */
+/* Clears the memo of the altered columns and of the columns of the altered rows,
+ * of A and of G: what their coefficients settled may no longer hold. */
 static void forget(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
@@ -341,6 +355,13 @@ static void forget(const PfContext *ctx)
         if (!pf_ws_row_live(ws, i)) continue;
         const int32_t *cols = pf_matrix_cols(&ws->A, i);
         for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q) ctx->memo[cols[q]] = 0;
+    }
+    for (int64_t k = 0; k < ctx->n_altered_affine_rows; ++k)
+    {
+        const int32_t t = ctx->altered_affine_rows[k];
+        if (!pf_ws_affine_live(ws, t)) continue;
+        const int32_t *cols = pf_matrix_cols(&ws->G, t);
+        for (int64_t q = 0; q < pf_ws_affine_len(ws, t); ++q) ctx->memo[cols[q]] = 0;
     }
 }
 
@@ -475,6 +496,7 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
     double largest = 0.0;
     for (int64_t p = 0; p < len; ++p) largest = pf_max(largest, fabs(a[p]));
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
+    const int64_t receiving = len - 1 + pf_ws_col_affine_len(ws, j);
     const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
     int kept = 0;
     int64_t tight = 0, loose = 0;
@@ -496,7 +518,7 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
             ++*(is_loose ? &loose : &tight);
             if (!after && is_loose && tight > 0) continue; /* counted only */
             const int64_t others = pf_ws_row_len(ws, i) - 1;
-            Pair pair = {order_key(others * (len - 1) + others * in_q, quadratic,
+            Pair pair = {order_key(others * receiving + others * in_q, quadratic,
                                    fabs(a[p]) / s->largest[i]),
                          i,
                          j,
@@ -640,10 +662,10 @@ static void add_candidate(Scan *s, int32_t j, int64_t *count)
     s->list[(*count)++] = j;
 }
 
-/* The columns that changed and those of the rows that changed, each once and in
- * increasing order: the list sorted, or, when it holds more than a sixteenth of
- * the columns (as on the first run, when the rows' columns are skipped because
- * every live column is a candidate already), the marks scanned. */
+/* The columns that changed and those of the rows that changed, of A and of G, each
+ * once and in increasing order: the list sorted, or, when it holds more than a
+ * sixteenth of the columns (as on the first run, when the rows' columns are skipped
+ * because every live column is a candidate already), the marks scanned. */
 static bool screen_candidates(Scan *s, const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
@@ -658,6 +680,14 @@ static bool screen_candidates(Scan *s, const PfContext *ctx)
         if (!pf_ws_row_live(ws, i)) continue;
         const int32_t *cols = pf_matrix_cols(&ws->A, i);
         for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q)
+            add_candidate(s, cols[q], &count);
+    }
+    for (int64_t k = 0; k < ctx->n_affine_rows && !every; ++k)
+    {
+        const int32_t t = ctx->affine_rows[k];
+        if (!pf_ws_affine_live(ws, t)) continue;
+        const int32_t *cols = pf_matrix_cols(&ws->G, t);
+        for (int64_t q = 0; q < pf_ws_affine_len(ws, t); ++q)
             add_candidate(s, cols[q], &count);
     }
     bool ok = true;
@@ -730,6 +760,8 @@ static int32_t footprint(Scan *s, int32_t i, int32_t j, int32_t batch)
         latest = later(latest, levels(s->col_level, &ws->Q, j, batch));
     if (ws->R.rows > 0)
         latest = later(latest, levels(s->factor_level, &ws->RT, j, batch));
+    if (ws->G.rows > 0)
+        latest = later(latest, levels(s->affine_level, &ws->GT, j, batch));
     return latest;
 }
 
@@ -759,9 +791,11 @@ static void mark_row(Scan *s, int32_t i, int32_t j, double *low, double *high)
 }
 
 /* The smallest and largest |scale a_ik| over the entries of row i, other than x_j,
- * that row r lacks: one pass over row i, each looked up in row r. */
-static void gained_extremes(const Scan *s, int32_t r, int32_t i, int32_t j,
-                            double scale, double *low, double *high)
+ * that row r of M (A, or G, with its transpose T) lacks: one pass over row i, each
+ * looked up in row r. */
+static void gained_extremes(const Scan *s, const PfMatrix *M, const PfMatrix *T,
+                            int32_t r, int32_t i, int32_t j, double scale,
+                            double *low, double *high)
 {
     const PfWorkspace *ws = s->ws;
     const int32_t *cols = pf_matrix_cols(&ws->A, i);
@@ -769,29 +803,31 @@ static void gained_extremes(const Scan *s, int32_t r, int32_t i, int32_t j,
     *low = PF_INF;
     *high = 0.0;
     for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
-        if (cols[k] != j && pf_matrix_find(&ws->A, &ws->AT, r, cols[k]) < 0)
+        if (cols[k] != j && pf_matrix_find(M, T, r, cols[k]) < 0)
         {
             *low = pf_min(*low, fabs(scale * vals[k]));
             *high = pf_max(*high, fabs(scale * vals[k]));
         }
 }
 
-/* The change of nnz(A) that row r undergoes when it takes `scale` times row i, which
- * the mark holds, and loses x_j, counted as pf_ws_combine_fill counts it, entry by
- * entry through pf_combine, in one pass over row r; false, with the count, when it
- * would write an entry below nm.tiny times the largest entry of row r afterwards,
- * which pf_eliminate refuses. The entries row r gains, |scale a_ik|, lie within
- * |scale| [low, high], the extremes of row i; they are looked at one by one only
- * when those bounds do not settle the test. */
-static bool combination(const Scan *s, int32_t r, int32_t i, int32_t j, double scale,
-                        double low, double high, int64_t *fill)
+/* The change of nnz(A), or of nnz(G), that row r of M (A or G, with its transpose
+ * T) undergoes when it takes `scale` times row i, which the mark holds, and loses
+ * x_j, counted as pf_ws_combine_fill and pf_ws_affine_fill count it, entry by entry
+ * through pf_combine, in one pass over row r; false, with the count, when it would
+ * write an entry below nm.tiny times the largest entry of row r afterwards, which
+ * pf_eliminate refuses. The entries row r gains, |scale a_ik|, lie within |scale|
+ * [low, high], the extremes of row i; they are looked at one by one only when
+ * those bounds do not settle the test. */
+static bool combination(const Scan *s, const PfMatrix *M, const PfMatrix *T,
+                        int32_t r, int32_t i, int32_t j, double scale, double low,
+                        double high, int64_t *fill)
 {
     const PfWorkspace *ws = s->ws;
-    const int32_t *at = pf_matrix_cols(&ws->A, r);
-    const double *v = pf_matrix_vals(&ws->A, r);
+    const int32_t *at = pf_matrix_cols(M, r);
+    const double *v = pf_matrix_vals(M, r);
     double smallest = PF_INF, largest = 0.0;
     int64_t shared = 0;
-    for (int64_t k = 0; k < pf_ws_row_len(ws, r); ++k)
+    for (int64_t k = 0; k < pf_matrix_len(M, r); ++k)
     {
         largest = pf_max(largest, fabs(v[k]));
         if (at[k] == j || s->mark[at[k]] != s->stamp) continue;
@@ -813,13 +849,14 @@ static bool combination(const Scan *s, int32_t r, int32_t i, int32_t j, double s
     const double a = fabs(scale);
     if (pf_min(smallest, a * low) >= tiny * pf_max(largest, a * high)) return true;
     double gained_low, gained_high;
-    gained_extremes(s, r, i, j, scale, &gained_low, &gained_high);
+    gained_extremes(s, M, T, r, i, j, scale, &gained_low, &gained_high);
     return !(pf_min(smallest, gained_low) < tiny * pf_max(largest, gained_high));
 }
 
-/* The fill in A of eliminating x_j through row i: the change of nnz(A) the
- * combinations make, less the entries of Q_j, before the credit of the row.
- * INT64_MAX when a combination writes a tiny entry. The rows read go to *work. */
+/* The fill in A and G of eliminating x_j through row i: the change of nnz(A) +
+ * nnz(G) the combinations make, less the entries of Q_j, before the credit of the
+ * row. INT64_MAX when a combination writes a tiny entry. The rows read go to
+ * *work. */
 static int64_t fill_of(Scan *s, int32_t i, int32_t j, double *work)
 {
     const PfWorkspace *ws = s->ws;
@@ -834,7 +871,17 @@ static int64_t fill_of(Scan *s, int32_t i, int32_t j, double *work)
     {
         if (rows[p] == i) continue;
         *work += (double) pf_ws_row_len(ws, rows[p]);
-        if (!combination(s, rows[p], i, j, -a[p] / pivot, low, high, &fill))
+        if (!combination(s, &ws->A, &ws->AT, rows[p], i, j, -a[p] / pivot, low, high,
+                         &fill))
+            return INT64_MAX;
+    }
+    for (int64_t p = 0; p < pf_ws_col_affine_len(ws, j); ++p)
+    {
+        const int32_t *in_g = pf_matrix_cols(&ws->GT, j);
+        const double *g = pf_matrix_vals(&ws->GT, j);
+        *work += (double) pf_ws_affine_len(ws, in_g[p]);
+        if (!combination(s, &ws->G, &ws->GT, in_g[p], i, j, -g[p] / pivot, low, high,
+                         &fill))
             return INT64_MAX;
     }
     return fill;
@@ -871,6 +918,8 @@ static int64_t work_of(const PfWorkspace *ws, int32_t i, int32_t j)
     int64_t work = 0;
     for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
         if (rows[p] != i) work += len + pf_ws_row_len(ws, rows[p]);
+    for (int64_t p = 0; p < pf_ws_col_affine_len(ws, j); ++p)
+        work += len + pf_ws_affine_len(ws, pf_matrix_cols(&ws->GT, j)[p]);
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
     return work + (in_q > 0 ? (len - 1) * (len - 1 + in_q) : 0);
 }
@@ -1026,8 +1075,8 @@ static void tidy(Scan *s)
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
-    const double budget =
-        ctx->options->elimination_work * (double) (ws->A.nnz + ws->Q.nnz);
+    const double budget = ctx->options->elimination_work *
+                          (double) (ws->A.nnz + ws->Q.nnz + ws->G.nnz);
     Scan *s = open_scan(ctx);
     bool ok = s != NULL;
     if (ok) forget(ctx);
@@ -1049,11 +1098,11 @@ static void find(const PfContext *ctx)
 }
 
 /* The changes that alter what the memo holds: the entries of a row or a column,
- * the sides of a row (whether it is an equality), the terms of a column in Q or
- * R (reported as its locks). */
+ * the sides of a row (whether it is an equality), the entries of a row of G, the
+ * terms of a column in Q, R or G (reported as its locks). */
 #define PF_ELIMINATION_ALTERS                                                       \
     (PF_CHANGE(PF_ROW_SIZE) | PF_CHANGE(PF_ROW_COEFS) | PF_CHANGE(PF_ROW_SIDES) |   \
-     PF_CHANGE(PF_COL_SIZE) | PF_CHANGE(PF_COL_LOCKS))
+     PF_CHANGE(PF_AFFINE_COEFS) | PF_CHANGE(PF_COL_SIZE) | PF_CHANGE(PF_COL_LOCKS))
 
 const PfRule pf_rule_elimination = {
     "elimination", PF_EXHAUSTIVE,

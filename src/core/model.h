@@ -22,6 +22,16 @@ typedef struct
     int32_t *index; /* direct cones: member columns; affine cones: NULL */
 } PfCone;
 
+/* Whether a cone of this type and dimension is an orthant (design §5): a
+ * nonnegative cone, a PSD cone of order 1, a second-order cone of dimension 1, or a
+ * rotated one of dimension 2 (2uv >= 0 holds for u, v >= 0). Its coordinates are
+ * nonnegative, each on its own: bounds for a direct cone, rows for an affine one. */
+static inline bool pf_cone_orthant(PreFOSConeType type, int32_t dim)
+{
+    return type == PREFOS_NONNEGATIVE || (type == PREFOS_SOC && dim == 1) ||
+           (type == PREFOS_RSOC && dim == 2) || (type == PREFOS_PSD && dim == 1);
+}
+
 typedef struct
 {
     int32_t n, m;
@@ -34,15 +44,15 @@ typedef struct
     PfCsr R; /* 0 x n when absent */
     double *D;
     int32_t n_cones;
-    PfCone *cones; /* no nonnegative cones: they become bounds */
+    PfCone *cones; /* no orthants (pf_cone_orthant): they become bounds */
     PfCsr G;       /* 0 x n when absent */
     double *h;
     int32_t n_affine;
     PfCone *affine;
 } PfModel;
 
-/* Validates and copies a problem. Direct nonnegative cones become zero lower bounds.
- */
+/* Validates and copies a problem. Direct orthant cones (pf_cone_orthant) become zero
+ * lower bounds. */
 PfStatus pf_model_copy(PfModel *model, const PreFOSProblem *problem);
 
 void pf_model_free(PfModel *model);

@@ -76,7 +76,9 @@ static PfStatus copy_cone(PfCone *dst, const PreFOSCone *src, bool direct)
 }
 
 /* Direct cones: valid shapes, columns in range and disjoint, and free columns except
- * in nonnegative cones, which become zero lower bounds. */
+ * in nonnegative cones. Orthants become zero lower bounds (design §5): the members
+ * of a nonnegative cone keep their bounds, raised to zero, and those of the other
+ * orthants, free, take the lower bound zero. */
 static PfStatus copy_direct_cones(PfModel *model, const PreFOSProblem *p)
 {
     if (p->n_cones < 0 || (p->n_cones > 0 && !p->cones)) return PF_INVALID;
@@ -102,14 +104,15 @@ static PfStatus copy_direct_cones(PfModel *model, const PreFOSProblem *p)
             const int32_t j = cone->index[s];
             if (j < 0 || j >= model->n || owned[j])
                 status = PF_INVALID;
-            else if (cone->type == PREFOS_NONNEGATIVE)
-                model->col_lo[j] = pf_max(model->col_lo[j], 0.0);
-            else if (!(isinf(model->col_lo[j]) && model->col_lo[j] < 0) ||
-                     !(isinf(model->col_hi[j]) && model->col_hi[j] > 0))
+            else if (cone->type != PREFOS_NONNEGATIVE &&
+                     (!(isinf(model->col_lo[j]) && model->col_lo[j] < 0) ||
+                      !(isinf(model->col_hi[j]) && model->col_hi[j] > 0)))
                 status = PF_INVALID;
+            else if (pf_cone_orthant(cone->type, cone->dim))
+                model->col_lo[j] = pf_max(model->col_lo[j], 0.0);
             if (status == PF_OK) owned[j] = 1;
         }
-        if (status == PF_OK && cone->type != PREFOS_NONNEGATIVE)
+        if (status == PF_OK && !pf_cone_orthant(cone->type, cone->dim))
             status = copy_cone(&model->cones[model->n_cones++], cone, true);
     }
     free(owned);

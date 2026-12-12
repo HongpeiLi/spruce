@@ -59,6 +59,44 @@ static inline void pf_lock_update(PfLocks *locks, double a, PfRowTag tag,
 
 PfActivity pf_activity_exact(const PfWorkspace *ws, int32_t i);
 
+/* Adds (sign = +1) or removes (sign = -1) one entry's contribution to an activity.
+ */
+static inline void pf_activity_add(PfActivity *act, PfContribution part,
+                                   int32_t sign)
+{
+    if (part.min_inf)
+        act->inf_min += sign;
+    else
+        act->min += sign * part.min;
+    if (part.max_inf)
+        act->inf_max += sign;
+    else
+        act->max += sign * part.max;
+}
+
+/* Reports that the coefficients of row i of A, or of row r of G, changed, and
+ * advances its epoch (design §6.5). */
+static inline void pf_coefs_changed(PfWorkspace *ws, int32_t i)
+{
+    ++ws->epoch[i];
+    pf_changes_emit(&ws->changes, PF_ROW_COEFS, i);
+}
+
+static inline void pf_affine_coefs_changed(PfWorkspace *ws, int32_t r)
+{
+    ++ws->g_epoch[r];
+    pf_changes_emit(&ws->changes, PF_AFFINE_COEFS, r);
+}
+
+/* The activity of row r of G, exactly; and the bookkeeping after `updates`
+ * incremental updates of it, as for a row of A (affine.c). */
+PfActivity pf_affine_activity_exact(const PfWorkspace *ws, int32_t r);
+void pf_affine_activity_changed(PfWorkspace *ws, int32_t r, int64_t updates);
+
+/* Keeps the tag PF_COL_IN_G of column j after its entries of G changed, and
+ * reports the change as one of its locks (design §6.3). */
+void pf_affine_col_changed(PfWorkspace *ws, int32_t j);
+
 /* pf_ws_combine_rows with the target's entries found through a position map over
  * the target (by_map) or through the shorter of the target and each column; it
  * picks the cheaper way. Both visit the same entries in the same order and leave

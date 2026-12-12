@@ -15,21 +15,23 @@
  * steps that stops halfway leaves it grown. The block decides everything before it
  * writes anything, so it commits whole or not at all.
  *
- * Independence. No row of a pivot column holds another pivot column, so no pivot
- * lies in another member's row and no other row is combined by two members; and
- * no two pivot columns share an entry of Q. A member then reads nothing another
- * writes before its turn: its row, the rows of its column with their activities
- * (by which it is implied free) and the bounds of their columns, its entries of Q
- * and R, and its cost. Its precondition, that of pf_eliminate but for the count,
- * is checked once against the workspace as it is, and still holds at its turn.
+ * Independence. No row of a pivot column, in A or in G, holds another pivot column,
+ * so no pivot lies in another member's row and no other row is combined by two
+ * members; and no two pivot columns share an entry of Q. A member then reads
+ * nothing another writes before its turn: its row, the rows of its column with
+ * their activities (by which it is implied free) and the bounds of their columns,
+ * its entries of Q, R and G, and its cost. Its precondition, that of pf_eliminate
+ * but for the count, is checked once against the workspace as it is, and still
+ * holds at its turn.
  *
- * Count. The change of nnz(A) + nnz(upper triangle of Q) of the whole block,
- * exactly. Each member removes its row and its entries of Q, and combines its row
- * into the other rows of its column, which no other member touches: each
- * combination is counted as pf_eliminate counts it, with its guard against tiny
- * entries. In Q the members' updates overlap; they are composed in order in an
- * overlay (pf_ws_quad_compose) with the arithmetic of the commit, cancellations
- * included, so the count is that of the commit. R is not counted (design §7).
+ * Count. The change of nnz(A) + nnz(upper triangle of Q) + nnz(G) of the whole
+ * block, exactly. Each member removes its row and its entries of Q, and combines
+ * its row into the other rows of its column and into its rows of G, which no other
+ * member touches: each combination is counted as pf_eliminate counts it, with its
+ * guard against tiny entries. In Q the members' updates overlap; they are composed
+ * in order in an overlay (pf_ws_quad_compose) with the arithmetic of the commit,
+ * cancellations included, so the count is that of the commit. R is not counted
+ * (design §7).
  *
  * Hessian. Each member passes the bound of a single step (pf_substitution_pivot);
  * the composition must stay within nm.hessian_growth as well. In Q, the magnitude
@@ -56,16 +58,15 @@ typedef struct
     const int32_t *col, *row;
 } Block;
 
-static void clear_rows(PfWorkspace *ws, int32_t j)
+static void clear_rows(PfWorkspace *ws, const PfMatrix *T, int32_t j)
 {
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p) ws->scatter[rows[p]] = -1;
+    const int32_t *rows = pf_matrix_cols(T, j);
+    for (int64_t p = 0; p < pf_matrix_len(T, j); ++p) ws->scatter[rows[p]] = -1;
 }
 
-/* No row of a pivot column holds another (the rows of the pivot columns are
- * disjoint), and no entry of Q joins two pivot columns. Marks through the scratch,
- * cleared again. */
-static bool independent(PfWorkspace *ws, const Block *b)
+/* Whether the lines of the pivot columns in T, A' or G', are disjoint: no row of A,
+ * or of G, holds two pivot columns. Marks through the scratch, cleared again. */
+static bool rows_disjoint(PfWorkspace *ws, const PfMatrix *T, const Block *b)
 {
     int32_t *mark = ws->scatter;
     bool disjoint = true;
@@ -73,14 +74,24 @@ static bool independent(PfWorkspace *ws, const Block *b)
     for (; marked < b->count && disjoint; ++marked)
     {
         const int32_t j = b->col[marked];
-        const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-        for (int64_t p = 0; p < pf_ws_col_len(ws, j) && disjoint; ++p)
+        const int32_t *rows = pf_matrix_cols(T, j);
+        for (int64_t p = 0; p < pf_matrix_len(T, j) && disjoint; ++p)
         {
             disjoint = mark[rows[p]] < 0;
             if (disjoint) mark[rows[p]] = marked;
         }
     }
-    for (int32_t k = 0; k < marked; ++k) clear_rows(ws, b->col[k]);
+    for (int32_t k = 0; k < marked; ++k) clear_rows(ws, T, b->col[k]);
+    return disjoint;
+}
+
+/* No row of a pivot column, in A or in G, holds another (the rows of the pivot
+ * columns are disjoint), and no entry of Q joins two pivot columns. */
+static bool independent(PfWorkspace *ws, const Block *b)
+{
+    int32_t *mark = ws->scatter;
+    const bool disjoint = rows_disjoint(ws, &ws->AT, b) &&
+                          (ws->GT.rows == 0 || rows_disjoint(ws, &ws->GT, b));
     if (!disjoint || ws->Q.rows == 0) return disjoint;
     for (int32_t k = 0; k < b->count; ++k) mark[b->col[k]] = k;
     bool apart = true;
@@ -95,9 +106,10 @@ static bool independent(PfWorkspace *ws, const Block *b)
     return apart;
 }
 
-/* The change of nnz(A): each member's row goes, and combines into the other rows
- * of its column. False when a combination would write an entry below nm.tiny
- * times the largest of its row, which pf_eliminate refuses. */
+/* The change of nnz(A) + nnz(G): each member's row goes, and combines into the
+ * other rows of its column and into its rows of G. False when a combination would
+ * write an entry below nm.tiny times the largest of its row, which pf_eliminate
+ * refuses. */
 static bool linear_part(PfWorkspace *ws, const Block *b, int64_t *fill)
 {
     for (int32_t k = 0; k < b->count; ++k)
@@ -115,6 +127,11 @@ static bool linear_part(PfWorkspace *ws, const Block *b, int64_t *fill)
                 pf_ws_combine_fill(ws, rows[p], -a[p] / pivot, row, j, &written);
             if (written.smallest < ws->nm.tiny * written.largest) return false;
         }
+        if (pf_ws_col_affine_len(ws, j) == 0) continue;
+        const PfSubstitution u = pf_live_substitution(ws, j, row, pivot);
+        const int64_t affine = pf_ws_affine_fill(ws, &u, ws->nm.tiny);
+        if (affine == INT64_MAX) return false;
+        *fill += affine;
     }
     return true;
 }
@@ -135,23 +152,6 @@ static int64_t quadratic_room(const PfWorkspace *ws, const Block *b)
     return room;
 }
 
-/* The substitution of member k in Q, from the live lines: its row and its row of
- * Q, column j included, which the update skips. */
-static PfSubstitution update_of(const PfWorkspace *ws, int32_t j, int32_t row)
-{
-    PfSubstitution u = {0};
-    u.j = j;
-    u.pivot = pf_ws_coef(ws, row, j);
-    u.ne = pf_ws_row_len(ws, row);
-    u.col_e = pf_matrix_cols(&ws->A, row);
-    u.a = pf_matrix_vals(&ws->A, row);
-    u.qjj = pf_ws_quad(ws, j, j);
-    u.nq = pf_matrix_len(&ws->Q, j);
-    u.col_q = pf_matrix_cols(&ws->Q, j);
-    u.q = pf_matrix_vals(&ws->Q, j);
-    return u;
-}
-
 /* The change of nnz(upper triangle of Q): the members' entries go, and their
  * updates, composed in order, change the rest; *bounded says whether the
  * composition keeps the entries of Q within hessian_growth times the largest it
@@ -170,7 +170,8 @@ static PfStatus quadratic_part(PfWorkspace *ws, const Block *b, int64_t *fill,
         for (int64_t p = 0; p < pf_matrix_len(&ws->Q, j); ++p)
             largest = pf_max(largest, fabs(q[p]));
         *fill -= pf_matrix_len(&ws->Q, j);
-        const PfSubstitution u = update_of(ws, j, b->row[k]);
+        const PfSubstitution u =
+            pf_live_substitution(ws, j, b->row[k], pf_ws_coef(ws, b->row[k], j));
         *fill += pf_ws_quad_compose(ws, &u, &overlay);
     }
     largest = pf_max(largest, overlay.largest_read);

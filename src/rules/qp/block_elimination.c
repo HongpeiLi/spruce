@@ -28,15 +28,15 @@
  * every candidate read all of A, 0.15 s of the rule's 0.2 s.
  *
  * Independence. In the order of the columns, a pair joins unless a row of its
- * column holds a column taken before or its column shares an entry of Q with one:
- * the condition of pf_eliminate_block.
+ * column, in A or in G, holds a column taken before or its column shares an entry
+ * of Q with one: the condition of pf_eliminate_block.
  *
  * Components. Members whose updates of Q may meet, those whose rows or rows of Q
  * share a column, form a component (union-find over the columns). A component of
  * one member is left to elimination or to the singleton columns.
  *
- * Prediction. Per component: the change of nnz(A) of each member, counted as the
- * primitive counts it;
+ * Prediction. Per component: the change of nnz(A) + nnz(G) of each member, counted
+ * as the primitive counts it;
  * less the members' entries of Q; plus what the updates e_i q_i' + q_i e_i' + q_jj
  * e_i e_i' add to Q, symbolically, without the cancellations, which only lower the
  * count. First a bound: the updates reach C columns, whose C (C + 1) / 2 pairs,
@@ -53,8 +53,8 @@
  * tests and combinations, the bound, and, when the union is counted, about sum
  * (|row i| + |Q_j|)^2; a proposed block costs the pairs of its commit. A run
  * spends up to elimination_work times nnz(A) + nnz(Q), the last component taken
- * possibly beyond; a union is counted only within it. Without Q the rule does
- * nothing. */
+ * possibly beyond; a union is counted only within it; the budget counts nnz(G)
+ * with them. Without Q the rule does nothing. */
 
 #include "schedule/rule.h"
 
@@ -93,6 +93,7 @@ typedef struct
     const PfWorkspace *ws;
     uint8_t *col_flag;
     int32_t *col_owner, *row_owner, *first;
+    int32_t *affine_owner; /* per row of G: the member whose column holds it */
     int64_t *mark, stamp;
     double *value;
     Pair *pairs;
@@ -111,6 +112,7 @@ static void close_scan(Scan *s)
     free(s->col_flag);
     free(s->col_owner);
     free(s->row_owner);
+    free(s->affine_owner);
     free(s->first);
     free(s->mark);
     free(s->value);
@@ -123,14 +125,18 @@ static bool open_scan(Scan *s, const PfContext *ctx)
     const PfWorkspace *ws = ctx->ws;
     memset(s, 0, sizeof(*s));
     s->ws = ws;
-    s->budget = ctx->options->elimination_work * (double) (ws->A.nnz + ws->Q.nnz);
+    s->budget = ctx->options->elimination_work *
+                (double) (ws->A.nnz + ws->Q.nnz + ws->G.nnz);
     const size_t m = (size_t) (ws->m > 0 ? ws->m : 1);
     const size_t n = (size_t) (ws->n > 0 ? ws->n : 1);
+    const size_t g = (size_t) (ws->G.rows > 0 ? ws->G.rows : 1);
     s->col_flag = calloc(n, 1);
     s->col_owner = calloc(n, sizeof(int32_t));
     s->row_owner = calloc(m, sizeof(int32_t));
+    s->affine_owner = calloc(g, sizeof(int32_t));
     s->first = calloc(n, sizeof(int32_t));
-    return s->col_flag && s->col_owner && s->row_owner && s->first;
+    return s->col_flag && s->col_owner && s->row_owner && s->affine_owner &&
+           s->first;
 }
 
 /* The marks and values over the columns, for predicting components. */
@@ -174,18 +180,19 @@ static bool admitted(Scan *s, const Pair *p)
            pf_implied_free(ws, p->col);
 }
 
-/* The change of nnz(A) that row r undergoes when it takes `scale` times row i and
- * loses x_j, entry by entry through pf_combine as pf_ws_combine_fill counts it;
- * false when it would write an entry below nm.tiny times the largest of row r. */
-static bool combination(Scan *s, int32_t r, int32_t i, int32_t j, double scale,
-                        int64_t *fill)
+/* The change of nnz(A), or nnz(G), that row r of M (A or G) undergoes when it
+ * takes `scale` times row i and loses x_j, entry by entry through pf_combine as
+ * pf_ws_combine_fill and pf_ws_affine_fill count it; false when it would write an
+ * entry below nm.tiny times the largest of row r. */
+static bool combination(Scan *s, const PfMatrix *M, int32_t r, int32_t i, int32_t j,
+                        double scale, int64_t *fill)
 {
     const PfWorkspace *ws = s->ws;
     const int64_t stamp = next_stamp(s);
-    const int32_t *in_r = pf_matrix_cols(&ws->A, r);
-    const double *v_r = pf_matrix_vals(&ws->A, r);
+    const int32_t *in_r = pf_matrix_cols(M, r);
+    const double *v_r = pf_matrix_vals(M, r);
     double smallest = PF_INF, largest = 0.0;
-    for (int64_t k = 0; k < pf_ws_row_len(ws, r); ++k)
+    for (int64_t k = 0; k < pf_matrix_len(M, r); ++k)
     {
         s->mark[in_r[k]] = stamp;
         s->value[in_r[k]] = v_r[k];
@@ -207,8 +214,9 @@ static bool combination(Scan *s, int32_t r, int32_t i, int32_t j, double scale,
     return !(smallest < ws->nm.tiny * largest);
 }
 
-/* The change of nnz(A) of eliminating x_j through row i: the row goes and combines
- * into the other rows of x_j. False when a combination writes a tiny entry. */
+/* The change of nnz(A) + nnz(G) of eliminating x_j through row i: the row goes and
+ * combines into the other rows of x_j and into its rows of G. False when a
+ * combination writes a tiny entry. */
 static bool linear_change(Scan *s, int32_t i, int32_t j, double pivot, int64_t *fill)
 {
     const PfWorkspace *ws = s->ws;
@@ -219,7 +227,16 @@ static bool linear_change(Scan *s, int32_t i, int32_t j, double pivot, int64_t *
     {
         if (rows[p] == i) continue;
         s->work += (double) (pf_ws_row_len(ws, i) + pf_ws_row_len(ws, rows[p]));
-        if (!combination(s, rows[p], i, j, -a[p] / pivot, fill)) return false;
+        if (!combination(s, &ws->A, rows[p], i, j, -a[p] / pivot, fill))
+            return false;
+    }
+    for (int64_t p = 0; p < pf_ws_col_affine_len(ws, j); ++p)
+    {
+        const int32_t *in_g = pf_matrix_cols(&ws->GT, j);
+        const double *g = pf_matrix_vals(&ws->GT, j);
+        s->work += (double) (pf_ws_row_len(ws, i) + pf_ws_affine_len(ws, in_g[p]));
+        if (!combination(s, &ws->G, in_g[p], i, j, -g[p] / pivot, fill))
+            return false;
     }
     return true;
 }
@@ -330,14 +347,20 @@ static void independent(Scan *s)
         const int32_t j = s->pairs[k].col;
         const int32_t *rows = pf_matrix_cols(&ws->AT, j);
         const int32_t *partners = pf_matrix_cols(&ws->Q, j);
+        const int64_t affine = pf_ws_col_affine_len(ws, j);
+        const int32_t *in_g = affine > 0 ? pf_matrix_cols(&ws->GT, j) : NULL;
         bool free_ = true;
         for (int64_t p = 0; p < pf_ws_col_len(ws, j) && free_; ++p)
             free_ = s->row_owner[rows[p]] == 0;
+        for (int64_t p = 0; p < affine && free_; ++p)
+            free_ = s->affine_owner[in_g[p]] == 0;
         for (int64_t p = 0; p < pf_matrix_len(&ws->Q, j) && free_; ++p)
             free_ = s->col_owner[partners[p]] == 0;
         if (!free_) continue;
         for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
             s->row_owner[rows[p]] = (int32_t) kept + 1;
+        for (int64_t p = 0; p < affine; ++p)
+            s->affine_owner[in_g[p]] = (int32_t) kept + 1;
         s->col_owner[j] = (int32_t) kept + 1;
         s->pairs[kept++] = s->pairs[k];
     }

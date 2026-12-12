@@ -17,6 +17,8 @@ void pf_changes_free(PfChanges *changes)
 {
     free_pending(&changes->rows);
     free_pending(&changes->cols);
+    free_pending(&changes->cones);
+    free_pending(&changes->affine);
     memset(changes, 0, sizeof(*changes));
 }
 
@@ -49,6 +51,13 @@ void pf_changes_take(PfChanges *changes, int32_t subscriber, PfIntVec *rows,
     take(&changes->cols, subscriber, cols);
 }
 
+void pf_changes_take_conic(PfChanges *changes, int32_t subscriber, PfIntVec *cones,
+                           PfIntVec *affine)
+{
+    take(&changes->cones, subscriber, cones);
+    take(&changes->affine, subscriber, affine);
+}
+
 /* Covers the lines up to `id`, at least doubling, so that lines reported in
  * increasing order, such as rows generated one at a time, cost amortized constant
  * time. */
@@ -68,7 +77,7 @@ static bool cover(PfPending *lines, int32_t id)
 
 void pf_changes_mark(PfChanges *changes, PfChangeKind kind, int32_t id)
 {
-    PfPending *lines = kind < PF_FIRST_COL_CHANGE ? &changes->rows : &changes->cols;
+    PfPending *lines = pf_changes_lines(changes, kind);
     if (id >= lines->count && !cover(lines, id))
     {
         changes->failed = true;

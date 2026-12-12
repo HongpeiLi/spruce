@@ -23,9 +23,9 @@ static unsigned required(PreFOSRecovery kind)
     return ~0u;
 }
 
-static bool supports(const PfRecordOps *ops, unsigned need, bool face_normals)
+static bool supports(const PfRecord *record, unsigned need, bool face_normals)
 {
-    unsigned have = ops->capabilities;
+    unsigned have = pf_record_capabilities(record);
     if (face_normals && (have & PF_CAN_FACE_DUAL)) have |= PF_CAN_DUAL;
     return (have & need) == need;
 }
@@ -34,9 +34,10 @@ PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals)
 {
     const unsigned need = required(state->kind);
     for (int64_t r = 0; r < tape->count; ++r)
-        if (!supports(pf_record_ops((PfRecordKind) tape->kind[r]), need,
-                      face_normals))
-            return PF_INVALID;
+    {
+        const PfRecord record = pf_tape_record(tape, r);
+        if (!supports(&record, need, face_normals)) return PF_INVALID;
+    }
     for (int64_t r = tape->count - 1; r >= 0; --r)
     {
         const PfRecord record = pf_tape_record(tape, r);

@@ -5,10 +5,10 @@
 
 /* Rules (design §8): detectors of reductions. A rule reads the workspace and
  * proposes plans; it never writes the workspace, only its own memo and state. The
- * schedule hands it the rows and columns that changed in the ways it watches since
- * it last ran, each once, in the order of their first change — on its first run,
- * every live row if it watches a kind of row change and every live column if it
- * watches a kind of column change — and commits its plans afterwards. */
+ * schedule hands it the rows and columns, and the cones and rows of G, that changed
+ * in the ways it watches since it last ran, each once, in the order of their first
+ * change — on its first run, every live line of each sort whose kinds of change it
+ * watches — and commits its plans afterwards. */
 
 #ifndef PF_RULE_H
 #define PF_RULE_H
@@ -53,6 +53,10 @@ typedef struct
     int64_t n_altered_rows, n_altered_cols;
     uint8_t *memo;
     PfRuleState **state; /* the rule's state, or NULL: none kept */
+    /* The cones and rows of G among the candidates, and the rows of G that changed
+     * in an `alters` kind; empty for a rule that watches none of their kinds. */
+    const int32_t *cones, *affine_rows, *altered_affine_rows;
+    int64_t n_cones, n_affine_rows, n_altered_affine_rows;
 } PfContext;
 
 typedef struct

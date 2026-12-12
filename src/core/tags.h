@@ -39,6 +39,15 @@ enum
     PF_COL_INACTIVE = PF_COL_FIXED | PF_COL_SUBSTITUTED
 };
 
+/* Rows of G. A row keeps its input index to the end; one that leaves G is inactive,
+ * and moved when it became a row of A (design §6.7). */
+typedef uint8_t PfAffineTag;
+enum
+{
+    PF_AFF_INACTIVE = 1u << 0,
+    PF_AFF_MOVED = 1u << 1
+};
+
 static inline bool pf_row_active(PfRowTag tag)
 {
     return !(tag & PF_ROW_INACTIVE);
@@ -46,6 +55,10 @@ static inline bool pf_row_active(PfRowTag tag)
 static inline bool pf_col_active(PfColTag tag)
 {
     return !(tag & PF_COL_INACTIVE);
+}
+static inline bool pf_affine_active(PfAffineTag tag)
+{
+    return !(tag & PF_AFF_INACTIVE);
 }
 
 /* A column whose gradient is its constant cost (design §6.2): the rules that argue
@@ -57,12 +70,11 @@ static inline bool pf_col_linear(PfColTag tag)
 }
 
 /* A column that an affine expression may replace (design §6.2): substitution
- * rewrites Q and R with it. Members of direct cones keep their place, and so do the
- * columns of G, which is carried as given until the affine cones join the
- * workspace. */
+ * rewrites Q, R and G with it. Coordinates of direct cones keep their place: the
+ * reduced cone needs them as free columns. */
 static inline bool pf_col_substitutable(PfColTag tag)
 {
-    return !(tag & (PF_COL_IN_CONE | PF_COL_IN_G));
+    return !(tag & PF_COL_IN_CONE);
 }
 
 /* A column in a quadratic term: a substitution of it writes its row into Q or R. */
