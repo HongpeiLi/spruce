@@ -27,7 +27,11 @@ typedef enum
     PF_STEP_UNBOUNDED_COLUMN,
     PF_STEP_PROJECT,
     PF_STEP_ELIMINATE,
-    PF_STEP_ELIMINATE_BLOCK
+    PF_STEP_ELIMINATE_BLOCK,
+    PF_STEP_RESTRICT_CONE,
+    PF_STEP_SPLIT_CONE,
+    PF_STEP_UNBOUNDED_CONE,
+    PF_STEP_INFEASIBLE_AFFINE
 } PfStepKind;
 
 /* The arguments of one primitive call; see the pf_plan_* helpers for their meaning.
@@ -86,6 +90,13 @@ void pf_plan_unbounded_column(PfPlans *plans, int32_t j);
 /* The limits of pf_project: change of nnz(A), rows added, pairs combined. */
 void pf_plan_project(PfPlans *plans, int32_t j, int64_t max_fill, int32_t max_rows,
                      int32_t max_pairs);
+
+/* pf_restrict_cone: the rows of the proof's list, if any, are copied into the
+ * payload. */
+void pf_plan_restrict_cone(PfPlans *plans, int32_t k, const PfConeProof *proof);
+void pf_plan_split_cone(PfPlans *plans, int32_t k);
+void pf_plan_unbounded_cone(PfPlans *plans, int32_t k);
+void pf_plan_infeasible_affine(PfPlans *plans, int32_t r);
 
 void pf_plans_clear(PfPlans *plans);
 void pf_plans_free(PfPlans *plans);

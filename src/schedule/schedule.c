@@ -133,7 +133,9 @@ static PfStatus commit(PfRun *run, PfRuleStats *stats, int64_t *committed)
 static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
 {
     const PfRule *rule = run->rules[r];
-    if (!rule->enabled(run->options)) return PF_OK;
+    if (!rule->enabled(run->options) ||
+        (run->ws->cones.live == 0 && pf_rule_conic(rule)))
+        return PF_OK;
     PfStatus status = gather(run, r);
     if (status != PF_OK || (run->rows.count == 0 && run->cols.count == 0 &&
                             run->cones.count == 0 && run->affine.count == 0))
@@ -205,11 +207,23 @@ static int64_t nonzeros(const PfRun *run)
     return run->ws->A.nnz + run->ws->G.nnz;
 }
 
-/* Progress of a FAST round (design §9): it removed PF_PROGRESS of the nonzeros or
- * eliminated a column. */
-static bool progressed(const PfRun *run, int64_t nnz, int32_t cols)
+/* The coordinates of the live cones, direct and affine: a restriction or a split
+ * removes some (design §9). Zero without cones. */
+static int64_t cone_coordinates(const PfRun *run)
 {
-    return reduced_enough(nnz, nonzeros(run)) || run->ws->live_cols < cols;
+    const PfCones *cones = &run->ws->cones;
+    int64_t sum = 0;
+    for (int32_t k = 0; cones->live > 0 && k < cones->count; ++k)
+        if (cones->cone[k].live) sum += cones->cone[k].dim;
+    return sum;
+}
+
+/* Progress of a FAST round (design §9): it removed PF_PROGRESS of the nonzeros,
+ * eliminated a column or restricted a cone. */
+static bool progressed(const PfRun *run, int64_t nnz, int32_t cols, int64_t coords)
+{
+    return reduced_enough(nnz, nonzeros(run)) || run->ws->live_cols < cols ||
+           cone_coordinates(run) < coords;
 }
 
 /* The level loop of design §9. FAST, whose rules work on what changed, runs to a
@@ -226,12 +240,14 @@ static PfStatus run_levels(PfRun *run)
 {
     PfLevel level = PF_FAST;
     int64_t cycle_start = -1; /* nonzeros when the current cycle's MEDIUM began */
+    int64_t cycle_coords = 0; /* and cone coordinates */
     bool unseen = false;      /* EXHAUSTIVE committed since MEDIUM last ran */
     while (level != PF_FINAL && pf_seconds() < run->deadline)
     {
         PfStatus status = run_trivial(run);
         const int64_t before = nonzeros(run);
         const int32_t cols = run->ws->live_cols;
+        const int64_t coords = cone_coordinates(run);
         int64_t committed = 0;
         if (status == PF_OK) status = run_level(run, level, &committed);
         if (status != PF_OK) return status;
@@ -246,14 +262,24 @@ static PfStatus run_levels(PfRun *run)
             const PfLevel stalled = level == PF_EXHAUSTIVE ? PF_STALLED : PF_FINAL;
             level = committed > 0 ? PF_FAST : unseen ? PF_MEDIUM : stalled;
             unseen = committed > 0;
-            if (level == PF_MEDIUM) cycle_start = nonzeros(run);
+            if (level == PF_MEDIUM)
+            {
+                cycle_start = nonzeros(run);
+                cycle_coords = cone_coordinates(run);
+            }
         }
-        else if (!progressed(run, before, cols))
+        else if (!progressed(run, before, cols, coords))
         {
-            const bool cycle =
-                cycle_start < 0 || reduced_enough(cycle_start, nonzeros(run));
+            /* a cycle progressed: 5% of the nonzeros, or a cone coordinate */
+            const bool cycle = cycle_start < 0 ||
+                               reduced_enough(cycle_start, nonzeros(run)) ||
+                               cone_coordinates(run) < cycle_coords;
             level = cycle ? PF_MEDIUM : PF_EXHAUSTIVE;
-            if (cycle) cycle_start = nonzeros(run);
+            if (cycle)
+            {
+                cycle_start = nonzeros(run);
+                cycle_coords = cone_coordinates(run);
+            }
         }
     }
     PfStatus status = PF_OK;

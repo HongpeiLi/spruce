@@ -26,6 +26,7 @@ set(PREFOS_SOURCES
   src/core/workspace.c
   src/options/options.c
   src/primitives/bound.c
+  src/primitives/coordinates.c
   src/primitives/drop_row.c
   src/primitives/eliminate_block.c
   src/primitives/fix.c
@@ -36,9 +37,14 @@ set(PREFOS_SOURCES
   src/primitives/restrict_cone.c
   src/primitives/side.c
   src/primitives/snapshot.c
+  src/primitives/split_cone.c
   src/primitives/substitute.c
   src/primitives/tape.c
   src/recover/recover.c
+  src/rules/conic/empty_cones.c
+  src/rules/conic/faces.c
+  src/rules/conic/psd_split.c
+  src/rules/conic/zero_affine.c
   src/rules/lp/doubleton_equations.c
   src/rules/lp/dual_fixing.c
   src/rules/lp/parallel_columns.c
@@ -107,7 +113,7 @@ if(PREFOS_BUILD_TESTING)
   foreach(name numerics matrix workspace primitives snapshot presolve dual_fixing cones
                evaluate parallel merge substitute elimination propagation dependent
                quadratic project eliminate eliminate_block conic_workspace
-               affine_substitute cone_geometry)
+               affine_substitute cone_geometry restrict_cone split_cone)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

@@ -345,6 +345,8 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
                             .affine_z = affine_z};
     status = PREFOS_UNAVAILABLE;
     if (pf_replay(&p->tape, &state, request->face_normals) != PF_OK) goto done;
+    status = PREFOS_NUMERICAL; /* a repair found no multiplier (design §10) */
+    if (state.failed) goto done;
     if (multipliers)
     {
         pf_derive_z(&p->original, request->kind, x, y, affine_z, z);
