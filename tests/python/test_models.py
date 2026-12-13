@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import gzip
+import os
 import sys
 import tempfile
 import unittest
@@ -16,8 +17,8 @@ import scipy.sparse as sp
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from audit import audit  # noqa: E402
-from models import (Cone, Model, load_mps, planted_conic, planted_lp, planted_qp,  # noqa: E402
-                    read_model_list, tiny_lp, write_mps)
+from models import (Cone, Model, data_path, load_mps, planted_conic,  # noqa: E402
+                    planted_lp, planted_qp, read_model_list, tiny_lp, write_mps)
 
 INF = np.inf
 
@@ -133,6 +134,23 @@ class MPS(unittest.TestCase):
         list_file = self.path / "list.txt"
         list_file.write_text("# Copyright header\n\n/abs/x.mps.gz\na.mps  # trailing\n")
         self.assertEqual(read_model_list(list_file), [Path("/abs/x.mps.gz"), self.path / "a.mps"])
+
+    def test_data_root(self):
+        copy = self.path / "projects" / "corpus" / "x.mps.gz"
+        copy.parent.mkdir(parents=True)
+        copy.write_text("")
+        saved = os.environ.get("PREFOS_DATA_ROOT")
+        os.environ["PREFOS_DATA_ROOT"] = str(self.path)
+        try:
+            self.assertEqual(data_path("/projects/corpus/x.mps.gz"), copy)
+            missing = Path("/projects/corpus/y.mps.gz")
+            self.assertEqual(data_path(missing), missing)
+            self.assertEqual(data_path(copy), copy)
+        finally:
+            if saved is None:
+                del os.environ["PREFOS_DATA_ROOT"]
+            else:
+                os.environ["PREFOS_DATA_ROOT"] = saved
 
 
 class Generators(unittest.TestCase):

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -461,16 +462,30 @@ def write_mps(model, path, maximize=False):
         raise RuntimeError(f"HiGHS could not write {path}")
 
 
+def data_path(path):
+    """A model path as this machine holds it. The corpus lists name the files where they
+    live on Quest; with PREFOS_DATA_ROOT set, an absolute path that does not exist here is
+    taken under that root when the copy is there (/projects/p53143/... as
+    $PREFOS_DATA_ROOT/projects/p53143/...), and left as it is otherwise."""
+    path = Path(path)
+    root = os.environ.get("PREFOS_DATA_ROOT")
+    if root and path.is_absolute() and not path.exists():
+        copy = Path(root) / path.relative_to(path.anchor)
+        if copy.exists():
+            return copy
+    return path
+
+
 def read_model_list(path):
     """Paths in a corpus list: one per line; blank lines and '#' comments are skipped.
-    Relative paths are taken relative to the list file."""
+    Relative paths are taken relative to the list file, absolute ones through data_path."""
     path = Path(path)
     out = []
     for line in path.read_text().splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
             entry = Path(line)
-            out.append(entry if entry.is_absolute() else (path.parent / entry))
+            out.append(data_path(entry) if entry.is_absolute() else (path.parent / entry))
     return out
 
 
