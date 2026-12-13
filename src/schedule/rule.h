@@ -89,6 +89,9 @@ static inline uint32_t pf_rule_alters(const PfRule *r)
 /* Every rule, in the order the rules of a level run. */
 const PfRule *const *pf_rules(int32_t *count);
 
+/* Whether rule r runs only while the problem has a cone (design §8, conic rules). */
+bool pf_rule_conic(const PfRule *r);
+
 /* For rules on singleton columns: the candidate rows and the rows of the candidate
  * columns that have one entry, each once, in increasing order. The caller frees
  * `rows`. */

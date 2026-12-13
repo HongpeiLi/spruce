@@ -605,6 +605,7 @@ class Certificates(unittest.TestCase):
     def test_prefos2_recovers_certificates(self):
         options = {"clarabel_tolerance": 1e-10}
         for kind in ("infeasible", "unbounded"):
+            recovered = 0
             for cone in CERTIFICATE_CONES:
                 model = planted_conic_certificate(1, kind, cone)
                 reference = run_pipeline(NoPresolve(), model, solve_options=options)
@@ -614,9 +615,15 @@ class Certificates(unittest.TestCase):
                                           solve_options=options)
                     self.assertEqual(record["outcome"], "pass", (preset, model.name,
                                                                  record.get("error")))
+                    if record["presolve_status"] == "unbounded_or_infeasible":
+                        # the presolve decides it: a direct cone in no row whose cost
+                        # leaves K* (empty cones, design §8)
+                        continue
                     self.assertEqual(record["presolve_status"], "reduced")
                     self.assertTrue(record["certificate_passed"], (preset, model.name))
                     self.assertEqual(record["certificate_variant"], "standard")
+                    recovered += 1
+            self.assertGreater(recovered, 0, kind)
 
     @unittest.skipUnless(HAVE_PREFOS2 and prefos2.Library().has("prefos_faces"),
                          "PreFOS 2 library without faces")

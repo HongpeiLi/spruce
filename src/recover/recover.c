@@ -31,6 +31,8 @@ static bool supports(const PfRecord *record, unsigned need, bool face_normals)
     unsigned have = pf_record_capabilities(record);
     if (face_normals && (have & PF_CAN_FACE_DUAL))
         have |= PF_CAN_DUAL | PF_CAN_FARKAS;
+    /* a standard request is attempted through a repair that may fail (design §10) */
+    if (have & PF_CAN_REPAIR) have |= PF_CAN_DUAL | PF_CAN_FARKAS;
     return (have & need) == need;
 }
 
@@ -42,7 +44,9 @@ PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals)
         const PfRecord record = pf_tape_record(tape, r);
         if (!supports(&record, need, face_normals)) return PF_INVALID;
     }
-    for (int64_t r = tape->count - 1; r >= 0; --r)
+    state->face_normals = face_normals;
+    state->failed = false;
+    for (int64_t r = tape->count - 1; r >= 0 && !state->failed; --r)
     {
         const PfRecord record = pf_tape_record(tape, r);
         const PfRecordOps *ops = pf_record_ops(record.kind);

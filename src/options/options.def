@@ -39,3 +39,11 @@ PF_OPTION(rule_parallel_columns, 1, 1, 0, 1, "merge columns that are multiples o
 PF_OPTION(rule_elimination, 1, 1, 0, 1, "eliminate columns through equality rows that imply their bounds")
 PF_OPTION(rule_block_elimination, 1, 1, 0, 1, "eliminate blocks of columns that shrink the problem only together")
 PF_OPTION(rule_projection, 1, 1, 0, 1, "project out zero-cost columns of inequality rows (Fourier-Motzkin)")
+PF_OPTION(rule_empty_cones, 1, 1, 0, 1, "project out empty cone coordinates; drop empty cones whose cost lies in the dual cone")
+PF_OPTION(rule_zero_affine, 1, 1, 0, 1, "restrict affine cones to the faces and sections of their identically zero rows")
+PF_OPTION(rule_cone_faces, 1, 1, 0, 1, "restrict cones to the faces that forcing rows expose, and to sections")
+PF_OPTION(rule_psd_split, 1, 1, 0, 1, "split PSD cones into the blocks their structurally zero coordinates leave")
+
+/* Cones */
+PF_OPTION(proper_faces, 1, 1, 0, 1,
+          "restrict cones to proper faces; 0 keeps only restrictions with exact standard multipliers")
