@@ -23,7 +23,19 @@
  * pf_improves_lower and pf_improves_upper ends them.
  *
  * With expose_new_bounds = 0 (interior point), a bound that is infinite, or too
- * large to enter activities, stays so unless the new value fixes the column. */
+ * large to enter activities, stays so unless the new value fixes the column.
+ *
+ * Cones (design §6.8, §8). A row with cone entries is read on its extent: its
+ * cone entries contribute zero on a side where each of its slices is supported,
+ * and the activity of its box columns, over the bounds the plans will leave, does
+ * the rest; coordinates of direct cones are never bounded. The slices of a row are
+ * asked for only when they can decide: for a finite side whose box part has at
+ * most one infinite contribution, with a box column a proposal could bound, or
+ * whose box part alone misses the other side. A row r of G whose coordinate has
+ * e_r in K_k* (pf_support_unit) is the row g_r'x >= -h_r and propagates as one,
+ * its bounds proved by (k, e_r) (pf_affine_proof); its candidates are the rows of
+ * G whose activity or coefficients changed. The waves hold rows of G as -1 - r,
+ * and on ties a row of A comes before a row of G. */
 
 #include "schedule/rule.h"
 
@@ -46,7 +58,7 @@ typedef struct
 
 typedef struct
 {
-    int32_t col, row;
+    int32_t col, row; /* row: a row of A, or -1 - r for row r of G */
     PfSide side;
     double value;
 } Proposal;
@@ -57,26 +69,67 @@ typedef struct
     const PfNumerics *nm;
     PfPlans *plans;
     bool expose;
+    bool conic;    /* the workspace has direct cones */
     int32_t *slot; /* [n]: 1 + index in cols, 0 for a column no plan touches */
     Column *cols;
     int64_t n_cols, cols_capacity;
-    uint8_t *flags; /* [m]: waves joined, and PF_QUEUED */
+    uint8_t *flags;   /* [m]: waves joined, and PF_QUEUED */
+    uint8_t *g_flags; /* [rows of G], the same, for rows of G; NULL without G */
     PfIntVec wave, next;
     PfDblVec lo, hi; /* bounds of the columns of the row in process, by position */
     Proposal *found; /* the current wave's proposals, one per column and side */
     int64_t n_found, found_capacity;
     int64_t wave_id;
-    int32_t infeasible; /* a row whose activity cannot meet its sides, or -1 */
-    bool failed, crossed;
+    int32_t infeasible; /* a row whose extent cannot meet its sides, as `row` */
+    bool proved, failed, crossed;
 } Propagation;
 
-/* Extreme activities of a row: finite parts, the number of infinite contributions,
- * and the position of the last one. */
+/* A row of A, or a row of G as the row g_r'x >= -h_r: its entries and sides. */
+typedef struct
+{
+    const int32_t *cols;
+    const double *vals;
+    int64_t len;
+    double lo, hi;
+    bool affine;
+    int32_t index; /* in A, or in G */
+} Line;
+
+static Line line_of(const PfWorkspace *ws, int32_t row)
+{
+    if (row >= 0)
+        return (Line){pf_matrix_cols(&ws->A, row),
+                      pf_matrix_vals(&ws->A, row),
+                      pf_ws_row_len(ws, row),
+                      ws->row_lo[row],
+                      ws->row_hi[row],
+                      false,
+                      row};
+    const int32_t r = -1 - row;
+    return (Line){pf_matrix_cols(&ws->G, r),
+                  pf_matrix_vals(&ws->G, r),
+                  pf_ws_affine_len(ws, r),
+                  pf_affine_side(ws, r),
+                  PF_INF,
+                  true,
+                  r};
+}
+
+/* The order of rows on ties: rows of A by index, then rows of G by index. */
+static int64_t row_key(int32_t row)
+{
+    return row >= 0 ? row : (int64_t) INT32_MAX + 1 - (int64_t) row;
+}
+
+/* Extreme activities of a row over its box columns: finite parts, the number of
+ * infinite contributions and the position of the last one; and the number of its
+ * cone entries, whose slices decide the rest. */
 typedef struct
 {
     double min, max;
     int32_t inf_min, inf_max;
     int64_t at_min, at_max;
+    int64_t cones;
 } Extremes;
 
 /* A bound that can enter an activity: finite and not huge. */
@@ -114,36 +167,48 @@ static Column *column(Propagation *p, int32_t j)
     return &p->cols[p->slot[j] - 1];
 }
 
-static void queue(Propagation *p, int32_t i)
+/* Adds row `row` (of A, or -1 - r of G) to the next wave, unless it is there or has
+ * joined PF_VISITS waves. A row of A needs two entries (one is a singleton row,
+ * which the trivial rules take); a row of G, its own rule, one. */
+static void queue(Propagation *p, int32_t row)
 {
-    const uint8_t flags = p->flags[i];
-    if ((flags & PF_QUEUED) || (flags & ~PF_QUEUED) >= PF_VISITS ||
-        pf_ws_row_len(p->ws, i) < 2)
+    uint8_t *flags = row >= 0 ? &p->flags[row] : &p->g_flags[-1 - row];
+    const int64_t len =
+        row >= 0 ? pf_ws_row_len(p->ws, row) : pf_ws_affine_len(p->ws, -1 - row);
+    if ((*flags & PF_QUEUED) || (*flags & ~PF_QUEUED) >= PF_VISITS ||
+        len < (row >= 0 ? 2 : 1))
         return;
-    if (pf_int_push(&p->next, i) != PF_OK)
+    if (pf_int_push(&p->next, row) != PF_OK)
     {
         p->failed = true;
         return;
     }
-    p->flags[i] = flags | PF_QUEUED;
+    *flags |= PF_QUEUED;
 }
 
 /* ---- One wave ----------------------------------------------------------- */
 
-/* The extreme activities of row i; also keeps the bounds of its columns. */
-static Extremes extremes(Propagation *p, int32_t i)
+/* The extreme activities of a row; also keeps the bounds of its columns. With
+ * `conic` constant in each call, the loop of a workspace without cones is that of
+ * a row of an LP. */
+static inline Extremes extremes_of(Propagation *p, const Line *row, bool conic)
 {
-    const PfWorkspace *ws = p->ws;
-    const int32_t *cols = pf_matrix_cols(&ws->A, i);
-    const double *vals = pf_matrix_vals(&ws->A, i);
+    const int32_t *cols = row->cols;
+    const double *vals = row->vals;
+    const PfColTag *tag = p->ws->col_tag;
     PfAcc min = pf_acc(0.0), max = pf_acc(0.0);
-    Extremes e = {0.0, 0.0, 0, 0, -1, -1};
-    for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
+    Extremes e = {0.0, 0.0, 0, 0, -1, -1, 0};
+    for (int64_t k = 0; k < row->len; ++k)
     {
         const double a = vals[k];
         double lo, hi;
         bounds_of(p, cols[k], &lo, &hi);
         p->lo.data[k] = lo, p->hi.data[k] = hi;
+        if (conic && (tag[cols[k]] & PF_COL_IN_CONE))
+        {
+            ++e.cones; /* its slice decides */
+            continue;
+        }
         const double for_min = a > 0.0 ? lo : hi, for_max = a > 0.0 ? hi : lo;
         if (usable(for_min, p->nm))
             pf_acc_axpy(&min, a, for_min);
@@ -157,6 +222,11 @@ static Extremes extremes(Propagation *p, int32_t i)
     e.min = min.sum + min.compensation;
     e.max = max.sum + max.compensation;
     return e;
+}
+
+static Extremes extremes(Propagation *p, const Line *row)
+{
+    return p->conic ? extremes_of(p, row, true) : extremes_of(p, row, false);
 }
 
 /* Keeps the tightest proposal per column and side of the wave. */
@@ -174,7 +244,7 @@ static void propose(Propagation *p, int32_t j, PfSide side, double value,
     {
         Proposal *q = &p->found[c->best[side]];
         const bool tighter = side == PF_UPPER ? value < q->value : value > q->value;
-        if (tighter || (value == q->value && row < q->row))
+        if (tighter || (value == q->value && row_key(row) < row_key(q->row)))
             q->value = value, q->row = row;
         return;
     }
@@ -214,52 +284,135 @@ static void consider(Propagation *p, int32_t j, double lo, double hi, PfSide sid
     propose(p, j, side, value, row);
 }
 
-/* The bounds that side `upper` of row i (row_hi, else row_lo) implies. */
-static void derive(Propagation *p, int32_t i, const Extremes *e, bool upper)
+/* Whether consider() could propose a bound of x_j, now in [lo, hi], on `side`: not
+ * when the preset exposes no new bound and neither bound of x_j enters activities.
+ */
+static bool could_bound(const Propagation *p, double lo, double hi, PfSide side)
 {
-    const PfWorkspace *ws = p->ws;
-    const double side = upper ? ws->row_hi[i] : ws->row_lo[i];
+    const double current = side == PF_UPPER ? hi : lo;
+    const double other = side == PF_UPPER ? lo : hi;
+    return p->expose || usable(current, p->nm) || usable(other, p->nm);
+}
+
+/* Whether the slices of a row with cone entries can let side `upper` (row_hi, else
+ * row_lo) bound a column, whose box part has `infinite` infinite contributions,
+ * the last at position `at`; and, if so, whether they all are supported toward the
+ * activity that side reads (below for the least activity, which row_hi caps). */
+static bool slices_allow(Propagation *p, const Line *row, const Extremes *e,
+                         bool upper, int32_t infinite, int64_t at)
+{
+    if (infinite == 1)
+    {
+        const double a = row->vals[at];
+        const PfSide bound = (a > 0.0) == upper ? PF_UPPER : PF_LOWER;
+        if (!could_bound(p, p->lo.data[at], p->hi.data[at], bound)) return false;
+    }
+    else if (e->cones == row->len)
+        return false; /* no box column to bound */
+    return pf_support_supported(p->ws, row->affine, row->index,
+                                upper ? PF_LOWER : PF_UPPER);
+}
+
+/* The bounds that side `upper` of the row (row_hi, else row_lo) implies. */
+static void derive(Propagation *p, int32_t id, const Line *row, const Extremes *e,
+                   bool upper)
+{
+    const double side = upper ? row->hi : row->lo;
     const int32_t infinite = upper ? e->inf_min : e->inf_max;
     if (!pf_finite(side) || infinite > 1) return;
+    const int64_t at = upper ? e->at_min : e->at_max;
+    if (e->cones > 0 && !slices_allow(p, row, e, upper, infinite, at)) return;
     const double activity = upper ? e->min : e->max;
-    const int32_t *cols = pf_matrix_cols(&ws->A, i);
-    const double *vals = pf_matrix_vals(&ws->A, i);
-    const int64_t first = infinite == 0 ? 0 : upper ? e->at_min : e->at_max;
-    const int64_t last = infinite == 0 ? pf_ws_row_len(ws, i) : first + 1;
+    const int64_t first = infinite == 0 ? 0 : at;
+    const int64_t last = infinite == 0 ? row->len : first + 1;
+    const int32_t *cols = row->cols;
+    const double *vals = row->vals;
     for (int64_t k = first; k < last; ++k)
     {
         const double a = vals[k];
         /* row_hi caps a x_k from above: an upper bound for a > 0. The activity used
          * the opposite bound of x_k, which the slack of the side extends; with one
-         * infinite contribution, the activity is that of the other columns. */
+         * infinite contribution, the activity is that of the other columns. A
+         * coordinate of a direct cone, whose bounds are infinite, takes no bound:
+         * consider() passes over it. */
         const PfSide bound = (a > 0.0) == upper ? PF_UPPER : PF_LOWER;
         const double lo = p->lo.data[k], hi = p->hi.data[k];
         const double used = infinite > 0 ? 0.0 : bound == PF_UPPER ? lo : hi;
-        consider(p, cols[k], lo, hi, bound, used + (side - activity) / a, i);
+        consider(p, cols[k], lo, hi, bound, used + (side - activity) / a, id);
     }
 }
 
-static void process_row(Propagation *p, int32_t i)
+/* Whether the extreme `upper` activity (the least when false) of a row, whose box
+ * part is finite, is that box part: each slice supported that way. Asked when the
+ * box part misses a side, of a row with a box column (design §6.8: the rows
+ * propagation asks about are those with a box column to bound). */
+static bool extent_is_box(const Propagation *p, const Line *row, const Extremes *e,
+                          bool upper)
 {
-    const int64_t len = pf_ws_row_len(p->ws, i);
-    if (pf_dbl_reserve(&p->lo, len) != PF_OK || pf_dbl_reserve(&p->hi, len) != PF_OK)
+    return e->cones == 0 || (e->cones < row->len &&
+                             pf_support_supported(p->ws, row->affine, row->index,
+                                                  upper ? PF_UPPER : PF_LOWER));
+}
+
+/* Whether side `upper` (row_hi, else row_lo) of a row with `entries` cone entries
+ * is settled to say nothing before its extremes: it is infinite, or its box part
+ * has at most one infinite contribution in the workspace's activity, which the
+ * bounds of this call only lower, so that derive asks for its support in any case
+ * under expose_new_bounds, and a slice refutes it. */
+static bool side_silent(const Propagation *p, const Line *row, const PfActivity *act,
+                        int32_t entries, bool upper)
+{
+    if (!pf_finite(upper ? row->hi : row->lo)) return true;
+    if ((upper ? act->inf_min : act->inf_max) - entries > 1) return false;
+    return !pf_support_supported(p->ws, row->affine, row->index,
+                                 upper ? PF_LOWER : PF_UPPER);
+}
+
+/* Whether a row with cone entries says nothing, known before its extremes: a row
+ * of cone entries only bounds nothing and proves nothing (derive, extent_is_box);
+ * under expose_new_bounds, a row whose sides are both settled so (side_silent),
+ * asked in derive's order, row_hi first. Rows with fewer than two infinite
+ * contributions either way are left to their extremes, uncounted. */
+static bool silent(const Propagation *p, const Line *row)
+{
+    const PfWorkspace *ws = p->ws;
+    const PfActivity *act =
+        row->affine ? &ws->g_act[row->index] : &ws->act[row->index];
+    if (act->inf_min < 2 || act->inf_max < 2) return false;
+    const int32_t entries = pf_support_entries(ws, row->affine, row->index, 0);
+    if (entries == 0) return false;
+    if (entries == row->len) return true;
+    return p->expose && side_silent(p, row, act, entries, true) &&
+           side_silent(p, row, act, entries, false);
+}
+
+static void process_row(Propagation *p, int32_t id)
+{
+    const Line row = line_of(p->ws, id);
+    if (p->conic && silent(p, &row)) return;
+    if (pf_dbl_reserve(&p->lo, row.len) != PF_OK ||
+        pf_dbl_reserve(&p->hi, row.len) != PF_OK)
     {
         p->failed = true;
         return;
     }
-    const Extremes e = extremes(p, i);
-    if ((e.inf_min == 0 && pf_gt(e.min, p->ws->row_hi[i], p->nm)) ||
-        (e.inf_max == 0 && pf_lt(e.max, p->ws->row_lo[i], p->nm)))
+    const Extremes e = extremes(p, &row);
+    if ((e.inf_min == 0 && pf_gt(e.min, row.hi, p->nm) &&
+         extent_is_box(p, &row, &e, false)) ||
+        (e.inf_max == 0 && pf_lt(e.max, row.lo, p->nm) &&
+         extent_is_box(p, &row, &e, true)))
     {
-        p->infeasible = i;
+        p->infeasible = id;
+        p->proved = true;
         return;
     }
-    derive(p, i, &e, true);
-    derive(p, i, &e, false);
+    derive(p, id, &row, &e, true);
+    derive(p, id, &row, &e, false);
 }
 
 /* A tighter bound of x_j changes one extreme activity of each of its rows: rows
- * where that extreme meets a finite side join the next wave. */
+ * where that extreme meets a finite side join the next wave. The rows of G read
+ * their greatest activity, which meets their side -h_r. */
 static void queue_rows(Propagation *p, int32_t j, PfSide side)
 {
     const PfWorkspace *ws = p->ws;
@@ -271,6 +424,20 @@ static void queue_rows(Propagation *p, int32_t j, PfSide side)
         const int32_t i = rows[k];
         if (pf_finite(min_changed ? ws->row_hi[i] : ws->row_lo[i])) queue(p, i);
     }
+    if (!p->g_flags) return;
+    rows = pf_matrix_cols(&ws->GT, j);
+    vals = pf_matrix_vals(&ws->GT, j);
+    for (int64_t k = 0; k < pf_ws_col_affine_len(ws, j); ++k)
+    {
+        const bool max_changed = (vals[k] > 0.0) == (side == PF_UPPER);
+        if (max_changed && pf_support_unit(ws, rows[k])) queue(p, -1 - rows[k]);
+    }
+}
+
+/* The proof of pf_bound for a row of the waves. */
+static int32_t proof_of(int32_t row)
+{
+    return row >= 0 ? row : pf_affine_proof(-1 - row);
 }
 
 /* Proposes the wave's bounds and applies them to the overlay, as pf_bound will. */
@@ -279,7 +446,7 @@ static void close_wave(Propagation *p)
     for (int64_t k = 0; k < p->n_found && !p->failed; ++k)
     {
         const Proposal q = p->found[k];
-        pf_plan_bound(p->plans, q.col, q.side, q.value, q.row);
+        pf_plan_bound(p->plans, q.col, q.side, q.value, proof_of(q.row));
         Column *c = column(p, q.col);
         const double other = q.side == PF_UPPER ? c->lo : c->hi;
         const double value = pf_eq(q.value, other, p->nm) ? other : q.value;
@@ -296,18 +463,80 @@ static void close_wave(Propagation *p)
 
 /* ---- The rule ----------------------------------------------------------- */
 
-/* Whether row i, as it stands, can imply a bound or prove infeasibility. */
+/* Whether a row of `len` entries, `entries` of them in cones, whose activity has
+ * `inf_min` and `inf_max` infinite contributions, can say anything through side hi
+ * (its upper side, finite) or lo: it has a box column, its box part has at most
+ * one infinite contribution on the activity that side reads, and no slice tested
+ * at the row's epoch refutes the support that side needs (`refuted`,
+ * pf_support_known). A row of cone entries only bounds nothing, and its extent is
+ * never its box part (extent_is_box). */
+static bool conic_promising(int32_t entries, int64_t len, unsigned refuted,
+                            int32_t inf_min, int32_t inf_max, bool hi, bool lo)
+{
+    return entries > 0 && entries < len &&
+           ((hi && inf_min - entries <= 1 && !(refuted & (1u << PF_LOWER))) ||
+            (lo && inf_max - entries <= 1 && !(refuted & (1u << PF_UPPER))));
+}
+
+/* Whether row i, as it stands, can imply a bound or prove infeasibility; a row with
+ * cone entries is judged on its box part and what its slices are known to allow. */
 static bool promising(const PfWorkspace *ws, int32_t i)
 {
     const PfActivity *act = &ws->act[i];
-    return pf_ws_row_len(ws, i) >= 2 &&
-           ((pf_finite(ws->row_hi[i]) && act->inf_min <= 1) ||
-            (pf_finite(ws->row_lo[i]) && act->inf_max <= 1));
+    if (pf_ws_row_len(ws, i) < 2) return false;
+    const bool hi = pf_finite(ws->row_hi[i]), lo = pf_finite(ws->row_lo[i]);
+    if ((hi && act->inf_min <= 1) || (lo && act->inf_max <= 1)) return true;
+    if (!ws->support || !(hi || lo)) return false;
+    /* A finite side needs inf - 1 cone entries or more: the count stops once fewer
+     * is certain for each. */
+    const int32_t need_hi = hi ? act->inf_min - 1 : INT32_MAX;
+    const int32_t need_lo = lo ? act->inf_max - 1 : INT32_MAX;
+    unsigned refuted;
+    const int32_t entries = pf_support_known(
+        ws, false, i, need_hi < need_lo ? need_hi : need_lo, &refuted);
+    return conic_promising(entries, pf_ws_row_len(ws, i), refuted, act->inf_min,
+                           act->inf_max, hi, lo);
+}
+
+/* The same for row r of G as g_r'x >= -h_r, which needs e_r in K_k*. */
+static bool affine_promising(const PfWorkspace *ws, int32_t r)
+{
+    if (!pf_ws_affine_live(ws, r) || pf_ws_affine_len(ws, r) < 1 ||
+        !pf_support_unit(ws, r))
+        return false;
+    const PfActivity *act = &ws->g_act[r];
+    if (act->inf_max <= 1) return true;
+    unsigned refuted;
+    const int32_t entries =
+        pf_support_known(ws, true, r, act->inf_max - 1, &refuted);
+    return conic_promising(entries, pf_ws_affine_len(ws, r), refuted, 0,
+                           act->inf_max, false, true);
 }
 
 static bool enabled(const PfOptions *o)
 {
     return o->rule_propagation != 0.0;
+}
+
+/* Runs the waves from the queued rows to the end. */
+static void run_waves(Propagation *p)
+{
+    while (p->next.count > 0 && !p->failed && !p->crossed && !p->proved)
+    {
+        const PfIntVec wave = p->next;
+        p->next = p->wave;
+        p->wave = wave;
+        p->next.count = 0;
+        ++p->wave_id;
+        for (int64_t k = 0; k < p->wave.count && !p->proved && !p->failed; ++k)
+        {
+            const int32_t row = p->wave.data[k];
+            uint8_t *flags = row >= 0 ? &p->flags[row] : &p->g_flags[-1 - row];
+            *flags = (uint8_t) ((*flags & ~PF_QUEUED) + 1);
+            process_row(p, row);
+        }
+        close_wave(p);
+    }
 }
 
 static void find(const PfContext *ctx)
@@ -318,33 +547,28 @@ static void find(const PfContext *ctx)
     p.nm = &ws->nm;
     p.plans = ctx->plans;
     p.expose = ctx->options->expose_new_bounds != 0.0;
-    p.infeasible = -1;
+    p.conic = ws->support != NULL;
     p.slot = calloc((size_t) (ws->n > 0 ? ws->n : 1), sizeof(int32_t));
     p.flags = calloc((size_t) (ws->m > 0 ? ws->m : 1), sizeof(uint8_t));
     p.failed = !p.slot || !p.flags;
+    if (ws->G.rows > 0 && ws->live_g_rows > 0)
+    {
+        p.g_flags = calloc((size_t) ws->G.rows, sizeof(uint8_t));
+        p.failed |= !p.g_flags;
+    }
     for (int64_t k = 0; k < ctx->n_rows && !p.failed; ++k)
         if (pf_ws_row_live(ws, ctx->rows[k]) && promising(ws, ctx->rows[k]))
             queue(&p, ctx->rows[k]);
-    while (p.next.count > 0 && !p.failed && !p.crossed && p.infeasible < 0)
-    {
-        const PfIntVec wave = p.next;
-        p.next = p.wave;
-        p.wave = wave;
-        p.next.count = 0;
-        ++p.wave_id;
-        for (int64_t k = 0; k < p.wave.count && p.infeasible < 0 && !p.failed; ++k)
-        {
-            const int32_t i = p.wave.data[k];
-            p.flags[i] = (uint8_t) ((p.flags[i] & ~PF_QUEUED) + 1);
-            process_row(&p, i);
-        }
-        close_wave(&p);
-    }
-    if (p.infeasible >= 0 && !p.failed)
-        pf_plan_infeasible_row(ctx->plans, p.infeasible);
+    for (int64_t k = 0; p.g_flags && k < ctx->n_affine_rows && !p.failed; ++k)
+        if (affine_promising(ws, ctx->affine_rows[k]))
+            queue(&p, -1 - ctx->affine_rows[k]);
+    run_waves(&p);
+    if (p.proved && !p.failed)
+        pf_plan_infeasible_row(ctx->plans, proof_of(p.infeasible));
     if (p.failed) ctx->plans->failed = true;
     free(p.slot);
     free(p.flags);
+    free(p.g_flags);
     free(p.cols);
     free(p.found);
     pf_int_free(&p.wave);
@@ -354,5 +578,7 @@ static void find(const PfContext *ctx)
 }
 
 const PfRule pf_rule_propagation = {
-    "propagation", PF_MEDIUM, PF_CHANGE(PF_ROW_ACTIVITY) | PF_CHANGE(PF_ROW_SIDES),
+    "propagation", PF_MEDIUM,
+    PF_CHANGE(PF_ROW_ACTIVITY) | PF_CHANGE(PF_ROW_SIDES) | PF_CHANGE(PF_ROW_COEFS) |
+        PF_CHANGE(PF_AFFINE_ACTIVITY) | PF_CHANGE(PF_AFFINE_COEFS),
     enabled, find};

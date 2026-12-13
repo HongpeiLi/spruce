@@ -6,9 +6,11 @@
 /* drop_row(i, why, proof): removes a row the remaining problem implies.
  *
  * Record: (i, why). The row's multiplier is zero in the recovered solution: a row
- * implied by the others needs no normal. The same holds for certificates and
- * rays: y_i = 0 leaves A'y + z and the support value as they are, and a direction
- * that the remaining rows allow keeps the rows they imply.
+ * implied by the others needs no normal. A REDUNDANT row is judged on its extent
+ * (design §6.8): the bounds of its box columns and the supports of its slices,
+ * facts about the cones, which stay; nothing in it comes from another row. The same
+ * holds for certificates and rays: y_i = 0 leaves A'y + z and the support value as
+ * they are, and a direction that the remaining rows allow keeps the rows they imply.
  *
  * A DEPENDENT row d is the combination sum_k w_k row k of equality rows, up to a
  * residual r = row d - sum_k w_k row k of at most `dependency` times the largest
@@ -39,9 +41,9 @@ static PfStatus check_empty(const PfWorkspace *ws, int32_t i)
 static PfStatus check_redundant(const PfWorkspace *ws, int32_t i)
 {
     const bool lower = !pf_finite(ws->row_lo[i]) ||
-                       pf_ge(pf_ws_min_activity(ws, i), ws->row_lo[i], &ws->nm);
+                       pf_ge(pf_extent_min(ws, i), ws->row_lo[i], &ws->nm);
     const bool upper = !pf_finite(ws->row_hi[i]) ||
-                       pf_le(pf_ws_max_activity(ws, i), ws->row_hi[i], &ws->nm);
+                       pf_le(pf_extent_max(ws, i), ws->row_hi[i], &ws->nm);
     return lower && upper ? PF_OK : PF_REJECTED;
 }
 
@@ -180,11 +182,23 @@ PfStatus pf_drop_row(PfWorkspace *ws, int32_t i, PfDropReason why,
     return PF_OK;
 }
 
+/* Row r of G, with e_r in K_k*: g_r'x + h_r >= 0 on the cone, which its extent
+ * cannot meet. */
+static PfStatus prove_infeasible_affine(const PfWorkspace *ws, int32_t r)
+{
+    if (r >= ws->G.rows || !pf_ws_affine_live(ws, r) || !pf_support_unit(ws, r))
+        return PF_REJECTED;
+    return pf_lt(pf_affine_extent_max(ws, r), pf_affine_side(ws, r), &ws->nm)
+               ? PF_INFEASIBLE
+               : PF_REJECTED;
+}
+
 PfStatus pf_prove_infeasible_row(const PfWorkspace *ws, int32_t i)
 {
+    if (i <= -2) return prove_infeasible_affine(ws, -2 - i);
     if (i < 0 || i >= ws->m || !pf_ws_row_live(ws, i)) return PF_REJECTED;
-    return pf_gt(pf_ws_min_activity(ws, i), ws->row_hi[i], &ws->nm) ||
-                   pf_lt(pf_ws_max_activity(ws, i), ws->row_lo[i], &ws->nm)
+    return pf_gt(pf_extent_min(ws, i), ws->row_hi[i], &ws->nm) ||
+                   pf_lt(pf_extent_max(ws, i), ws->row_lo[i], &ws->nm)
                ? PF_INFEASIBLE
                : PF_REJECTED;
 }

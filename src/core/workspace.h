@@ -52,6 +52,7 @@ typedef struct
 } PfLocks;
 
 struct PfTape;
+struct PfSupport;
 
 typedef struct PfWorkspace
 {
@@ -88,6 +89,9 @@ typedef struct PfWorkspace
 
     /* The cones, direct and affine (cones.h). */
     PfCones cones;
+    /* The support cache (support.h): with direct cones only, NULL otherwise. Its
+     * readers fill it through a const workspace: the one write a reader makes. */
+    struct PfSupport *support;
 
     /* Coefficient epochs (design §6.3): per row of A and of G, a counter that every
      * change of its coefficients, or of the cone membership of one of its columns,

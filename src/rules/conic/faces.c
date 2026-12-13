@@ -77,34 +77,21 @@ static State *state_of(const PfContext *ctx)
 
 /* ---- Supports: the adapter ---------------------------------------------- */
 
-/* The slices of row i, grouped by cone in s->slices, and whether each is supported
- * toward `side`: below (σ in K*) for an upper side, above for a lower one. The
- * supports are conic-support's pf_support_slices, its cache at the row's epoch
- * (design §6.8); until that branch merges, this adapter groups the row's entries
- * and certifies each slice with the cone geometry. This is the one call site to
- * switch. Returns false when a slice is not supported that way, or on a failed
- * allocation (*failed). */
+/* Whether each slice of row i is supported toward `side`: below (σ in K*) for an
+ * upper side, above for a lower one, by conic-support's cache at the row's epoch
+ * (pf_support_supported, design §6.8), which tests the slices in order once per
+ * epoch and stops at the first that is not; then the slices grouped by cone in
+ * s->slices, which face_of classifies. Returns false when a slice is not supported
+ * that way, or on a failed allocation (*failed). */
 static bool supported_toward(const PfWorkspace *ws, int32_t i, PfSide side, State *s,
                              bool *failed)
 {
+    if (!pf_support_supported(ws, false, i, side == PF_UPPER ? PF_LOWER : PF_UPPER))
+        return false;
     if (pf_row_slices(ws, i, &s->slices) != PF_OK)
     {
         *failed = true;
         return false;
-    }
-    const double sign = side == PF_UPPER ? 1.0 : -1.0;
-    for (int32_t t = 0; t < s->slices.count; ++t)
-    {
-        const PfConeShape shape = pf_cone_shape(ws, s->slices.cone[t]);
-        const PfSlice slice = pf_row_slice(&s->slices, t);
-        const PfGeometryWork work = pf_row_slices_work(&s->slices, &shape, slice.n);
-        if (!work.ints)
-        {
-            *failed = true;
-            return false;
-        }
-        if (pf_geometry_dual(&shape, slice, sign, work) == PF_DUAL_UNCERTIFIED)
-            return false;
     }
     return true;
 }

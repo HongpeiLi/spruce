@@ -524,6 +524,7 @@ PreFOSStatus prefos_stat(const PreFOSPresolver *p, const char *key, double *valu
         {"rounds", (double) p->stats.rounds},
         {"records", (double) p->tape.count},
         {"faces", (double) p->faces.count},
+        {"support_tests", (double) p->stats.support.tests},
     };
     for (size_t k = 0; k < sizeof(plain) / sizeof(plain[0]); ++k)
         if (strcmp(plain[k].key, key) == 0)

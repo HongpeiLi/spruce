@@ -505,6 +505,10 @@ static int statistics(void)
 {
     Conic t;
     model(&t);
+    /* As built the model is infeasible: x0, the t of an SOC, is nonnegative, x7 +
+     * x8 >= 2 by an orthant row, and x0 + x7 + x8 = 1, which the extent of the row
+     * proves (design §6.8). With the side 3 it is feasible. */
+    t.row_lo[0] = t.row_hi[0] = 3.0;
     PreFOSPresolver *p = NULL;
     CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
     CHECK(prefos_presolve(p) == PREFOS_OK);

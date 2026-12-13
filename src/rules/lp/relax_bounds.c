@@ -22,7 +22,14 @@
  *
  * A fixed column keeps its bounds, and singleton rows, which the trivial rules turn
  * into bounds, prove nothing. One pass costs O(nnz + m + n): a counting sort of the
- * columns by length, then one scan of each column for both of its bounds. */
+ * columns by length, then one scan of each column for both of its bounds.
+ *
+ * A row with cone entries proves on its extent (design §6.8): its cone entries,
+ * never relaxed, count as infinite in the activities, and the slices of the row
+ * are asked for only when they are all the infinite contributions left on the side
+ * the bound needs; supported that way, they contribute zero. Supports are facts
+ * about the cones, so no removal can take them from a proof, and an extent cannot
+ * come from the bound it removes. */
 
 #include "schedule/rule.h"
 
@@ -56,8 +63,8 @@ typedef struct
 } Proof;
 
 /* The contribution of column j with coefficient a, given the sides in `removed`. */
-static PfContribution contribution(const PfWorkspace *ws, int32_t j, double a,
-                                   uint8_t removed)
+static inline PfContribution contribution(const PfWorkspace *ws, int32_t j, double a,
+                                          uint8_t removed)
 {
     PfColTag tag = ws->col_tag[j];
     if (removed & bit(PF_LOWER)) tag |= PF_COL_LOWER_INF;
@@ -95,6 +102,57 @@ static double implied(const Relaxation *r, int32_t i, int32_t j, double a,
     return (row_side - rest) / a;
 }
 
+/* The bound of x_j that row i implies through its extent (design §6.8): when the
+ * infinite contributions to the activity the bound reads, x_j's aside, are the
+ * row's cone entries, each slice supported that way, the extent is the finite
+ * part. Infinite otherwise, and for a row whose activity is finite there, which
+ * implied() reads. */
+static double implied_extent(const Relaxation *r, int32_t i, int32_t j, double a,
+                             PfSide side)
+{
+    const PfWorkspace *ws = r->ws;
+    const bool from_hi = (side == PF_UPPER) == (a > 0.0); /* minimum activity */
+    const double row_side = from_hi ? ws->row_hi[i] : ws->row_lo[i];
+    const PfContribution own = contribution(ws, j, a, r->removed[j]);
+    const PfActivity *act = &r->act[i];
+    const int32_t others =
+        from_hi ? act->inf_min - own.min_inf : act->inf_max - own.max_inf;
+    if (!pf_finite(row_side) || others == 0 ||
+        !pf_support_covers(ws, false, i, others, from_hi ? PF_LOWER : PF_UPPER))
+        return side == PF_UPPER ? PF_INF : -PF_INF;
+    const double rest = from_hi ? act->min - (own.min_inf ? 0.0 : own.min)
+                                : act->max - (own.max_inf ? 0.0 : own.max);
+    return (row_side - rest) / a;
+}
+
+/* The rows of x_j that imply a wanted bound through their extent, taken as in
+ * proof_rows: a second scan, of a workspace with direct cones, under the same
+ * order (the shortest row, then the lowest), so that the proofs are those one scan
+ * over both readings would find. */
+static void extent_rows(const Relaxation *r, int32_t j, const double bound[2],
+                        const bool wanted[2], Proof proof[2])
+{
+    const PfWorkspace *ws = r->ws;
+    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const double *vals = pf_matrix_vals(&ws->AT, j);
+    for (int64_t k = 0; k < pf_ws_col_len(ws, j); ++k)
+    {
+        const int32_t i = rows[k];
+        const int64_t len = pf_ws_row_len(ws, i);
+        for (int s = PF_LOWER; s <= PF_UPPER && len >= 2; ++s)
+        {
+            if (!wanted[s] ||
+                (proof[s].row >= 0 &&
+                 (len > proof[s].len || (len == proof[s].len && i > proof[s].row))))
+                continue;
+            const double v = implied_extent(r, i, j, vals[k], (PfSide) s);
+            if (s == PF_UPPER ? pf_le(v, bound[s], &ws->nm)
+                              : pf_ge(v, bound[s], &ws->nm))
+                proof[s] = (Proof){i, len, vals[k]};
+        }
+    }
+}
+
 /* For each finite bound of x_j that no planned proof needs, the shortest row that
  * implies it (the lowest on ties): proof[side], with row -1 when there is none. One
  * scan serves both sides: removing one bound of x_j leaves what its rows imply for
@@ -127,6 +185,7 @@ static void proof_rows(const Relaxation *r, int32_t j, Proof proof[2])
                 proof[s] = (Proof) {i, len, vals[k]};
         }
     }
+    if (ws->support) extent_rows(r, j, bound, wanted, proof);
 }
 
 /* Marks as needed the bound of column k that an activity of a row uses: the

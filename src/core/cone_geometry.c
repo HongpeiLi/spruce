@@ -531,6 +531,9 @@ PF_HD unsigned pf_geometry_support(const PfConeShape *cone, PfSlice s,
         mag += fabs(t);
     }
     if (zero) return PF_SUPPORT_BELOW | PF_SUPPORT_ABOVE;
+    /* Every product exactly 0 (the weights are 0 and ±1): a nonzero slice with
+     * <sigma, e> = 0 lies in neither K* nor -K*. */
+    if (mag == 0.0) return 0;
     const double err = gamma_k(s.n + 2.0) * mag;
     unsigned flags = 0;
     for (int side = 0; side < 2; ++side)

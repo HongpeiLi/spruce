@@ -480,7 +480,9 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
 }
 
 /* pf_implied_bound for both sides of x_j at once: the contribution of x_j and the
- * activity of each row are read once, and the arithmetic is the same. */
+ * activity of each row are read once, and the arithmetic is the same. A row with
+ * cone entries is read on its extent (design §6.8), its slices tested only when the
+ * rest of the row is finite on the side read. */
 void pf_implied_sides(const PfWorkspace *ws, int32_t j, bool *lower, bool *upper)
 {
     const double lo = ws->col_lo[j], hi = ws->col_hi[j];
@@ -495,16 +497,17 @@ void pf_implied_sides(const PfWorkspace *ws, int32_t j, bool *lower, bool *upper
         const double a = vals[p];
         const PfContribution part = pf_contribution(a, lo, hi, tag);
         const PfActivity *act = &ws->act[i];
-        const double min_rest = act->inf_min - part.min_inf > 0 ? -PF_INF
-                                : part.min_inf                  ? act->min
-                                               : act->min - part.min;
-        const double max_rest = act->inf_max - part.max_inf > 0 ? PF_INF
-                                : part.max_inf                  ? act->max
-                                               : act->max - part.max;
+        const double min_finite = part.min_inf ? act->min : act->min - part.min;
+        const double max_finite = part.max_inf ? act->max : act->max - part.max;
         if (!*lower)
         {
             const double side = a > 0.0 ? ws->row_lo[i] : ws->row_hi[i];
-            const double rest = a > 0.0 ? max_rest : min_rest;
+            const double rest =
+                !pf_finite(side) ? 0.0
+                : a > 0.0 ? pf_extent_side(ws, false, i, act->inf_max - part.max_inf,
+                                           max_finite, PF_UPPER)
+                          : pf_extent_side(ws, false, i, act->inf_min - part.min_inf,
+                                           min_finite, PF_LOWER);
             const double bound =
                 pf_finite(side) && pf_finite(rest) ? (side - rest) / a : -PF_INF;
             *lower = pf_ge(bound, lo, &ws->nm);
@@ -512,7 +515,12 @@ void pf_implied_sides(const PfWorkspace *ws, int32_t j, bool *lower, bool *upper
         if (!*upper)
         {
             const double side = a > 0.0 ? ws->row_hi[i] : ws->row_lo[i];
-            const double rest = a > 0.0 ? min_rest : max_rest;
+            const double rest =
+                !pf_finite(side) ? 0.0
+                : a > 0.0 ? pf_extent_side(ws, false, i, act->inf_min - part.min_inf,
+                                           min_finite, PF_LOWER)
+                          : pf_extent_side(ws, false, i, act->inf_max - part.max_inf,
+                                           max_finite, PF_UPPER);
             const double bound =
                 pf_finite(side) && pf_finite(rest) ? (side - rest) / a : PF_INF;
             *upper = pf_le(bound, hi, &ws->nm);

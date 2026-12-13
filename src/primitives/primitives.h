@@ -15,6 +15,7 @@
 #ifndef PF_PRIMITIVES_H
 #define PF_PRIMITIVES_H
 
+#include "core/support.h"
 #include "core/workspace.h"
 #include "snapshot.h"
 #include "tape.h"
@@ -47,14 +48,23 @@ static inline bool pf_empty_column(const PfWorkspace *ws, int32_t j)
  * value times its column in h. */
 PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why);
 
-/* Sets a bound of column j. A tighter bound must be implied by row `proof` and the
- * current bounds of its other columns; a looser one requires that row `proof`
- * implies the current bound. */
+/* The proof of a bound may be a row of A, named by its index, or a row r of G whose
+ * coordinate has e_r in K_k*, k its affine cone (pf_support_unit): the row g_r'x >=
+ * -h_r, the proof (k, e_r) of design §7, named by pf_affine_proof(r), below -1. */
+static inline int32_t pf_affine_proof(int32_t r)
+{
+    return -2 - r;
+}
+
+/* Sets a bound of column j, not a coordinate of a direct cone. A tighter bound must
+ * be implied by the proof, a row of A or of G (pf_affine_proof), over the current
+ * bounds of its other columns and the supports of its slices (its extent, design
+ * §6.8); a looser one requires that the proof so implies the current bound. */
 PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
                   int32_t proof);
 
 /* Sets a side of row i. With proof = -1 the side is relaxed to infinity, which
- * requires that the activity of row i implies it. Otherwise row i is `ratio` times
+ * requires that the extent of row i implies it. Otherwise row i is `ratio` times
  * row `proof` and the new side is implied by the matching side of row `proof`. */
 PfStatus pf_side(PfWorkspace *ws, int32_t i, PfSide side, double value,
                  int32_t proof, double ratio);
@@ -62,7 +72,7 @@ PfStatus pf_side(PfWorkspace *ws, int32_t i, PfSide side, double value,
 typedef enum
 {
     PF_DROP_EMPTY,     /* the row has no entries and its sides contain zero */
-    PF_DROP_REDUNDANT, /* the activity of the row lies within its sides */
+    PF_DROP_REDUNDANT, /* the extent of the row lies within its sides */
     PF_DROP_PARALLEL,  /* the row is a multiple of one row, whose sides imply its
                           own */
     PF_DROP_DEPENDENT  /* the row is a combination of equality rows, whose
@@ -119,20 +129,33 @@ PfStatus pf_eliminate(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limi
 PfStatus pf_eliminate_block(PfWorkspace *ws, int32_t count, const int32_t *cols,
                             const int32_t *rows, int64_t fill_limit);
 
-/* The bound on x_j, with coefficient a in row i, that row i implies on `side` from
- * the current bounds of its other columns: the side of the row that bounds a x_j
- * that way, less the extreme activity of the others, divided by a; infinite when
- * either is. */
+/* The bound on x_j, with coefficient a in row i of A, or in row i of G (`affine`,
+ * the row g_i'x >= -h_i), that the row implies on `side` from the current bounds of
+ * its other columns and the supports of its slices: the side of the row that
+ * bounds a x_j that way, less the extreme extent of the others (design §6.8),
+ * divided by a; infinite when either is. The slices are read only for a finite
+ * side. */
+static inline double pf_line_implied_bound(const PfWorkspace *ws, bool affine,
+                                           int32_t i, int32_t j, double a,
+                                           PfSide side)
+{
+    const bool upper_from_hi = (side == PF_UPPER) == (a > 0.0);
+    const double none = side == PF_UPPER ? PF_INF : -PF_INF;
+    const double row_side = affine ? (upper_from_hi ? PF_INF : pf_affine_side(ws, i))
+                            : upper_from_hi ? ws->row_hi[i]
+                                            : ws->row_lo[i];
+    if (!pf_finite(row_side)) return none;
+    const double rest = upper_from_hi
+                            ? pf_line_extent_min_without(ws, affine, i, j, a)
+                            : pf_line_extent_max_without(ws, affine, i, j, a);
+    if (!pf_finite(rest)) return none;
+    return (row_side - rest) / a;
+}
+
 static inline double pf_implied_bound(const PfWorkspace *ws, int32_t i, int32_t j,
                                       double a, PfSide side)
 {
-    const bool upper_from_hi = (side == PF_UPPER) == (a > 0.0);
-    const double row_side = upper_from_hi ? ws->row_hi[i] : ws->row_lo[i];
-    const double rest = upper_from_hi ? pf_ws_min_activity_without(ws, i, j, a)
-                                      : pf_ws_max_activity_without(ws, i, j, a);
-    const double none = side == PF_UPPER ? PF_INF : -PF_INF;
-    if (!pf_finite(row_side) || !pf_finite(rest)) return none;
-    return (row_side - rest) / a;
+    return pf_line_implied_bound(ws, false, i, j, a, side);
 }
 
 /* Which bounds of x_j are implied by one of its rows (pf_implied_bound), within
@@ -259,7 +282,8 @@ PfStatus pf_split_cone(PfWorkspace *ws, int32_t k);
 
 /* ---- Proofs ------------------------------------------------------------- */
 
-/* Returns PF_INFEASIBLE when the activity of row i cannot meet its sides,
+/* Returns PF_INFEASIBLE when the extent of row i cannot meet its sides, or, for
+ * pf_affine_proof(r), when that of row r of G, with e_r in K_k*, cannot reach -h_r;
  * PF_REJECTED otherwise. A proof changes nothing; it ends the presolve. */
 PfStatus pf_prove_infeasible_row(const PfWorkspace *ws, int32_t i);
 
