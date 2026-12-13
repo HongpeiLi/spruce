@@ -22,7 +22,14 @@
  *
  * A fixed column keeps its bounds, and singleton rows, which the trivial rules turn
  * into bounds, prove nothing. One pass costs O(nnz + m + n): a counting sort of the
- * columns by length, then one scan of each column for both of its bounds. */
+ * columns by length, then one scan of each column for both of its bounds.
+ *
+ * A row with cone entries proves on its extent (design §6.8): its cone entries,
+ * never relaxed, count as infinite in the activities, and the slices of the row
+ * are asked for only when they are all the infinite contributions left on the side
+ * the bound needs; supported that way, they contribute zero. Supports are facts
+ * about the cones, so no removal can take them from a proof, and an extent cannot
+ * come from the bound it removes. */
 
 #include "schedule/rule.h"
 
@@ -87,9 +94,14 @@ static double implied(const Relaxation *r, int32_t i, int32_t j, double a,
     const double row_side = from_hi ? ws->row_hi[i] : ws->row_lo[i];
     const PfContribution own = contribution(ws, j, a, r->removed[j]);
     const PfActivity *act = &r->act[i];
-    const bool infinite =
-        from_hi ? act->inf_min - own.min_inf > 0 : act->inf_max - own.max_inf > 0;
-    if (!pf_finite(row_side) || infinite) return side == PF_UPPER ? PF_INF : -PF_INF;
+    const int32_t others =
+        from_hi ? act->inf_min - own.min_inf : act->inf_max - own.max_inf;
+    const double none = side == PF_UPPER ? PF_INF : -PF_INF;
+    if (!pf_finite(row_side)) return none;
+    if (others > 0 &&
+        !(ws->support &&
+          pf_support_covers(ws, false, i, others, from_hi ? PF_LOWER : PF_UPPER)))
+        return none;
     const double rest = from_hi ? act->min - (own.min_inf ? 0.0 : own.min)
                                 : act->max - (own.max_inf ? 0.0 : own.max);
     return (row_side - rest) / a;
