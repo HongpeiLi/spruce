@@ -33,6 +33,8 @@ LPs only and is `unavailable` on QPs.
 | `audit.py` | numpy KKT measures, independent of the C library (definitions in its docstring); EXP and POW projections (ports of src/verify/cones.c) and dual-cone distances by Moreau; `chainsdp_audit`, ChainSDP's canonical measures |
 | `run_corpus.py` | corpus CLI: JSON lines per (model, presolver), Markdown summary, child process per model |
 | `run_corpus.sbatch` | Slurm array job for corpus-wide runs |
+| `chainsdp_bridge.py` | a reduced Model as ChainSDP's input NPZ (`write_npz`, GIPM apps/prefos_presolve.c's mapping) and ChainSDP's solution back to the reduced point (`read_solution`); `write_original_point` for GIPM's original_audit.py (see "ChainSDP end to end") |
+| `chainsdp_e2e.py`, `chainsdp_e2e.sbatch` | ChainSDP on an SOS model without presolve, through its v1 route, through PreFOS 2 and the bridge, and through v1 and the bridge; audited by original_audit.py; `--summarize` |
 | `build_pslp.sh` | builds upstream PSLP into `/scratch/tqd3850/prefos-v2/pslp/libPSLP.so` |
 | `corpus_smoke.txt`, `corpus_regression.txt` | LP model lists (one path per line, `#` comments) |
 | `corpus_qp_mm.txt`, `corpus_qp_qplib.txt`, `corpus_qp_large.txt` | QP lists: Maros-Meszaros (134), QPLIB up to about 2e6 nonzeros (17), four QPLIB models of 5e6 to 2e7 nonzeros |
@@ -280,6 +282,45 @@ agreement, audit, outcome per presolver) and one aggregate row per presolver; si
 are of nnz(A) + nnz(Q). `--compare v1-ipm:prefos2-ipm` adds rows, cols, nnz(A), nnz(Q), total,
 outcome and presolve time of both per model, and lists the models where the second is
 larger in total.
+
+### ChainSDP end to end
+
+`chainsdp_bridge.py` hands a reduced PreFOS 2 model to ChainSDP as a file, mapped as
+ChainSDP's own PreFOS route (GIPM apps/prefos_presolve.c) maps v1's in memory: PSD blocks,
+one order-one block per side of a bounded column and per inequality slack, rows
+s + t = u - l for two-sided bounds and ranged rows, free columns as ChainSDP's free
+variables, rows equilibrated to unit norm, b and the cost to norm at most one (bs, cs).
+`read_solution` maps ChainSDP's point back with its SeDuMi signs
+(y = -cs D y_chainsdp, z = -cs s on the PSD cones, stationarity on the bounded columns).
+On v1's reduced PushT models the writer gives the rows, blocks and free variables
+ChainSDP's route reports. `test_chainsdp_bridge.py` solves the written files with Clarabel
+through an independent reader of ChainSDP's format (and with ChainSDP itself when
+`CHAINSDP_BIN` names a binary).
+
+`chainsdp_e2e.py` runs one SOS model through ChainSDP without presolve (`none`), through
+`chainsdp --presolve prefos` (`v1`), through PreFOS 2's IPM preset and the bridge
+(`prefos2`, recovered by `prefos_recover`) and through v1 configured as ChainSDP does it and
+the bridge (`v1-bridge`, the check of the bridge), and audits every point with GIPM's
+`tools/original_audit.py`:
+
+```sh
+ROUTES=v1,prefos2 EPS_LIST="1e-7 1e-8" MODEL=$DATA_MF/PushT_MF_MF_N_30_stage.npz \
+    sbatch --export=ALL tests/python/chainsdp_e2e.sbatch   # ENV_FILE: PY, CHAINSDP, GIPM_TOOLS, libraries
+$PY tests/python/chainsdp_e2e.py --summarize $OUT/*.jsonl
+```
+
+(Not `--export=ALL,ROUTES=v1,prefos2`: sbatch splits that list at the comma and runs v1 only.)
+
+ChainSDP's tolerance applies to the equilibrated reduced problem, whose objective is the
+original's divided by cs (27 to 171 on the PushT models): the original relative gap comes
+out near cs times ChainSDP's, so `-e 1e-7` does not give 1e-6 on the original model after
+either presolve.
+
+ChainSDP's CPU cone loops (scaling, W^2) run in parallel only while no cone needs more than
+4096 doubles of scratch (src/cones/ipm_cone.c, `parallel_small_cones`), and its free
+variables form one SOC whose length counts: with 4096 or more free columns (PreFOS 2 on
+PushT MF N=100) every cone is scaled on one thread. Compare IPM times with that in mind;
+the `[profile]` line of each route's log splits them by phase.
 
 ## Conventions
 
