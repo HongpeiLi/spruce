@@ -6,15 +6,17 @@
 /* The workspace: the mutable problem during presolve (design §6).
  *
  * Rules read it; only primitives write it, and only through the maintenance
- * functions at the end of this header, which keep A and A' consistent, the
- * activities and locks current, and report every change to the subscribers. Row
- * and column indices are those of the input problem throughout; rows a primitive
- * generates are appended after the input rows. */
+ * functions at the end of this header, which keep A and A' (and Q, R and R', G and
+ * G') consistent, the activities, locks, coefficient epochs and cone tables current,
+ * and report every change to the subscribers. Row and column indices are those of
+ * the input problem throughout; rows a primitive generates are appended after the
+ * input rows, and rows of G keep their input index to the end. */
 
 #ifndef PF_WORKSPACE_H
 #define PF_WORKSPACE_H
 
 #include "changes.h"
+#include "cones.h"
 #include "matrix.h"
 #include "model.h"
 #include "numerics.h"
@@ -74,10 +76,26 @@ typedef struct PfWorkspace
     PfMatrix R, RT;
     double *h_R;
 
-    /* The input model, whose D the factor term keeps, and data no rule changes yet,
-     * carried to the reduced problem with columns renumbered: the affine cones and
-     * the direct cones. */
-    const PfModel *carried;
+    /* The rows of the affine cones (design §6.7): G and G', stored as A and A', 0 x
+     * 0 without affine cones, with per row of G its offset h, its activity over the
+     * bounds (of g_r'x, h apart) and its tags. A row that leaves G keeps its index,
+     * inactive. */
+    PfMatrix G, GT;
+    double *h;
+    PfActivity *g_act;
+    PfAffineTag *g_tag;
+    int32_t live_g_rows;
+
+    /* The cones, direct and affine (cones.h). */
+    PfCones cones;
+
+    /* Coefficient epochs (design §6.3): per row of A and of G, a counter that every
+     * change of its coefficients, or of the cone membership of one of its columns,
+     * advances. */
+    uint32_t *epoch, *g_epoch;
+
+    /* The input model, whose D the factor term keeps. */
+    const PfModel *input;
 
     PfActivity *act;
     PfLocks *locks;
@@ -85,10 +103,12 @@ typedef struct PfWorkspace
     struct PfTape *tape;
 
     int32_t live_rows, live_cols;
-    /* A position map over the columns or the rows (pf_matrix_scatter), all -1
-     * between uses: the scratch of the maintenance functions and the primitives. */
-    int32_t *scatter;   /* [max(n, row_capacity)] */
-    PfQuadScratch quad; /* of the update of Q (quadratic.c) */
+    /* A position map over the columns, the rows or the rows of G
+     * (pf_matrix_scatter), all -1 between uses: the scratch of the maintenance
+     * functions and the primitives. */
+    int32_t *scatter;      /* [scatter_lines] */
+    int32_t scatter_lines; /* max(n, row_capacity, rows of G) */
+    PfQuadScratch quad;    /* of the update of Q (quadratic.c) */
 } PfWorkspace;
 
 /* ---- Lifetime ----------------------------------------------------------- */
@@ -97,10 +117,16 @@ PfStatus pf_ws_create(PfWorkspace **ws, const PfModel *model, const PfNumerics *
                       struct PfTape *tape);
 void pf_ws_destroy(PfWorkspace *ws);
 
-/* The reduced problem: live rows and columns, renumbered in order. `col_of[k]` and
+/* The reduced problem: live rows and columns, renumbered in order, and the live
+ * cones in index order, direct then affine (design §6.6). `col_of[k]` and
  * `row_of[k]` give the workspace index of reduced column and row k. */
 PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *reduced, int32_t **col_of,
                     int32_t **row_of);
+
+/* The rows of G of the reduced problem, in the order pf_ws_emit gives them: the
+ * live affine cones in index order, each with its rows in slot order. `affine_of[r]`
+ * is the row of G of reduced row r of G; `*rows` their number. */
+PfStatus pf_ws_affine_map(const PfWorkspace *ws, int32_t **affine_of, int32_t *rows);
 
 /* Verifies the invariants of design §6.4; used by tests and debug builds. */
 bool pf_ws_check(const PfWorkspace *ws);
@@ -125,6 +151,22 @@ static inline int64_t pf_ws_row_len(const PfWorkspace *ws, int32_t i)
 static inline int64_t pf_ws_col_len(const PfWorkspace *ws, int32_t j)
 {
     return pf_matrix_len(&ws->AT, j);
+}
+
+static inline bool pf_ws_affine_live(const PfWorkspace *ws, int32_t r)
+{
+    return pf_affine_active(ws->g_tag[r]);
+}
+
+/* The entries of row r of G, and of column j in G (zero without G). */
+static inline int64_t pf_ws_affine_len(const PfWorkspace *ws, int32_t r)
+{
+    return pf_matrix_len(&ws->G, r);
+}
+
+static inline int64_t pf_ws_col_affine_len(const PfWorkspace *ws, int32_t j)
+{
+    return ws->GT.rows > 0 ? pf_matrix_len(&ws->GT, j) : 0;
 }
 
 /* A(i, j), zero when absent. Rows and columns are unsorted; the entry is found by
@@ -225,18 +267,18 @@ typedef struct
 int64_t pf_ws_combine_fill(PfWorkspace *ws, int32_t target, double scale,
                            int32_t source, int32_t eliminate, PfWritten *written);
 
-/* A substitution x_j = e_0 + e'x in the quadratic terms (design §7): e_0 = rhs /
- * pivot and e_k = -a_k / pivot over the `ne` entries (col_e, a) of its row; q the
- * `nq` entries (col_q, q) of row j of Q, qjj = Q_jj; r the `nr` entries (row_r, r)
- * of column j of R. The row and Q may hold column j, which is skipped; no line holds
- * an index twice. */
+/* A substitution x_j = e_0 + e'x in the quadratic terms and in G (design §7): e_0 =
+ * rhs / pivot and e_k = -a_k / pivot over the `ne` entries (col_e, a) of its row; q
+ * the `nq` entries (col_q, q) of row j of Q, qjj = Q_jj; r the `nr` entries (row_r,
+ * r) of column j of R; g the `ng` entries (row_g, g) of column j of G. The row and Q
+ * may hold column j, which is skipped; no line holds an index twice. */
 typedef struct
 {
     int32_t j;
     double pivot, rhs, qjj;
-    int64_t ne, nq, nr;
-    const int32_t *col_e, *col_q, *row_r;
-    const double *a, *q, *r;
+    int64_t ne, nq, nr, ng;
+    const int32_t *col_e, *col_q, *row_r, *row_g;
+    const double *a, *q, *r, *g;
 } PfSubstitution;
 
 /* The change of the number of entries of the upper triangle of Q that
@@ -291,9 +333,77 @@ void pf_ws_update_factor(PfWorkspace *ws, const PfSubstitution *u);
  * offsets. */
 void pf_ws_fold_factor(PfWorkspace *ws, int32_t j, double value);
 
-/* Removes column j from A, A', Q, R and R'. Its value must already be folded into
- * the sides, the objective and the offsets of R; its current bounds leave the
- * activities. */
+/* ---- G (affine.c) ---- */
+
+/* G_t += g_tj e' and h_t += g_tj e_0 in each row t of G that holds x_j (u->row_g),
+ * one pass each, with the lookups and the cancellation of a combination of rows:
+ * x_j leaves the row, each entry of e joins it or changes, an entry that cancels to
+ * within `cancellation` of its terms is removed, and the twins in G' follow. Each
+ * row's activity is updated once and the row reported (PF_AFFINE_COEFS, its
+ * epoch); each column whose entries of G change is reported as a change of its
+ * locks, as for Q and R (design §6.3). */
+void pf_ws_update_affine(PfWorkspace *ws, const PfSubstitution *u);
+
+/* The change of nnz(G) that pf_ws_update_affine would make with the same
+ * substitution, with its lookups and cancellations, writing nothing but the
+ * scratch. With `tiny` > 0, INT64_MAX when a row would receive an entry below `tiny`
+ * times the largest entry it holds afterwards (pf_eliminate's guard). */
+int64_t pf_ws_affine_fill(PfWorkspace *ws, const PfSubstitution *u, double tiny);
+
+/* h += value * column j of G: the value of x_j, which leaves G next, enters the
+ * offsets. */
+void pf_ws_fold_affine(PfWorkspace *ws, int32_t j, double value);
+
+/* How a row of G becomes a row of A (pf_ws_move_affine): g_r'x >= -h_r, = -h_r or
+ * <= -h_r. */
+typedef enum
+{
+    PF_AFFINE_AT_LEAST = 0,
+    PF_AFFINE_EQUAL,
+    PF_AFFINE_AT_MOST
+} PfAffineMove;
+
+/* Row r of G becomes a generated row of A (pf_ws_add_row) with the sides `kind`
+ * gives, and leaves G and its cone, tagged PF_AFF_MOVED; its slot is left empty for
+ * the restriction of the cone that follows (pf_ws_cone_restrict). Returns the row
+ * of A, or -1 when memory runs out (ws->failed). */
+int32_t pf_ws_move_affine(PfWorkspace *ws, int32_t r, PfAffineMove kind);
+
+/* Row r of G, which has no entry, leaves G and its cone; its slot is left empty as
+ * pf_ws_move_affine leaves it. */
+void pf_ws_remove_affine(PfWorkspace *ws, int32_t r);
+
+/* Recomputes the activity of row r of G exactly. */
+void pf_ws_refresh_affine_activity(PfWorkspace *ws, int32_t r);
+
+/* ---- Cone membership (cones.c) ---- */
+
+/* Cone k keeps the coordinates of its slots keep[0 .. count), in that order, as a
+ * cone of the same type of `count` slots and, for PSD, of order `order` (design
+ * §6.5). A direct coordinate it does not keep leaves the cone: its tag loses
+ * PF_COL_IN_CONE, before any bound is set, and its bounds stay as they are. A row of
+ * G it does not keep must have left already (pf_ws_move_affine,
+ * pf_ws_remove_affine). With count = 0 the cone goes (PF_CONE_REMOVED); otherwise
+ * it is reported (PF_CONE_COORDS). Every row of A and of G holding a coordinate of
+ * the cone, and every row of G of an affine cone, is reported as changed in its
+ * coefficients, its epoch advanced: its slices or its cone changed. */
+void pf_ws_cone_restrict(PfWorkspace *ws, int32_t k, int32_t order, int32_t count,
+                         const int32_t *keep);
+
+/* Cone k, PSD, becomes `blocks` cones appended after the others, and goes: block b
+ * holds the coordinates of the slots keep[start[b] .. start[b + 1]) of cone k, in
+ * that order, as a PSD cone of order order[b]. Coordinates in no block leave as for
+ * pf_ws_cone_restrict, and the same rows are reported. Returns the index of the
+ * first block, or -1 when memory runs out (ws->failed). */
+int32_t pf_ws_cone_split(PfWorkspace *ws, int32_t k, int32_t blocks,
+                         const int32_t *order, const int32_t *start,
+                         const int32_t *keep);
+
+/* ---- Removal and generated rows ---- */
+
+/* Removes column j from A, A', Q, R, R', G and G'. Its value must already be folded
+ * into the sides, the objective and the offsets of R and G; its current bounds
+ * leave the activities. */
 void pf_ws_remove_col(PfWorkspace *ws, int32_t j, PfColTag why);
 
 /* Removes row i from A and A'; its entries leave the locks of their columns. Either

@@ -10,14 +10,26 @@
 #include "core/model.h"
 #include "core/workspace.h"
 #include "options/options.h"
+#include "primitives/primitives.h"
 #include "primitives/tape.h"
 #include "recover/recover.h"
 #include "schedule/schedule.h"
 
+#include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The size of a problem (design §13): nnz(A), nnz(Q) by its upper triangle,
+ * nnz(G), the direct cones and their dimension, the affine cones and theirs (rows of
+ * G), and the orders of the PSD cones, summed and largest. */
+typedef struct
+{
+    double nonzeros, quadratic_nonzeros, affine_nonzeros;
+    double cones, cone_dimension, affine_cones, affine_dimension;
+    double psd_order, psd_max_order;
+} PfSizes;
 
 struct PreFOSPresolver
 {
@@ -30,10 +42,12 @@ struct PreFOSPresolver
     PfModel reduced;
     PreFOSProblem reduced_view;
     PreFOSCone *reduced_cones;
-    int32_t n_reduced, m_reduced;
+    int32_t n_reduced, m_reduced, g_reduced;
     int64_t nnz_reduced;
+    PfSizes reduced_sizes;
     int32_t *col_of, *row_of; /* reduced index -> workspace index */
     int32_t *row_origin;      /* reduced row -> input row, or -1 */
+    int32_t *affine_of;       /* reduced row of G -> row of G */
     /* R of the reduced problem and the final offsets h_R, which recovery takes w =
      * D(Rx + h_R) from (design §7); kept apart from the reduced problem, which the
      * caller may release. */
@@ -98,7 +112,8 @@ static void clear_results(PreFOSPresolver *p)
     free(p->col_of);
     free(p->row_of);
     free(p->row_origin);
-    p->col_of = p->row_of = p->row_origin = NULL;
+    free(p->affine_of);
+    p->col_of = p->row_of = p->row_origin = p->affine_of = NULL;
     pf_csr_destroy(&p->factor);
     free(p->offset);
     p->offset = NULL;
@@ -126,10 +141,38 @@ static PfStatus keep_factor(PreFOSPresolver *p, const PfWorkspace *ws)
     return pf_csr_copy(&p->factor, R->rows, R->cols, R->row_start, R->col, R->val);
 }
 
+static void add_cones(PfSizes *s, const PfCone *cones, int32_t count, bool affine)
+{
+    for (int32_t k = 0; k < count; ++k)
+    {
+        *(affine ? &s->affine_cones : &s->cones) += 1.0;
+        *(affine ? &s->affine_dimension : &s->cone_dimension) += cones[k].dim;
+        if (cones[k].type != PREFOS_PSD) continue;
+        s->psd_order += cones[k].order;
+        s->psd_max_order = pf_max(s->psd_max_order, cones[k].order);
+    }
+}
+
+/* The sizes of a model: its direct cones are those the copy keeps, orthants being
+ * bounds (design §5). */
+static PfSizes sizes_of(const PfModel *m)
+{
+    PfSizes s = {
+        (double) m->A.nnz, (double) m->Q.nnz, (double) m->G.nnz, 0, 0, 0, 0, 0, 0};
+    add_cones(&s, m->cones, m->n_cones, false);
+    add_cones(&s, m->affine, m->n_affine, true);
+    return s;
+}
+
 static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
 {
     PfStatus status = pf_ws_emit(ws, &p->reduced, &p->col_of, &p->row_of);
-    if (status != PF_OK) return status;
+    if (status == PF_OK) status = pf_ws_affine_map(ws, &p->affine_of, &p->g_reduced);
+    if (status != PF_OK)
+    {
+        if (p->col_of) pf_model_free(&p->reduced);
+        return status;
+    }
     const int32_t cones = p->reduced.n_cones + p->reduced.n_affine;
     p->reduced_cones = malloc((size_t) (cones > 0 ? cones : 1) * sizeof(PreFOSCone));
     if (!p->reduced_cones)
@@ -162,6 +205,7 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
     p->n_reduced = p->reduced.n;
     p->m_reduced = p->reduced.m;
     p->nnz_reduced = p->reduced.A.nnz;
+    p->reduced_sizes = sizes_of(&p->reduced);
     p->has_reduced = true;
     return PF_OK;
 }
@@ -199,6 +243,9 @@ PreFOSStatus prefos_presolve(PreFOSPresolver *p)
     PfStatus status = check_intervals(&p->original, &nm);
     PfWorkspace *ws = NULL;
     if (status == PF_OK) status = pf_ws_create(&ws, &p->original, &nm, &p->tape);
+    if (status == PF_OK) status = pf_restrict_orthants(ws);
+    /* Debug builds check the invariants after the build, as after every commit. */
+    assert(status != PF_OK || pf_ws_check(ws));
     if (status == PF_OK) status = pf_schedule(ws, &p->options, &p->stats);
     if (status == PF_OK) status = keep_reduced(p, ws);
     pf_ws_destroy(ws);
@@ -242,7 +289,9 @@ static bool request_valid(const PreFOSPresolver *p, const PreFOSRequest *request
     if (!p || !p->presolved || !request || !in || !out ||
         !(request->tolerance >= 0.0) || !isfinite(request->tolerance))
         return false;
-    const bool affine = p->original.G.rows > 0;
+    /* affine_z: in the reduced problem's rows of G, out in the input's */
+    const bool affine = (in->affine_z || p->g_reduced == 0) &&
+                        (out->affine_z || p->original.G.rows == 0);
     switch (request->kind)
     {
         case PREFOS_PRIMAL:
@@ -251,10 +300,10 @@ static bool request_valid(const PreFOSPresolver *p, const PreFOSRequest *request
         case PREFOS_PRIMAL_DUAL:
             return (in->x || p->n_reduced == 0) && (in->z || p->n_reduced == 0) &&
                    (in->y || p->m_reduced == 0) && out->x && out->y && out->z &&
-                   (!affine || (in->affine_z && out->affine_z));
+                   affine;
         case PREFOS_FARKAS:
             return (in->z || p->n_reduced == 0) && (in->y || p->m_reduced == 0) &&
-                   out->y && out->z && (!affine || (in->affine_z && out->affine_z));
+                   out->y && out->z && affine;
     }
     return false;
 }
@@ -264,13 +313,20 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
 {
     if (!request_valid(p, request, in, out)) return PREFOS_INVALID;
     const int32_t n = p->original.n, m = p->original.m;
+    const int32_t g = p->original.G.rows;
+    const bool multipliers =
+        request->kind == PREFOS_PRIMAL_DUAL || request->kind == PREFOS_FARKAS;
     double *x = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
     double *y = calloc((size_t) (p->rows > 0 ? p->rows : 1), sizeof(double));
     double *z = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
+    /* affine_z over every row of G, replayed as y is (design §10) */
+    double *affine_z =
+        multipliers && g > 0 ? calloc((size_t) g, sizeof(double)) : NULL;
     const bool factor = request->kind == PREFOS_PRIMAL_DUAL && p->factor.rows > 0;
     double *w = factor ? malloc((size_t) p->factor.rows * sizeof(double)) : NULL;
     PreFOSStatus status = PREFOS_NO_MEMORY;
-    if (!x || !y || !z || (factor && !w)) goto done;
+    if (!x || !y || !z || (multipliers && g > 0 && !affine_z) || (factor && !w))
+        goto done;
     if (factor) pf_factor_point(&p->factor, p->original.D, p->offset, in->x, w);
     for (int32_t k = 0; k < p->n_reduced; ++k)
     {
@@ -278,19 +334,23 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
         if (in->z) z[p->col_of[k]] = in->z[k];
     }
     for (int32_t r = 0; in->y && r < p->m_reduced; ++r) y[p->row_of[r]] = in->y[r];
-    PfRecoverState state = {request->kind, request->tolerance, x, y, z, w};
+    for (int32_t r = 0; affine_z && r < p->g_reduced; ++r)
+        affine_z[p->affine_of[r]] = in->affine_z[r];
+    PfRecoverState state = {.kind = request->kind,
+                            .tolerance = request->tolerance,
+                            .x = x,
+                            .y = y,
+                            .z = z,
+                            .w = w,
+                            .affine_z = affine_z};
     status = PREFOS_UNAVAILABLE;
     if (pf_replay(&p->tape, &state, request->face_normals) != PF_OK) goto done;
-    /* Affine cones are carried unchanged, so their multipliers are too. */
-    const int32_t affine_rows = p->original.G.rows;
-    if (affine_rows > 0 && out->affine_z)
-        memcpy(out->affine_z, in->affine_z, (size_t) affine_rows * sizeof(double));
-    if (request->kind == PREFOS_PRIMAL_DUAL || request->kind == PREFOS_FARKAS)
+    if (multipliers)
     {
-        pf_derive_z(&p->original, request->kind, x, y,
-                    affine_rows > 0 ? in->affine_z : NULL, z);
+        pf_derive_z(&p->original, request->kind, x, y, affine_z, z);
         memcpy(out->y, y, (size_t) m * sizeof(double));
         memcpy(out->z, z, (size_t) n * sizeof(double));
+        if (g > 0) memcpy(out->affine_z, affine_z, (size_t) g * sizeof(double));
     }
     if (request->kind != PREFOS_FARKAS)
         memcpy(out->x, x, (size_t) n * sizeof(double));
@@ -299,6 +359,7 @@ done:
     free(x);
     free(y);
     free(z);
+    free(affine_z);
     free(w);
     return status;
 }
@@ -334,6 +395,37 @@ static bool rule_stat(const PfScheduleStats *stats, const char *key, double *val
     return false;
 }
 
+/* A size of design §13 by key, for the input or, with the prefix reduced_, the
+ * reduced problem. */
+static bool size_stat(const PreFOSPresolver *p, const char *key, double *value)
+{
+    const char *prefix = "reduced_";
+    const bool reduced = strncmp(key, prefix, strlen(prefix)) == 0;
+    const PfSizes s = reduced ? p->reduced_sizes : sizes_of(&p->original);
+    const char *name = reduced ? key + strlen(prefix) : key;
+    const struct
+    {
+        const char *key;
+        double value;
+    } sizes[] = {
+        {"quadratic_nonzeros", s.quadratic_nonzeros},
+        {"affine_nonzeros", s.affine_nonzeros},
+        {"cones", s.cones},
+        {"cone_dimension", s.cone_dimension},
+        {"affine_cones", s.affine_cones},
+        {"affine_dimension", s.affine_dimension},
+        {"psd_order", s.psd_order},
+        {"psd_max_order", s.psd_max_order},
+    };
+    for (size_t k = 0; k < sizeof(sizes) / sizeof(sizes[0]); ++k)
+        if (strcmp(sizes[k].key, name) == 0)
+        {
+            *value = sizes[k].value;
+            return true;
+        }
+    return false;
+}
+
 PreFOSStatus prefos_stat(const PreFOSPresolver *p, const char *key, double *value)
 {
     if (!p || !key || !value) return PREFOS_INVALID;
@@ -358,6 +450,7 @@ PreFOSStatus prefos_stat(const PreFOSPresolver *p, const char *key, double *valu
             *value = plain[k].value;
             return PREFOS_OK;
         }
+    if (size_stat(p, key, value)) return PREFOS_OK;
     return rule_stat(&p->stats, key, value) ? PREFOS_OK : PREFOS_INVALID;
 }
 

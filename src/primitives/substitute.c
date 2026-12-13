@@ -19,8 +19,10 @@
  * by -(a_ij / a_j) b. The objective is rewritten with x_j = e_0 + e'x (design §7,
  * quadratic terms): with q column j of Q off the diagonal, q_jj its diagonal and r
  * column j of R, Q += e q' + q e' + q_jj e e', c += (c_j + q_jj e_0) e + e_0 q, c0
- * += c_j e_0 + q_jj e_0^2 / 2, R += r e' and h_R += e_0 r. What is left of the row,
- * s = sum_{k != j} a_k x_k = b - a_j x_j, carries the bounds of x_j:
+ * += c_j e_0 + q_jj e_0^2 / 2, R += r e' and h_R += e_0 r. With g column j of G,
+ * the rows of G that hold x_j receive the row as rows of A do, G += g e' and h +=
+ * e_0 g (design §7, G under fixing and substitution). What is left of the row, s =
+ * sum_{k != j} a_k x_k = b - a_j x_j, carries the bounds of x_j:
  *
  *   SUB_DROPPED  x_j has no finite bound, or, for pf_eliminate, none that its
  *                rows do not imply: the row says nothing more and goes;
@@ -30,11 +32,11 @@
  *                b - a_j l_j (in the order the sign of a_j gives): a bound row.
  *                pf_eliminate leaves out the bounds that the rows of x_j imply.
  *
- * Fill. The change of nnz(A) + nnz(upper triangle of Q) must not exceed the limit
- * of the call (design §8); R does not count. It is counted exactly, with the lookups
- * and the cancellations of the update itself, but only as far as the decision
- * needs: a singleton column, or a doubleton row, of a column outside Q cannot grow
- * A.
+ * Fill. The change of nnz(A) + nnz(upper triangle of Q) + nnz(G) must not exceed
+ * the limit of the call (design §8); R does not count. It is counted exactly, with
+ * the lookups and the cancellations of the update itself, but only as far as the
+ * decision needs: a singleton column, or a doubleton row, of a column outside Q
+ * cannot grow A or G.
  *
  * Record, everything as it was before the change:
  *
@@ -42,13 +44,16 @@
  *   (lower moved, previous lower bound of x_k) (upper moved, previous upper bound)
  *   (C, q_jj)
  *   (P, 0) (T, 0)  only for a column of Q or R, which the mode flags (SUB_QUADRATIC)
+ *   (U, 0)         only for a column of G, which the mode flags (SUB_AFFINE)
  *   (k, a_k)...    the C other entries of the row; x_k is the first one
  *   (i, a_ij)...   the other rows of column j
  *   (l, q_l)...    the P entries of q
  *   (t, r_t)...    the T entries of r
+ *   (t, g_t)...    the U entries of g
  *
- * A record of a column outside the quadratic terms has no q or r and ends with the
- * rows of column j, so that LP substitutions take no more room on the tape.
+ * A record of a column outside the quadratic terms and G has no q, r or g and ends
+ * with the rows of column j, so that LP substitutions take no more room on the
+ * tape.
  *
  * The two bound entries are (0, 0) unless the mode is SUB_MOVED; "moved" says that
  * the bound of x_k in the reduced problem came from x_j. The row, the column, q and
@@ -68,7 +73,9 @@
  *
  *     y_row = y' - (g_j + sum_{i != row} a_ij y_i) / a_j,   z_j = -a_j y',
  *
- * and the stationarity of x_j holds by construction. z_j is a normal to the bounds
+ * and the stationarity of x_j holds by construction; with G, g_j'ẑ joins the sum
+ * over the rows, the rows of G keeping their multipliers. z_j is a normal to the
+ * bounds
  * of x_j at x_j because y' is one to the sides (or the bounds of x_k) that came from
  * them: y' > 0 puts s at b - a_j l_j when a_j > 0, that is x_j at l_j, where z_j <
  * 0. For an inequality row, the bound of x_j that b's way implies is left out, so
@@ -85,12 +92,13 @@ enum
     SUB_DROPPED = 0,
     SUB_KEPT = 1,
     SUB_MOVED = 2,
-    SUB_MODE = 3,     /* the bits of the mode */
-    SUB_QUADRATIC = 4 /* flag: the record holds q and r */
+    SUB_MODE = 3,      /* the bits of the mode */
+    SUB_QUADRATIC = 4, /* flag: the record holds q and r */
+    SUB_AFFINE = 8     /* flag: the record holds g */
 };
 
-/* Entries of a record before the other entries of the row, and the two more of a
- * column of Q or R. */
+/* Entries of a record before the other entries of the row, the two more of a
+ * column of Q or R, and the one more of a column of G. */
 #define SUB_HEADER 6
 #define SUB_QUADRATIC_HEADER 2
 
@@ -100,10 +108,10 @@ typedef struct
     double pivot, rhs, cost, qjj;
     bool lower_moved, upper_moved;
     double previous_lower, previous_upper;
-    /* other entries of the row; other rows; q; r */
-    int64_t n_cols, n_rows, n_q, n_r;
-    const int32_t *col, *in_row, *partner, *factor_row;
-    const double *a, *a_in_row, *q, *r;
+    /* other entries of the row; other rows; q; r; g */
+    int64_t n_cols, n_rows, n_q, n_r, n_g;
+    const int32_t *col, *in_row, *partner, *factor_row, *affine_row;
+    const double *a, *a_in_row, *q, *r, *g;
 } SubRecord;
 
 static SubRecord decode(const PfRecord *r)
@@ -122,10 +130,13 @@ static SubRecord decode(const PfRecord *r)
     s.n_cols = r->idx[5];
     s.qjj = r->val[5];
     const bool quadratic = (r->idx[2] & SUB_QUADRATIC) != 0;
-    const int64_t header = SUB_HEADER + (quadratic ? SUB_QUADRATIC_HEADER : 0);
+    const bool affine = (r->idx[2] & SUB_AFFINE) != 0;
+    int64_t header = SUB_HEADER + (quadratic ? SUB_QUADRATIC_HEADER : 0);
     s.n_q = quadratic ? r->idx[SUB_HEADER] : 0;
     s.n_r = quadratic ? r->idx[SUB_HEADER + 1] : 0;
-    s.n_rows = r->len - header - s.n_cols - s.n_q - s.n_r;
+    s.n_g = affine ? r->idx[header] : 0;
+    header += affine;
+    s.n_rows = r->len - header - s.n_cols - s.n_q - s.n_r - s.n_g;
     s.col = r->idx + header;
     s.a = r->val + header;
     s.in_row = s.col + s.n_cols;
@@ -134,6 +145,8 @@ static SubRecord decode(const PfRecord *r)
     s.q = s.a_in_row + s.n_rows;
     s.factor_row = s.partner + s.n_q;
     s.r = s.q + s.n_q;
+    s.affine_row = s.factor_row + s.n_r;
+    s.g = s.r + s.n_r;
     return s;
 }
 
@@ -292,42 +305,27 @@ static PfStatus moved_bounds(const PfWorkspace *ws, int32_t k, double ak, double
 
 /* ---- Fill --------------------------------------------------------------- */
 
-/* The quadratic update from the lines of the row and of column j of Q, live. */
-static PfSubstitution live_update(const PfWorkspace *ws, int32_t j, int32_t row,
-                                  double pivot)
-{
-    PfSubstitution u = {0};
-    u.j = j;
-    u.pivot = pivot;
-    u.ne = pf_ws_row_len(ws, row);
-    u.col_e = pf_matrix_cols(&ws->A, row);
-    u.a = pf_matrix_vals(&ws->A, row);
-    if (ws->Q.rows == 0) return u;
-    u.qjj = pf_ws_quad(ws, j, j);
-    u.nq = pf_matrix_len(&ws->Q, j);
-    u.col_q = pf_matrix_cols(&ws->Q, j);
-    u.q = pf_matrix_vals(&ws->Q, j);
-    return u;
-}
-
-/* Whether the change of nnz(A) + nnz(upper triangle of Q) stays within `limit`.
- * The row goes, or keeps all but x_j; each other row i of x_j changes by its
- * combination with the row; Q loses the entries of x_j and changes by the update.
- * A combination adds at most the C - 1 columns of the row other than x_j and
- * removes x_j, so outside Q it is counted only when that bound does not settle it.
- * With `tiny` > 0 (pf_eliminate), every combination is counted, and none may write
- * an entry below `tiny` times the largest entry of its row: a chain of
- * eliminations would otherwise leave rows whose small entries carry less than the
- * tolerance of the row, from which the rules that compare with tolerances draw
- * wrong conclusions. Counting writes only the scratch. */
+/* Whether the change of nnz(A) + nnz(upper triangle of Q) + nnz(G) stays within
+ * `limit`. The row goes, or keeps all but x_j; each other row i of x_j, and each
+ * row of G that holds it, changes by its combination with the row; Q loses the
+ * entries of x_j and changes by the update. A combination adds at most the C - 1
+ * columns of the row other than x_j and removes x_j, so outside Q it is counted
+ * only when that bound does not settle it. With `tiny` > 0 (pf_eliminate), every
+ * combination is counted, and none may write an entry below `tiny` times the
+ * largest entry of its row: a chain of eliminations would otherwise leave rows
+ * whose small entries carry less than the tolerance of the row, from which the
+ * rules that compare with tolerances draw wrong conclusions. Counting writes only
+ * the scratch. */
 static bool change_within(PfWorkspace *ws, int32_t j, int32_t row, int32_t mode,
                           double pivot, int64_t limit, double tiny)
 {
     const int64_t len = pf_ws_row_len(ws, row), others = pf_ws_col_len(ws, j) - 1;
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
+    const int64_t in_g = pf_ws_col_affine_len(ws, j);
     int64_t budget = limit + (mode == SUB_KEPT ? 1 : len) + in_q;
-    if (!(tiny > 0.0) && in_q == 0 && others * (len - 2) <= budget) return true;
-    const PfSubstitution u = live_update(ws, j, row, pivot);
+    if (!(tiny > 0.0) && in_q == 0 && (others + in_g) * (len - 2) <= budget)
+        return true;
+    const PfSubstitution u = pf_live_substitution(ws, j, row, pivot);
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *a = pf_matrix_vals(&ws->AT, j);
     for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
@@ -337,6 +335,12 @@ static bool change_within(PfWorkspace *ws, int32_t j, int32_t row, int32_t mode,
         budget -= pf_ws_combine_fill(ws, rows[p], -a[p] / pivot, row, j,
                                      tiny > 0.0 ? &written : NULL);
         if (written.smallest < tiny * written.largest) return false;
+    }
+    if (in_g > 0)
+    {
+        const int64_t affine = pf_ws_affine_fill(ws, &u, tiny);
+        if (affine == INT64_MAX) return false;
+        budget -= affine;
     }
     return pf_ws_quad_fill(ws, &u, budget) <= budget;
 }
@@ -354,12 +358,15 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
     const double l = k >= 0 ? ws->col_lo[k] : 0.0, u = k >= 0 ? ws->col_hi[k] : 0.0;
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
     const int64_t in_r = ws->R.rows > 0 ? pf_matrix_len(&ws->RT, j) : 0;
+    const int64_t in_g = pf_ws_col_affine_len(ws, j);
     const double qjj = in_q > 0 ? pf_ws_quad(ws, j, j) : 0.0;
     const bool quadratic = in_q > 0 || in_r > 0;
     pf_tape_begin(tape, PF_REC_SUBSTITUTE);
     pf_tape_push(tape, j, eq->pivot);
     pf_tape_push(tape, row, eq->rhs);
-    pf_tape_push(tape, mode | (quadratic ? SUB_QUADRATIC : 0), ws->c[j]);
+    pf_tape_push(
+        tape, mode | (quadratic ? SUB_QUADRATIC : 0) | (in_g > 0 ? SUB_AFFINE : 0),
+        ws->c[j]);
     pf_tape_push(tape, k >= 0 && lower != l, l);
     pf_tape_push(tape, k >= 0 && upper != u, u);
     pf_tape_push(tape, (int32_t) (len - 1), qjj);
@@ -368,6 +375,7 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
         pf_tape_push(tape, (int32_t) (in_q - (qjj != 0.0)), 0.0);
         pf_tape_push(tape, (int32_t) in_r, 0.0);
     }
+    if (in_g > 0) pf_tape_push(tape, (int32_t) in_g, 0.0);
     for (int64_t p = 0; p < len; ++p)
         if (cols[p] != j) pf_tape_push(tape, cols[p], vals[p]);
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
@@ -381,7 +389,34 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
     for (int64_t p = 0; p < in_r; ++p)
         pf_tape_push(tape, pf_matrix_cols(&ws->RT, j)[p],
                      pf_matrix_vals(&ws->RT, j)[p]);
+    for (int64_t p = 0; p < in_g; ++p)
+        pf_tape_push(tape, pf_matrix_cols(&ws->GT, j)[p],
+                     pf_matrix_vals(&ws->GT, j)[p]);
     pf_tape_end(tape);
+}
+
+/* The substitution the record holds, its arrays the record's, which stay put while
+ * the matrices change. */
+static PfSubstitution recorded(const SubRecord *s)
+{
+    PfSubstitution u = {0};
+    u.j = s->j;
+    u.pivot = s->pivot;
+    u.rhs = s->rhs;
+    u.qjj = s->qjj;
+    u.ne = s->n_cols;
+    u.col_e = s->col;
+    u.a = s->a;
+    u.nq = s->n_q;
+    u.col_q = s->partner;
+    u.q = s->q;
+    u.nr = s->n_r;
+    u.row_r = s->factor_row;
+    u.r = s->r;
+    u.ng = s->n_g;
+    u.row_g = s->affine_row;
+    u.g = s->g;
+    return u;
 }
 
 /* The objective along x_j = e_0 + e'x, from the record: c_k += (c_j + q_jj e_0) e_k
@@ -402,20 +437,7 @@ static void rewrite_objective(PfWorkspace *ws, const SubRecord *s)
     for (int64_t p = 0; p < s->n_q && e0 != 0.0; ++p)
         pf_ws_add_cost(ws, s->partner[p], e0 * s->q[p]);
     if (s->n_q == 0 && s->qjj == 0.0 && s->n_r == 0) return;
-    PfSubstitution u = {0};
-    u.j = s->j;
-    u.pivot = s->pivot;
-    u.rhs = s->rhs;
-    u.qjj = s->qjj;
-    u.ne = s->n_cols;
-    u.col_e = s->col;
-    u.a = s->a;
-    u.nq = s->n_q;
-    u.col_q = s->partner;
-    u.q = s->q;
-    u.nr = s->n_r;
-    u.row_r = s->factor_row;
-    u.r = s->r;
+    const PfSubstitution u = recorded(s);
     pf_ws_update_quad(ws, &u);
     pf_ws_update_factor(ws, &u);
 }
@@ -435,6 +457,11 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
         const double scale = -s->a_in_row[p] / s->pivot;
         pf_ws_combine_rows(ws, i, scale, s->row, s->j);
         if (s->rhs != 0.0) pf_ws_shift_sides(ws, i, scale * s->rhs);
+    }
+    if (s->n_g > 0)
+    {
+        const PfSubstitution u = recorded(s);
+        pf_ws_update_affine(ws, &u);
     }
     if (s->mode == SUB_KEPT)
     {
@@ -618,7 +645,7 @@ static void restore_multipliers(const SubRecord *s, PfRecoverState *state,
                                 double gradient)
 {
     const double reduced = reduced_multiplier(s, state);
-    double force = gradient;
+    double force = gradient + pf_affine_gradient(state, s->n_g, s->affine_row, s->g);
     for (int64_t p = 0; p < s->n_rows; ++p)
         force += s->a_in_row[p] * state->y[s->in_row[p]];
     state->y[s->row] = reduced - force / s->pivot;

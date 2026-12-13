@@ -17,13 +17,13 @@
 
 /* ---- Activities --------------------------------------------------------- */
 
-PfActivity pf_activity_exact(const PfWorkspace *ws, int32_t i)
+PfActivity pf_line_activity(const PfWorkspace *ws, const PfMatrix *M, int32_t i)
 {
     PfActivity act = {0.0, 0.0, 0, 0, 0};
     PfAcc min = pf_acc(0.0), max = pf_acc(0.0);
-    const int32_t *cols = pf_matrix_cols(&ws->A, i);
-    const double *vals = pf_matrix_vals(&ws->A, i);
-    for (int64_t k = 0; k < pf_matrix_len(&ws->A, i); ++k)
+    const int32_t *cols = pf_matrix_cols(M, i);
+    const double *vals = pf_matrix_vals(M, i);
+    for (int64_t k = 0; k < pf_matrix_len(M, i); ++k)
     {
         const int32_t j = cols[k];
         const PfContribution part =
@@ -47,16 +47,9 @@ void pf_ws_refresh_activity(PfWorkspace *ws, int32_t i)
     ws->act[i] = pf_activity_exact(ws, i);
 }
 
-static void activity_add(PfActivity *act, PfContribution part, int32_t sign)
+void pf_ws_refresh_affine_activity(PfWorkspace *ws, int32_t r)
 {
-    if (part.min_inf)
-        act->inf_min += sign;
-    else
-        act->min += sign * part.min;
-    if (part.max_inf)
-        act->inf_max += sign;
-    else
-        act->max += sign * part.max;
+    ws->g_act[r] = pf_affine_activity_exact(ws, r);
 }
 
 /* Called once per row after incremental updates of `updates` entries: bounds the
@@ -73,6 +66,17 @@ static void activity_changed(PfWorkspace *ws, int32_t i, int64_t updates)
     else
         ws->act[i].updates = (int32_t) total;
     pf_changes_emit(&ws->changes, PF_ROW_ACTIVITY, i);
+}
+
+void pf_affine_activity_changed(PfWorkspace *ws, int32_t r, int64_t updates)
+{
+    const int64_t length = pf_matrix_len(&ws->G, r);
+    const int64_t total = ws->g_act[r].updates + updates;
+    if (total >= (length > PF_ACTIVITY_REFRESH ? length : PF_ACTIVITY_REFRESH))
+        pf_ws_refresh_affine_activity(ws, r);
+    else
+        ws->g_act[r].updates = (int32_t) total;
+    pf_changes_emit(&ws->changes, PF_AFFINE_ACTIVITY, r);
 }
 
 double pf_ws_min_activity_without(const PfWorkspace *ws, int32_t i, int32_t j,
@@ -112,9 +116,17 @@ void pf_ws_set_bounds(PfWorkspace *ws, int32_t j, double lo, double hi)
     for (int64_t k = 0; k < pf_matrix_len(&ws->AT, j); ++k)
     {
         PfActivity *act = &ws->act[rows[k]];
-        activity_add(act, pf_contribution(vals[k], old_lo, old_hi, tag), -1);
-        activity_add(act, pf_contribution(vals[k], lo, hi, new_tag), +1);
+        pf_activity_add(act, pf_contribution(vals[k], old_lo, old_hi, tag), -1);
+        pf_activity_add(act, pf_contribution(vals[k], lo, hi, new_tag), +1);
         activity_changed(ws, rows[k], 1);
+    }
+    for (int64_t k = 0; k < pf_ws_col_affine_len(ws, j); ++k)
+    {
+        const int32_t r = pf_matrix_cols(&ws->GT, j)[k];
+        const double g = pf_matrix_vals(&ws->GT, j)[k];
+        pf_activity_add(&ws->g_act[r], pf_contribution(g, old_lo, old_hi, tag), -1);
+        pf_activity_add(&ws->g_act[r], pf_contribution(g, lo, hi, new_tag), +1);
+        pf_affine_activity_changed(ws, r, 1);
     }
     pf_changes_emit(&ws->changes, PF_COL_BOUNDS, j);
 }
@@ -204,12 +216,12 @@ static bool set_entry(PfWorkspace *ws, int32_t i, int32_t col, int64_t k,
     const PfColTag tag = ws->col_tag[col];
     if (old != 0.0)
     {
-        activity_add(&ws->act[i], pf_contribution(old, lo, hi, tag), -1);
+        pf_activity_add(&ws->act[i], pf_contribution(old, lo, hi, tag), -1);
         pf_lock_update(&ws->locks[col], old, ws->row_tag[i], -1);
     }
     if (value != 0.0)
     {
-        activity_add(&ws->act[i], pf_contribution(value, lo, hi, tag), +1);
+        pf_activity_add(&ws->act[i], pf_contribution(value, lo, hi, tag), +1);
         pf_lock_update(&ws->locks[col], value, ws->row_tag[i], +1);
     }
     pf_changes_emit(&ws->changes, PF_COL_LOCKS, col);
@@ -225,7 +237,7 @@ void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value)
     if (!set_entry(ws, i, j, p < 0 ? -1 : p - ws->A.span[i].start, value, NULL))
         return;
     activity_changed(ws, i, 1);
-    pf_changes_emit(&ws->changes, PF_ROW_COEFS, i);
+    pf_coefs_changed(ws, i);
     if ((old == 0.0) != (value == 0.0))
         pf_changes_emit(&ws->changes, PF_ROW_SIZE, i);
 }
@@ -277,7 +289,7 @@ void pf_ws_combine_with(PfWorkspace *ws, int32_t target, double scale,
     /* The eliminated column goes even when the source lacks it. */
     if (eliminate >= 0 && !eliminated) combine_entry(&c, eliminate, 0.0, true);
     if (c.map) pf_matrix_gather(&ws->A, target, c.map);
-    pf_changes_emit(&ws->changes, PF_ROW_COEFS, target);
+    pf_coefs_changed(ws, target);
     pf_changes_emit(&ws->changes, PF_ROW_SIZE, target);
     activity_changed(ws, target, c.updates);
 }
@@ -379,6 +391,25 @@ static void remove_from_factor(PfWorkspace *ws, int32_t j)
     pf_matrix_clear_row(&ws->RT, j);
 }
 
+/* G loses column j: its entries leave the activities of their rows, with the
+ * current bounds of x_j, and the rows are reported. */
+static void remove_from_affine(PfWorkspace *ws, int32_t j, double lo, double hi,
+                               PfColTag tag)
+{
+    if (ws->GT.rows == 0) return;
+    const PfSpan span = ws->GT.span[j];
+    for (int64_t q = span.start; q < span.end; ++q)
+    {
+        const int32_t r = ws->GT.col[q];
+        pf_activity_add(&ws->g_act[r], pf_contribution(ws->GT.val[q], lo, hi, tag),
+                        -1);
+        pf_matrix_remove_twin(&ws->GT, &ws->G, q);
+        pf_affine_activity_changed(ws, r, 1);
+        pf_affine_coefs_changed(ws, r);
+    }
+    pf_matrix_clear_row(&ws->GT, j);
+}
+
 void pf_ws_remove_col(PfWorkspace *ws, int32_t j, PfColTag why)
 {
     if (!pf_ws_col_live(ws, j)) return;
@@ -388,14 +419,16 @@ void pf_ws_remove_col(PfWorkspace *ws, int32_t j, PfColTag why)
     for (int64_t q = span.start; q < span.end; ++q)
     {
         const int32_t i = ws->AT.col[q];
-        activity_add(&ws->act[i], pf_contribution(ws->AT.val[q], lo, hi, tag), -1);
+        pf_activity_add(&ws->act[i], pf_contribution(ws->AT.val[q], lo, hi, tag),
+                        -1);
         pf_matrix_remove_twin(&ws->AT, &ws->A, q);
         activity_changed(ws, i, 1);
         pf_changes_emit(&ws->changes, PF_ROW_SIZE, i);
-        pf_changes_emit(&ws->changes, PF_ROW_COEFS, i);
+        pf_coefs_changed(ws, i);
     }
     remove_from_q(ws, j);
     remove_from_factor(ws, j);
+    remove_from_affine(ws, j, lo, hi, tag);
     pf_matrix_clear_row(&ws->AT, j);
     ws->col_tag[j] |= why;
     --ws->live_cols;
@@ -424,8 +457,8 @@ void pf_ws_remove_row(PfWorkspace *ws, int32_t i)
 /* ---- Generated rows ----------------------------------------------------- */
 
 /* Room for row ws->m in the row vectors and in the position map, which covers the
- * rows as well as the columns. The room doubles; a realloc that fails leaves its
- * vector as it was. */
+ * rows as well as the columns and the rows of G. The room doubles; a realloc that
+ * fails leaves its vector as it was. */
 static bool room_for_row(PfWorkspace *ws)
 {
     if (ws->m < ws->row_capacity) return true;
@@ -441,15 +474,16 @@ static bool room_for_row(PfWorkspace *ws)
     if (tag) ws->row_tag = tag;
     PfActivity *act = realloc(ws->act, rows * sizeof(PfActivity));
     if (act) ws->act = act;
-    if (!lo || !hi || !tag || !act) return false;
-    const int32_t lines = ws->n > ws->row_capacity ? ws->n : ws->row_capacity;
-    const int32_t wider = ws->n > (int32_t) want ? ws->n : (int32_t) want;
-    if (wider > lines)
+    uint32_t *epoch = realloc(ws->epoch, rows * sizeof(uint32_t));
+    if (epoch) ws->epoch = epoch;
+    if (!lo || !hi || !tag || !act || !epoch) return false;
+    if ((int32_t) want > ws->scatter_lines)
     {
-        int32_t *scatter = realloc(ws->scatter, (size_t) wider * sizeof(int32_t));
+        int32_t *scatter = realloc(ws->scatter, rows * sizeof(int32_t));
         if (!scatter) return false;
-        for (int32_t k = lines; k < wider; ++k) scatter[k] = -1;
+        for (int32_t k = ws->scatter_lines; k < (int32_t) want; ++k) scatter[k] = -1;
         ws->scatter = scatter;
+        ws->scatter_lines = (int32_t) want;
     }
     ws->row_capacity = (int32_t) want;
     return true;
@@ -482,8 +516,9 @@ int32_t pf_ws_add_row(PfWorkspace *ws, double lo, double hi, int64_t len,
         pf_changes_emit(&ws->changes, PF_COL_LOCKS, cols[k]);
     }
     ws->act[i] = pf_activity_exact(ws, i);
+    ws->epoch[i] = 0;
     pf_changes_emit(&ws->changes, PF_ROW_SIZE, i);
-    pf_changes_emit(&ws->changes, PF_ROW_COEFS, i);
+    pf_coefs_changed(ws, i);
     pf_changes_emit(&ws->changes, PF_ROW_SIDES, i);
     pf_changes_emit(&ws->changes, PF_ROW_ACTIVITY, i);
     return i;

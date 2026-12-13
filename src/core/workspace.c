@@ -34,13 +34,17 @@ static PfStatus allocate_vectors(PfWorkspace *ws, const PfModel *model)
     ws->row_tag = zalloc(model->m, sizeof(PfRowTag));
     ws->col_tag = zalloc(model->n, sizeof(PfColTag));
     ws->act = zalloc(model->m, sizeof(PfActivity));
+    ws->epoch = zalloc(model->m, sizeof(uint32_t));
     ws->locks = zalloc(model->n, sizeof(PfLocks));
-    const int32_t lines = model->n > model->m ? model->n : model->m;
+    int32_t lines = model->n > model->m ? model->n : model->m;
+    if (model->G.rows > lines) lines = model->G.rows;
     ws->scatter = malloc((size_t) (lines > 0 ? lines : 1) * sizeof(int32_t));
+    ws->scatter_lines = lines;
     if (ws->scatter)
         for (int32_t k = 0; k < lines; ++k) ws->scatter[k] = -1;
     return ws->row_lo && ws->row_hi && ws->col_lo && ws->col_hi && ws->c &&
-                   ws->row_tag && ws->col_tag && ws->act && ws->locks && ws->scatter
+                   ws->row_tag && ws->col_tag && ws->act && ws->epoch && ws->locks &&
+                   ws->scatter
                ? PF_OK
                : PF_NO_MEMORY;
 }
@@ -62,9 +66,12 @@ static void tag_columns(PfWorkspace *ws, const PfModel *model)
         if (pf_matrix_len(&ws->Q, j) > 0) ws->col_tag[j] |= PF_COL_IN_Q;
 }
 
-/* Row tags, locks and activities, row by row; the activities are exact. */
+/* Row tags, locks and activities, row by row, and the activities of the rows of G;
+ * the activities are exact. */
 static void derive_rows(PfWorkspace *ws)
 {
+    for (int32_t r = 0; r < ws->G.rows; ++r)
+        ws->g_act[r] = pf_affine_activity_exact(ws, r);
     for (int32_t i = 0; i < ws->m; ++i)
     {
         const PfRowTag tag = pf_row_tags(ws->row_lo[i], ws->row_hi[i]);
@@ -88,10 +95,30 @@ static PfStatus create_factor(PfWorkspace *ws, const PfModel *model)
     return status == PF_OK && !ws->h_R ? PF_NO_MEMORY : status;
 }
 
-/* The model holds the input validated and sorted, so creation copies A row by row
- * into its room, sorting nothing, transposes it once into A', which links the
- * twins, and derives the tags, activities and locks in one pass over the columns
- * and one over the rows. */
+/* G row by row, G' its transpose, the offsets h, and the vectors of the rows of G.
+ */
+static PfStatus create_affine(PfWorkspace *ws, const PfModel *model)
+{
+    const PfCsr *G = &model->G;
+    PfStatus status =
+        pf_matrix_from_csr(&ws->G, G->rows, model->n, G->row_start, G->col, G->val);
+    if (status == PF_OK) status = pf_matrix_transpose(&ws->G, &ws->GT);
+    ws->h = copy_doubles(model->h, G->rows);
+    ws->g_act = zalloc(G->rows, sizeof(PfActivity));
+    ws->g_tag = zalloc(G->rows, sizeof(PfAffineTag));
+    ws->g_epoch = zalloc(G->rows, sizeof(uint32_t));
+    ws->live_g_rows = G->rows;
+    return status == PF_OK && (!ws->h || !ws->g_act || !ws->g_tag || !ws->g_epoch)
+               ? PF_NO_MEMORY
+               : status;
+}
+
+/* The model holds the input validated and sorted, so creation copies A (and G) row
+ * by row into its room, sorting nothing, transposes it once into A', which links
+ * the twins, fills the cone tables, and derives the tags, activities and locks in
+ * one pass over the columns and one over the rows. The affine orthant coordinates
+ * move to A afterwards, through the primitive that records it (restrict_cone,
+ * ORTHANT). */
 PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics *nm,
                       struct PfTape *tape)
 {
@@ -102,7 +129,7 @@ PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics 
     ws->n = ws->live_cols = model->n;
     ws->m = ws->m_input = ws->live_rows = ws->row_capacity = model->m;
     ws->c0 = model->c0;
-    ws->carried = model;
+    ws->input = model;
     ws->tape = tape;
     PfStatus status = allocate_vectors(ws, model);
     if (status == PF_OK)
@@ -114,6 +141,8 @@ PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics 
             pf_matrix_from_upper(&ws->Q, model->Q.rows > 0 ? model->n : 0,
                                  model->Q.row_start, model->Q.col, model->Q.val);
     if (status == PF_OK && model->R.rows > 0) status = create_factor(ws, model);
+    if (status == PF_OK && model->G.rows > 0) status = create_affine(ws, model);
+    if (status == PF_OK) status = pf_cones_create(&ws->cones, model);
     if (status != PF_OK) return status;
     tag_columns(ws, model);
     derive_rows(ws);
@@ -129,6 +158,14 @@ void pf_ws_destroy(PfWorkspace *ws)
     pf_matrix_destroy(&ws->R);
     pf_matrix_destroy(&ws->RT);
     free(ws->h_R);
+    pf_matrix_destroy(&ws->G);
+    pf_matrix_destroy(&ws->GT);
+    free(ws->h);
+    free(ws->g_act);
+    free(ws->g_tag);
+    free(ws->g_epoch);
+    pf_cones_free(&ws->cones);
+    free(ws->epoch);
     pf_changes_free(&ws->changes);
     free(ws->row_lo);
     free(ws->row_hi);
@@ -146,38 +183,98 @@ void pf_ws_destroy(PfWorkspace *ws)
 
 /* ---- Emission ----------------------------------------------------------- */
 
-/* A carried matrix with its columns renumbered; carried columns are never removed.
- */
-static PfStatus emit_carried(const PfCsr *in, const int32_t *col_map, int32_t n,
-                             PfCsr *out)
+/* The live cones of one kind, direct or affine, in index order. */
+static int32_t count_cones(const PfCones *c, bool affine)
 {
-    *out = (PfCsr) {in->rows, n, in->nnz, NULL, NULL, NULL};
-    if (in->rows == 0) return PF_OK;
-    out->row_start = zalloc(in->rows + 1, sizeof(int64_t));
-    out->col = zalloc(in->nnz, sizeof(int32_t));
-    out->val = copy_doubles(in->val, in->nnz);
-    if (!out->row_start || !out->col || !out->val) return PF_NO_MEMORY;
-    memcpy(out->row_start, in->row_start, (size_t) (in->rows + 1) * sizeof(int64_t));
-    for (int64_t k = 0; k < in->nnz; ++k) out->col[k] = col_map[in->col[k]];
+    int32_t count = 0;
+    for (int32_t k = 0; k < c->count; ++k)
+        count += c->cone[k].live && c->cone[k].affine == affine;
+    return count;
+}
+
+static PfCone cone_out(const PfConeInfo *cone)
+{
+    PfCone out = {cone->type, cone->dim, cone->order, cone->alpha, NULL};
+    return out;
+}
+
+/* The live direct cones in index order, their columns renumbered. */
+static PfStatus emit_direct(const PfWorkspace *ws, const int32_t *col_map,
+                            PfModel *out)
+{
+    const PfCones *c = &ws->cones;
+    out->n_cones = count_cones(c, false);
+    if (!(out->cones = zalloc(out->n_cones, sizeof(PfCone)))) return PF_NO_MEMORY;
+    int32_t at = 0;
+    for (int32_t k = 0; k < c->count; ++k)
+    {
+        const PfConeInfo *cone = &c->cone[k];
+        if (!cone->live || cone->affine) continue;
+        PfCone *to = &out->cones[at++];
+        *to = cone_out(cone);
+        if (!(to->index = malloc((size_t) cone->dim * sizeof(int32_t))))
+            return PF_NO_MEMORY;
+        const int32_t *coords = pf_cone_coords(c, k);
+        for (int32_t s = 0; s < cone->dim; ++s) to->index[s] = col_map[coords[s]];
+    }
     return PF_OK;
 }
 
-static PfStatus emit_cones(const PfCone *in, int32_t count, const int32_t *col_map,
-                           PfCone **out)
+/* The rows of G of the live affine cones in index order, each cone's in slot order,
+ * into `rows` unless NULL; returns their number. */
+static int32_t affine_rows(const PfWorkspace *ws, int32_t *rows)
 {
-    *out = zalloc(count, sizeof(PfCone));
-    if (!*out) return PF_NO_MEMORY;
-    for (int32_t k = 0; k < count; ++k)
+    const PfCones *c = &ws->cones;
+    int32_t count = 0;
+    for (int32_t k = 0; k < c->count; ++k)
     {
-        (*out)[k] = in[k];
-        (*out)[k].index = NULL;
-        if (!in[k].index) continue;
-        (*out)[k].index = malloc((size_t) in[k].dim * sizeof(int32_t));
-        if (!(*out)[k].index) return PF_NO_MEMORY;
-        for (int32_t s = 0; s < in[k].dim; ++s)
-            (*out)[k].index[s] = col_map[in[k].index[s]];
+        const PfConeInfo *cone = &c->cone[k];
+        if (!cone->live || !cone->affine) continue;
+        if (rows)
+            memcpy(rows + count, pf_cone_coords(c, k),
+                   (size_t) cone->dim * sizeof(int32_t));
+        count += cone->dim;
     }
+    return count;
+}
+
+PfStatus pf_ws_affine_map(const PfWorkspace *ws, int32_t **affine_of, int32_t *rows)
+{
+    *rows = affine_rows(ws, NULL);
+    if (!(*affine_of = zalloc(*rows, sizeof(int32_t)))) return PF_NO_MEMORY;
+    affine_rows(ws, *affine_of);
     return PF_OK;
+}
+
+/* The live affine cones in index order, with G and h: the rows of each cone in slot
+ * order, their columns renumbered. */
+static PfStatus emit_affine(const PfWorkspace *ws, const int32_t *col_map,
+                            PfModel *out)
+{
+    const PfCones *c = &ws->cones;
+    memset(&out->G, 0, sizeof(out->G));
+    out->G.cols = out->n;
+    out->n_affine = count_cones(c, true);
+    if (!(out->affine = zalloc(out->n_affine, sizeof(PfCone)))) return PF_NO_MEMORY;
+    int32_t at = 0;
+    for (int32_t k = 0; k < c->count; ++k)
+        if (c->cone[k].live && c->cone[k].affine)
+            out->affine[at++] = cone_out(&c->cone[k]);
+    int32_t rows;
+    int32_t *row_of = NULL;
+    PfStatus status = pf_ws_affine_map(ws, &row_of, &rows);
+    if (status == PF_OK && rows > 0)
+        status =
+            pf_matrix_to_csr(&ws->G, row_of, rows, col_map, out->n, false, &out->G);
+    if (status == PF_OK && rows > 0)
+    {
+        if ((out->h = zalloc(rows, sizeof(double))))
+            for (int32_t r = 0; r < rows; ++r) out->h[r] = ws->h[row_of[r]];
+        else
+            status = PF_NO_MEMORY;
+    }
+    free(row_of);
+    return status;
 }
 
 /* R with its columns renumbered, every row kept, and D; the offsets fold into the
@@ -194,7 +291,7 @@ static PfStatus emit_factor(const PfWorkspace *ws, const int32_t *col_map,
         pf_matrix_to_csr(&ws->R, row_of, rows, col_map, out->n, false, &out->R);
     free(row_of);
     if (status != PF_OK) return status;
-    const double *D = ws->carried->D;
+    const double *D = ws->input->D;
     if (!(out->D = copy_doubles(D, rows))) return PF_NO_MEMORY;
     for (int32_t t = 0; t < rows; ++t)
     {
@@ -207,25 +304,16 @@ static PfStatus emit_factor(const PfWorkspace *ws, const int32_t *col_map,
     return PF_OK;
 }
 
-static PfStatus emit_carried_data(const PfWorkspace *ws, const int32_t *col_map,
-                                  PfModel *out)
+/* R with D and the offsets folded, the direct cones, and the affine cones with G
+ * and h. */
+static PfStatus emit_terms(const PfWorkspace *ws, const int32_t *col_map,
+                           PfModel *out)
 {
-    const PfModel *carried = ws->carried;
     PfStatus status = PF_OK;
     out->R = (PfCsr) {0, out->n, 0, NULL, NULL, NULL};
     if (ws->R.rows > 0) status = emit_factor(ws, col_map, out);
-    if (status == PF_OK)
-        status = emit_carried(&carried->G, col_map, out->n, &out->G);
-    if (status == PF_OK && carried->G.rows > 0)
-        status = (out->h = copy_doubles(carried->h, carried->G.rows)) ? PF_OK
-                                                                      : PF_NO_MEMORY;
-    if (status == PF_OK)
-        status = emit_cones(carried->cones, carried->n_cones, col_map, &out->cones);
-    out->n_cones = out->cones ? carried->n_cones : 0;
-    if (status == PF_OK)
-        status =
-            emit_cones(carried->affine, carried->n_affine, col_map, &out->affine);
-    out->n_affine = out->affine ? carried->n_affine : 0;
+    if (status == PF_OK) status = emit_direct(ws, col_map, out);
+    if (status == PF_OK) status = emit_affine(ws, col_map, out);
     return status;
 }
 
@@ -272,7 +360,7 @@ PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *out, int32_t **col_of,
     status = pf_matrix_to_csr(&ws->A, rows, m, col_map, n, false, &out->A);
     if (status == PF_OK && ws->Q.rows > 0)
         status = pf_matrix_to_csr(&ws->Q, cols, n, col_map, n, true, &out->Q);
-    if (status == PF_OK) status = emit_carried_data(ws, col_map, out);
+    if (status == PF_OK) status = emit_terms(ws, col_map, out);
 done:
     free(col_map);
     if (status != PF_OK)
@@ -295,19 +383,107 @@ static bool activity_matches(const PfWorkspace *ws, int32_t i)
            fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
 }
 
-/* A, A', Q, R and R' hold valid storage, and every entry its twin. The scratch map
- * is clean. */
+/* A, A', Q, R, R', G and G' hold valid storage, and every entry its twin. The
+ * scratch map is clean. */
 static bool storage_valid(const PfWorkspace *ws)
 {
     if (!pf_matrix_check(&ws->A) || !pf_matrix_check(&ws->AT) ||
         !pf_matrix_check(&ws->Q) || !pf_matrix_twins(&ws->A, &ws->AT) ||
         !pf_matrix_twins(&ws->Q, &ws->Q) || !pf_matrix_check(&ws->R) ||
-        !pf_matrix_check(&ws->RT) || !pf_matrix_twins(&ws->R, &ws->RT))
+        !pf_matrix_check(&ws->RT) || !pf_matrix_twins(&ws->R, &ws->RT) ||
+        !pf_matrix_check(&ws->G) || !pf_matrix_check(&ws->GT) ||
+        !pf_matrix_twins(&ws->G, &ws->GT))
         return false;
-    const int32_t lines = ws->n > ws->m ? ws->n : ws->m;
-    for (int32_t k = 0; k < lines; ++k)
+    for (int32_t k = 0; k < ws->scatter_lines; ++k)
         if (ws->scatter[k] != -1) return false;
     return true;
+}
+
+static bool affine_activity_matches(const PfWorkspace *ws, int32_t r)
+{
+    const PfActivity have = ws->g_act[r], exact = pf_affine_activity_exact(ws, r);
+    const double tol = 1e-9 * (1.0 + fabs(exact.min) + fabs(exact.max));
+    return have.inf_min == exact.inf_min && have.inf_max == exact.inf_max &&
+           fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
+}
+
+/* Invariants 1 to 3 for G: a live row of G holds live columns only and its
+ * activity, a removed one nothing; a column is tagged as in G exactly when it is
+ * live with entries there. */
+static bool affine_valid(const PfWorkspace *ws)
+{
+    int32_t live = 0;
+    for (int32_t r = 0; r < ws->G.rows; ++r)
+    {
+        if (!pf_ws_affine_live(ws, r))
+        {
+            if (pf_ws_affine_len(ws, r) > 0) return false;
+            continue;
+        }
+        ++live;
+        const int32_t *cols = pf_matrix_cols(&ws->G, r);
+        for (int64_t p = 0; p < pf_ws_affine_len(ws, r); ++p)
+            if (!pf_ws_col_live(ws, cols[p])) return false;
+        if (!affine_activity_matches(ws, r)) return false;
+    }
+    for (int32_t j = 0; j < ws->n; ++j)
+    {
+        const bool entries = pf_ws_col_affine_len(ws, j) > 0;
+        if (!pf_ws_col_live(ws, j)
+                ? entries
+                : entries != ((ws->col_tag[j] & PF_COL_IN_G) != 0))
+            return false;
+    }
+    return live == ws->live_g_rows;
+}
+
+/* Whether coordinate x of live cone k, at slot s, is placed there: a live column
+ * tagged PF_COL_IN_CONE with infinite bounds, or a live row of G. */
+static bool coordinate_valid(const PfWorkspace *ws, int32_t k, int32_t s, int32_t x)
+{
+    const PfCones *c = &ws->cones;
+    if (c->cone[k].affine)
+        return x >= 0 && x < ws->G.rows && pf_ws_affine_live(ws, x) &&
+               c->row_cone[x] == k && c->row_slot[x] == s;
+    return x >= 0 && x < ws->n && pf_ws_col_live(ws, x) &&
+           (ws->col_tag[x] & PF_COL_IN_CONE) && isinf(ws->col_lo[x]) &&
+           ws->col_lo[x] < 0 && isinf(ws->col_hi[x]) && ws->col_hi[x] > 0 &&
+           c->col_cone[x] == k && c->col_slot[x] == s;
+}
+
+/* Invariant 6: every live cone lists its coordinates at their slots, a PSD cone as
+ * many as its order makes; every column tagged PF_COL_IN_CONE, and every live row
+ * of G, lies in a live cone. */
+static bool cones_valid(const PfWorkspace *ws)
+{
+    const PfCones *c = &ws->cones;
+    int32_t live = 0;
+    for (int32_t k = 0; k < c->count; ++k)
+    {
+        const PfConeInfo *cone = &c->cone[k];
+        if (!cone->live) continue;
+        ++live;
+        if (cone->dim < 1 ||
+            (cone->type == PREFOS_PSD &&
+             (int64_t) cone->dim != (int64_t) cone->order * (cone->order + 1) / 2))
+            return false;
+        const int32_t *coords = pf_cone_coords(c, k);
+        for (int32_t s = 0; s < cone->dim; ++s)
+            if (!coordinate_valid(ws, k, s, coords[s])) return false;
+    }
+    for (int32_t j = 0; j < ws->n; ++j)
+    {
+        const int32_t k = pf_cone_of_col(c, j);
+        if (((ws->col_tag[j] & PF_COL_IN_CONE) && pf_ws_col_live(ws, j)) !=
+            (k >= 0 && c->cone[k].live))
+            return false;
+    }
+    for (int32_t r = 0; r < ws->G.rows; ++r)
+    {
+        const int32_t k = pf_cone_of_row(c, r);
+        if (pf_ws_affine_live(ws, r) != (k >= 0 && c->cone[k].live)) return false;
+    }
+    return live == c->live;
 }
 
 /* A removed column has left Q and R, and a live one is tagged as in Q or R when it
@@ -323,7 +499,7 @@ static bool quad_tagged(const PfWorkspace *ws, int32_t j)
 
 bool pf_ws_check(const PfWorkspace *ws)
 {
-    if (!storage_valid(ws)) return false;
+    if (!storage_valid(ws) || !affine_valid(ws) || !cones_valid(ws)) return false;
     PfLocks *locks = zalloc(ws->n, sizeof(PfLocks));
     if (!locks) return false;
     bool ok = true;

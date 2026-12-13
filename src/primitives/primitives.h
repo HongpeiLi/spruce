@@ -43,7 +43,8 @@ static inline bool pf_empty_column(const PfWorkspace *ws, int32_t j)
            pf_matrix_len(&ws->Q, j) == 1 && pf_matrix_cols(&ws->Q, j)[0] == j;
 }
 
-/* x_j := value. */
+/* x_j := value; refused for a coordinate of a direct cone. A column of G leaves
+ * value times its column in h. */
 PfStatus pf_fix(PfWorkspace *ws, int32_t j, double value, PfFixReason why);
 
 /* Sets a bound of column j. A tighter bound must be implied by row `proof` and the
@@ -88,8 +89,9 @@ PfStatus pf_drop_row(PfWorkspace *ws, int32_t i, PfDropReason why,
  * the side of an equality row, or the side of an inequality row that the cost of
  * x_j, a linear singleton column, settles. The finite bounds of x_j that the row
  * does not imply become sides of the row, or bounds of the other column when the
- * row has two entries; the objective is rewritten along x_j (design §7). Rejected
- * when nnz(A) + nnz(upper triangle of Q) would grow by more than `fill_limit`. */
+ * row has two entries; the objective and the rows of G that hold x_j are rewritten
+ * along x_j (design §7). Rejected when nnz(A) + nnz(upper triangle of Q) + nnz(G)
+ * would grow by more than `fill_limit`. */
 PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
 
 /* Whether the cost of column j, a linear singleton of the inequality row `row`,
@@ -99,18 +101,18 @@ bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row);
 /* pf_substitute for EXHAUSTIVE elimination (design §8): `row` is an equality and
  * the pivot reaches nm.pivot of the largest entry of column j as well as of the
  * row. The bounds of x_j that its rows imply (pf_implied_sides) are left out: with
- * none left the row goes, otherwise it stays as a bound row. No combination may
- * write an entry below nm.tiny times the largest entry of its row. Rejected
- * otherwise, or beyond the fill limit (the kept row counted), with nothing
- * changed. */
+ * none left the row goes, otherwise it stays as a bound row. No combination, into a
+ * row of A or of G, may write an entry below nm.tiny times the largest entry of its
+ * row. Rejected otherwise, or beyond the fill limit (the kept row counted), with
+ * nothing changed. */
 PfStatus pf_eliminate(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
 
 /* Eliminates `count` columns as one decision (design §8): cols[k] through the
  * equality row rows[k], as pf_eliminate would take each with x_j implied free, so
- * that nothing of the rows is left, for members that do not
- * read what another writes: no row of a pivot column holds another pivot column,
- * and no two pivot columns share an entry of Q. Commits only when the change of
- * nnz(A) + nnz(upper triangle of Q) of the whole block, counted exactly before
+ * that nothing of the rows is left, for members that do not read what another
+ * writes: no row of a pivot column, in A or in G, holds another pivot column, and
+ * no two pivot columns share an entry of Q. Commits only when the change of nnz(A)
+ * + nnz(upper triangle of Q) + nnz(G) of the whole block, counted exactly before
  * anything is written, is at most `fill_limit`, and the composition keeps the
  * Hessian within nm.hessian_growth (eliminate_block.c); then applies the members in
  * order, one substitution record each. Rejected otherwise, with nothing changed. */
@@ -149,25 +151,26 @@ static inline bool pf_implied_free(const PfWorkspace *ws, int32_t j)
     return lower && upper;
 }
 
-/* A singleton column without finite bounds outside the quadratic terms, whose pivot
- * pf_substitute does not test: nothing of its row is left, no other row, nor Q or R,
- * receives it, and x_j, computed from the row in recovery, has no bound that a small
- * pivot could make it miss. */
+/* A singleton column without finite bounds outside the quadratic terms and G, whose
+ * pivot pf_substitute does not test: nothing of its row is left, no other row, nor
+ * Q, R or G, receives it, and x_j, computed from the row in recovery, has no bound
+ * that a small pivot could make it miss. */
 static inline bool pf_free_singleton(const PfWorkspace *ws, int32_t j)
 {
     return pf_ws_col_len(ws, j) == 1 && !pf_finite(ws->col_lo[j]) &&
-           !pf_finite(ws->col_hi[j]) && !pf_col_quadratic(ws->col_tag[j]);
+           !pf_finite(ws->col_hi[j]) && !pf_col_quadratic(ws->col_tag[j]) &&
+           !(ws->col_tag[j] & PF_COL_IN_G);
 }
 
 /* Whether x_j, with coefficient a, is an acceptable pivot of a row whose entries
  * reach `largest` in magnitude (x_j included) and whose other entries sum to
  * `others` in magnitude. The pivot must be a sizable part of the row; when other
- * rows receive the row, the substitution coefficients a_k / a_j, which scale their
- * entries, must sum to at most `growth`; and when Q or R receives it, the reduced
- * Hessian T'HT, T = [I; e'], whose entries grow by up to (1 + max |a_k / a_j|)^2
- * times the largest they combine, must stay within `hessian_growth`. A free
- * singleton column outside the quadratic terms needs none of it
- * (pf_free_singleton). */
+ * rows, of A or of G, receive the row, the substitution coefficients a_k / a_j,
+ * which scale their entries, must sum to at most `growth`; and when Q or R
+ * receives it, the reduced Hessian T'HT, T = [I; e'], whose entries grow by up to
+ * (1 + max |a_k / a_j|)^2 times the largest they combine, must stay within
+ * `hessian_growth`. A free singleton column outside the quadratic terms and G needs
+ * none of it (pf_free_singleton). */
 static inline bool pf_substitution_pivot(const PfWorkspace *ws, int32_t j, double a,
                                          double largest, double others)
 {
@@ -175,8 +178,9 @@ static inline bool pf_substitution_pivot(const PfWorkspace *ws, int32_t j, doubl
     const double pivot = fabs(a);
     if (pivot < ws->nm.pivot * largest) return false;
     const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
-    if ((pf_ws_col_len(ws, j) > 1 || quadratic) && others > ws->nm.growth * pivot)
-        return false;
+    const bool received =
+        pf_ws_col_len(ws, j) > 1 || quadratic || (ws->col_tag[j] & PF_COL_IN_G);
+    if (received && others > ws->nm.growth * pivot) return false;
     const double spread = 1.0 + largest / pivot;
     return !quadratic || spread * spread <= ws->nm.hessian_growth;
 }
@@ -200,6 +204,35 @@ PfStatus pf_fix_at_infinity(PfWorkspace *ws, int32_t j, PfSide side);
 PfStatus pf_project(PfWorkspace *ws, int32_t j, int64_t max_fill, int32_t max_rows,
                     int32_t max_pairs);
 
+/* How restrict_cone proves the face or section to which it reduces a cone (design
+ * §7, restrict_cone). */
+typedef enum
+{
+    PF_RESTRICT_ORTHANT = 0, /* affine cone k is an orthant: its rows go to A */
+    PF_RESTRICT_EXPOSED,     /* side `side` of row `row` of A exposes a face */
+    PF_RESTRICT_STRUCTURAL,  /* row `row` of G is empty with h exactly 0 */
+    PF_RESTRICT_SECTION,     /* a tail coordinate, or POW z, is zero (`row`) */
+    PF_RESTRICT_EMPTY,       /* coordinates in no term project out */
+    PF_RESTRICT_REDUNDANT    /* the extents of the rows of G lie inside the cone */
+} PfRestrictForm;
+
+typedef struct
+{
+    PfRestrictForm form;
+    int32_t row;
+    PfSide side;
+} PfConeProof;
+
+/* Reduces cone k to the face or section its proof establishes, exactly, on the
+ * stored data (design §7). Implemented so far: ORTHANT, which moves each row of
+ * affine cone k, an orthant (pf_cone_orthant), to A as g_r'x >= -h_r, and removes
+ * the cone; the other forms are rejected. */
+PfStatus pf_restrict_cone(PfWorkspace *ws, int32_t k, const PfConeProof *proof);
+
+/* restrict_cone ORTHANT of every live affine orthant cone: the last step of the
+ * build, before any rule runs (design §6.6, §6.7). */
+PfStatus pf_restrict_orthants(PfWorkspace *ws);
+
 /* ---- Proofs ------------------------------------------------------------- */
 
 /* Returns PF_INFEASIBLE when the activity of row i cannot meet its sides,
@@ -214,16 +247,21 @@ PfStatus pf_prove_unbounded_column(const PfWorkspace *ws, int32_t j);
 /* ---- Recovery ----------------------------------------------------------- */
 
 /* The point being recovered, in the workspace's index space: x and z over the
- * columns, y over the rows including generated ones. w = D(Rx + h_R) over the rows
- * of R, which fixing and substitution keep the same at every stage (design §7): the
- * part of the gradient that the factor term gives a column r of R is r'w. NULL
- * without R. */
+ * columns, y over the rows including generated ones, affine_z (the multipliers ẑ)
+ * over every row of G (design §10). w = D(Rx + h_R) over the rows of R, which fixing
+ * and substitution keep the same at every stage (design §7): the part of the
+ * gradient that the factor term gives a column r of R is r'w. w is NULL without R,
+ * and affine_z without G or for a request that does not use it. An inverse that
+ * cannot meet the request at the caller's tolerance, a repair that finds no
+ * multiplier (design §10), sets `failed`. */
 typedef struct
 {
     PreFOSRecovery kind;
     double tolerance;
     double *x, *y, *z;
     const double *w;
+    double *affine_z;
+    bool failed;
 } PfRecoverState;
 
 /* r'w for a column of R with the `count` entries (row, r); zero without R. */
@@ -235,6 +273,16 @@ static inline double pf_factor_gradient(const PfRecoverState *s, int64_t count,
     return sum;
 }
 
+/* g'ẑ for a column of G with the `count` entries (row of G, g); zero without ẑ. */
+static inline double pf_affine_gradient(const PfRecoverState *s, int64_t count,
+                                        const int32_t *row, const double *g)
+{
+    double sum = 0.0;
+    for (int64_t k = 0; s->affine_z && k < count; ++k)
+        sum += g[k] * s->affine_z[row[k]];
+    return sum;
+}
+
 typedef void (*PfUndo)(const PfRecord *record, PfRecoverState *state);
 
 enum
@@ -243,11 +291,15 @@ enum
     PF_CAN_DUAL = 1u << 1,      /* standard multipliers */
     PF_CAN_FACE_DUAL = 1u << 2, /* normals valid only on an exposed face */
     PF_CAN_FARKAS = 1u << 3,
-    PF_CAN_RAY = 1u << 4
+    PF_CAN_RAY = 1u << 4,
+    /* standard multipliers (DUAL, FARKAS) through a repair that may fail, setting
+     * PfRecoverState.failed (design §10) */
+    PF_CAN_REPAIR = 1u << 5
 };
 
 /* How each kind of record is inverted. An undo function may be NULL when it has
- * nothing to do; capabilities say which recoveries the record supports at all. */
+ * nothing to do; capabilities say which recoveries the records of the kind support
+ * at all. */
 typedef struct
 {
     const char *name;
@@ -256,5 +308,12 @@ typedef struct
 } PfRecordOps;
 
 const PfRecordOps *pf_record_ops(PfRecordKind kind);
+
+/* The recoveries one record supports: its kind's, or, for a kind whose records
+ * differ (the forms of restrict_cone, design §7), the record's own. */
+unsigned pf_record_capabilities(const PfRecord *record);
+
+/* Those of a record of restrict_cone, by its form. */
+unsigned pf_restrict_cone_capabilities(const PfRecord *record);
 
 #endif
