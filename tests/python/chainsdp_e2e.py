@@ -14,14 +14,19 @@ Routes (one JSON record each, appended to --jsonl):
              'chainsdp') in place of PreFOS 2, recovered with v1's prefos_postsolve_primal_dual
              as ChainSDP does: a check that the file bridge gives ChainSDP what its own route
              gives it, and v1's reduced nnz
+  brisk      chainsdp --presolve brisk -f MODEL      (BRISK's presolve and scaling around the
+             solve, postsolved inside ChainSDP; GIPM's committed route, so its own binary:
+             --brisk-chainsdp, a build with SOS_WITH_BRISK)
 
 Every point is audited on the original model by GIPM's tools/original_audit.py (canonical
 measures, pass below --audit-tolerance). ChainSDP runs in regress.py's environment (no SOS_*
 variables, MKL_THREADING_LAYER=GNU, MKL_NUM_THREADS=1; OMP_NUM_THREADS as given).
 
-Times: presolve_seconds (the presolver's create and presolve), conversion_seconds (v1: the
-route's in-memory mapping; prefos2: write_npz in Python), solve_seconds (ChainSDP's IPM,
-runtime_sec of its point or chainsdp_seconds of PREFOS_JSON), postsolve_seconds,
+Times: presolve_seconds (the presolver's create and presolve; brisk: BRISK's presolve and its
+numerical scaling), conversion_seconds (v1: the route's in-memory mapping; prefos2: write_npz
+in Python; brisk: marshalling and ChainSDP's conversion), solve_seconds (ChainSDP's IPM,
+runtime_sec of its point, chainsdp_seconds of PREFOS_JSON or chainsdp_native_solve_seconds of
+BRISK_JSON), postsolve_seconds,
 core_seconds = presolve + solve + postsolve, and wall_seconds of the ChainSDP process.
 ``--summarize`` prints a Markdown table of records (medians over repetitions).
 """
@@ -50,7 +55,7 @@ import prefos2  # noqa: E402
 from audit import audit  # noqa: E402
 from models import data_path, read_sos_npz  # noqa: E402
 
-ROUTES = ("none", "v1", "prefos2", "v1-bridge")
+ROUTES = ("none", "v1", "prefos2", "v1-bridge", "brisk")
 
 
 def load_original_audit(tools):
@@ -150,6 +155,34 @@ def route_none(args, out, auditor):
                       native_dual_residual=scalars.get("rel_dual_res"),
                       native_gap=scalars.get("rel_obj_gap"))
         record["core_seconds"] = record["solve_seconds"]
+        record.update(auditor(point))
+    else:
+        record["error"] = log[-2000:]
+    return record
+
+
+def route_brisk(args, out, auditor):
+    point = out / "brisk_point.npz"
+    code, wall, log = run_chainsdp([args.brisk_chainsdp, "--presolve", "brisk", "-f", args.model,
+                                    *args.solve, "-o", point], out / "brisk.log")
+    record = dict(exit=code, wall_seconds=wall, brisk_chainsdp_sha256=sha256(args.brisk_chainsdp))
+    match = re.search(r"^BRISK_JSON (\{.*\})$", log, re.M)
+    if match:
+        report = json.loads(match.group(1))
+        record["brisk_json"] = report
+        presolve = report["brisk_presolve_seconds"] + report["brisk_numeric_prepare_seconds"]
+        record.update(presolve_seconds=presolve,
+                      conversion_seconds=report["marshal_seconds"]
+                      + report["chainsdp_conversion_seconds"],
+                      solve_seconds=report["chainsdp_native_solve_seconds"],
+                      postsolve_seconds=report["postsolve_seconds"],
+                      input_seconds=report["input_seconds"],
+                      native_status=report["native_status"], iterations=report["iterations"],
+                      reduced_rows=report["reduced_rows"], reduced_brisk_blocks=report["reduced_blocks"],
+                      reduced_triplets=report["reduced_triplets"],
+                      core_seconds=presolve + report["chainsdp_native_solve_seconds"]
+                      + report["postsolve_seconds"])
+    if code == 0 and point.exists():
         record.update(auditor(point))
     else:
         record["error"] = log[-2000:]
@@ -297,6 +330,11 @@ def summarize(paths):
             # ChainSDP's route reports no nnz: v1-bridge maps the same reduced model.
             twin = groups.get((model, eps, route.replace("v1", "v1-bridge", 1)), [{}])[0]
             first["reduced_nnz"] = twin.get("reduced_nnz", "")
+        if route.startswith("brisk"):
+            # BRISK reports its reduced rows, blocks (its PSD blocks and one diagonal LP block, if
+            # any) and upper-triangle triplets with the objective's; ChainSDP gets no free columns.
+            first.update(reduced_nnz=first.get("reduced_triplets", ""), reduced_free=0,
+                         reduced_psd_blocks=first.get("reduced_brisk_blocks"))
         psd = first.get("reduced_psd_blocks") or first.get("reduced_psd_cones")
         iters = sorted({r.get("iterations") for r in group if r.get("iterations") is not None})
         status = sorted({str(r.get("native_status")) for r in group})
@@ -331,6 +369,7 @@ def main():
                         help="print a Markdown table of these records and exit")
     parser.add_argument("--model")
     parser.add_argument("--chainsdp")
+    parser.add_argument("--brisk-chainsdp", help="a ChainSDP built with SOS_WITH_BRISK (route brisk)")
     parser.add_argument("--gipm-tools", help="directory of original_audit.py")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--jsonl", type=Path)
@@ -362,6 +401,8 @@ def main():
     unknown = set(routes) - set(ROUTES)
     if unknown:
         parser.error(f"unknown routes {sorted(unknown)}")
+    if "brisk" in routes and not args.brisk_chainsdp:
+        parser.error("route brisk needs --brisk-chainsdp")
 
     auditor = Auditor(args.gipm_tools, args.model, args.audit_tolerance)
     common = dict(model=Path(args.model).name, host=socket.gethostname(), cpu=cpu_model(),
@@ -377,6 +418,8 @@ def main():
                 record = route_none(args, args.out, auditor)
             elif route == "v1":
                 record = route_v1(args, args.out, auditor)
+            elif route == "brisk":
+                record = route_brisk(args, args.out, auditor)
             else:
                 if sos is None:
                     read_start = time.perf_counter()

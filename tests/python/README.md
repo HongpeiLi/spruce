@@ -300,8 +300,10 @@ through an independent reader of ChainSDP's format (and with ChainSDP itself whe
 `chainsdp_e2e.py` runs one SOS model through ChainSDP without presolve (`none`), through
 `chainsdp --presolve prefos` (`v1`), through PreFOS 2's IPM preset and the bridge
 (`prefos2`, recovered by `prefos_recover`) and through v1 configured as ChainSDP does it and
-the bridge (`v1-bridge`, the check of the bridge), and audits every point with GIPM's
-`tools/original_audit.py`:
+the bridge (`v1-bridge`, the check of the bridge) and through `chainsdp --presolve brisk`
+(`brisk`: BRISK's presolve and scaling, postsolved inside ChainSDP; GIPM's committed route, so a
+second binary built with `SOS_WITH_BRISK`, `--brisk-chainsdp` or `BRISK_CHAINSDP`), and audits
+every point with GIPM's `tools/original_audit.py`:
 
 ```sh
 ROUTES=v1,prefos2 EPS_LIST="1e-7 1e-8" MODEL=$DATA_MF/PushT_MF_MF_N_30_stage.npz \
