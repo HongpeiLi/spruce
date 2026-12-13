@@ -7,6 +7,11 @@
 #
 #   sbatch --export=ALL,MODEL=/path/PushT_MF_MF_N_10_stage.npz tests/python/chainsdp_e2e.sbatch
 #
+# sbatch --export splits its list at commas, so ROUTES=v1,prefos2 inside it keeps only v1 (and
+# no error is raised); put such values in the environment instead:
+#
+#   ROUTES=v1,prefos2 MODEL=... sbatch --export=ALL tests/python/chainsdp_e2e.sbatch
+#
 # The environment file (ENV_FILE) sets PY, CHAINSDP, GIPM_TOOLS, PREFOS2_LIB, PREFOS_V1_LIB
 # and the library path of ChainSDP's build; OUT is where records and points go. One node type
 # (quest12) and one core count for every run; EXTRA is passed to chainsdp_e2e.py (--gpu,

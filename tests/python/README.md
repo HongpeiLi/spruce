@@ -304,15 +304,23 @@ the bridge (`v1-bridge`, the check of the bridge), and audits every point with G
 `tools/original_audit.py`:
 
 ```sh
-sbatch --export=ALL,MODEL=$DATA_MF/PushT_MF_MF_N_30_stage.npz,EPS_LIST="1e-7 1e-8" \
-    tests/python/chainsdp_e2e.sbatch                 # ENV_FILE: PY, CHAINSDP, GIPM_TOOLS, libraries
+ROUTES=v1,prefos2 EPS_LIST="1e-7 1e-8" MODEL=$DATA_MF/PushT_MF_MF_N_30_stage.npz \
+    sbatch --export=ALL tests/python/chainsdp_e2e.sbatch   # ENV_FILE: PY, CHAINSDP, GIPM_TOOLS, libraries
 $PY tests/python/chainsdp_e2e.py --summarize $OUT/*.jsonl
 ```
+
+(Not `--export=ALL,ROUTES=v1,prefos2`: sbatch splits that list at the comma and runs v1 only.)
 
 ChainSDP's tolerance applies to the equilibrated reduced problem, whose objective is the
 original's divided by cs (27 to 171 on the PushT models): the original relative gap comes
 out near cs times ChainSDP's, so `-e 1e-7` does not give 1e-6 on the original model after
 either presolve.
+
+ChainSDP's CPU cone loops (scaling, W^2) run in parallel only while no cone needs more than
+4096 doubles of scratch (src/cones/ipm_cone.c, `parallel_small_cones`), and its free
+variables form one SOC whose length counts: with 4096 or more free columns (PreFOS 2 on
+PushT MF N=100) every cone is scaled on one thread. Compare IPM times with that in mind;
+the `[profile]` line of each route's log splits them by phase.
 
 ## Conventions
 
