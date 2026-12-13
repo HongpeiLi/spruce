@@ -68,8 +68,13 @@ static void find(const PfContext *ctx)
          * is never asked about, nor does its activity settle anything. */
         const bool both = ws->act[i].inf_min > 0 && ws->act[i].inf_max > 0;
         if (both && (ws->row_tag[i] & PF_ROW_EQ) && pf_finite(lo)) continue;
+        /* The box part is finite on a side when the cone entries are all its
+         * infinite contributions: at least as many as the fewer side has. */
+        const int32_t least = ws->act[i].inf_min < ws->act[i].inf_max
+                                  ? ws->act[i].inf_min
+                                  : ws->act[i].inf_max;
         const int32_t entries =
-            ws->support && both ? pf_support_entries(ws, false, i) : 0;
+            ws->support && both ? pf_support_entries(ws, false, i, least) : 0;
         if (entries > 0)
         {
             min = extent_if_deciding(ws, i, PF_LOWER, entries);

@@ -56,29 +56,33 @@ struct PfSupport;
 struct PfSupport *pf_support_create(void);
 void pf_support_free(struct PfSupport *support);
 
-/* What the cache did: the rows whose slices it grouped (once per epoch), the
- * slices it tested, and the time spent grouping and testing. */
+/* What the cache did: the rows whose slices it grouped (once per epoch) and the
+ * slices it tested. It keeps no time: a clock read costs about as much as a small
+ * test. */
 typedef struct
 {
     int64_t fills, tests;
-    double seconds;
 } PfSupportStats;
 
 PfSupportStats pf_support_stats(const PfWorkspace *ws);
 
 /* ---- The cache ---------------------------------------------------------- */
 
-/* The cone entries of row i of A, or of row i of G when `affine`: counted at the
- * row's epoch, without a test. Zero without direct cones. */
-int32_t pf_support_entries(const PfWorkspace *ws, bool affine, int32_t i);
+/* The cone entries of row i of A, or of row i of G when `affine`, when it has at
+ * least `least` of them (any number when least <= 0): counted at the row's epoch,
+ * without a test. Fewer otherwise, and then perhaps not their number: the count
+ * stops once fewer is certain, and is kept only when it completes. Zero without
+ * direct cones. */
+int32_t pf_support_entries(const PfWorkspace *ws, bool affine, int32_t i,
+                           int32_t least);
 
-/* The cone entries of row i of A, or of G (pf_support_entries), and through
- * `refuted` what the cache already settles at the row's epoch without a test: bit
- * PF_LOWER set when a tested slice is not supported below, bit PF_UPPER when one is
- * not supported above. A side so refuted cannot decide anything about the row
- * until its epoch moves. */
+/* The cone entries of row i of A, or of G (pf_support_entries with `least`), and
+ * through `refuted` what the cache already settles at the row's epoch without a
+ * test: bit PF_LOWER set when a tested slice is not supported below, bit PF_UPPER
+ * when one is not supported above. A side so refuted cannot decide anything about
+ * the row until its epoch moves. */
 int32_t pf_support_known(const PfWorkspace *ws, bool affine, int32_t i,
-                         unsigned *refuted);
+                         int32_t least, unsigned *refuted);
 
 /* The slices of row i of A, or of G, at its epoch, tested when stale: their number,
  * and *slices pointing to them, in the order of their first entry in the row, valid

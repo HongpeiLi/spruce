@@ -7,7 +7,9 @@
  * slices with their supports, valid at the row's coefficient epoch.
  *
  * A row's entry holds the epoch it describes and what is known at that epoch: the
- * count of its cone entries (one pass, no test); its slices, grouped by cone, with
+ * count of its cone entries (one pass, no test, kept once it completes: a reader
+ * that needs at least so many stops the pass when fewer is certain); its slices,
+ * grouped by cone, with
  * the supports of those tested so far and the counts of those not supported on
  * each side; and the faces of its supported slices, classified. A reader that
  * finds the epoch moved starts the row afresh. The slices of a row are tested in
@@ -18,13 +20,13 @@
  * fit and takes new room at the end otherwise; the pool is copied without its dead
  * room when that exceeds the live room.
  *
- * Grouping takes two passes over the row, through a map over the cones that is
- * all -1 between groupings; each slice is tested on its own slots with
- * pf_geometry_support. Memory that cannot be had leaves a row unsupported on both
- * sides, which only costs reductions. */
+ * Grouping takes one pass over the row, through a map over the cones that is all
+ * -1 between groupings, and one over its cone entries when they lie on several
+ * cones; each slice is tested on its own slots with pf_geometry_support. Memory that
+ * cannot be had leaves a row unsupported on both sides, which only costs reductions.
+ */
 
 #include "support.h"
-#include "clock.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -65,11 +67,13 @@ struct PfSupport
     int64_t used, live, capacity; /* live: the room that rows hold */
     /* Scratch of a fill: per cone, the row's slice on it (-1 otherwise); per
      * slice its cone, the start of its entries among the grouped ones and the
-     * next place to fill; the grouped slots and values; a PSD face's indices. */
+     * next place to fill; per cone entry, in the row's order, its slice; the
+     * grouped slots and values, and room to group them in (swapped); a PSD face's
+     * indices. */
     int32_t *of_cone;
     int64_t cones;
-    int32_t *cone_of, *start, *next, *slot, *index;
-    double *val;
+    int32_t *cone_of, *start, *next, *slice_of, *slot, *slot_room, *index;
+    double *val, *val_room;
     int64_t room; /* of the arrays of entries */
     /* The row whose grouping the scratch holds, at its epoch: a row asked twice in
      * a row (both sides of propagation) is grouped once. */
@@ -112,9 +116,12 @@ void pf_support_free(struct PfSupport *s)
     free(s->cone_of);
     free(s->start);
     free(s->next);
+    free(s->slice_of);
     free(s->slot);
+    free(s->slot_room);
     free(s->index);
     free(s->val);
+    free(s->val_room);
     free(s->work.ints);
     free(s->work.doubles);
     free(s);
@@ -122,7 +129,7 @@ void pf_support_free(struct PfSupport *s)
 
 PfSupportStats pf_support_stats(const PfWorkspace *ws)
 {
-    const PfSupportStats none = {0, 0, 0.0};
+    const PfSupportStats none = {0, 0};
     return ws->support ? ws->support->stats : none;
 }
 
@@ -216,9 +223,12 @@ static bool scratch_for(struct PfSupport *s, int64_t entries, int64_t cones)
         if (!grow((void **) &s->cone_of, want, sizeof(int32_t)) ||
             !grow((void **) &s->start, want + 1, sizeof(int32_t)) ||
             !grow((void **) &s->next, want, sizeof(int32_t)) ||
+            !grow((void **) &s->slice_of, want, sizeof(int32_t)) ||
             !grow((void **) &s->slot, want, sizeof(int32_t)) ||
+            !grow((void **) &s->slot_room, want, sizeof(int32_t)) ||
             !grow((void **) &s->index, want, sizeof(int32_t)) ||
-            !grow((void **) &s->val, want, sizeof(double)))
+            !grow((void **) &s->val, want, sizeof(double)) ||
+            !grow((void **) &s->val_room, want, sizeof(double)))
             return false;
         s->room = want;
     }
@@ -250,7 +260,7 @@ static const PfMatrix *matrix_of(const PfWorkspace *ws, bool affine)
 
 /* The cache's lines of row i's sort, covering it and at its current epoch; NULL
  * when memory runs out. */
-static Lines *lines_of(const PfWorkspace *ws, bool affine, int32_t i)
+static inline Lines *lines_of(const PfWorkspace *ws, bool affine, int32_t i)
 {
     struct PfSupport *s = ws->support;
     Lines *l = affine ? &s->g : &s->a;
@@ -271,46 +281,75 @@ static PfConeShape shape_of(const PfConeInfo *cone)
     return shape;
 }
 
-static int32_t count_entries(const PfWorkspace *ws, bool affine, int32_t i)
+/* The cone entries of row i when it has at least `least`; fewer otherwise, perhaps
+ * not their number: the pass stops once more than len - least entries are box
+ * columns. *whole tells whether the pass completed. */
+static int32_t count_entries(const PfWorkspace *ws, bool affine, int32_t i,
+                             int32_t least, bool *whole)
 {
     const PfMatrix *M = matrix_of(ws, affine);
     const int32_t *cols = pf_matrix_cols(M, i);
-    int32_t entries = 0;
-    for (int64_t k = 0; k < pf_matrix_len(M, i); ++k)
-        entries += (ws->col_tag[cols[k]] & PF_COL_IN_CONE) != 0;
-    return entries;
+    const int64_t len = pf_matrix_len(M, i);
+    const PfColTag *tag = ws->col_tag;
+    int64_t boxes = 0;
+    *whole = true;
+    if (least <= 0)
+    {
+        for (int64_t k = 0; k < len; ++k) boxes += !(tag[cols[k]] & PF_COL_IN_CONE);
+        return (int32_t) (len - boxes);
+    }
+    const int64_t most = len - least; /* box entries that leave `least` */
+    for (int64_t k = 0; k < len; ++k)
+        if (!(tag[cols[k]] & PF_COL_IN_CONE) && ++boxes > most)
+        {
+            *whole = false;
+            return (int32_t) (k + 1 - boxes);
+        }
+    return (int32_t) (len - boxes);
 }
 
-/* The lines of row i at its epoch, its cone entries counted; NULL without memory. */
-static Lines *counted(const PfWorkspace *ws, bool affine, int32_t i)
+/* The lines of row i at its epoch, its cone entries counted when it has at least
+ * `least` (any number when least <= 0); NULL without memory, with *entries as
+ * count_entries gives it. */
+static inline Lines *counted(const PfWorkspace *ws, bool affine, int32_t i,
+                             int32_t least, int32_t *entries)
 {
     Lines *l = lines_of(ws, affine, i);
-    if (l && !(l->state[i] & COUNTED))
+    if (l && (l->state[i] & COUNTED))
     {
-        l->entries[i] = count_entries(ws, affine, i);
+        *entries = l->entries[i];
+        return l;
+    }
+    bool whole;
+    *entries = count_entries(ws, affine, i, least, &whole);
+    if (l && whole)
+    {
+        l->entries[i] = *entries;
         l->state[i] |= COUNTED;
     }
     return l;
 }
 
 int32_t pf_support_known(const PfWorkspace *ws, bool affine, int32_t i,
-                         unsigned *refuted)
+                         int32_t least, unsigned *refuted)
 {
     *refuted = 0;
     if (!ws->support) return 0;
-    const Lines *l = counted(ws, affine, i);
-    if (!l) return count_entries(ws, affine, i);
-    if (l->state[i] & GROUPED)
+    int32_t entries;
+    const Lines *l = counted(ws, affine, i, least, &entries);
+    if (l && (l->state[i] & GROUPED))
         *refuted = (l->below[i] > 0 ? 1u << PF_LOWER : 0u) |
                    (l->above[i] > 0 ? 1u << PF_UPPER : 0u);
-    return l->entries[i];
+    return entries;
 }
 
-int32_t pf_support_entries(const PfWorkspace *ws, bool affine, int32_t i)
+int32_t pf_support_entries(const PfWorkspace *ws, bool affine, int32_t i,
+                           int32_t least)
 {
     if (!ws->support) return 0;
-    const Lines *l = counted(ws, affine, i);
-    return l ? l->entries[i] : count_entries(ws, affine, i);
+    int32_t entries;
+    counted(ws, affine, i, least, &entries);
+    return entries;
 }
 
 /* Groups the cone entries of row i by cone, slices in the order of their first
@@ -331,7 +370,8 @@ static int32_t group(const PfWorkspace *ws, bool affine, int32_t i, int32_t entr
     const int32_t *cols = pf_matrix_cols(M, i);
     const double *vals = pf_matrix_vals(M, i);
     if (!scratch_for(s, entries, cones->count)) return -1;
-    int32_t slices = 0;
+    /* The cone entries in the row's order, each with its slice. */
+    int32_t slices = 0, e = 0;
     for (int64_t k = 0; k < len; ++k)
     {
         const int32_t j = cols[k];
@@ -346,6 +386,9 @@ static int32_t group(const PfWorkspace *ws, bool affine, int32_t i, int32_t entr
             s->start[t + 1] = 0;
         }
         ++s->start[t + 1];
+        s->slice_of[e] = t;
+        s->slot[e] = cones->col_slot[j];
+        s->val[e++] = vals[k];
     }
     s->start[0] = 0;
     for (int32_t t = 0; t < slices; ++t)
@@ -353,13 +396,19 @@ static int32_t group(const PfWorkspace *ws, bool affine, int32_t i, int32_t entr
         s->start[t + 1] += s->start[t];
         s->next[t] = s->start[t];
     }
-    for (int64_t k = 0; k < len; ++k)
+    if (slices > 1)
     {
-        const int32_t j = cols[k];
-        if (!(ws->col_tag[j] & PF_COL_IN_CONE)) continue;
-        const int32_t p = s->next[s->of_cone[cones->col_cone[j]]]++;
-        s->slot[p] = cones->col_slot[j];
-        s->val[p] = vals[k];
+        /* By slice, into the room, which then holds them. */
+        for (int32_t f = 0; f < e; ++f)
+        {
+            const int32_t p = s->next[s->slice_of[f]]++;
+            s->slot_room[p] = s->slot[f];
+            s->val_room[p] = s->val[f];
+        }
+        int32_t *slot = s->slot;
+        double *val = s->val;
+        s->slot = s->slot_room, s->val = s->val_room;
+        s->slot_room = slot, s->val_room = val;
     }
     for (int32_t t = 0; t < slices; ++t) s->of_cone[s->cone_of[t]] = -1;
     s->held.valid = true;
@@ -379,7 +428,7 @@ static PfSlice slice_at(const struct PfSupport *s, int32_t t)
 
 /* Whether the slices of row i tested so far answer `want`: one of them is not
  * supported toward PF_LOWER or PF_UPPER, or every slice is tested. */
-static bool answered(const Lines *l, int32_t i, int want)
+static inline bool answered(const Lines *l, int32_t i, int want)
 {
     if (!(l->state[i] & GROUPED)) return false;
     if (l->tested[i] == l->count[i]) return true;
@@ -393,7 +442,6 @@ static bool test_slices(const PfWorkspace *ws, bool affine, int32_t i, Lines *l,
 {
     if (answered(l, i, want)) return true;
     struct PfSupport *s = ws->support;
-    const double started = pf_seconds();
     const int32_t slices = group(ws, affine, i, l->entries[i]);
     if (slices < 0) return false;
     if (!(l->state[i] & GROUPED))
@@ -420,7 +468,6 @@ static bool test_slices(const PfWorkspace *ws, bool affine, int32_t i, Lines *l,
         ++l->tested[i];
         ++s->stats.tests;
     }
-    s->stats.seconds += pf_seconds() - started;
     return true;
 }
 
@@ -449,8 +496,9 @@ static bool classify(const PfWorkspace *ws, bool affine, int32_t i, Lines *l)
  * without cone entries, or without memory. */
 static Lines *tested(const PfWorkspace *ws, bool affine, int32_t i, int want)
 {
-    Lines *l = counted(ws, affine, i);
-    return l && l->entries[i] > 0 && test_slices(ws, affine, i, l, want) ? l : NULL;
+    int32_t entries;
+    Lines *l = counted(ws, affine, i, 0, &entries);
+    return l && entries > 0 && test_slices(ws, affine, i, l, want) ? l : NULL;
 }
 
 int32_t pf_support_slices(const PfWorkspace *ws, bool affine, int32_t i, bool faces,
@@ -466,11 +514,13 @@ int32_t pf_support_slices(const PfWorkspace *ws, bool affine, int32_t i, bool fa
 }
 
 /* Whether every slice of row i, counted by l, is supported toward `toward`. */
-static bool supported(const PfWorkspace *ws, bool affine, int32_t i, Lines *l,
-                      PfSide toward)
+static inline bool supported(const PfWorkspace *ws, bool affine, int32_t i, Lines *l,
+                             PfSide toward)
 {
     if (l->entries[i] == 0) return true;
-    if (!test_slices(ws, affine, i, l, (int) toward)) return false;
+    if (!answered(l, i, (int) toward) &&
+        !test_slices(ws, affine, i, l, (int) toward))
+        return false;
     return (toward == PF_LOWER ? l->below[i] : l->above[i]) == 0;
 }
 
@@ -478,16 +528,20 @@ bool pf_support_supported(const PfWorkspace *ws, bool affine, int32_t i,
                           PfSide toward)
 {
     if (!ws->support) return true;
-    Lines *l = counted(ws, affine, i);
-    return l ? supported(ws, affine, i, l, toward)
-             : count_entries(ws, affine, i) == 0;
+    int32_t entries;
+    Lines *l = counted(ws, affine, i, 0, &entries);
+    return l ? supported(ws, affine, i, l, toward) : entries == 0;
 }
 
 bool pf_support_covers(const PfWorkspace *ws, bool affine, int32_t i,
                        int32_t infinite, PfSide toward)
 {
-    Lines *l = infinite > 0 ? counted(ws, affine, i) : NULL;
-    return l && l->entries[i] == infinite && supported(ws, affine, i, l, toward);
+    /* Each cone entry is an infinite contribution: they are all of them only when
+     * they number at least `infinite`. */
+    if (infinite <= 0) return false;
+    int32_t entries;
+    Lines *l = counted(ws, affine, i, infinite, &entries);
+    return l && entries == infinite && supported(ws, affine, i, l, toward);
 }
 
 /* e_r in K_k*, by cone_geometry on the slice of one entry. */

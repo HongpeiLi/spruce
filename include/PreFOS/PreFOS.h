@@ -356,8 +356,7 @@ extern "C"
      *   "seconds", "rounds"   the presolve's time and level rounds
      *   "records"             the reductions on the tape, which recovery replays
      *   "faces"               input cones reduced to a proper face (prefos_faces)
-     *   "support_tests", "support_seconds"  cone slices tested, and the time to
-     *                                       group and test them (design §6.8)
+     *   "support_tests"       cone slices tested for support (design §6.8)
      * Per rule, by its name ("propagation", "elimination", ...):
      *   "<rule>.calls", "<rule>.plans", "<rule>.steps" (steps committed),
      *   "<rule>.rejected" (steps its primitives refused), "<rule>.nonzeros"

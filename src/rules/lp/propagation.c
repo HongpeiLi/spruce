@@ -342,9 +342,42 @@ static bool extent_is_box(const Propagation *p, const Line *row, const Extremes 
                                                   upper ? PF_UPPER : PF_LOWER));
 }
 
+/* Whether side `upper` (row_hi, else row_lo) of a row with `entries` cone entries
+ * is settled to say nothing before its extremes: it is infinite, or its box part
+ * has at most one infinite contribution in the workspace's activity, which the
+ * bounds of this call only lower, so that derive asks for its support in any case
+ * under expose_new_bounds, and a slice refutes it. */
+static bool side_silent(const Propagation *p, const Line *row, const PfActivity *act,
+                        int32_t entries, bool upper)
+{
+    if (!pf_finite(upper ? row->hi : row->lo)) return true;
+    if ((upper ? act->inf_min : act->inf_max) - entries > 1) return false;
+    return !pf_support_supported(p->ws, row->affine, row->index,
+                                 upper ? PF_LOWER : PF_UPPER);
+}
+
+/* Whether a row with cone entries says nothing, known before its extremes: a row
+ * of cone entries only bounds nothing and proves nothing (derive, extent_is_box);
+ * under expose_new_bounds, a row whose sides are both settled so (side_silent),
+ * asked in derive's order, row_hi first. Rows with fewer than two infinite
+ * contributions either way are left to their extremes, uncounted. */
+static bool silent(const Propagation *p, const Line *row)
+{
+    const PfWorkspace *ws = p->ws;
+    const PfActivity *act =
+        row->affine ? &ws->g_act[row->index] : &ws->act[row->index];
+    if (act->inf_min < 2 || act->inf_max < 2) return false;
+    const int32_t entries = pf_support_entries(ws, row->affine, row->index, 0);
+    if (entries == 0) return false;
+    if (entries == row->len) return true;
+    return p->expose && side_silent(p, row, act, entries, true) &&
+           side_silent(p, row, act, entries, false);
+}
+
 static void process_row(Propagation *p, int32_t id)
 {
     const Line row = line_of(p->ws, id);
+    if (p->conic && silent(p, &row)) return;
     if (pf_dbl_reserve(&p->lo, row.len) != PF_OK ||
         pf_dbl_reserve(&p->hi, row.len) != PF_OK)
     {
@@ -418,15 +451,17 @@ static void close_wave(Propagation *p)
 
 /* ---- The rule ----------------------------------------------------------- */
 
-/* Whether a row with `entries` cone entries, whose activity has `inf_min` and
- * `inf_max` infinite contributions, can say anything through side hi (its upper
- * side, finite) or lo: its box part has at most one infinite contribution on the
- * activity that side reads, and no slice tested at the row's epoch refutes the
- * support that side needs (`refuted`, pf_support_known). */
-static bool conic_promising(int32_t entries, unsigned refuted, int32_t inf_min,
-                            int32_t inf_max, bool hi, bool lo)
+/* Whether a row of `len` entries, `entries` of them in cones, whose activity has
+ * `inf_min` and `inf_max` infinite contributions, can say anything through side hi
+ * (its upper side, finite) or lo: it has a box column, its box part has at most
+ * one infinite contribution on the activity that side reads, and no slice tested
+ * at the row's epoch refutes the support that side needs (`refuted`,
+ * pf_support_known). A row of cone entries only bounds nothing, and its extent is
+ * never its box part (extent_is_box). */
+static bool conic_promising(int32_t entries, int64_t len, unsigned refuted,
+                            int32_t inf_min, int32_t inf_max, bool hi, bool lo)
 {
-    return entries > 0 &&
+    return entries > 0 && entries < len &&
            ((hi && inf_min - entries <= 1 && !(refuted & (1u << PF_LOWER))) ||
             (lo && inf_max - entries <= 1 && !(refuted & (1u << PF_UPPER))));
 }
@@ -440,9 +475,15 @@ static bool promising(const PfWorkspace *ws, int32_t i)
     const bool hi = pf_finite(ws->row_hi[i]), lo = pf_finite(ws->row_lo[i]);
     if ((hi && act->inf_min <= 1) || (lo && act->inf_max <= 1)) return true;
     if (!ws->support || !(hi || lo)) return false;
+    /* A finite side needs inf - 1 cone entries or more: the count stops once fewer
+     * is certain for each. */
+    const int32_t need_hi = hi ? act->inf_min - 1 : INT32_MAX;
+    const int32_t need_lo = lo ? act->inf_max - 1 : INT32_MAX;
     unsigned refuted;
-    const int32_t entries = pf_support_known(ws, false, i, &refuted);
-    return conic_promising(entries, refuted, act->inf_min, act->inf_max, hi, lo);
+    const int32_t entries = pf_support_known(
+        ws, false, i, need_hi < need_lo ? need_hi : need_lo, &refuted);
+    return conic_promising(entries, pf_ws_row_len(ws, i), refuted, act->inf_min,
+                           act->inf_max, hi, lo);
 }
 
 /* The same for row r of G as g_r'x >= -h_r, which needs e_r in K_k*. */
@@ -454,8 +495,10 @@ static bool affine_promising(const PfWorkspace *ws, int32_t r)
     const PfActivity *act = &ws->g_act[r];
     if (act->inf_max <= 1) return true;
     unsigned refuted;
-    const int32_t entries = pf_support_known(ws, true, r, &refuted);
-    return conic_promising(entries, refuted, 0, act->inf_max, false, true);
+    const int32_t entries =
+        pf_support_known(ws, true, r, act->inf_max - 1, &refuted);
+    return conic_promising(entries, pf_ws_affine_len(ws, r), refuted, 0,
+                           act->inf_max, false, true);
 }
 
 static bool enabled(const PfOptions *o)

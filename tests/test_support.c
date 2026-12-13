@@ -292,8 +292,9 @@ static int cache_epochs(void)
     CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
     PfWorkspace *ws = f.ws;
     CHECK(ws->support != NULL);
-    CHECK(pf_support_entries(ws, false, 0) == 2 &&
-          pf_support_entries(ws, false, 1) == 2);
+    CHECK(pf_support_entries(ws, false, 0, 0) == 2 &&
+          pf_support_entries(ws, false, 1, 3) < 3 && /* stops early, not kept */
+          pf_support_entries(ws, false, 1, 0) == 2);
     CHECK(tests_of(&f) == 0); /* counting tests nothing */
     const PfSliceInfo *s;
     CHECK(pf_support_slices(ws, false, 0, false, &s) == 1 && tests_of(&f) == 1);
