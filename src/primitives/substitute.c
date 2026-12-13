@@ -180,6 +180,7 @@ static SubRecord decode(const PfRecord *r)
 typedef struct
 {
     double pivot, rhs, lower, upper;
+    bool clipped; /* the record clips x_j (pf_clipped_singleton) */
 } Equation;
 
 /* x_j and the row, without their numbers: both live, x_j substitutable and in the
@@ -191,8 +192,10 @@ static bool eligible(const PfWorkspace *ws, int32_t j, int32_t row)
            pf_ws_row_len(ws, row) >= 2;
 }
 
-/* The pivot test of pf_substitution_pivot over the row. */
-static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a)
+/* The pivot test of pf_substitution_pivot over the row; *clipped, whether the
+ * record will clip x_j (pf_clipped_singleton), from the same pass. */
+static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a,
+                     bool *clipped)
 {
     const double *vals = pf_matrix_vals(&ws->A, row);
     double largest = 0.0, sum = 0.0;
@@ -201,6 +204,7 @@ static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a)
         largest = pf_max(largest, fabs(vals[k]));
         sum += fabs(vals[k]);
     }
+    *clipped = pf_clipped_singleton(ws, j, a, largest);
     return pf_substitution_pivot(ws, j, a, largest, sum - fabs(a));
 }
 
@@ -248,7 +252,7 @@ static PfStatus check(const PfWorkspace *ws, int32_t j, int32_t row, Equation *e
 {
     if (!eligible(ws, j, row)) return PF_REJECTED;
     const double a = pf_ws_coef(ws, row, j);
-    if (a == 0.0 || !pivot_ok(ws, j, row, a)) return PF_REJECTED;
+    if (a == 0.0 || !pivot_ok(ws, j, row, a, &eq->clipped)) return PF_REJECTED;
     eq->pivot = a;
     eq->lower = ws->col_lo[j];
     eq->upper = ws->col_hi[j];
@@ -269,7 +273,7 @@ bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row)
         (ws->row_tag[row] & PF_ROW_EQ) || pf_ws_col_len(ws, j) != 1)
         return false;
     const double a = pf_ws_coef(ws, row, j);
-    Equation eq = {a, 0.0, ws->col_lo[j], ws->col_hi[j]};
+    Equation eq = {a, 0.0, ws->col_lo[j], ws->col_hi[j], false};
     return a != 0.0 && inequality_side(ws, j, row, a, &eq);
 }
 
@@ -370,18 +374,6 @@ static bool change_within(PfWorkspace *ws, int32_t j, int32_t row, int32_t mode,
 
 /* ---- Record, then apply ------------------------------------------------- */
 
-/* Whether the record of x_j through `row` clips x_j into its bounds
- * (pf_clipped_singleton). */
-static bool clips(const PfWorkspace *ws, int32_t j, int32_t row, double pivot)
-{
-    if (!pf_unreceived_singleton(ws, j)) return false;
-    const double *vals = pf_matrix_vals(&ws->A, row);
-    double largest = 0.0;
-    for (int64_t k = 0; k < pf_ws_row_len(ws, row); ++k)
-        largest = pf_max(largest, fabs(vals[k]));
-    return pf_clipped_singleton(ws, j, pivot, largest);
-}
-
 static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
                    int32_t mode, double lower, double upper)
 {
@@ -396,7 +388,7 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
     const int64_t in_g = pf_ws_col_affine_len(ws, j);
     const double qjj = in_q > 0 ? pf_ws_quad(ws, j, j) : 0.0;
     const bool quadratic = in_q > 0 || in_r > 0;
-    const bool clipped = clips(ws, j, row, eq->pivot);
+    const bool clipped = eq->clipped;
     pf_tape_begin(tape, PF_REC_SUBSTITUTE);
     pf_tape_push(tape, j, eq->pivot);
     pf_tape_push(tape, row, eq->rhs);

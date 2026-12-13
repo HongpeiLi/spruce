@@ -591,10 +591,13 @@ static void enter(Scan *s, int32_t j, const Pair *pair)
  * bound to keep (pf_clipped_singleton), so its pair is a bound row, which waits. */
 static bool clipped_singleton(Scan *s, int32_t j)
 {
-    const int32_t i = pf_matrix_cols(&s->ws->AT, j)[0];
+    const PfWorkspace *ws = s->ws;
+    const int32_t i = pf_matrix_cols(&ws->AT, j)[0];
+    if (!(ws->row_tag[i] & PF_ROW_EQ) || !pf_unreceived_singleton(ws, j) ||
+        (!pf_finite(ws->col_lo[j]) && !pf_finite(ws->col_hi[j])))
+        return false; /* the row is read only for a column that may be one */
     read_row(s, i);
-    return pf_clipped_singleton(s->ws, j, pf_matrix_vals(&s->ws->AT, j)[0],
-                                s->largest[i]);
+    return pf_clipped_singleton(ws, j, pf_matrix_vals(&ws->AT, j)[0], s->largest[i]);
 }
 
 /* Screens column j with each of its rows and keeps its best PF_ELIMINATION_TRIES
