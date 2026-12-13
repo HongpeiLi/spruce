@@ -271,9 +271,11 @@ static int fixing(void)
     return 0;
 }
 
-/* A row that meets its side within tolerance but implies, through a small
- * coefficient, bounds past the other bounds of its columns fixes them rather than
- * proving infeasibility:  1e-6 x0 + x1 <= 1, x0 in [0, 5], x1 in [1 + 1e-8, 5]. */
+/* A row that meets its side within its tolerance but implies bounds past the
+ * other bounds of its columns proves no infeasibility. Past them within a column's
+ * tolerance, the column closes; further past, through a small coefficient, the
+ * excess is the row's tolerance divided by the coefficient, which bounds nothing
+ * (design §11):  1e-6 x0 + x1 <= 1, x0 in [0, 5], x1 in [1 + 1e-8, 5]. */
 static int tolerance_fix(void)
 {
     Fixture f;
@@ -283,7 +285,7 @@ static int tolerance_fix(void)
     test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f, PREFOS_PRESET_FIRST_ORDER) == 0);
     CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
-    CHECK(f.ws->col_hi[0] == 0.0 && f.ws->col_hi[1] == f.ws->col_lo[1]);
+    CHECK(f.ws->col_hi[0] == 5.0 && f.ws->col_hi[1] == f.ws->col_lo[1]);
     CHECK(pf_ws_check(f.ws));
     close_fixture(&f);
     return 0;

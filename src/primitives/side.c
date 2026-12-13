@@ -57,8 +57,13 @@ static PfStatus check_tighten(const PfWorkspace *ws, int32_t i, PfSide side,
     if (side == PF_UPPER ? pf_lt(*value, other, &ws->nm)
                          : pf_gt(*value, other, &ws->nm))
         return PF_INFEASIBLE;
-    if (pf_eq(*value, other, &ws->nm))
-        *value = other; /* the row becomes an equality */
+    /* The row becomes an equality when the sides cross, within tolerance (row p
+     * relaxed by the excess), or coincide up to rounding; sides that agree only
+     * within tolerance stay apart, as closing them would cut the problem (design
+     * §11). */
+    if (side == PF_UPPER ? pf_closed(other, *value, &ws->nm)
+                         : pf_closed(*value, other, &ws->nm))
+        *value = other;
     return PF_OK;
 }
 

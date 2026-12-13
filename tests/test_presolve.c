@@ -194,6 +194,90 @@ static int cleanup_after_medium(void)
     return 0;
 }
 
+/* Presolves t in both presets, with doubleton equations and without, and checks
+ * that each solves it at `optimum` with a recovered point that meets its KKT
+ * conditions to `kkt`. */
+static int solved_at(const TestProblem *t, double optimum, double kkt)
+{
+    for (int k = 0; k < 4; ++k)
+    {
+        PreFOSOptions *o = prefos_options_create(k < 2 ? PREFOS_PRESET_IPM
+                                                       : PREFOS_PRESET_FIRST_ORDER);
+        CHECK(o &&
+              prefos_options_set(o, "rule_doubleton_equations", k % 2) == PREFOS_OK);
+        PreFOSPresolver *p = NULL;
+        CHECK(prefos_create(&t->p, o, &p) == PREFOS_OK);
+        prefos_options_free(o);
+        CHECK(prefos_presolve(p) == PREFOS_OK);
+        const PreFOSProblem *reduced = prefos_reduced(p);
+        CHECK(reduced && reduced->n == 0 && fabs(reduced->c0 - optimum) <= 1e-12);
+        double x[T_MAX], y[T_MAX], z[T_MAX], objective = 0.0;
+        const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
+        const PreFOSPointView none = {NULL, NULL, NULL, NULL};
+        PreFOSPoint original = {x, y, z, NULL};
+        CHECK(prefos_recover(p, &request, &none, &original) == PREFOS_OK);
+        for (int32_t j = 0; j < t->p.n; ++j) objective += t->p.c[j] * x[j];
+        CHECK(fabs(objective - optimum) <= 1e-12 && test_kkt(&t->p, x, y, z) <= kkt);
+        prefos_free(p);
+    }
+    return 0;
+}
+
+/* Bounds read off a row through a tiny coefficient (design §11):
+ *   min -x1  s.t.  -x0 + 4.78e-12 x1 + 1e-12 x2 = 0,  x0 + x1 + x2 <= 20,
+ *   x0 - x1 + x2 >= -20,  x0 in [-4, 2], x1 in [1, 10.4], x2 in [0, 1].
+ * The first row confines x0 to [4.78e-12, 5.07e-11], whose ends agree within
+ * tolerance. Fixing x0 at either end fixes x1 = x0 / 4.78e-12 with it, an error of
+ * 1e-11 in x0 becoming one of order 1 in x1: at the lower end the optimum is -1.
+ * The optimum is -10.4, at x1 = 10.4. */
+static int tiny_coefficient(void)
+{
+    TestProblem t;
+    const double A[] = {-1, 4.78e-12, 1e-12, 1, 1, 1, 1, -1, 1};
+    const double rl[] = {0, -INFINITY, -20}, ru[] = {0, 20, INFINITY};
+    const double cl[] = {-4, 1, 0}, cu[] = {2, 10.4, 1}, c[] = {0, -1, 0};
+    test_problem(&t, 3, 3, A, rl, ru, cl, cu, c);
+    return solved_at(&t, -10.4, 1e-10);
+}
+
+/* The same through a chain of rows t_i = a_i y_i, as db-plate-yield-line has them:
+ *   min -y0  s.t.  -t_i + a_i y_i = 0 (i < 3),  y0 + y1 + y2 = 4.707,
+ *   t0 + t1 + t2 <= 1,  t in [-1, 1]^3,  y in [-5.2, 5.2]^3,
+ * with a = (4.78e-12, 1e-12, 3e-10). Row i confines t_i to [-5.2 a_i, 5.2 a_i];
+ * closing it at an end fixed y_i at -5.2 or 5.2, where the sum cannot be met, and
+ * the problem was found infeasible. The optimum is -5.2. Without doubletons, row i
+ * is then dropped as met within tolerance by every point of the bounds, so the
+ * recovered t_i meets it to 10.4 a_i, 3.1e-9, only. */
+static int tiny_coefficient_chain(void)
+{
+    enum
+    {
+        M = 5,
+        N = 6
+    };
+    const double a[] = {4.78e-12, 1e-12, 3e-10};
+    double A[M * N] = {0}, rl[M], ru[M], cl[N], cu[N], c[N] = {0};
+    for (int i = 0; i < 3; ++i)
+    {
+        A[i * N + i] = -1.0;
+        A[i * N + 3 + i] = a[i];
+        A[3 * N + 3 + i] = 1.0;
+        A[4 * N + i] = 1.0;
+        rl[i] = ru[i] = 0.0;
+        cl[i] = -1.0;
+        cu[i] = 1.0;
+        cl[3 + i] = -5.2;
+        cu[3 + i] = 5.2;
+    }
+    rl[3] = ru[3] = 4.707;
+    rl[4] = -INFINITY;
+    ru[4] = 1.0;
+    c[3] = -1.0;
+    TestProblem t;
+    test_problem(&t, M, N, A, rl, ru, cl, cu, c);
+    return solved_at(&t, -5.2, 1e-8);
+}
+
 static int options(void)
 {
     PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_FIRST_ORDER);
@@ -221,6 +305,8 @@ int main(void)
     RUN(farkas, failures);
     RUN(statuses, failures);
     RUN(cleanup_after_medium, failures);
+    RUN(tiny_coefficient, failures);
+    RUN(tiny_coefficient_chain, failures);
     RUN(options, failures);
     return failures != 0;
 }

@@ -242,7 +242,7 @@ static bool relaxable(const PfWorkspace *ws, int32_t j)
     const double lo = ws->col_lo[j], hi = ws->col_hi[j];
     return pf_ws_col_live(ws, j) && !(ws->col_tag[j] & PF_COL_IN_CONE) &&
            pf_ws_col_len(ws, j) > 0 && (pf_finite(lo) || pf_finite(hi)) &&
-           !(pf_finite(lo) && pf_eq(lo, hi, &ws->nm));
+           !pf_closed(lo, hi, &ws->nm);
 }
 
 static bool enabled(const PfOptions *o)

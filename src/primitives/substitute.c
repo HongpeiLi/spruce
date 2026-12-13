@@ -308,8 +308,12 @@ static int32_t mode_of(const PfWorkspace *ws, int32_t j, int32_t row,
     return SUB_KEPT;
 }
 
-/* The bounds of x_k once a_k x_k = s takes the interval [lo, hi] of s. A bound that
- * crosses the other one proves infeasibility; within tolerance it closes x_k. */
+/* The bounds of x_k once a_k x_k = s takes the interval [lo, hi] of s. Bounds that
+ * cross within x_k's tolerance close x_k (the row relaxed by what it misses).
+ * Further apart, they prove infeasibility when a_k x_k cannot meet [lo, hi] within
+ * the row's tolerance; otherwise the excess is that tolerance divided by a small
+ * a_k, which says nothing on x_k's scale, and the substitution is refused (design
+ * §11). */
 static PfStatus moved_bounds(const PfWorkspace *ws, int32_t k, double ak, double lo,
                              double hi, double *lower, double *upper)
 {
@@ -321,7 +325,14 @@ static PfStatus moved_bounds(const PfWorkspace *ws, int32_t k, double ak, double
     if (lowered) u = from_hi;
     if (l > u)
     {
-        if (pf_gt(l, u, &ws->nm)) return PF_INFEASIBLE;
+        if (pf_gt(l, u, &ws->nm))
+        {
+            const double at_lo = ak * ws->col_lo[k], at_hi = ak * ws->col_hi[k];
+            return pf_le(pf_min(at_lo, at_hi), hi, &ws->nm) &&
+                           pf_le(lo, pf_max(at_lo, at_hi), &ws->nm)
+                       ? PF_REJECTED
+                       : PF_INFEASIBLE;
+        }
         if (raised && !lowered)
             l = u;
         else

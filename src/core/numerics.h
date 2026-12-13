@@ -139,6 +139,32 @@ PF_HD static inline bool pf_eq(double a, double b, const PfNumerics *nm)
     return pf_le(a, b, nm) && pf_le(b, a, nm);
 }
 
+/* ---- Residues ------------------------------------------------------------ */
+
+/* The rounding residue of a value computed from terms whose magnitudes sum to
+ * `magnitude`: what pf_acc_value takes for zero. A restriction of the problem is
+ * exact only up to it (design §11): the tolerance relaxes, it never closes. */
+PF_HD static inline double pf_residue(double magnitude, const PfNumerics *nm)
+{
+    return nm->cancellation * magnitude;
+}
+
+/* a and b are one value up to the residue of a computation of that magnitude. */
+PF_HD static inline bool pf_coincide(double a, double b, double magnitude,
+                                     const PfNumerics *nm)
+{
+    return fabs(a - b) <= pf_residue(magnitude, nm);
+}
+
+/* Whether the interval [lo, hi] is a point: its ends are finite and coincide up to
+ * rounding, or cross, which the input check and the primitives admit only within
+ * tolerance. An interval the tolerance alone closes stays open. */
+PF_HD static inline bool pf_closed(double lo, double hi, const PfNumerics *nm)
+{
+    return isfinite(lo) && isfinite(hi) &&
+           hi - lo <= pf_residue(pf_max(fabs(lo), fabs(hi)), nm);
+}
+
 /* Whether a new lower bound improves on the current one enough to be worth
  * recording. */
 PF_HD static inline bool pf_improves_lower(double proposed, double current,

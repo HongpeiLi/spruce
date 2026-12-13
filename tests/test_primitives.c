@@ -92,18 +92,24 @@ static int fix_column(void)
     return 0;
 }
 
-/* Bounds within tolerance of each other: the column is fixed between them. Its value
+/* Bounds that coincide up to rounding: the column is fixed between them. Its value
  * leaves the sides, and its bounds as they are leave the activities, exactly here
- * since the numbers are binary fractions. x0 in [1, 1 + 2^-40] is fixed at
- * 1 + 2^-41 in min x1  s.t.  2 x0 + x1 >= 1,  x0 - x1 <= 3,  x1 in [0, 10]. */
+ * since the numbers are binary fractions. x0 in [1, 1 + 2^-47] is fixed at
+ * 1 + 2^-48 in min x1  s.t.  2 x0 + x1 >= 1,  x0 - x1 <= 3,  x1 in [0, 10]. Bounds
+ * that agree only within tolerance, [1, 1 + 2^-40], are not fixed (design §11). */
 static int fix_between_bounds(void)
 {
     Fixture f;
-    const double hi = 1.0 + 0x1p-40, v = 1.0 + 0x1p-41;
+    const double apart = 1.0 + 0x1p-40, hi = 1.0 + 0x1p-47, v = 1.0 + 0x1p-48;
     const double A[] = {2, 1, 1, -1};
     const double rl[] = {1, -INFINITY}, ru[] = {INFINITY, 3};
-    const double cl[] = {1, 0}, cu[] = {hi, 10}, c[] = {0, 1};
+    const double cl[] = {1, 0}, cu[] = {apart, 10}, c[] = {0, 1};
     test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_fix(f.ws, 0, v, PF_FIX_BOUNDS) == PF_REJECTED && f.tape.count == 0);
+    close_fixture(&f);
+    const double close[] = {hi, 10};
+    test_problem(&f.t, 2, 2, A, rl, ru, cl, close, c);
     CHECK(open_fixture(&f) == 0);
     CHECK(f.ws->act[0].min == 2.0 && f.ws->act[0].max == 2.0 * hi + 10.0);
     CHECK(pf_fix(f.ws, 0, v, PF_FIX_BOUNDS) == PF_OK);
@@ -333,20 +339,31 @@ static int infeasibility(void)
 }
 
 /* A bound past the other bound of its column is judged at the scale of its proof
- * row. x in [1, 2]; at x = 1, row 0 (1e-6 x0 <= 0.9999e-6) is violated by 1e-10,
- * within its tolerance, and row 1 (1e-3 x1 <= 0.999e-3) by 1e-6, beyond it. */
+ * row and at that of the column. x in [1, 2]; at x = 1, row 1 (1e-3 x1 <= 0.999e-3)
+ * is violated by 1e-6, beyond its tolerance: infeasible. Row 0 (1e-6 x0 <=
+ * 0.9999e-6) is violated by 1e-10, within its tolerance, but implies x0 <= 0.9999,
+ * past 1 by more than x0's tolerance: the row's tolerance divided by a small
+ * coefficient, which bounds nothing. Row 2 implies x2 <= 1 - 5e-8, within x2's
+ * tolerance: x2 closes at 1. Row 3 implies x3 <= 1 + 5e-8, short of 1: the bound
+ * is set as it is and x3 stays open (design §11). */
 static int scaled_crossing(void)
 {
     Fixture f;
-    const double A[] = {1e-6, 0, 0, 1e-3};
-    const double rl[] = {-INFINITY, -INFINITY}, ru[] = {0.9999e-6, 0.999e-3};
-    const double cl[] = {1, 1}, cu[] = {2, 2}, c[] = {1, 1};
-    test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
+    const double A[] = {1e-6, 0, 0, 0, 0, 1e-3, 0, 0, 0, 0, 1e-6, 0, 0, 0, 0, 1};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY, -INFINITY};
+    const double ru[] = {0.9999e-6, 0.999e-3, 1e-6 - 5e-14, 1 + 5e-8};
+    const double cl[] = {1, 1, 1, 1}, cu[] = {2, 2, 2, 2}, c[] = {1, 1, 1, 1};
+    test_problem(&f.t, 4, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_bound(f.ws, 1, PF_UPPER, 0.999, 1) == PF_INFEASIBLE);
     CHECK(f.tape.count == 0 && f.ws->col_hi[1] == 2.0 && pf_ws_check(f.ws));
-    CHECK(pf_bound(f.ws, 0, PF_UPPER, 0.9999, 0) == PF_OK);
-    CHECK(f.ws->col_lo[0] == 1.0 && f.ws->col_hi[0] == 1.0 && pf_ws_check(f.ws));
+    CHECK(pf_bound(f.ws, 0, PF_UPPER, 0.9999, 0) == PF_REJECTED);
+    CHECK(f.tape.count == 0 && f.ws->col_hi[0] == 2.0 && pf_ws_check(f.ws));
+    CHECK(pf_bound(f.ws, 2, PF_UPPER, (1e-6 - 5e-14) / 1e-6, 2) == PF_OK);
+    CHECK(f.ws->col_lo[2] == 1.0 && f.ws->col_hi[2] == 1.0 && pf_ws_check(f.ws));
+    CHECK(pf_bound(f.ws, 3, PF_UPPER, 1 + 5e-8, 3) == PF_OK);
+    CHECK(f.ws->col_lo[3] == 1.0 && f.ws->col_hi[3] == 1 + 5e-8 &&
+          pf_ws_check(f.ws));
     close_fixture(&f);
     return 0;
 }
