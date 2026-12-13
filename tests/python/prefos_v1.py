@@ -10,8 +10,22 @@ layout was generated from the header. test_prefos_v1_layout.py compares sizes an
 with the header when a C compiler is available.
 
 v1 uses the same dual convention as PreFOS 2 (grad f + A'y + z = 0, y a normal to the row
-interval), so no sign conversion is needed. Problems are given with every column in the box
-(``box_indices = 0..n-1``) and no cones.
+interval, -z on a direct cone and -affine_z in the dual cones), so no sign conversion is
+needed. Its cone conventions are PreFOS 2's too (include/PreFOS/PreFOS.h of both, v1's
+docs/PRESOLVE.md): the cone types in the same enumeration order; SOC (t, x); RSOC (u, v, x)
+with |x|^2 <= 2uv; PSD on the row-major lower svec with sqrt(2) off-diagonals
+((0,0), sqrt2 (1,0), (1,1), sqrt2 (2,0), ...); EXP (x, y, z) with y exp(x/y) <= z; POW
+(x, y, z) with x^alpha y^(1-alpha) >= |z| and alpha in power_alpha. Cone members keep their
+order in both directions, so cones map one to one.
+
+Problems: columns outside the cones other than the nonnegative orthant form the box (a
+nonnegative cone becomes lower bounds max(l, 0), as v1 canonicalizes it); each other cone
+is a ConeBlock on its member columns; affine cones are the affine_cone_matrix G, offset h
+and AffineConeBlocks in row order. The reduced problem maps back the same way (cone
+columns bounded (-inf, inf)). Primal-dual recovery of a conic model goes through
+prefos_postsolve_full_primal_dual (x, y, z, affine_z); after a facial reduction v1 returns
+DUAL_RECOVERY_UNAVAILABLE there, and prefos_postsolve_full_extended_dual recovers normals to
+the exposed face instead (docs/PRESOLVE.md, "Direct Cone Reductions").
 """
 
 from __future__ import annotations
@@ -23,7 +37,7 @@ import time
 import numpy as np
 import scipy.sparse as sp
 
-from models import Model, canonical_csr
+from models import CONE_TYPES, Cone, Model, canonical_csr
 
 DEFAULT_LIBRARY = "/scratch/tqd3850/chainsdp-release/prefos-sos-cpu/libPreFOS.so"
 HEADER_DIR = "/projects/p53143/tqd3850/PreFOS-general/include"
@@ -38,6 +52,7 @@ STATUS = {
     6: "dual_recovery_unavailable",
     7: "primal_unbounded",
 }
+STATUS_DUAL_RECOVERY_UNAVAILABLE = 6
 POLICY_FIRST_ORDER = 0
 POLICY_INTERIOR_POINT = 1
 
@@ -370,6 +385,24 @@ class Stats(ct.Structure):
     ]
 
 
+class LocalEliminationSettings(ct.Structure):
+    _fields_ = [
+        ("affine_elimination", ct.c_int),
+        ("auxiliary_projection", ct.c_int),
+        ("max_eliminations", ct.c_size_t),
+        ("max_row_terms", ct.c_size_t),
+        ("max_column_degree", ct.c_size_t),
+        ("max_candidate_nonzeros", ct.c_size_t),
+        ("max_generated_rows", ct.c_size_t),
+        ("max_row_growth", ct.c_size_t),
+        ("max_fill", ct.c_size_t),
+        ("max_work", ct.c_size_t),
+        ("max_log_nonzeros", ct.c_size_t),
+        ("min_relative_pivot", ct.c_double),
+        ("max_substitution_growth", ct.c_double),
+    ]
+
+
 class KktResiduals(ct.Structure):
     _fields_ = [
         ("row_primal_violation", ct.c_double),
@@ -404,6 +437,7 @@ STRUCTS = {
     "PreFOSPostsolveKKTVerification": PostsolveKktVerification,
     "PreFOSDependentRowSettings": DependentRowSettings,
     "PreFOSDependentRowStats": DependentRowStats,
+    "PreFOSLocalEliminationSettings": LocalEliminationSettings,
 }
 
 _double_p = ct.POINTER(ct.c_double)
@@ -463,6 +497,11 @@ class Library:
             ct.c_void_p, _double_p, _double_p, _double_p, ct.c_double, _double_p, _double_p,
             _double_p]
         lib.prefos_postsolve_primal_dual.restype = ct.c_int
+        for name in ("prefos_postsolve_full_primal_dual", "prefos_postsolve_full_extended_dual"):
+            function = getattr(lib, name)
+            function.argtypes = [ct.c_void_p, _double_p, _double_p, _double_p, _double_p,
+                                 ct.c_double, _double_p, _double_p, _double_p, _double_p]
+            function.restype = ct.c_int
         lib.prefos_verify_postsolve_kkt.argtypes = [
             ct.c_void_p, _double_p, _double_p, _double_p, ct.c_double,
             ct.POINTER(PostsolveKktVerification)]
@@ -474,6 +513,11 @@ class Library:
         lib.prefos_set_dependent_row_settings.restype = ct.c_int
         lib.prefos_get_dependent_row_stats.argtypes = [ct.c_void_p]
         lib.prefos_get_dependent_row_stats.restype = ct.POINTER(DependentRowStats)
+        lib.prefos_default_local_elimination_settings.restype = LocalEliminationSettings
+        lib.prefos_default_local_elimination_settings.argtypes = []
+        lib.prefos_set_local_elimination_settings.argtypes = [
+            ct.c_void_p, ct.POINTER(LocalEliminationSettings)]
+        lib.prefos_set_local_elimination_settings.restype = ct.c_int
         lib.prefos_status_string.argtypes = [ct.c_int]
         lib.prefos_status_string.restype = ct.c_char_p
 
@@ -492,11 +536,10 @@ class Library:
 
 
 class Problem:
-    """A ProblemData view of an LP or QP Model; owns the arrays it points to."""
+    """A ProblemData view of a Model; owns the arrays it points to (see the module
+    docstring for the cones)."""
 
     def __init__(self, model):
-        if model.cones or model.G is not None:
-            raise NotImplementedError("the v1 oracle takes LPs and QPs")
         n = model.n
         self.keep = []
         self.struct = ProblemData()
@@ -513,12 +556,45 @@ class Problem:
         s.D = self._array(model.D if model.D is not None else np.zeros(0), ct.c_double)
         s.c = self._array(model.c, ct.c_double)
         s.objective_offset = model.c0
-        s.n_box = n
-        s.box_indices = self._array(np.arange(n), ct.c_int)
-        s.box_lower = self._array(model.col_lower, ct.c_double)
-        s.box_upper = self._array(model.col_upper, ct.c_double)
-        s.n_cones = 0
-        s.n_affine_cones = 0
+        col_lower = model.col_lower.copy()
+        in_cone = np.zeros(n, dtype=bool)
+        blocks = []
+        for cone in model.cones:
+            if cone.type == "NONNEGATIVE":
+                col_lower[cone.index] = np.maximum(col_lower[cone.index], 0.0)
+            else:
+                in_cone[cone.index] = True
+                blocks.append(cone)
+        box = np.flatnonzero(~in_cone)
+        s.n_box = len(box)
+        s.box_indices = self._array(box, ct.c_int)
+        s.box_lower = self._array(col_lower[box], ct.c_double)
+        s.box_upper = self._array(model.col_upper[box], ct.c_double)
+        s.n_cones = len(blocks)
+        if blocks:
+            array = (ConeBlock * len(blocks))()
+            for slot, cone in zip(array, blocks):
+                slot.type = CONE_TYPES.index(cone.type)
+                slot.dimension = cone.dim
+                slot.matrix_order = cone.order if cone.type == "PSD" else 0
+                slot.indices = self._array(cone.index, ct.c_int)
+                slot.power_alpha = cone.alpha
+            self.keep.append(array)
+            s.cones = ct.cast(array, ct.POINTER(ConeBlock))
+        s.affine_cone_matrix = self._csr(model.G if model.G is not None
+                                         else sp.csr_matrix((0, n)))
+        s.affine_cone_offset = self._array(model.h if model.h is not None else np.zeros(0),
+                                           ct.c_double)
+        s.n_affine_cones = len(model.affine)
+        if model.affine:
+            array = (AffineConeBlock * len(model.affine))()
+            for slot, cone in zip(array, model.affine):
+                slot.type = CONE_TYPES.index(cone.type)
+                slot.dimension = cone.dim
+                slot.matrix_order = cone.order if cone.type == "PSD" else 0
+                slot.power_alpha = cone.alpha
+            self.keep.append(array)
+            s.affine_cones = ct.cast(array, ct.POINTER(AffineConeBlock))
 
     def _array(self, values, c_type):
         dtype = np.float64 if c_type is ct.c_double else np.int32
@@ -540,11 +616,27 @@ class Problem:
 
 
 def reduced_model(view, name=""):
-    """Copy a PresolvedProblem into a Model."""
+    """Copy a PresolvedProblem into a Model (cones and affine cones included)."""
     n = int(view.n)
     A = _csr_from_view(view.A)
-    if int(view.n_cones) or int(view.affine_cone_matrix.rows):
-        raise NotImplementedError("the reduced v1 model has cones")
+    cones = []
+    for k in range(int(view.n_cones)):
+        block = view.cones[k]
+        dim = int(block.dimension)
+        cones.append(Cone(CONE_TYPES[int(block.type)], dim,
+                          index=_vector(block.indices, dim, np.int32),
+                          order=int(block.matrix_order) if int(block.type) == 3 else 0,
+                          alpha=float(block.power_alpha) if int(block.type) == 5 else 0.0))
+    affine = []
+    for k in range(int(view.n_affine_cones)):
+        block = view.affine_cones[k]
+        affine.append(Cone(CONE_TYPES[int(block.type)], int(block.dimension),
+                           order=int(block.matrix_order) if int(block.type) == 3 else 0,
+                           alpha=float(block.power_alpha) if int(block.type) == 5 else 0.0))
+    G = h = None
+    if affine:
+        G = _csr_from_view(view.affine_cone_matrix)
+        h = _vector(view.affine_cone_offset, G.shape[0])
     Q = None
     if int(view.Q.nnz):
         stored = _csr_from_view(view.Q)
@@ -565,13 +657,28 @@ def reduced_model(view, name=""):
     return Model(A=A, row_lower=_vector(view.constraint_lower, A.shape[0]),
                  row_upper=_vector(view.constraint_upper, A.shape[0]), col_lower=col_lower,
                  col_upper=col_upper, c=_vector(view.c, n), c0=float(view.objective_offset),
-                 Q=Q, R=R, D=D, name=name)
+                 Q=Q, R=R, D=D, cones=cones, G=G, h=h, affine=affine, name=name)
+
+
+def chainsdp_local_elimination(library, model):
+    """v1's local elimination budgets as ChainSDP sets them (GIPM apps/prefos_presolve.c,
+    create_presolver): totals over the call, scaled with the model so that long horizons
+    eliminate as many free columns as short ones."""
+    local = library.lib.prefos_default_local_elimination_settings()
+    nnz = model.A.nnz
+    local.max_eliminations = model.n
+    local.max_fill = max(local.max_fill, nnz)
+    local.max_work = max(local.max_work, 100 * nnz)
+    local.max_log_nonzeros = max(local.max_log_nonzeros, 10 * nnz)
+    return local
 
 
 class Presolver:
-    """One v1 presolver over a Model. Use as a context manager or call close()."""
+    """One v1 presolver over a Model. Use as a context manager or call close().
+    ``local_elimination`` is a LocalEliminationSettings (None: v1's defaults)."""
 
-    def __init__(self, library, model, settings=None, dependent_rows=False):
+    def __init__(self, library, model, settings=None, dependent_rows=False,
+                 local_elimination=None):
         self.library = library
         self.model = model
         self.problem = Problem(model)
@@ -585,6 +692,12 @@ class Presolver:
         if status != 0:
             self.handle = ct.c_void_p()
             raise RuntimeError(f"prefos_create_presolver: {library.status_string(status)}")
+        if local_elimination is not None:
+            status = library.lib.prefos_set_local_elimination_settings(
+                self.handle, ct.byref(local_elimination))
+            if status != 0:
+                self.close()
+                raise RuntimeError(f"prefos_set_local_elimination_settings: {status}")
         if dependent_rows:
             rows = library.lib.prefos_default_dependent_row_settings()
             status = library.lib.prefos_set_dependent_row_settings(self.handle, ct.byref(rows))
@@ -630,6 +743,24 @@ class Presolver:
         del kx, ky, kz
         return (int(status), out_x[: self.model.n], out_y[: self.model.m],
                 out_z[: self.model.n])
+
+    def postsolve_full(self, x, y, z, affine_z, tolerance, extended=False):
+        """Full (affine-cone) primal-dual recovery, or the extended one after a facial
+        reduction; returns (status, x, y, z, affine_z) of the original model (affine_z None
+        without affine cones)."""
+        g_rows = self.model.G.shape[0] if self.model.G is not None else 0
+        inputs = [np.ascontiguousarray(v if v is not None else np.zeros(0), dtype=np.float64)
+                  for v in (x, y, z, affine_z)]
+        pointers = [_pointer(v, ct.c_double) for v in inputs]
+        outputs = [np.zeros(max(size, 1)) for size in
+                   (self.model.n, self.model.m, self.model.n, g_rows)]
+        function = (self.library.lib.prefos_postsolve_full_extended_dual if extended
+                    else self.library.lib.prefos_postsolve_full_primal_dual)
+        status = function(self.handle, *(pointer for pointer, _ in pointers), float(tolerance),
+                          *(out.ctypes.data_as(_double_p) for out in outputs))
+        del pointers
+        return (int(status), outputs[0][: self.model.n], outputs[1][: self.model.m],
+                outputs[2][: self.model.n], outputs[3][:g_rows] if g_rows else None)
 
     def close(self):
         if self.handle:

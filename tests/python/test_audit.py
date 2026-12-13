@@ -14,7 +14,8 @@ import scipy.sparse as sp
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from audit import audit, cone_distance, relative_difference  # noqa: E402
+from audit import (audit, cone_distance, in_exp, in_exp_dual, in_pow, in_pow_dual,  # noqa: E402
+                   project_exp, project_pow, relative_difference)
 from models import Cone, Model, planted_conic, planted_lp, planted_qp, tiny_lp  # noqa: E402
 
 
@@ -135,13 +136,125 @@ class Cones(unittest.TestCase):
         # PSD svec (row-major lower, sqrt2 off-diagonal) of [[1, 2], [2, 1]]: eigenvalues 3, -1
         self.assertAlmostEqual(cone_distance(Cone("PSD", 3, order=2), [1.0, 2 * math.sqrt(2), 1.0]), 1.0)
         self.assertEqual(cone_distance(Cone("NONNEGATIVE", 2), [1.0, 0.0]), 0.0)
-        with self.assertRaises(NotImplementedError):
-            cone_distance(Cone("EXP", 3), [0.0, 1.0, 1.0])
+        # EXP (x, y, z): y exp(x/y) <= z; (0, 1, 1) is on its boundary, (1, 1, 1) outside
+        self.assertEqual(cone_distance(Cone("EXP", 3), [0.0, 1.0, 1.0]), 0.0)
+        self.assertGreater(cone_distance(Cone("EXP", 3), [1.0, 1.0, 1.0]), 0.0)
+        # POW(1/2) (x, y, z): sqrt(xy) >= |z|; its dual scales by (1/alpha, 1/(1-alpha), 1)
+        self.assertEqual(cone_distance(Cone("POW", 3, alpha=0.5), [4.0, 1.0, -2.0]), 0.0)
+        self.assertEqual(cone_distance(Cone("POW", 3, alpha=0.5), [2.0, 0.5, 2.0], dual=True),
+                         0.0)
+        self.assertGreater(cone_distance(Cone("POW", 3, alpha=0.5), [2.0, 0.5, 2.0]), 0.0)
+
+    def test_exp_pow_points(self):
+        # the face {x <= 0, y = 0, z >= 0} of EXP and its dual's {u = 0, v >= 0, w >= 0}
+        self.assertTrue(in_exp((-1.0, 0.0, 2.0)) and not in_exp((1.0, 0.0, 2.0)))
+        self.assertTrue(in_exp_dual((0.0, 1.0, 1.0)) and not in_exp_dual((1.0, 1.0, 1.0)))
+        # (-1, 0, e^-1): -u exp(v/u) = 1 <= e w = 1, on the dual boundary
+        self.assertTrue(in_exp_dual((-1.0, 0.0, math.exp(-1.0) * (1 + 1e-15))))
+        self.assertFalse(in_exp_dual((-1.0, 0.0, 0.9 * math.exp(-1.0))))
+        np.testing.assert_array_equal(project_exp([0.0, 0.0, 0.0]), np.zeros(3))
+        np.testing.assert_allclose(project_exp([-2.0, -1.0, 3.0]), [-2.0, 0.0, 3.0])
+        np.testing.assert_allclose(project_pow([-1.0, 2.0, 0.0], 0.3), [0.0, 2.0, 0.0])
+        self.assertTrue(in_pow((1.0, 1.0, -1.0), 0.4) and not in_pow((1.0, 1.0, 1.1), 0.4))
+        self.assertTrue(in_pow_dual((0.4, 0.6, 1.0), 0.4))
 
     def test_relative_difference(self):
         self.assertEqual(relative_difference(101.0, 100.0), 0.01)
         self.assertEqual(relative_difference(0.5, 0.0), 0.5)
         self.assertTrue(math.isnan(relative_difference(None, 1.0)))
+
+
+
+def _brute_boundary(v, surface, ranges, candidates):
+    """min |v - p| over p = surface(s, t) on a grid of ``ranges``, polished by Nelder-Mead
+    from the three best grid points, and over the explicit ``candidates``."""
+    from scipy.optimize import minimize
+
+    def squared(point):
+        return float(np.sum((surface(*point) - v) ** 2))
+
+    grid = [(s, t) for s in np.linspace(*ranges[0], 45) for t in np.linspace(*ranges[1], 35)]
+    best = min(float(np.linalg.norm(v - c)) for c in candidates)
+    for _, start in sorted((squared(g), g) for g in grid)[:3]:
+        result = minimize(squared, start, method="Nelder-Mead",
+                          options={"xatol": 1e-12, "fatol": 1e-18, "maxiter": 4000})
+        best = min(best, math.sqrt(result.fun))
+    return best
+
+
+class ExpPowProjections(unittest.TestCase):
+    """The EXP and POW projections against brute force over a parametrization of the cone
+    boundary, the Moreau conditions, and the dual distances (Moreau) against brute force over
+    the dual cone's boundary."""
+
+    def points(self, seed, count=10):
+        rng = np.random.default_rng(seed)
+        return [rng.normal(size=3) * rng.choice([0.01, 1.0, 100.0]) for _ in range(count)]
+
+    def check_projection(self, cone, v, p):
+        """Moreau: p in K, p - v in K*, p orthogonal to v - p (to rounding)."""
+        scale = 1.0 + float(np.linalg.norm(v))
+        self.assertLess(cone_distance(cone, p), 1e-12 * scale)
+        self.assertLess(cone_distance(cone, p - v, dual=True), 1e-9 * scale)
+        self.assertLess(abs(float(p @ (v - p))), 1e-9 * scale * scale)
+
+    def test_exp(self):
+        cone = Cone("EXP", 3)
+        for v in self.points(11):
+            p = project_exp(v)
+            self.check_projection(cone, v, p)
+            brute = 0.0 if in_exp(v) else _brute_boundary(
+                v, lambda rho, t: math.exp(t) * np.array([rho, 1.0, math.exp(rho)]),
+                [(-15.0, 6.0), (-14.0, 6.0)],
+                [np.zeros(3), np.array([min(v[0], 0.0), 0.0, max(v[2], 0.0)])])
+            scale = 1.0 + float(np.linalg.norm(v))
+            self.assertAlmostEqual(cone_distance(cone, v), brute, delta=1e-7 * scale)
+            # dual: boundary (-s, s r, s e^(-r-1)), s > 0, and the face {0} x R+ x R+
+            brute_dual = 0.0 if in_exp_dual(v) else _brute_boundary(
+                v, lambda r, t: math.exp(t) * np.array([-1.0, r, math.exp(-r - 1.0)]),
+                [(-6.0, 15.0), (-14.0, 6.0)],
+                [np.zeros(3), np.array([0.0, max(v[1], 0.0), max(v[2], 0.0)])])
+            self.assertAlmostEqual(cone_distance(cone, v, dual=True), brute_dual,
+                                   delta=1e-7 * scale)
+
+    def test_pow(self):
+        rng = np.random.default_rng(5)
+        for v in self.points(12):
+            alpha = float(rng.uniform(0.05, 0.95))
+            cone = Cone("POW", 3, alpha=alpha)
+            p = project_pow(v, alpha)
+            self.check_projection(cone, v, p)
+            sign = 1.0 if v[2] >= 0 else -1.0
+            corners = [np.zeros(3), np.array([max(v[0], 0.0), max(v[1], 0.0), 0.0])]
+            brute = 0.0 if in_pow(v, alpha) else _brute_boundary(
+                v, lambda s, t: np.array([math.exp(s), math.exp(t),
+                                          sign * math.exp(alpha * s + (1 - alpha) * t)]),
+                [(-14.0, 6.0), (-14.0, 6.0)], corners)
+            scale = 1.0 + float(np.linalg.norm(v))
+            self.assertAlmostEqual(cone_distance(cone, v), brute, delta=1e-7 * scale)
+            brute_dual = 0.0 if in_pow_dual(v, alpha) else _brute_boundary(
+                v, lambda s, t: np.array([math.exp(s), math.exp(t), sign * math.exp(
+                    alpha * (s - math.log(alpha)) + (1 - alpha) * (t - math.log(1 - alpha)))]),
+                [(-14.0, 6.0), (-14.0, 6.0)], corners)
+            self.assertAlmostEqual(cone_distance(cone, v, dual=True), brute_dual,
+                                   delta=1e-7 * scale)
+
+    def test_audit_of_exp_and_pow_normals(self):
+        """-z on EXP and POW members is checked against the dual cones, not the cones."""
+        A = sp.csr_matrix((0, 3))
+        free = np.full(3, np.inf)
+        for cone, x, z in [
+            # x = 0 with -z = (-1, -1, 1) on the boundary of EXP* (-u e^(v/u) = e = e w),
+            # outside EXP (y < 0)
+            (Cone("EXP", 3, index=np.arange(3)), np.zeros(3), np.array([1.0, 1.0, -1.0])),
+            (Cone("POW", 3, index=np.arange(3), alpha=0.5), np.zeros(3),
+             np.array([-2.0, -0.5, -2.0])),
+        ]:
+            model = Model(A=A, row_lower=[], row_upper=[], col_lower=-free, col_upper=free,
+                          c=-z, cones=[cone])
+            self.assertEqual(audit(model, x, np.zeros(0), z).dual_cone_residual, 0.0)
+            # the same normals are outside the primal cones: a self-dual check would fail
+            self.assertGreater(cone_distance(cone, -z), 0.0)
 
 
 if __name__ == "__main__":

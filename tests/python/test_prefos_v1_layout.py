@@ -20,7 +20,8 @@ HEADER = Path(prefos_v1.HEADER_DIR) / "PreFOS" / "PreFOS.h"
 @unittest.skipUnless(HEADER.exists(), f"v1 header {HEADER} not found")
 class V1Layout(unittest.TestCase):
     def test_field_names(self):
-        text = HEADER.read_text() + (HEADER.parent / "DependentRows.h").read_text()
+        text = "".join((HEADER.parent / name).read_text()
+                       for name in ("PreFOS.h", "DependentRows.h", "LocalElimination.h"))
         fields = header_probe.struct_fields(text)
         for name, py_type in prefos_v1.STRUCTS.items():
             self.assertEqual([f for f, _ in py_type._fields_], fields[name], name)
@@ -28,7 +29,8 @@ class V1Layout(unittest.TestCase):
     @unittest.skipIf(header_probe.find_compiler() is None, "no C compiler")
     def test_sizes_and_offsets(self):
         probed = header_probe.probe_layout(
-            prefos_v1.STRUCTS, ["PreFOS/PreFOS.h", "PreFOS/DependentRows.h"],
+            prefos_v1.STRUCTS, ["PreFOS/PreFOS.h", "PreFOS/DependentRows.h",
+                                "PreFOS/LocalElimination.h"],
             [prefos_v1.HEADER_DIR])
         bound = header_probe.ctypes_layout(prefos_v1.STRUCTS)
         mismatches = {key: (probed[key], bound[key]) for key in probed if probed[key] != bound[key]}

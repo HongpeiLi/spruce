@@ -15,6 +15,11 @@ and returns one flat record (a dict ready for JSON).
 
 PSLP takes LPs only; on any other model its oracle is unavailable.
 
+Conic models carry affine_z (the normal of Gx + h in K_G) through solve, postsolve
+(``PresolveRun.postsolve_conic``) and audit. A model in ChainSDP's form (equality rows,
+free columns, direct PSD and nonnegative cones) also gets ChainSDP's own audit
+(audit.chainsdp_audit) in the ``chainsdp_*`` fields.
+
 PSLP (include/PSLP/PSLP_API.h at /projects/p53143/tqd3850/prefos-research/upstream/PSLP,
 built by build_pslp.sh into /scratch/tqd3850/prefos-v2/pslp/libPSLP.so, or env PSLP_LIB)
 documents its postsolve input as: z = c - A'y are the bound multipliers, z >= 0 at a
@@ -44,7 +49,7 @@ import scipy.sparse as sp
 
 import prefos2
 import prefos_v1
-from audit import audit, relative_difference
+from audit import audit, chainsdp_audit, chainsdp_form, relative_difference
 from models import Model, canonical_csr
 from solve import solve_model
 
@@ -201,9 +206,18 @@ class PresolveRun:
         self.seconds = math.nan
         self.internal_seconds = None
         self.stats = {}
+        self.notes = {}  # recorded with the run (postsolve variant, presolver counters)
 
     def postsolve(self, x, y, z):
         raise NotImplementedError
+
+    def postsolve_conic(self, x, y, z, affine_z=None):
+        """(x, y, z, affine_z) of the original model. The default recovers models without
+        affine cones through postsolve; runs that recover affine_z override it."""
+        if self.model.G is not None:
+            raise NotImplementedError(f"{self.name} does not recover affine cone normals")
+        x, y, z = self.postsolve(x, y, z)
+        return x, y, z, None
 
     def close(self):
         pass
@@ -224,6 +238,10 @@ class IdentityRun(PresolveRun):
 
     def postsolve(self, x, y, z):
         return x, y, z
+
+    def postsolve_conic(self, x, y, z, affine_z=None):
+        x, y, z = self.postsolve(x, y, z)
+        return x, y, z, affine_z
 
 
 class PSLPRun(PresolveRun):
@@ -304,13 +322,25 @@ class PSLPRun(PresolveRun):
 
 
 V1_STATUS = {0: "unchanged", 1: "reduced", 2: "infeasible", 7: "unbounded_or_infeasible"}
+# v1 counters recorded for conic models (nonzero ones only)
+V1_CONE_STATS = ("fixed_cone_variables", "collapsed_cones", "reduced_rsoc_faces",
+                 "reduced_psd_faces", "reduced_exponential_faces", "reduced_power_faces",
+                 "reduced_affine_rsoc_faces", "reduced_affine_psd_faces",
+                 "reduced_affine_exponential_faces", "reduced_affine_power_faces",
+                 "removed_affine_cone_coordinates", "removed_affine_cone_blocks",
+                 "decomposed_affine_psd_blocks", "affine_psd_component_blocks",
+                 "aggregated_affine_cone_coordinates", "derived_affine_face_equalities",
+                 "substituted_free_variables", "fixed_box_variables",
+                 "removed_redundant_rows", "removed_singleton_rows", "removed_empty_rows")
 
 
 class PreFOSv1Run(PresolveRun):
-    def __init__(self, name, library, model, settings, dependent_rows, tolerance):
+    def __init__(self, name, library, model, settings, dependent_rows, tolerance,
+                 local_elimination=None):
         super().__init__(name, model)
         self.tolerance = tolerance
-        self.presolver = prefos_v1.Presolver(library, model, settings, dependent_rows)
+        self.presolver = prefos_v1.Presolver(library, model, settings, dependent_rows,
+                                             local_elimination)
         code = self.presolver.run()
         # the library calls only (create + run), as for PSLP and PreFOS 2
         self.seconds = self.presolver.create_seconds + self.presolver.run_seconds
@@ -322,9 +352,13 @@ class PreFOSv1Run(PresolveRun):
                       ("rows_reduced", "variables_reduced", "nnz_A_reduced",
                        "presolve_total_milliseconds", "initialization_milliseconds")}
         self.internal_seconds = stats["presolve_total_milliseconds"] / 1000.0
+        if model.is_conic:
+            self.notes["presolver_stats"] = {key: stats[key] for key in V1_CONE_STATS
+                                             if stats[key]}
         if self.status in ("reduced", "unchanged"):
             self.reduced = self.presolver.reduced()
-            self.status = "unchanged" if self.reduced.size() == model.size() else "reduced"
+            self.status = ("unchanged" if self.reduced.size(model.is_conic) == model.size()
+                           else "reduced")
 
     def postsolve(self, x, y, z):
         code, x, y, z = self.presolver.postsolve(x, y, z, self.tolerance)
@@ -332,6 +366,24 @@ class PreFOSv1Run(PresolveRun):
             raise RuntimeError(f"prefos_postsolve_primal_dual: "
                                f"{self.presolver.library.status_string(code)}")
         return x, y, z
+
+    def postsolve_conic(self, x, y, z, affine_z=None):
+        """LPs and QPs as before; a conic model (original or reduced) through v1's full
+        primal-dual recovery, and when v1 declines it after a facial reduction through the
+        extended recovery, whose normals belong to the exposed face (``notes``:
+        postsolve_variant 'full' or 'extended')."""
+        if not (self.model.is_conic or self.reduced.is_conic):
+            return super().postsolve_conic(x, y, z, affine_z)
+        code, *point = self.presolver.postsolve_full(x, y, z, affine_z, self.tolerance)
+        self.notes["postsolve_variant"] = "full"
+        if code == prefos_v1.STATUS_DUAL_RECOVERY_UNAVAILABLE:
+            code, *point = self.presolver.postsolve_full(x, y, z, affine_z, self.tolerance,
+                                                         extended=True)
+            self.notes["postsolve_variant"] = "extended"
+        if code != 0:
+            raise RuntimeError(f"prefos_postsolve_full_{self.notes['postsolve_variant']}: "
+                               f"{self.presolver.library.status_string(code)}")
+        return tuple(point)
 
     def close(self):
         if getattr(self, "presolver", None):
@@ -352,7 +404,7 @@ class PreFOS2Run(PresolveRun):
         if code == prefos2.Status.OK:
             self.reduced = self.presolver.reduced()
             self.presolver.release_reduced()
-            same = self.reduced.size() == model.size()
+            same = self.reduced.size(model.is_conic) == model.size()
             self.status = "unchanged" if same else "reduced"
         elif code in V2_STATUS:
             self.status = V2_STATUS[code]
@@ -363,6 +415,12 @@ class PreFOS2Run(PresolveRun):
         point = self.presolver.recover(x=x, y=y, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
                                        tolerance=self.tolerance)
         return point["x"], point["y"], point["z"]
+
+    def postsolve_conic(self, x, y, z, affine_z=None):
+        point = self.presolver.recover(x=x, y=y, z=z, affine_z=affine_z,
+                                       kind=prefos2.Recovery.PRIMAL_DUAL,
+                                       tolerance=self.tolerance)
+        return point["x"], point["y"], point["z"], point.get("affine_z")
 
     def close(self):
         if getattr(self, "presolver", None):
@@ -408,16 +466,22 @@ class PSLPOracle(Oracle):
 
 
 class PreFOSv1Oracle(Oracle):
-    """PreFOS v1 with preset 'ipm' (propagated_bound_policy = 1) or 'fo' (defaults)."""
+    """PreFOS v1 with preset 'ipm' (propagated_bound_policy = 1) or 'fo' (defaults), the
+    M2 baseline's presets; or 'chainsdp', v1 as ChainSDP's PreFOS route runs it (GIPM
+    apps/prefos_presolve.c, create_presolver): the interior-point policy, no affine cone
+    aggregation, local elimination budgets scaled with the model
+    (prefos_v1.chainsdp_local_elimination) and dependent-row removal."""
 
     def __init__(self, preset="ipm", path=None, dependent_rows=False, tolerance=1e-6,
                  **settings):
-        if preset not in ("ipm", "fo"):
-            raise ValueError("preset is 'ipm' or 'fo'")
+        if preset not in ("ipm", "fo", "chainsdp"):
+            raise ValueError("preset is 'ipm', 'fo' or 'chainsdp'")
         self.name = f"v1-{preset}"
         self.preset = preset
         self.path = path or os.environ.get("PREFOS_V1_LIB") or prefos_v1.DEFAULT_LIBRARY
-        self.dependent_rows = dependent_rows
+        self.dependent_rows = dependent_rows or preset == "chainsdp"
+        if preset == "chainsdp":
+            settings = {"affine_cone_coordinate_aggregation": 0, **settings}
         self.tolerance = tolerance
         self.overrides = settings
         self.library = None
@@ -427,11 +491,13 @@ class PreFOSv1Oracle(Oracle):
             if not os.path.exists(self.path):
                 raise Unavailable(f"PreFOS v1 library {self.path} not found")
             self.library = prefos_v1.Library(self.path)
-        policy = (prefos_v1.POLICY_INTERIOR_POINT if self.preset == "ipm"
-                  else prefos_v1.POLICY_FIRST_ORDER)
+        policy = (prefos_v1.POLICY_FIRST_ORDER if self.preset == "fo"
+                  else prefos_v1.POLICY_INTERIOR_POINT)
         settings = self.library.default_settings(policy, **self.overrides)
+        local = (prefos_v1.chainsdp_local_elimination(self.library, model)
+                 if self.preset == "chainsdp" else None)
         return PreFOSv1Run(self.name, self.library, model, settings, self.dependent_rows,
-                           self.tolerance)
+                           self.tolerance, local)
 
 
 class PreFOS2Oracle(Oracle):
@@ -453,7 +519,8 @@ class PreFOS2Oracle(Oracle):
                           self.tolerance)
 
 
-ORACLE_NAMES = ("none", "pslp", "pslp-relax", "v1-ipm", "v1-fo", "prefos2-ipm", "prefos2-fo")
+ORACLE_NAMES = ("none", "pslp", "pslp-relax", "v1-ipm", "v1-fo", "v1-chainsdp", "prefos2-ipm",
+                "prefos2-fo")
 
 
 def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance=1e-6,
@@ -464,7 +531,7 @@ def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance
         return PSLPOracle(pslp_lib)
     if name == "pslp-relax":
         return PSLPOracle(pslp_lib, name="pslp-relax", relax_bounds=True)
-    if name in ("v1-ipm", "v1-fo"):
+    if name in ("v1-ipm", "v1-fo", "v1-chainsdp"):
         return PreFOSv1Oracle(name[3:], v1_lib, tolerance=v1_tolerance)
     if name in ("prefos2-ipm", "prefos2-fo"):
         return PreFOS2Oracle(name[8:], prefos2_lib, tolerance=prefos2_tolerance)
@@ -479,8 +546,12 @@ def _audit_fields(result):
 
 
 def run_pipeline(oracle, model, reference=None, solve_options=None, objective_tolerance=1e-6,
-                 audit_tolerance=1e-6, optimum=None):
+                 audit_tolerance=1e-6, optimum=None, solve=True):
     """Presolve, solve the reduced model, postsolve, audit on the original.
+
+    With ``solve=False`` only the presolve runs: the record has the sizes and times and
+    the outcome 'sized' (or the presolve's verdict of infeasibility, judged as usual
+    against ``reference`` when there is one).
 
     ``reference`` is the record of the direct solve (oracle 'none'), or a dict with
     ``status`` and ``objective``; without it the direct solve is run here. ``optimum`` is
@@ -495,8 +566,12 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
     its deviation from the known optimum in ``reference_official_rel_diff``: a solver can
     pass the audit and still miss the optimum (UBH1, by 5.6e-4).
 
+    A direct solve that fails its own audit (``reference`` has its ``audit``) is no basis
+    either: a recovered point that passes the audit but whose objective differs from such
+    a direct solve's is 'unsolved' (``reference_audit_max_measure`` in the record).
+
     Returns a flat record whose ``outcome`` is pass, fail, inaccurate, error, unavailable,
-    timeout or unsolved. 'unsolved' means there is nothing to compare with: no known
+    timeout, unsolved or sized. 'unsolved' means there is nothing to compare with: no known
     optimum, and a reference solve that ended without settling the model (an error, an
     iteration or time limit; see oracles.solved), while the presolver's own result does not
     show a failure either. A recovered point that fails the audit or the objective
@@ -517,6 +592,8 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
         record["reference_status"] = reference.get("reference_status", reference.get("status"))
         record["reference_objective"] = reference.get("reference_objective",
                                                       reference.get("objective"))
+        record["reference_audit_max_measure"] = reference.get("audit_max_measure",
+                                                              reference.get("audit"))
     try:
         run = oracle.presolve(model)
     except Unavailable as error:
@@ -529,6 +606,7 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
     with run:
         record.update(presolve_status=run.status, presolve_seconds=run.seconds,
                       presolve_internal_seconds=run.internal_seconds)
+        record.update(run.notes)
         # The model is settled when its optimum is known or the direct solve settled it;
         # a known optimum overrides the direct solve's verdict of infeasibility.
         reference_status = record.get("reference_status")
@@ -547,7 +625,11 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
         if reduced is None:
             record.update(outcome="error", error=f"presolve status {run.status} without a model")
             return record
-        record.update({f"reduced_{key}": value for key, value in reduced.size().items()})
+        record.update({f"reduced_{key}": value
+                       for key, value in reduced.size(conic=model.is_conic).items()})
+        if not solve:
+            record.update(outcome="sized", error=None)
+            return record
         try:
             solution = solve_model(reduced, **solve_options)
         except Exception as error:
@@ -559,6 +641,11 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
                       reduced_objective=solution.objective,
                       reduced_solver=solution.solver,
                       reduced_solve_detail=solution.detail)
+        if solution.status == "skipped":  # too large to solve (solve.psd_load)
+            if oracle.name == "none":
+                record.update(reference_status="skipped", reference_objective=None)
+            record.update(outcome="sized", error=solution.detail)
+            return record
         if oracle.name == "none":
             record.update(reference_status=solution.status,
                           reference_objective=solution.objective if solution.optimal else None)
@@ -590,18 +677,25 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
             return record
         try:
             start = time.perf_counter()
-            x, y, z = run.postsolve(solution.x, solution.y, solution.z)
+            x, y, z, affine_z = run.postsolve_conic(solution.x, solution.y, solution.z,
+                                                    solution.affine_z)
             record["postsolve_seconds"] = time.perf_counter() - start
+            record.update(run.notes)
         except Exception as error:
+            record.update(run.notes)
             record.update(outcome="error", error=f"postsolve: {error!r}",
                           traceback=traceback.format_exc(limit=4))
             return record
-        result = audit(model, x, y, z)
+        result = audit(model, x, y, z, affine_z)
         record.update(_audit_fields(result))
+        if chainsdp_form(model):
+            measures = chainsdp_audit(model, x, y)
+            record.update({f"chainsdp_{key}": value for key, value in measures.items()})
         # The reduced point on the reduced model: recovery promises nothing for a point that
         # is not a KKT point of the reduced model to the tolerance.
         reduced_audit = (result if oracle.name == "none"
-                         else audit(reduced, solution.x, solution.y, solution.z))
+                         else audit(reduced, solution.x, solution.y, solution.z,
+                                    solution.affine_z))
         record["reduced_audit_max_measure"] = reduced_audit.max_measure()
         recovered = model.objective(x)
         if official is not None:
@@ -616,6 +710,18 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
             objective_rel_diff=relative_difference(recovered, basis),
             reduced_objective_rel_diff=relative_difference(solution.objective, basis),
         )
+        # A direct solve that fails its own audit is no basis for failing a recovered point
+        # that passes it: the objectives cannot be compared, as without a reference.
+        reference_audit = record.get("reference_audit_max_measure")
+        if (oracle.name != "none" and basis_name == "reference" and reference_audit is not None
+                and not reference_audit <= audit_tolerance
+                and result.max_measure() <= audit_tolerance
+                and not record["objective_rel_diff"] <= objective_tolerance):
+            record.update(outcome="unsolved", error=(
+                f"the direct solve fails its own audit ({reference_audit:.2e}); the recovered "
+                f"point passes the audit, its objective differs from the direct solve's by "
+                f"{record['objective_rel_diff']:.2e}"))
+            return record
         problems = []
         if basis_name is not None and not record["objective_rel_diff"] <= objective_tolerance:
             against = " from the official optimum" if basis_name == "official" else ""
