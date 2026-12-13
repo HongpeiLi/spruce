@@ -253,6 +253,19 @@ static int faces_rule(void)
     /* face normals: the normal of the face, y = 0 */
     CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 1, &out) == PREFOS_OK &&
           out.y[0] == 0.0);
+    /* the face list names X10 and X11, not X00, which left as an orthant; the
+     * face-aware audit passes the face normals that the plain one fails */
+    int32_t count;
+    const PreFOSFace *faces;
+    CHECK(prefos_faces(p, &count, &faces) == PREFOS_OK && count == 1);
+    CHECK(faces[0].affine == 0 && faces[0].cone == 0 && faces[0].n_zero == 2 &&
+          faces[0].zero[0] == 1 && faces[0].zero[1] == 2);
+    const PreFOSPointView view = {out.x, out.y, out.z, out.az};
+    CHECK(prefos_evaluate(&t.p, PREFOS_PRIMAL_DUAL, &view, &r) == PREFOS_OK &&
+          r.dual_cone_residual > 1e-3);
+    CHECK(prefos_evaluate_faces(&t.p, PREFOS_PRIMAL_DUAL, &view, count, faces, &r) ==
+              PREFOS_OK &&
+          conic_passes(PREFOS_PRIMAL_DUAL, &r));
     prefos_free(p);
     /* proper_faces 0 keeps the face */
     PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
@@ -287,6 +300,10 @@ static int numerical(void)
     CHECK(recover_empty(p, PREFOS_PRIMAL, 0, &out) == PREFOS_OK);
     CHECK(out.x[1] == 1.0 && out.x[0] == 0.0 && out.x[2] == 0.0);
     CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 1, &out) == PREFOS_OK);
+    int32_t count;
+    const PreFOSFace *faces;
+    CHECK(prefos_faces(p, &count, &faces) == PREFOS_OK && count == 1 &&
+          faces[0].n_zero == 2 && faces[0].zero[0] == 0 && faces[0].zero[1] == 2);
     prefos_free(p);
     return 0;
 }
@@ -342,6 +359,9 @@ static int zero_affine_rule(void)
             CHECK(prefos_stat(p, "zero_affine.steps", &v) == PREFOS_OK && v == 1.0);
             CHECK(prefos_stat(p, "reduced_affine_dimension", &v) == PREFOS_OK &&
                   v == 0.0);
+            int32_t count = -1;
+            const PreFOSFace *faces;
+            CHECK(prefos_faces(p, &count, &faces) == PREFOS_OK && count == 0);
             Point out;
             PreFOSResiduals r;
             CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 0, &out) == PREFOS_OK);

@@ -6,7 +6,9 @@
 #include "cones.h"
 #include "eigen.h"
 
+#include <float.h>
 #include <math.h>
+#include <stddef.h>
 
 #define PF_VERIFY_SQRT1_2 0.70710678118654752440
 
@@ -41,16 +43,28 @@ static double distance3(const double a[3], const double b[3])
     return pf_verify_norm2(d, 3);
 }
 
-/* Replaces best by candidate when the candidate is closer to v. */
-static void keep_closer(const double v[3], const double candidate[3], double best[3],
-                        double *distance)
+/* Whether a is closer to v than b: ||v - a||^2 - ||v - b||^2 = (a - b)'(a + b - 2v)
+ * is negative. The difference is divided by the largest |a_i - b_i| instead of
+ * comparing the two distances: when a and b are far smaller than v, as the
+ * projections behind the dual distances of points far out of balance are, both
+ * distances round to ||v|| and the squares of a and b to zero, and the comparison
+ * would keep the origin for a point outside the cone. */
+static bool closer(const double v[3], const double a[3], const double b[3])
 {
-    const double d = distance3(v, candidate);
-    if (d < *distance)
-    {
-        *distance = d;
-        for (int i = 0; i < 3; ++i) best[i] = candidate[i];
-    }
+    double scale = 0.0;
+    for (int i = 0; i < 3; ++i) scale = fmax(scale, fabs(a[i] - b[i]));
+    if (!(scale > 0.0)) return false;
+    double sum = 0.0;
+    for (int i = 0; i < 3; ++i)
+        sum += (a[i] - b[i]) / scale * (a[i] + b[i] - 2.0 * v[i]);
+    return sum < 0.0;
+}
+
+/* Replaces best by candidate when the candidate is closer to v. */
+static void keep_closer(const double v[3], const double candidate[3], double best[3])
+{
+    if (!closer(v, candidate, best)) return;
+    for (int i = 0; i < 3; ++i) best[i] = candidate[i];
 }
 
 /* ---- Self-dual cones: nonnegative, second-order, PSD
@@ -82,38 +96,85 @@ static double soc_distance(double t, double r)
     return (r - t) * PF_VERIFY_SQRT1_2;
 }
 
-/* The rotation (u, v) -> ((u + v) / sqrt 2, (u - v) / sqrt 2) is orthogonal and maps
- * {||x||^2 <= 2uv, u, v >= 0} onto the second-order cone, since t^2 - s^2 = 2uv; it
- * therefore preserves distances. */
+/* The rotation (u, v) -> (t, s) = ((u + v) / sqrt 2, (u - v) / sqrt 2) is orthogonal
+ * and maps {||x||^2 <= 2uv, u, v >= 0} onto the second-order cone, since t^2 - s^2 =
+ * 2uv; it therefore preserves distances, and the distance of a point outside the
+ * cone and its polar is (r - t) / sqrt 2 with r = ||(s, x)||. Computed so, r - t
+ * cancels to the rounding of u, about eps max(u, v), which hides the distance when u
+ * >> v: (1e8, 1e-8, 1.5) lies 1.25e-9 outside, below that rounding. With t >= 0 the
+ * difference is taken instead as (r^2 - t^2) / (r + t) = (||x||^2 - 2uv) / (r + t),
+ * whose numerator rounds by eps (||x||^2 + 2|uv|) only; membership and the polar
+ * compare ||x||^2 with 2uv the same way. The entries are first scaled by a power of
+ * two (exact), so that the products neither overflow nor underflow. */
 static double rsoc_distance(const double *v, int32_t dim)
 {
-    const double t = v[0] * PF_VERIFY_SQRT1_2 + v[1] * PF_VERIFY_SQRT1_2;
-    const double s = v[0] * PF_VERIFY_SQRT1_2 - v[1] * PF_VERIFY_SQRT1_2;
-    return soc_distance(t, hypot(s, pf_verify_norm2(v + 2, dim - 2)));
+    double largest = 0.0;
+    for (int32_t i = 0; i < dim; ++i) largest = fmax(largest, fabs(v[i]));
+    if (!(largest > 0.0)) return 0.0;
+    int exponent;
+    frexp(largest, &exponent);
+    const double u = ldexp(v[0], -exponent), w = ldexp(v[1], -exponent);
+    double xx = 0.0;
+    for (int32_t i = 2; i < dim; ++i)
+    {
+        const double x = ldexp(v[i], -exponent);
+        xx += x * x;
+    }
+    const double uv = 2.0 * u * w;
+    double distance;
+    if (u >= 0.0 && w >= 0.0 && xx <= uv)
+        distance = 0.0;
+    else if (u <= 0.0 && w <= 0.0 && xx <= uv) /* the polar cone: the origin */
+        distance = pf_verify_norm2(v, dim);
+    else
+    {
+        const double t = (u + w) * PF_VERIFY_SQRT1_2;
+        const double s = (u - w) * PF_VERIFY_SQRT1_2;
+        const double r = sqrt(s * s + xx);
+        distance = t >= 0.0 ? (xx - uv) / (r + t) * PF_VERIFY_SQRT1_2
+                            : (r - t) * PF_VERIFY_SQRT1_2;
+        distance = ldexp(distance, exponent);
+    }
+    return distance;
 }
 
 /* svec is an isometry onto the symmetric matrices with the Frobenius norm, and the
  * Frobenius projection onto the PSD cone clips the negative eigenvalues; the
- * distance is therefore the norm of the negative eigenvalues. */
-static double psd_distance(const double *v, int32_t order, double *work)
+ * distance is therefore the norm of the negative eigenvalues. With `zero`, the
+ * matrix indices whose diagonal slot it marks are left out: the distance is that of
+ * the principal submatrix on the others. */
+static double psd_distance(const double *v, int32_t order, const unsigned char *zero,
+                           double *work)
 {
-    const int64_t dim = (int64_t) order * (order + 1) / 2;
     double scale = 0.0;
-    for (int64_t k = 0; k < dim; ++k) scale = fmax(scale, fabs(v[k]));
+    int32_t kept = 0;
+    for (int32_t i = 0, k = 0; i < order; ++i)
+    {
+        const bool keep_i = !zero || !zero[k + i];
+        kept += keep_i;
+        for (int32_t j = 0; j <= i; ++j, ++k)
+            if (keep_i && (!zero || !zero[(int64_t) j * (j + 1) / 2 + j]))
+                scale = fmax(scale, fabs(v[k]));
+    }
     if (scale == 0.0) return 0.0;
-    double *a = work, *w = work + (int64_t) order * order;
-    int64_t k = 0;
+    double *a = work, *w = work + (int64_t) kept * kept;
     /* Lower triangle row by row; scaling by the largest entry keeps the rotations
      * clear of overflow and underflow. */
-    for (int32_t i = 0; i < order; ++i)
-        for (int32_t j = 0; j <= i; ++j, ++k)
+    for (int32_t i = 0, k = 0, row = 0; i < order; ++i)
+    {
+        const bool keep_i = !zero || !zero[k + i];
+        for (int32_t j = 0, col = 0; j <= i; ++j, ++k)
         {
+            if (!keep_i || (zero && zero[(int64_t) j * (j + 1) / 2 + j])) continue;
             const double x = v[k] / scale * (i == j ? 1.0 : PF_VERIFY_SQRT1_2);
-            a[(int64_t) i * order + j] = a[(int64_t) j * order + i] = x;
+            a[(int64_t) row * kept + col] = a[(int64_t) col * kept + row] = x;
+            ++col;
         }
-    pf_verify_eigenvalues(order, a, w);
+        row += keep_i;
+    }
+    pf_verify_eigenvalues(kept, a, w);
     double sum = 0.0;
-    for (int32_t i = 0; i < order; ++i)
+    for (int32_t i = 0; i < kept; ++i)
         if (w[i] < 0.0) sum += w[i] * w[i];
     return scale * sqrt(sum);
 }
@@ -213,18 +274,16 @@ static void exp_project_boundary(const double v[3], double p[3])
         else
             hi = mid;
     }
-    double distance = pf_verify_norm2(v, 3), candidate[3];
+    double candidate[3];
     p[0] = p[1] = p[2] = 0.0;
     candidate[0] = fmin(v[0], 0.0);
     candidate[1] = 0.0;
     candidate[2] = fmax(v[2], 0.0);
-    keep_closer(v, candidate, p, &distance);
+    keep_closer(v, candidate, p);
     if (lo <= hi)
     {
-        if (exp_boundary_point(v, lo, candidate))
-            keep_closer(v, candidate, p, &distance);
-        if (exp_boundary_point(v, hi, candidate))
-            keep_closer(v, candidate, p, &distance);
+        if (exp_boundary_point(v, lo, candidate)) keep_closer(v, candidate, p);
+        if (exp_boundary_point(v, hi, candidate)) keep_closer(v, candidate, p);
     }
 }
 
@@ -315,12 +374,12 @@ static void pow_project_boundary(const double v[3], double alpha, double p[3])
         else
             hi = mid;
     }
-    double distance = pf_verify_norm2(v, 3), candidate[3];
+    double candidate[3];
     p[0] = p[1] = p[2] = 0.0;
     candidate[0] = fmax(v[0], 0.0);
     candidate[1] = fmax(v[1], 0.0);
     candidate[2] = 0.0;
-    keep_closer(v, candidate, p, &distance);
+    keep_closer(v, candidate, p);
     for (int end = 0; end < 2; ++end)
     {
         pow_boundary_point(v, alpha, end == 0 ? lo : hi, candidate);
@@ -328,7 +387,7 @@ static void pow_project_boundary(const double v[3], double alpha, double p[3])
         const double mean =
             pow(candidate[0], alpha) * pow(candidate[1], 1.0 - alpha);
         candidate[2] = copysign(fmin(candidate[2], mean), v[2]);
-        keep_closer(v, candidate, p, &distance);
+        keep_closer(v, candidate, p);
     }
 }
 
@@ -357,6 +416,106 @@ void pf_verify_project_pow(const double v[3], double alpha, double p[3])
     for (int i = 0; i < 3; ++i) p[i] = scale * q[i];
 }
 
+/* ---- Upper bounds from simple points ----------------------------------------- */
+
+/* The projections above work at the scale of the largest entry, so that a distance
+ * far below it (1e-13 of it or less where the boundary is steep, much less where the
+ * entries are far out of balance) can round to a projection onto the origin, and a
+ * point outside the cone would read as inside. Points of the cone that move one
+ * entry, or clip to the face of simple signs, are found in log space instead, at
+ * every scale; their nearest distance bounds the true one from above and is positive
+ * for every point the membership tests put outside. The dispatch takes the smaller
+ * of it and the projection's. */
+
+/* Keeps in *best the smaller of it and the distance to a point of the cone that
+ * moves one entry from `from` to `to`, where `to` came through a logarithm of
+ * magnitude `log_size`. When `to` does not lie beyond `from`, the point already lies
+ * in the cone as far as this arithmetic tells, and the distance is at most its
+ * rounding. */
+static void keep_move(double from, double to, double log_size, double *best)
+{
+    const double rounding =
+        8.0 * DBL_EPSILON * (fabs(from) + fabs(to)) * (1.0 + fabs(log_size));
+    const double gap = fabs(to - from);
+    if (isfinite(gap)) *best = fmin(*best, fmax(gap, rounding));
+}
+
+/* K_exp, for (x, y, z) outside it: (min(x, 0), 0, max(z, 0)); for y > 0 the point
+ * with z raised to y exp(x / y), and for y, z > 0 the one with x lowered to y log(z
+ * / y). */
+static double exp_upper(const double v[3])
+{
+    const double x = v[0], y = v[1], z = v[2];
+    double face[3] = {fmax(x, 0.0), y, fmin(z, 0.0)};
+    double best = pf_verify_norm2(face, 3);
+    if (y > 0.0)
+    {
+        const double log_z = log(y) + x / y;
+        keep_move(z, fmax(z, exp(log_z)), log_z, &best);
+    }
+    if (y > 0.0 && z > 0.0)
+    {
+        const double log_ratio = log(z) - log(y);
+        keep_move(x, fmin(x, y * log_ratio), log_ratio, &best);
+    }
+    return best;
+}
+
+/* K_exp* = {u < 0, -u exp(v / u - 1) <= w}, closed by {u = 0, v, w >= 0}, for (u, v,
+ * w) outside it: (0, max(v, 0), max(w, 0)); for u < 0 the point with w raised to -u
+ * exp(v / u - 1), and for u < 0 < w the one with v raised to u (1 + log(w / -u)). */
+static double exp_dual_upper(const double v[3])
+{
+    const double u = v[0], s = v[1], w = v[2];
+    double face[3] = {u, fmin(s, 0.0), fmin(w, 0.0)};
+    double best = pf_verify_norm2(face, 3);
+    if (u < 0.0)
+    {
+        const double log_w = log(-u) + s / u - 1.0;
+        keep_move(w, fmax(w, exp(log_w)), log_w, &best);
+    }
+    if (u < 0.0 && w > 0.0)
+    {
+        const double log_ratio = log(w) - log(-u);
+        keep_move(s, fmax(s, u * (1.0 + log_ratio)), log_ratio, &best);
+    }
+    return best;
+}
+
+/* {(x, y, z): (x / a)^alpha (y / b)^(1 - alpha) >= |z|, x, y >= 0}: the power cone
+ * for a = b = 1, its dual for a = alpha, b = 1 - alpha. For a point outside it:
+ * (max(x, 0), max(y, 0), 0); for x, y > 0 the point with |z| shrunk to the mean; for
+ * y > 0, z != 0 the one with x raised to what |z| needs, and for x > 0 so with y. */
+static double pow_upper(const double v[3], double alpha, double a, double b)
+{
+    const double x = v[0], y = v[1], z = fabs(v[2]);
+    double face[3] = {fmin(x, 0.0), fmin(y, 0.0), z};
+    double best = pf_verify_norm2(face, 3);
+    if (x > 0.0 && y > 0.0)
+    {
+        const double log_mean = alpha * log(x / a) + (1.0 - alpha) * log(y / b);
+        keep_move(z, fmin(z, exp(log_mean)), log_mean, &best);
+    }
+    if (y > 0.0 && z > 0.0)
+    {
+        const double log_x = (log(z) - (1.0 - alpha) * log(y / b)) / alpha;
+        keep_move(x, fmax(x, a * exp(log_x)), log_x, &best);
+    }
+    if (x > 0.0 && z > 0.0)
+    {
+        const double log_y = (log(z) - alpha * log(x / a)) / (1.0 - alpha);
+        keep_move(y, fmax(y, b * exp(log_y)), log_y, &best);
+    }
+    return best;
+}
+
+/* The smaller of a projection's distance and an upper bound: a positive distance,
+ * since the bound is, for a point outside the cone. */
+static double bounded(double projected, double upper)
+{
+    return projected > 0.0 ? fmin(projected, upper) : upper;
+}
+
 /* ---- Dispatch
  * ----------------------------------------------------------------------- */
 
@@ -383,6 +542,7 @@ bool pf_verify_cone_valid(const PreFOSCone *cone)
 
 int64_t pf_verify_cone_work(const PreFOSCone *cone)
 {
+    if (cone->type == PREFOS_RSOC) return cone->dim; /* a face's coordinates */
     if (cone->type != PREFOS_PSD) return 0;
     return (int64_t) cone->order * cone->order + cone->order;
 }
@@ -403,17 +563,17 @@ double pf_verify_cone_distance(const PreFOSCone *cone, const double *v, bool dua
         case PREFOS_RSOC:
             return rsoc_distance(v, cone->dim);
         case PREFOS_PSD:
-            return psd_distance(v, cone->order, work);
+            return psd_distance(v, cone->order, NULL, work);
         case PREFOS_EXP:
             if (dual ? pf_verify_in_exp_dual(v) : pf_verify_in_exp(v)) return 0.0;
             if (!dual)
             {
                 pf_verify_project_exp(v, p);
-                return distance3(v, p);
+                return bounded(distance3(v, p), exp_upper(v));
             }
             for (int i = 0; i < 3; ++i) minus[i] = -v[i];
             pf_verify_project_exp(minus, p);
-            return pf_verify_norm2(p, 3);
+            return bounded(pf_verify_norm2(p, 3), exp_dual_upper(v));
         case PREFOS_POW:
             if (dual ? pf_verify_in_pow_dual(v, cone->alpha)
                      : pf_verify_in_pow(v, cone->alpha))
@@ -421,11 +581,103 @@ double pf_verify_cone_distance(const PreFOSCone *cone, const double *v, bool dua
             if (!dual)
             {
                 pf_verify_project_pow(v, cone->alpha, p);
-                return distance3(v, p);
+                return bounded(distance3(v, p), pow_upper(v, cone->alpha, 1.0, 1.0));
             }
             for (int i = 0; i < 3; ++i) minus[i] = -v[i];
             pf_verify_project_pow(minus, cone->alpha, p);
-            return pf_verify_norm2(p, 3);
+            return bounded(
+                pf_verify_norm2(p, 3),
+                pow_upper(v, cone->alpha, cone->alpha, 1.0 - cone->alpha));
+    }
+    return NAN;
+}
+
+/* ---- Faces ------------------------------------------------------------------ */
+
+/* The norm of the parts of v outside the given signs: entry k is held to s[k] v_k >=
+ * 0 when s[k] is +1 or -1 and is free when it is 0. */
+static double sign_distance(const double *v, const int *s, int32_t n)
+{
+    double gap[3] = {0.0, 0.0, 0.0};
+    for (int32_t k = 0; k < n; ++k) gap[k] = fmin(s[k] * v[k], 0.0);
+    return pf_verify_norm2(gap, n);
+}
+
+/* The face F = K ∩ {x_Z = 0} of the exponential and power cones and its dual on the
+ * coordinates left: signs where F is an orthant there (EXP y = 0: x <= 0, z >= 0;
+ * EXP z = 0: x <= 0, y = 0 with it; POW x = 0: y >= 0, z = 0 with it; POW z = 0: x,
+ * y >= 0), every coordinate free where F is the origin. Returns false for the other
+ * patterns (EXP x = 0 alone, none), whose face is measured against the whole dual
+ * cone. */
+static bool face_signs(PreFOSConeType type, const unsigned char *zero, int s[3])
+{
+    const bool x = zero[0], y = zero[1], z = zero[2];
+    s[0] = s[1] = s[2] = 0;
+    if (type == PREFOS_EXP)
+    {
+        if (!y && !z) return false;
+        if (!x) s[0] = -1;
+        if (y && !z) s[2] = 1;
+        return true;
+    }
+    if (!x && !y && !z) return false;
+    if (!x && !y) /* z = 0 alone: the quadrant */
+        s[0] = s[1] = 1;
+    else if (!x) /* y = 0: (x >= 0, 0, 0) */
+        s[0] = 1;
+    else if (!y) /* x = 0: (0, y >= 0, 0) */
+        s[1] = 1;
+    return true;
+}
+
+double pf_verify_face_distance(const PreFOSCone *cone, const double *v,
+                               const unsigned char *zero, double *work)
+{
+    for (int32_t i = 0; i < cone->dim; ++i)
+        if (!isfinite(v[i])) return NAN;
+    double block[3];
+    int signs[3];
+    switch (cone->type)
+    {
+        case PREFOS_NONNEGATIVE:
+        {
+            double sum = 0.0, scale = 0.0;
+            for (int32_t k = 0; k < cone->dim; ++k)
+                if (!zero[k]) scale = fmax(scale, -v[k]);
+            if (scale == 0.0) return 0.0;
+            for (int32_t k = 0; k < cone->dim; ++k)
+                if (!zero[k] && v[k] < 0.0) sum += (v[k] / scale) * (v[k] / scale);
+            return scale * sqrt(sum);
+        }
+        case PREFOS_SOC:
+        {
+            if (zero[0]) return 0.0; /* t = 0: the origin */
+            double scale = 0.0, sum = 0.0;
+            for (int32_t k = 1; k < cone->dim; ++k)
+                if (!zero[k]) scale = fmax(scale, fabs(v[k]));
+            for (int32_t k = 1; scale > 0.0 && k < cone->dim; ++k)
+                if (!zero[k]) sum += (v[k] / scale) * (v[k] / scale);
+            return soc_distance(v[0], scale * sqrt(sum));
+        }
+        case PREFOS_RSOC:
+        {
+            if (zero[0] && zero[1]) return 0.0;
+            if (zero[0]) return fmax(-v[1], 0.0); /* u = 0: (0, v >= 0, 0) */
+            if (zero[1]) return fmax(-v[0], 0.0);
+            double *kept = work;
+            int32_t count = 0;
+            for (int32_t k = 0; k < cone->dim; ++k)
+                if (k < 2 || !zero[k]) kept[count++] = v[k];
+            return rsoc_distance(kept, count);
+        }
+        case PREFOS_PSD:
+            return psd_distance(v, cone->order, zero, work);
+        case PREFOS_EXP:
+        case PREFOS_POW:
+            if (!face_signs(cone->type, zero, signs))
+                return pf_verify_cone_distance(cone, v, true, work);
+            for (int k = 0; k < 3; ++k) block[k] = v[k];
+            return sign_distance(block, signs, 3);
     }
     return NAN;
 }

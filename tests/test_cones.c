@@ -410,6 +410,113 @@ static int power(void)
     return 0;
 }
 
+/* ---- Points far out of balance ------------------------------------------------ */
+
+/* Membership in the exponential and power cones and their duals, from the
+ * definitions in PreFOS.h in long double logarithms, which neither overflow nor
+ * underflow at any double scale. */
+typedef long double Wide;
+
+static bool wide_exp(const double v[3], bool dual)
+{
+    if (dual)
+    {
+        if (v[0] == 0.0) return v[1] >= 0.0 && v[2] >= 0.0;
+        return v[0] < 0.0 && v[2] > 0.0 &&
+               logl(-(Wide) v[0]) + (Wide) v[1] / v[0] <= 1.0L + logl((Wide) v[2]);
+    }
+    if (v[1] == 0.0) return v[0] <= 0.0 && v[2] >= 0.0;
+    return v[1] > 0.0 && v[2] > 0.0 &&
+           (Wide) v[0] <= (Wide) v[1] * (logl((Wide) v[2]) - logl((Wide) v[1]));
+}
+
+static bool wide_pow(const double v[3], double alpha, bool dual)
+{
+    const Wide a = dual ? alpha : 1.0L, b = dual ? 1.0L - alpha : 1.0L;
+    if (v[0] < 0.0 || v[1] < 0.0) return false;
+    if (v[2] == 0.0) return true;
+    if (v[0] == 0.0 || v[1] == 0.0) return false;
+    return alpha * logl((Wide) v[0] / a) + (1.0L - alpha) * logl((Wide) v[1] / b) >=
+           logl(fabsl((Wide) v[2]));
+}
+
+/* The distance from v to its clip onto the face of simple signs, an upper bound of
+ * the distance to the cone: EXP (min(x, 0), 0, max(z, 0)), EXP* (0, max(v, 0),
+ * max(w, 0)), POW and POW* (max(x, 0), max(y, 0), 0). */
+static double face_bound(PreFOSConeType type, const double v[3], bool dual)
+{
+    double gap[3];
+    if (type == PREFOS_EXP && !dual)
+        gap[0] = fmax(v[0], 0.0), gap[1] = v[1], gap[2] = fmin(v[2], 0.0);
+    else if (type == PREFOS_EXP)
+        gap[0] = v[0], gap[1] = fmin(v[1], 0.0), gap[2] = fmin(v[2], 0.0);
+    else
+        gap[0] = fmin(v[0], 0.0), gap[1] = fmin(v[1], 0.0), gap[2] = v[2];
+    return pf_verify_norm2(gap, 3);
+}
+
+/* Entries from 1e-120 to 1e120 in every combination: a point outside the cone (or
+ * its dual) never reads as inside, one inside reads zero, and no distance exceeds
+ * the clip onto the face of simple signs. Before the comparison of candidates by
+ * their difference and the bounds by single moves, the dual distance of the
+ * exponential cone read zero for about one point in ten of these, and that of the
+ * power cone for some, wherever the projection fell far below the largest entry. */
+static int exp_pow_balance(void)
+{
+    PreFOSCone exp_cone = cone_of(PREFOS_EXP, 3), pow_cone = cone_of(PREFOS_POW, 3);
+    srand(7);
+    for (int trial = 0; trial < 200000; ++trial)
+    {
+        double v[3];
+        for (int i = 0; i < 3; ++i)
+            v[i] = (2.0 * rand() / RAND_MAX - 1.0) * pow(10.0, rand() % 241 - 120);
+        const bool dual = trial % 2 == 1;
+        pow_cone.alpha = 0.05 + 0.9 * rand() / RAND_MAX;
+        const PreFOSCone *cones[2] = {&exp_cone, &pow_cone};
+        for (int k = 0; k < 2; ++k)
+        {
+            const bool member =
+                k == 0 ? wide_exp(v, dual) : wide_pow(v, pow_cone.alpha, dual);
+            const double d = distance(cones[k], v, dual);
+            if (member) CHECK(d <= 1e-15 * pf_verify_norm2(v, 3));
+            if (!member) CHECK(d > 0.0);
+            CHECK(d <= face_bound(cones[k]->type, v, dual) * (1.0 + 1e-15));
+        }
+    }
+    /* Raising w by 1.0862e-9 enters K_exp*, nearly orthogonally to its boundary
+     * there; the projection at the scale of 1620 found the origin. */
+    const double steep[] = {-67.9, 1620.0, 5.57e-110};
+    CHECK(near(distance(&exp_cone, steep, true), 1.0862009707368591e-09, 1e-6));
+    /* u > 0 must go: the distance is u, 1e-47 of the largest entry. */
+    const double skewed[] = {4.9561859271285067e+32, -9.2915818650701924e-35,
+                             6.6647708400454248e+79};
+    CHECK(near(distance(&exp_cone, skewed, true), 4.9561859271285067e+32, 1e-12));
+    return 0;
+}
+
+/* RSOC through the rotation rounds u - v by eps max(u, v): (1e8, 1e-8, 1.5) lies
+ * 1.25e-9 outside, (1e8, 1e-8, 1.4) inside (2uv = 2), both hidden by that
+ * rounding. */
+static int rsoc_balance(void)
+{
+    const PreFOSCone rsoc = cone_of(PREFOS_RSOC, 3);
+    const double outside[] = {1e8, 1e-8, 1.5}, inside[] = {1e8, 1e-8, 1.4};
+    const double swapped[] = {1e-8, 1e8, 1.5}, deep[] = {1e-200, 1e200, 1.5};
+    /* (r - t) / sqrt 2 = (||x||^2 - 2uv) / ((r + t) sqrt 2) */
+    const double t = (1e8 + 1e-8) / SQRT2, s = (1e8 - 1e-8) / SQRT2;
+    const double expected = 0.25 / ((sqrt(s * s + 2.25) + t) * SQRT2);
+    CHECK(near(distance(&rsoc, outside, false), expected, 1e-14));
+    CHECK(near(distance(&rsoc, outside, true), expected, 1e-14));
+    CHECK(distance(&rsoc, inside, false) == 0.0);
+    CHECK(near(distance(&rsoc, swapped, false), expected, 1e-14));
+    CHECK(near(distance(&rsoc, deep, false), 0.25 / (2e200 / SQRT2 * SQRT2), 1e-14));
+    /* the polar cone projects onto the origin; mixed signs keep their distance */
+    const double polar[] = {-1e8, -1e-8, 1.4}, mixed[] = {1e8, -1e-8, 0.0};
+    CHECK(near(distance(&rsoc, polar, false), pf_verify_norm2(polar, 3), 1e-15));
+    CHECK(near(distance(&rsoc, mixed, false), 1e-8, 1e-14));
+    return 0;
+}
+
 static int nonfinite_and_validity(void)
 {
     const PreFOSCone soc = cone_of(PREFOS_SOC, 2);
@@ -443,6 +550,8 @@ int main(void)
     RUN(semidefinite, failures);
     RUN(exponential, failures);
     RUN(power, failures);
+    RUN(exp_pow_balance, failures);
+    RUN(rsoc_balance, failures);
     RUN(nonfinite_and_validity, failures);
     return failures != 0;
 }

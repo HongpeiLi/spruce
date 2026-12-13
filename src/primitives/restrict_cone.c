@@ -44,7 +44,10 @@
  * Record, the cone as it was, then what the form adds:
  *
  *   (k, alpha) (form, 0) (type, affine) (order, 0) (dim, 0)
- *   (x, role)...   the dim coordinates in slot order: columns, or rows of G
+ *   (x, mark)...   the dim coordinates in slot order, columns or rows of G, each
+ *                  marked 1 when it is in Z of an EXPOSED or STRUCTURAL face and 0
+ *                  otherwise: the face list reads the faces from this part alone
+ *                  (recover/faces.h)
  *   (M, 0) (m, 0)  the rows of G that moved to A, which became rows m, m + 1, ...
  *   (r, 0)...      each, in the order of their rows of A
  *   ORTHANT ends here. The other forms go on:
@@ -280,7 +283,8 @@ static int32_t affine_fate(const PfWorkspace *ws, int32_t g, PfRole role)
     return -1;
 }
 
-/* The cone before the change, each coordinate with its role (0 for ORTHANT). */
+/* The cone before the change, each coordinate with its mark: 1 for a coordinate a
+ * face makes zero (`role` given), 0 otherwise. */
 static void record_cone(PfTape *tape, const PfConeInfo *cone, const int32_t *coords,
                         int32_t k, PfRestrictForm form, const uint8_t *role)
 {
@@ -291,7 +295,7 @@ static void record_cone(PfTape *tape, const PfConeInfo *cone, const int32_t *coo
     pf_tape_push(tape, cone->order, 0.0);
     pf_tape_push(tape, cone->dim, 0.0);
     for (int32_t s = 0; s < cone->dim; ++s)
-        pf_tape_push(tape, coords[s], role ? (double) role[s] : 0.0);
+        pf_tape_push(tape, coords[s], role && role[s] == PF_ROLE_ZERO ? 1.0 : 0.0);
 }
 
 /* The rows of G of an affine cone that leave, moved then removed. */
@@ -324,7 +328,7 @@ static void record(PfWorkspace *ws, int32_t k, const PfConeProof *proof,
     const int32_t *coords = pf_cone_coords(&ws->cones, k);
     const bool face =
         proof->form == PF_RESTRICT_EXPOSED || proof->form == PF_RESTRICT_STRUCTURAL;
-    record_cone(tape, cone, coords, k, proof->form, r->role);
+    record_cone(tape, cone, coords, k, proof->form, face ? r->role : NULL);
     record_rows(ws, coords, r, cone->affine);
     const bool row = proof->form == PF_RESTRICT_EXPOSED;
     pf_tape_push(tape, row ? proof->row : -1, row ? (double) proof->side : 0.0);
