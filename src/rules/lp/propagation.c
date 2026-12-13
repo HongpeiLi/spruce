@@ -80,10 +80,11 @@ typedef struct
     int32_t *slot;     /* [n]: 1 + index in cols, 0 for a column no plan touches */
     uint8_t *flags;    /* [m]: waves joined, and PF_QUEUED */
     uint8_t *g_flags;  /* [rows of G], the same, for rows of G */
-    PfIntVec *touched; /* the rows whose flags this call set, as in the waves */
+    /* The rows queued in this call, as in the waves: each wave is the rows queued
+     * while the one before it ran, which follow it here. */
+    PfIntVec *queued;
     Column *cols;
     int64_t n_cols, cols_capacity;
-    PfIntVec wave, next;
     PfDblVec lo, hi; /* bounds of the columns of the row in process, by position */
     Proposal *found; /* the current wave's proposals, one per column and side */
     int64_t n_found, found_capacity;
@@ -186,8 +187,7 @@ static void queue(Propagation *p, int32_t row)
     if ((*flags & PF_QUEUED) || (*flags & ~PF_QUEUED) >= PF_VISITS ||
         len < (row >= 0 ? 2 : 1))
         return;
-    if ((*flags == 0 && pf_int_push(p->touched, row) != PF_OK) ||
-        pf_int_push(&p->next, row) != PF_OK)
+    if (pf_int_push(p->queued, row) != PF_OK)
     {
         p->failed = true;
         return;
@@ -548,16 +548,15 @@ static PfStatus rows_of_cones(const PfContext *ctx, PfIntVec *rows)
 /* Runs the waves from the queued rows to the end. */
 static void run_waves(Propagation *p)
 {
-    while (p->next.count > 0 && !p->failed && !p->crossed && !p->proved)
+    int64_t next = 0; /* the first row of the next wave in `queued` */
+    while (next < p->queued->count && !p->failed && !p->crossed && !p->proved)
     {
-        const PfIntVec wave = p->next;
-        p->next = p->wave;
-        p->wave = wave;
-        p->next.count = 0;
+        const int64_t first = next;
+        next = p->queued->count;
         ++p->wave_id;
-        for (int64_t k = 0; k < p->wave.count && !p->proved && !p->failed; ++k)
+        for (int64_t k = first; k < next && !p->proved && !p->failed; ++k)
         {
-            const int32_t row = p->wave.data[k];
+            const int32_t row = p->queued->data[k];
             uint8_t *flags = row >= 0 ? &p->flags[row] : &p->g_flags[-1 - row];
             *flags = (uint8_t) ((*flags & ~PF_QUEUED) + 1);
             process_row(p, row);
@@ -568,14 +567,14 @@ static void run_waves(Propagation *p)
 
 /* The scratch of the rule, kept from call to call so that a call costs what it
  * reaches, not the size of the problem: zero between calls, the columns of `cols`
- * and the rows of `touched` cleared at the end of each. */
+ * and the rows of `queued` cleared at the end of each. */
 typedef struct
 {
     PfRuleState base;
     int32_t *slot;
     uint8_t *flags, *g_flags;
     int64_t cols, rows, g_rows; /* covered */
-    PfIntVec touched;
+    PfIntVec queued;
 } State;
 
 static void release(PfRuleState *state)
@@ -584,7 +583,7 @@ static void release(PfRuleState *state)
     free(s->slot);
     free(s->flags);
     free(s->g_flags);
-    pf_int_free(&s->touched);
+    pf_int_free(&s->queued);
     free(s);
 }
 
@@ -626,12 +625,12 @@ static State *state_of(const PfWorkspace *ws, PfRuleState **home)
 static void clean(Propagation *p)
 {
     for (int64_t k = 0; k < p->n_cols; ++k) p->slot[p->cols[k].col] = 0;
-    for (int64_t k = 0; k < p->touched->count; ++k)
+    for (int64_t k = 0; k < p->queued->count; ++k)
     {
-        const int32_t row = p->touched->data[k];
+        const int32_t row = p->queued->data[k];
         *(row >= 0 ? &p->flags[row] : &p->g_flags[-1 - row]) = 0;
     }
-    p->touched->count = 0;
+    p->queued->count = 0;
 }
 
 static void find(const PfContext *ctx)
@@ -655,7 +654,7 @@ static void find(const PfContext *ctx)
     p.slot = s->slot;
     p.flags = s->flags;
     p.g_flags = s->g_flags;
-    p.touched = &s->touched;
+    p.queued = &s->queued;
     for (int64_t k = 0; k < ctx->n_rows && !p.failed; ++k)
         if (pf_ws_row_live(ws, ctx->rows[k]) && promising(ws, ctx->rows[k]))
             queue(&p, ctx->rows[k]);
@@ -676,8 +675,6 @@ static void find(const PfContext *ctx)
     if (own) own->release(own);
     free(p.cols);
     free(p.found);
-    pf_int_free(&p.wave);
-    pf_int_free(&p.next);
     pf_dbl_free(&p.lo);
     pf_dbl_free(&p.hi);
 }

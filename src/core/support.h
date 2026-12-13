@@ -13,18 +13,18 @@
  * supported, infinite otherwise. A row without cone entries has its activity as
  * extent, so that decisions without cones are those of the activities, to the bit.
  *
- * The support cache holds, per row of A and of G, its slices, each with its cone
- * and supports, tested in order as far as the
- * questions asked of the row needed, and all valid at the coefficient epoch
- * of the row at which they were filled (design §6.3): every change of a row's
- * coefficients, and of the cone membership of one of its columns, advances it, so
- * that a stale row is refilled when it is next read and invalidation costs
- * nothing. Filling is the one write a reader makes; it is idempotent, and the
- * cache answers rules and primitives alike. Every support test goes through
- * cone_geometry.h, on the slice's own coordinates (a PSD slice on the matrix
- * indices it touches); a row whose cone entries all weigh zero in the interior
- * vectors of their cones (pf_geometry_probe, PfConeEntries) is refuted both ways
- * without one.
+ * The support cache holds, per row of A and of G, the sides refuted so far and its
+ * slices, each with its cone and supports, tested in order as far as the questions
+ * asked of the row needed, all valid at the coefficient epoch of the row at which
+ * they were filled (design §6.3): every change of a row's coefficients, and of the
+ * cone membership of one of its columns, advances it, so that a stale row is
+ * refilled when it is next read and invalidation costs nothing. Filling is the one
+ * write a reader makes; it is idempotent, and the cache answers rules and
+ * primitives alike. Every support test goes through cone_geometry.h, on the
+ * slice's own coordinates (a PSD slice on the matrix indices it touches); a row
+ * whose cone entries all weigh zero in the interior vectors of their cones
+ * (pf_geometry_probe, PfConeEntries) is refuted both ways without one, when a side
+ * is first asked.
  *
  * Readers ask for slices only when they can decide (design §6.8): the extent
  * readers below test a row's slices only when its box part is finite on the side
