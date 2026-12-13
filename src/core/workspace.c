@@ -136,6 +136,7 @@ PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics 
     ws->n = ws->live_cols = model->n;
     ws->m = ws->m_input = ws->live_rows = ws->row_capacity = model->m;
     ws->c0 = model->c0;
+    ws->cost_scale = model->cost_scale;
     ws->input = model;
     ws->tape = tape;
     PfStatus status = allocate_vectors(ws, model);

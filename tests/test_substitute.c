@@ -722,12 +722,129 @@ static int rejections(void)
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
     close_fixture(&f);
-    /* With nothing to grow, the pivot test alone refuses 0.001 against 1. */
+    /* With nothing to grow, nothing tests 0.001 against 1 (clipped_pivot). */
     const double A4[] = {0.001, 1, 1, 0, 1, 1};
     test_problem(&f.t, 2, 3, A4, rl2, ru2, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    before = snapshot(&f);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_REJECTED && unchanged(&f, before));
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    close_fixture(&f);
+    return 0;
+}
+
+/* A bounded singleton column whose pivot is far below its row's largest entry
+ * (SDPLIB arch: a slack of coefficient 1 in rows up to 6,930): nothing receives the
+ * row, so the substitution only moves the bound of x0 into a side and the cost
+ * into the objective; the record keeps the bounds of x0, and recovery clips x0
+ * into them.
+ *   min -2^-10 x0 + x1 - 2 x2  s.t.  x0 + 1024 x1 + 1024 x2 = 2,  x1 + x2 <= 5,
+ *   x0 >= 0, x1, x2 in [0, 10]. */
+static int clipped_pivot(void)
+{
+    Fixture f;
+    const double A[] = {1, 1024, 1024, 0, 1, 1};
+    const double rl[] = {2, -INFINITY}, ru[] = {2, 5};
+    const double cl[] = {0, 0, 0}, cu[] = {INFINITY, 10, 10};
+    const double c[] = {-0x1p-10, 1, -2};
+    test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(pf_ws_row_live(f.ws, 0) && f.ws->row_lo[0] == -INFINITY &&
+          f.ws->row_hi[0] == 2.0);
+    CHECK(f.ws->c[1] == 2.0 && f.ws->c[2] == -1.0 && f.ws->c0 == -0x1p-9);
+    /* the record: 6 entries, the bounds of x0, the row's other 2 entries */
+    CHECK(f.tape.count == 1 && pf_tape_record(&f.tape, 0).len == 10);
+    /* Reduced: min 2 x1 - x2 - 2^-9 s.t. 1024 (x1 + x2) <= 2, x1 + x2 <= 5:
+     * x = (0, 2^-9), y = (2^-10, 0); x0 = 0 at its bound, y0 = y' - c0 / a0. */
+    const double x[] = {0, 0x1p-9}, y[] = {0x1p-10, 0}, z[] = {-3, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
+    CHECK(f.x[0] == 0.0 && f.y[0] == 0x1p-9 && f.z[0] == -0x1p-10);
+    /* A reduced point beyond the side by 2^-10 would put x0 at -2^-10: it is
+     * clipped to 0, and row 0 misses its side by the same 2^-10. */
+    const double beyond[] = {0, 0x1p-9 + 0x1p-20};
+    CHECK(replay(&f, PREFOS_PRIMAL, beyond, NULL, NULL) == PF_OK);
+    CHECK(f.x[0] == 0.0 && f.x[0] + 1024.0 * (f.x[1] + f.x[2]) - 2.0 == 0x1p-10);
+    close_fixture(&f);
+    /* A pivot the test accepts keeps the record of before: x0 is not clipped. */
+    const double A2[] = {1, 1, 1, 0, 1, 1};
+    test_problem(&f.t, 2, 3, A2, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK);
+    CHECK(f.tape.count == 1 && pf_tape_record(&f.tape, 0).len == 8);
+    const double beyond2[] = {0, 2.5};
+    CHECK(replay(&f, PREFOS_PRIMAL, beyond2, NULL, NULL) == PF_OK && f.x[0] == -0.5);
+    close_fixture(&f);
+    /* A ray: min -x1 s.t. x0 - 1024 x1 - 1024 x2 = 0, x >= 0; reduced, -1024 (x1
+     * + x2) <= 0 and the ray d = (1, 0), which recovers d0 = 1024. */
+    const double A3[] = {1, -1024, -1024}, rl3[] = {0}, ru3[] = {0};
+    const double cu3[] = {INFINITY, INFINITY, INFINITY}, c3[] = {0, -1, 0};
+    test_problem(&f.t, 1, 3, A3, rl3, ru3, cl, cu3, c3);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK);
+    const double d[] = {1, 0};
+    double slope = 0.0;
+    CHECK(replay(&f, PREFOS_RAY, d, NULL, NULL) == PF_OK && f.x[0] == 1024.0);
+    CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
+    close_fixture(&f);
+    /* Of x0 - 1024 x1 = 0, x0 in [0, 1], x1 takes the bounds of x0, scaled by
+     * 2^-10, and the row goes (SUB_MOVED); x0 is clipped all the same. */
+    const double cu4[] = {1, INFINITY};
+    test_problem(&f.t, 1, 2, A3, rl3, ru3, cl, cu4, c3);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+    CHECK(f.ws->col_lo[1] == 0.0 && f.ws->col_hi[1] == 0x1p-10);
+    const double beyond4[] = {0x1p-10 + 0x1p-30};
+    CHECK(replay(&f, PREFOS_PRIMAL, beyond4, NULL, NULL) == PF_OK && f.x[0] == 1.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* What the objective takes from a pivot below nm.pivot of its row, of a column with
+ * a bound, stays within growth times the objective's scale, its largest input cost
+ * (pf_unreceived_pivot):
+ *   min x0 + x1 - 2 x2  s.t.  2^-30 x0 + x1 + x2 = 1,  x1 + x2 <= 5,
+ *   x0 >= 0, x1, x2 in [0, 10].
+ * Substituting x0 would put entries of 2^30 into an objective of 2, and into the
+ * multiplier of row 0: refused, and so in the inequality row 1 <= 2^-30 x0 + x1 +
+ * x2 <= 3 with the cost -1, which settles its upper side. A cost of zero writes
+ * nothing, and the same pivot passes; so does a free x0, whose multiplier every dual
+ * solution has. */
+static int objective_scale(void)
+{
+    Fixture f;
+    const double A[] = {0x1p-30, 1, 1, 0, 1, 1};
+    const double rl[] = {1, -INFINITY}, ru[] = {1, 5}, ru2[] = {3, 5};
+    const double cl[] = {0, 0, 0}, cl2[] = {-INFINITY, 0, 0};
+    const double cu[] = {INFINITY, 10, 10};
+    const double c[] = {1, 1, -2}, c2[] = {-1, 1, -2}, c3[] = {0, 1, -2};
+    for (int k = 0; k < 2; ++k)
+    {
+        test_problem(&f.t, 2, 3, A, rl, k ? ru2 : ru, cl, cu, k ? c2 : c);
+        CHECK(open_fixture(&f) == 0);
+        CHECK(f.ws->cost_scale == 2.0 &&
+              (k == 0 || pf_substitute_settles_side(f.ws, 0, 0)));
+        CHECK(!pf_substitution_pivot(f.ws, 0, 0x1p-30, 1.0, 2.0) &&
+              !pf_clipped_singleton(f.ws, 0, 0x1p-30, 1.0));
+        const Snapshot before = snapshot(&f);
+        CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_REJECTED && unchanged(&f, before));
+        close_fixture(&f);
+    }
+    /* A pure slack: the row keeps the bound of x0, x1 + x2 <= 1, the objective is as
+     * it was, and the record keeps the bounds of x0 to clip it (10 entries). */
+    test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c3);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_clipped_singleton(f.ws, 0, 0x1p-30, 1.0));
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(f.ws->row_lo[0] == -INFINITY && f.ws->row_hi[0] == 1.0);
+    CHECK(f.ws->c[1] == 1.0 && f.ws->c[2] == -2.0 && f.ws->c0 == 0.0);
+    CHECK(f.tape.count == 1 && pf_tape_record(&f.tape, 0).len == 10);
+    close_fixture(&f);
+    /* A free x0: y0 = -2^30 and z0 = 0 in every dual solution, and the objective
+     * takes the reduced costs it leaves. */
+    test_problem(&f.t, 2, 3, A, rl, ru, cl2, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+    CHECK(f.ws->c[1] == 1.0 - 0x1p30 && f.ws->c[2] == -2.0 - 0x1p30 &&
+          f.ws->c0 == 0x1p30);
     close_fixture(&f);
     return 0;
 }
@@ -779,6 +896,8 @@ int main(void)
     RUN(farkas_dropped, failures);
     RUN(rays, failures);
     RUN(rejections, failures);
+    RUN(clipped_pivot, failures);
+    RUN(objective_scale, failures);
     RUN(infeasible_transfer, failures);
     return failures != 0;
 }

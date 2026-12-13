@@ -75,6 +75,10 @@ typedef struct PfWorkspace
     PfColTag *col_tag;
     double *c;
     double c0;
+    /* The objective's scale: the largest |c_j| of the input. A row that only the
+     * objective receives writes within growth times it (pf_unreceived_pivot); fixed,
+     * so that the bound does not compound as the costs change. */
+    double cost_scale;
 
     PfMatrix A, AT;
     PfMatrix

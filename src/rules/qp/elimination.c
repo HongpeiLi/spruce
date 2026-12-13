@@ -34,7 +34,12 @@
  * Candidates are the columns that changed and the columns of the rows that
  * changed, screened in index order: a column of two entries or more in an equality
  * row of three or more, with each row whose pivot passes. Rows of two entries and
- * columns of one belong to the doubleton and singleton rules (FAST). A column enters
+ * columns of one belong to the doubleton and singleton rules (FAST), but for a
+ * column of one entry whose pivot only pf_unreceived_pivot admits and that has a
+ * bound (pf_clipped_singleton): its pair, a bound row, waits as the others do,
+ * since one of the columns that hold the row's weight may pivot on the equality
+ * first, and comes after every other pair of its run, since it saves its entry
+ * and no more, the least any pair saves. A column enters
  * its best PF_ELIMINATION_TRIES pairs. When dependent equality rows are removed
  * (the interior-point preset), a bound row is made only of a row that the
  * dependent-row rule peels, one with a column in no other equality row: such a row
@@ -73,8 +78,10 @@
  * the primitive counts it: entry by entry through pf_combine in A, less the entries
  * of Q_j and the credit of its row, then the update of Q by the primitive's own
  * walk (pf_quad_fill). A pair that fails is passed over, and its row and column
- * stay free for their next pairs. The footprint of a plan, the lines its commit
- * writes, is the rows of x_j (in A and in G), the columns of row i and of Q_j
+ * stay free for their next pairs. A pair that passes and ties with its column's
+ * next pair (the same key) is compared with it by count, when no other pair of the
+ * pass wants either row (select_pivots). The footprint of a plan, the lines its
+ * commit writes, is the rows of x_j (in A and in G), the columns of row i and of Q_j
  * (their lines of A', G' and Q, costs and locks) and the rows of R that hold x_j. A
  * plan's batch is
  * one more than the latest batch of any line of its footprint (level scheduling,
@@ -114,6 +121,7 @@ enum
     PEEL_KNOWN = 4,   /* a row whose peelable() is known */
     PEELS = 8,        /* a row that the dependent-row rule peels */
     TRY = 16,         /* bits 4 and 5 count the pairs of a row tried */
+    WANTED = 64,      /* bits 6 and 7 count the pairs of the pass on a row, to 2 */
     REFUSING = 16     /* a column with a refused pair, whose count tidy clears */
 };
 
@@ -337,7 +345,7 @@ static void set_col(Scan *s, int32_t j, unsigned flag)
 /* Counts a try of row i; false once it has had its tries. */
 static bool try_row(Scan *s, int32_t i)
 {
-    if (s->row_flag[i] / TRY >= PF_ELIMINATION_TRIES) return false;
+    if (((s->row_flag[i] / TRY) & 3) >= PF_ELIMINATION_TRIES) return false;
     set_row(s, i, s->row_flag[i] + TRY);
     return true;
 }
@@ -367,7 +375,7 @@ static void forget(const PfContext *ctx)
 
 /* Reads row i once per run: its largest |entry| and the sum of them, in the order
  * pf_substitute's own pivot test sums them. */
-static void read_row(Scan *s, int32_t i)
+static inline void read_row(Scan *s, int32_t i)
 {
     if (s->row_flag[i] & SEEN) return;
     set_row(s, i, s->row_flag[i] | SEEN);
@@ -415,6 +423,8 @@ static bool push_pair(Scan *s, Pair pair)
                 sizeof(Pair)) != PF_OK)
         return false;
     s->pairs[s->n_pairs++] = pair;
+    if (s->row_flag[pair.row] / WANTED < 2)
+        set_row(s, pair.row, s->row_flag[pair.row] + WANTED);
     return true;
 }
 
@@ -446,15 +456,20 @@ static bool postpone(Scan *s, Pair pair)
 
 /* Whether pf_eliminate would accept x_j, with coefficient a, and row i, the fill
  * aside: an equality of three entries or more whose pivot test x_j passes, against
- * the row and against `largest`, the largest entry of column j. */
-static bool acceptable(Scan *s, int32_t i, int32_t j, double a, double largest)
+ * the row and against `largest`, the largest entry of column j. Of a column of two
+ * entries or more, another row receives row i (pf_received_pivot); `single` says
+ * which, once per column. */
+static bool acceptable(Scan *s, int32_t i, int32_t j, double a, double largest,
+                       bool single)
 {
     const PfWorkspace *ws = s->ws;
     if (!(ws->row_tag[i] & PF_ROW_EQ) || !pf_finite(ws->row_lo[i]) ||
         pf_ws_row_len(ws, i) < 3 || fabs(a) < ws->nm.pivot * largest)
         return false;
     read_row(s, i);
-    return pf_substitution_pivot(ws, j, a, s->largest[i], s->sum[i] - fabs(a));
+    const double others = s->sum[i] - fabs(a);
+    return single ? pf_substitution_pivot(ws, j, a, s->largest[i], others)
+                  : pf_received_pivot(ws, j, a, s->largest[i], others);
 }
 
 /* The order of the pairs as one key: the Markowitz count (|row i| - 1)(|col j| -
@@ -506,7 +521,7 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
         for (int64_t p = 0; p < len; ++p)
         {
             const int32_t i = rows[p];
-            if (!acceptable(s, i, j, a[p], largest)) continue;
+            if (!acceptable(s, i, j, a[p], largest, len == 1)) continue;
             if (*free < 0) *free = pf_implied_free(ws, j);
             if (!*free && s->peel && !peelable(s, i))
             {
@@ -519,14 +534,17 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
             ++*(is_loose ? &loose : &tight);
             if (!after && is_loose && tight > 0) continue; /* counted only */
             const int64_t others = pf_ws_row_len(ws, i) - 1;
-            Pair pair = {
-                order_key(others * receiving, quadratic, fabs(a[p]) / s->largest[i]),
-                i,
-                j,
-                (uint8_t) *free,
-                0,
-                is_loose,
-                0};
+            /* a column of one entry saves its entry and no more, the least any
+             * pair saves, and takes the row's equality: it comes last */
+            Pair pair = {len == 1 ? UINT32_MAX
+                                  : order_key(others * receiving, quadratic,
+                                              fabs(a[p]) / s->largest[i]),
+                         i,
+                         j,
+                         (uint8_t) *free,
+                         0,
+                         is_loose,
+                         0};
             if (after)
             {
                 if (is_loose && before(after, &pair) &&
@@ -573,6 +591,20 @@ static void enter(Scan *s, int32_t j, const Pair *pair)
     if (s->tried[j] == 1 || before(&s->last[j], pair)) s->last[j] = *pair;
 }
 
+/* Whether column j, of one entry, is elimination's rather than the singleton
+ * rules': its pivot is one that only pf_unreceived_pivot admits, and it has a bound
+ * to keep (pf_clipped_singleton), so its pair is a bound row, which waits. */
+static bool clipped_singleton(Scan *s, int32_t j)
+{
+    const PfWorkspace *ws = s->ws;
+    const int32_t i = pf_matrix_cols(&ws->AT, j)[0];
+    if (!(ws->row_tag[i] & PF_ROW_EQ) || !pf_unreceived_singleton(ws, j) ||
+        (!pf_finite(ws->col_lo[j]) && !pf_finite(ws->col_hi[j])))
+        return false; /* the row is read only for a column that may be one */
+    read_row(s, i);
+    return pf_clipped_singleton(ws, j, pf_matrix_vals(&ws->AT, j)[0], s->largest[i]);
+}
+
 /* Screens column j with each of its rows and keeps its best PF_ELIMINATION_TRIES
  * pairs, unless its memo settles it: for this run if x_j is implied free, in the
  * waiting list if not; false when memory runs out. Implied freeness is looked at
@@ -586,7 +618,8 @@ static bool screen(Scan *s, int32_t j)
     const int64_t len = pf_ws_col_len(ws, j);
     ++s->generation[j];
     if (s->memo[j] == MEMO_REFUSED || !pf_ws_col_live(ws, j) ||
-        !pf_col_substitutable(ws->col_tag[j]) || len < 2)
+        !pf_col_substitutable(ws->col_tag[j]) || len < 1 ||
+        (len == 1 && !clipped_singleton(s, j)))
         return true;
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     bool equality = false;
@@ -703,11 +736,11 @@ static bool screen_candidates(Scan *s, const PfContext *ctx)
     return ok && sort_pairs(s);
 }
 
-/* Lets every row be tried again in this run. */
+/* Lets every row be tried again in this run, by pairs not yet listed. */
 static void reset_tries(Scan *s)
 {
     for (int64_t k = 0; k < s->n_flagged_rows; ++k)
-        s->row_flag[s->flagged_rows[k]] &= (uint8_t) ~(3 * TRY);
+        s->row_flag[s->flagged_rows[k]] &= (uint8_t) ~(3 * TRY | 3 * WANTED);
 }
 
 /* The bound rows, once no implied-free pivot is left and work is: the waiting pairs
@@ -1008,40 +1041,110 @@ static bool follow(Scan *s, const Pair *refused)
     return push_next(s, best[0]);
 }
 
+/* Counts pair (i, j) as the primitive counts it: 1 when its change of nnz(A) +
+ * nnz(Q) + nnz(G), less the credit of row i (all of it when the row goes, x_j's
+ * entry when it stays), is not positive, that change in *net; 0 when it is
+ * refused, why in *why (refuse); -1 when memory runs out. */
+static int count_pair(Scan *s, const Pair *pair, double *work, int64_t *net,
+                      uint8_t *why)
+{
+    const int32_t i = pair->row, j = pair->col;
+    const int64_t len = pf_ws_row_len(s->ws, i), credit = pair->free ? len : 1;
+    const int64_t fill = fill_of(s, i, j, work);
+    if (fill > credit)
+    {
+        *why = fill > len ? 0 : REFUSED_BOUNDED;
+        return 0;
+    }
+    int64_t quadratic;
+    if (!quad_fill(s, i, j, credit - fill, work, &quadratic)) return -1;
+    if (fill + quadratic > credit)
+    {
+        *why = REFUSED_QUADRATIC;
+        return 0;
+    }
+    *net = fill + quadratic - credit;
+    return 1;
+}
+
+/* Whether the pair after pair k - 1 of the pass is the next pair of the same column
+ * with the same key, the rows of both wanted by no other pair of the pass, and its
+ * row may be tried. */
+static bool tied_pair(Scan *s, int64_t k, const Pair *pair)
+{
+    if (k >= s->n_pairs) return false;
+    const Pair *next = &s->pairs[k];
+    return next->col == pair->col && next->key == pair->key &&
+           s->row_flag[pair->row] / WANTED == 1 &&
+           s->row_flag[next->row] / WANTED == 1 &&
+           !(s->row_flag[next->row] & USED) && try_row(s, next->row);
+}
+
+/* Counts *pair (count_pair) and, when it passes and the pair at place k of the pass
+ * ties with it (tied_pair; k is -1 for a loose pair), that pair too, and makes *pair
+ * the one whose count is lower: 1 when *pair passes, 0 when it is refused (refuse),
+ * -1 when memory runs out. One call of count_pair, so that it stays inlined. */
+static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work)
+{
+    int64_t net = 0;
+    const Pair *counting = pair;
+    for (bool first = true; counting != NULL; first = false)
+    {
+        int64_t count = 0;
+        uint8_t why = 0;
+        const int counted = count_pair(s, counting, work, &count, &why);
+        if (counted < 0) return -1;
+        if (first && counted == 0)
+        {
+            refuse(s, pair, why);
+            return 0;
+        }
+        if (first)
+            net = count;
+        else if (counted > 0 && count < net)
+            *pair = *counting;
+        counting = first && k >= 0 && tied_pair(s, k, pair) ? &s->pairs[k] : NULL;
+    }
+    return 1;
+}
+
 /* Takes the pairs in order, one per row and per column, whose fill, less the credit
- * of the row (all of it when the row goes, x_j's entry when it stays), is not
- * positive, until the work reaches the budget, and gives each its batch. A row is
- * tried at most PF_ELIMINATION_TRIES times per run; a column, with the pairs it
- * entered and its loose ones (follow). */
+ * of the row, is not positive, until the work reaches the budget, and gives each its
+ * batch. A row is tried at most PF_ELIMINATION_TRIES times per run; a column, with
+ * the pairs it entered and its loose ones (follow).
+ *
+ * Ties. The key cannot tell apart the pairs of a column whose Markowitz counts and
+ * pivots agree, and the order then follows the rows. When a column's pair passes
+ * and its next pair ties with it, the next is counted too, and the one whose count
+ * is lower pivots, if no other pair of the pass wants either row: the choice is
+ * then the column's alone. On CBLIB chainsing-10000-2 a column of four entries ties
+ * in three rows of three; the first row by index overlaps none of its other rows,
+ * the next overlaps one, and the order left 4,997 nonzeros more than the counts. A
+ * row another pair wants makes the choice one of more than two counts: taking it,
+ * QSEBA's x56 would save 21 entries instead of 3 and cost x257's pair 25; leaving
+ * it, stockholm's 22 ties (first order) would save 2 entries each, and the run
+ * end 2 larger. */
 static bool select_pivots(Scan *s, double budget)
 {
     double work = s->work;
     s->n_next = 0;
     for (int64_t k = 0; work <= budget && (k < s->n_pairs || s->n_next > 0);)
     {
-        const Pair pair =
-            k < s->n_pairs && (s->n_next == 0 || !earlier(&s->next[0], &s->pairs[k]))
-                ? s->pairs[k++]
-                : pop_next(s);
-        const int32_t i = pair.row, j = pair.col;
-        if ((s->row_flag[i] & USED) || (s->col_flag[j] & USED) || !try_row(s, i))
+        const bool listed = k < s->n_pairs &&
+                            (s->n_next == 0 || !earlier(&s->next[0], &s->pairs[k]));
+        Pair pair = listed ? s->pairs[k++] : pop_next(s);
+        const int32_t j = pair.col;
+        if ((s->row_flag[pair.row] & USED) || (s->col_flag[j] & USED) ||
+            !try_row(s, pair.row))
             continue;
-        const int64_t len = pf_ws_row_len(s->ws, i), credit = pair.free ? len : 1;
-        const int64_t fill = fill_of(s, i, j, &work);
-        if (fill > credit)
+        const int chosen = choose_pair(s, &pair, listed ? k : -1, &work);
+        if (chosen < 0) return false;
+        if (chosen == 0)
         {
-            refuse(s, &pair, fill > len ? 0 : REFUSED_BOUNDED);
             if (!follow(s, &pair)) return false;
             continue;
         }
-        int64_t quadratic;
-        if (!quad_fill(s, i, j, credit - fill, &work, &quadratic)) return false;
-        if (fill + quadratic > credit)
-        {
-            refuse(s, &pair, REFUSED_QUADRATIC);
-            if (!follow(s, &pair)) return false;
-            continue;
-        }
+        const int32_t i = pair.row;
         if (pf_grow((void **) &s->choices, &s->choice_capacity, s->n_choices + 1,
                     sizeof(Choice)) != PF_OK)
             return false;

@@ -17,6 +17,15 @@
  * dropped. This is PSLP's equality-to-inequality and deleted-row outcome. One column
  * per row: after the first substitution the row is gone or no longer an equality.
  *
+ * Left to elimination: a column outside Q, R and G with a finite bound whose pivot
+ * is below nm.pivot of its row (pf_clipped_singleton). pf_substitute takes it, since
+ * only the objective receives its row and what it takes keeps the objective's
+ * scale, but what it leaves is a bound row of which x_j was a small part, and the
+ * equality may serve better as the pivot row of one of the columns that hold the
+ * row's weight; elimination proposes it as a bound row, which waits for the free
+ * pivots (db-shear-wall lost 568 nonzeros, and QSHARE1B 4, when this rule took
+ * them at once).
+ *
  * Skipped: singleton columns in inequality rows. When such a column is implied free,
  * PSLP makes the row an equality at the side the column's cost pushes it to and then
  * substitutes; that keeps an optimum by a dual argument no primitive accepts yet.
@@ -88,7 +97,8 @@ static bool before(Rank a, Rank b)
 
 /* The singleton column of equality row i to substitute, or -1: the first by Rank
  * among the substitutable ones whose pivot pf_substitute accepts, outside Q if
- * `outside_q`. */
+ * `outside_q`. A column with a bound whose pivot is below nm.pivot of the row is
+ * elimination's, a bound row that waits (pf_clipped_singleton). */
 static int32_t choose(const PfWorkspace *ws, int32_t i, bool outside_q,
                       Remainder *best)
 {
@@ -107,7 +117,8 @@ static int32_t choose(const PfWorkspace *ws, int32_t i, bool outside_q,
         const int32_t j = cols[p];
         if (pf_ws_col_len(ws, j) != 1 || !pf_col_substitutable(ws->col_tag[j]) ||
             (outside_q && (ws->col_tag[j] & PF_COL_IN_Q)) ||
-            !pf_substitution_pivot(ws, j, vals[p], largest, sum - fabs(vals[p])))
+            !pf_substitution_pivot(ws, j, vals[p], largest, sum - fabs(vals[p])) ||
+            pf_clipped_singleton(ws, j, vals[p], largest))
             continue;
         const Remainder r = remainder_of(ws, i, j, vals[p]);
         const Rank rank = {sides_left(&r), pf_col_quadratic(ws->col_tag[j]),

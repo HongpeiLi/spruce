@@ -482,7 +482,7 @@ static int fill_counts_g(void)
     return 0;
 }
 
-/* A free singleton column of G is not a free singleton: G receives its row, whose
+/* A singleton column of G is not an unreceived singleton: G receives its row, whose
  * coefficients must sum to at most growth times the pivot. */
 static int growth_in_g(void)
 {
@@ -501,7 +501,7 @@ static int growth_in_g(void)
             conic_affine(&f.t, 2, G0, h, 1, &soc);
         }
         CHECK(open_fixture(&f) == 0);
-        CHECK(pf_free_singleton(f.ws, 2) == !in_g);
+        CHECK(pf_unreceived_singleton(f.ws, 2) == !in_g);
         const Snapshot s = snapshot(&f);
         const PfStatus status = pf_substitute(f.ws, 2, 0, 1);
         CHECK(in_g ? status == PF_REJECTED && unchanged(&f, s) : status == PF_OK);

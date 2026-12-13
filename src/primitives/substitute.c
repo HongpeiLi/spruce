@@ -45,6 +45,7 @@
  *   (C, q_jj)
  *   (P, 0) (T, 0)  only for a column of Q or R, which the mode flags (SUB_QUADRATIC)
  *   (U, 0)         only for a column of G, which the mode flags (SUB_AFFINE)
+ *   (0, l_j) (0, u_j)  only for a clipped pivot, which the mode flags (SUB_CLIPPED)
  *   (k, a_k)...    the C other entries of the row; x_k is the first one
  *   (i, a_ij)...   the other rows of column j
  *   (l, q_l)...    the P entries of q
@@ -54,6 +55,21 @@
  * A record of a column outside the quadratic terms and G has no q, r or g and ends
  * with the rows of column j, so that LP substitutions take no more room on the
  * tape.
+ *
+ * Clipped pivots. A singleton column outside Q, R and G (pf_unreceived_singleton)
+ * is substituted below nm.pivot of its row when it is free, or when what the
+ * objective, its row's one receiver, takes stays within growth times the
+ * objective's scale (pf_unreceived_pivot). Recovery computes
+ * x_j = (b - s) / a_j from what is left of the row, s; a reduced point that misses
+ * a side of s by d puts x_j beyond its bound by d / |a_j|, which the pivot test
+ * keeps within 1 / nm.pivot times the row's largest entry, and nothing else does.
+ * So a record whose pivot is below nm.pivot of its row, and whose column has a
+ * finite bound, keeps the bounds of x_j (SUB_CLIPPED), and recovery clips x_j into
+ * them: the row, rather than the bound, then carries the miss, d in the row as it
+ * was d in s. Both are exact where the reduced point is: s within its sides puts
+ * x_j within its bounds. The multipliers are unchanged: x_j enters them only
+ * through its gradient, c_j, and its complementarity, z_j (x_j - l_j) = -y' (b -
+ * a_j l_j - s), is that of the side of s, with a clipped x_j on its bound.
  *
  * The two bound entries are (0, 0) unless the mode is SUB_MOVED; "moved" says that
  * the bound of x_k in the reduced problem came from x_j. The row, the column, q and
@@ -94,13 +110,16 @@ enum
     SUB_MOVED = 2,
     SUB_MODE = 3,      /* the bits of the mode */
     SUB_QUADRATIC = 4, /* flag: the record holds q and r */
-    SUB_AFFINE = 8     /* flag: the record holds g */
+    SUB_AFFINE = 8,    /* flag: the record holds g */
+    SUB_CLIPPED = 16   /* flag: the record holds the bounds of x_j, to clip it */
 };
 
 /* Entries of a record before the other entries of the row, the two more of a
- * column of Q or R, and the one more of a column of G. */
+ * column of Q or R, the one more of a column of G, and the two more of a clipped
+ * pivot. */
 #define SUB_HEADER 6
 #define SUB_QUADRATIC_HEADER 2
+#define SUB_CLIPPED_HEADER 2
 
 typedef struct
 {
@@ -108,6 +127,8 @@ typedef struct
     double pivot, rhs, cost, qjj;
     bool lower_moved, upper_moved;
     double previous_lower, previous_upper;
+    bool clipped;
+    double lower, upper; /* the bounds of x_j, for a clipped pivot */
     /* other entries of the row; other rows; q; r; g */
     int64_t n_cols, n_rows, n_q, n_r, n_g;
     const int32_t *col, *in_row, *partner, *factor_row, *affine_row;
@@ -136,6 +157,10 @@ static SubRecord decode(const PfRecord *r)
     s.n_r = quadratic ? r->idx[SUB_HEADER + 1] : 0;
     s.n_g = affine ? r->idx[header] : 0;
     header += affine;
+    s.clipped = (r->idx[2] & SUB_CLIPPED) != 0;
+    s.lower = s.clipped ? r->val[header] : -PF_INF;
+    s.upper = s.clipped ? r->val[header + 1] : PF_INF;
+    header += s.clipped ? SUB_CLIPPED_HEADER : 0;
     s.n_rows = r->len - header - s.n_cols - s.n_q - s.n_r - s.n_g;
     s.col = r->idx + header;
     s.a = r->val + header;
@@ -157,6 +182,7 @@ static SubRecord decode(const PfRecord *r)
 typedef struct
 {
     double pivot, rhs, lower, upper;
+    bool clipped; /* the record clips x_j (pf_clipped_singleton) */
 } Equation;
 
 /* x_j and the row, without their numbers: both live, x_j substitutable and in the
@@ -168,8 +194,10 @@ static bool eligible(const PfWorkspace *ws, int32_t j, int32_t row)
            pf_ws_row_len(ws, row) >= 2;
 }
 
-/* The pivot test of pf_substitution_pivot over the row. */
-static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a)
+/* The pivot test of pf_substitution_pivot over the row; *clipped, whether the
+ * record will clip x_j (pf_clipped_singleton), from the same pass. */
+static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a,
+                     bool *clipped)
 {
     const double *vals = pf_matrix_vals(&ws->A, row);
     double largest = 0.0, sum = 0.0;
@@ -178,6 +206,7 @@ static bool pivot_ok(const PfWorkspace *ws, int32_t j, int32_t row, double a)
         largest = pf_max(largest, fabs(vals[k]));
         sum += fabs(vals[k]);
     }
+    *clipped = pf_clipped_singleton(ws, j, a, largest);
     return pf_substitution_pivot(ws, j, a, largest, sum - fabs(a));
 }
 
@@ -225,7 +254,7 @@ static PfStatus check(const PfWorkspace *ws, int32_t j, int32_t row, Equation *e
 {
     if (!eligible(ws, j, row)) return PF_REJECTED;
     const double a = pf_ws_coef(ws, row, j);
-    if (a == 0.0 || !pivot_ok(ws, j, row, a)) return PF_REJECTED;
+    if (a == 0.0 || !pivot_ok(ws, j, row, a, &eq->clipped)) return PF_REJECTED;
     eq->pivot = a;
     eq->lower = ws->col_lo[j];
     eq->upper = ws->col_hi[j];
@@ -246,7 +275,7 @@ bool pf_substitute_settles_side(const PfWorkspace *ws, int32_t j, int32_t row)
         (ws->row_tag[row] & PF_ROW_EQ) || pf_ws_col_len(ws, j) != 1)
         return false;
     const double a = pf_ws_coef(ws, row, j);
-    Equation eq = {a, 0.0, ws->col_lo[j], ws->col_hi[j]};
+    Equation eq = {a, 0.0, ws->col_lo[j], ws->col_hi[j], false};
     return a != 0.0 && inequality_side(ws, j, row, a, &eq);
 }
 
@@ -361,12 +390,14 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
     const int64_t in_g = pf_ws_col_affine_len(ws, j);
     const double qjj = in_q > 0 ? pf_ws_quad(ws, j, j) : 0.0;
     const bool quadratic = in_q > 0 || in_r > 0;
+    const bool clipped = eq->clipped;
     pf_tape_begin(tape, PF_REC_SUBSTITUTE);
     pf_tape_push(tape, j, eq->pivot);
     pf_tape_push(tape, row, eq->rhs);
-    pf_tape_push(
-        tape, mode | (quadratic ? SUB_QUADRATIC : 0) | (in_g > 0 ? SUB_AFFINE : 0),
-        ws->c[j]);
+    pf_tape_push(tape,
+                 mode | (quadratic ? SUB_QUADRATIC : 0) |
+                     (in_g > 0 ? SUB_AFFINE : 0) | (clipped ? SUB_CLIPPED : 0),
+                 ws->c[j]);
     pf_tape_push(tape, k >= 0 && lower != l, l);
     pf_tape_push(tape, k >= 0 && upper != u, u);
     pf_tape_push(tape, (int32_t) (len - 1), qjj);
@@ -376,6 +407,11 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
         pf_tape_push(tape, (int32_t) in_r, 0.0);
     }
     if (in_g > 0) pf_tape_push(tape, (int32_t) in_g, 0.0);
+    if (clipped)
+    {
+        pf_tape_push(tape, 0, ws->col_lo[j]);
+        pf_tape_push(tape, 0, ws->col_hi[j]);
+    }
     for (int64_t p = 0; p < len; ++p)
         if (cols[p] != j) pf_tape_push(tape, cols[p], vals[p]);
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
@@ -624,16 +660,26 @@ static double rest_of_row(const SubRecord *s, const double *x)
     return sum;
 }
 
+/* x_j within [lower, upper] when the record clips it. */
+static double clip(const SubRecord *s, double x, double lower, double upper)
+{
+    return s->clipped ? pf_min(pf_max(x, lower), upper) : x;
+}
+
 static void undo_primal(const PfRecord *record, PfRecoverState *state)
 {
     const SubRecord s = decode(record);
-    state->x[s.j] = (s.rhs - rest_of_row(&s, state->x)) / s.pivot;
+    state->x[s.j] =
+        clip(&s, (s.rhs - rest_of_row(&s, state->x)) / s.pivot, s.lower, s.upper);
 }
 
+/* A ray clips x_j into the recession cone of its bounds. */
 static void undo_ray(const PfRecord *record, PfRecoverState *state)
 {
     const SubRecord s = decode(record);
-    state->x[s.j] = -rest_of_row(&s, state->x) / s.pivot;
+    state->x[s.j] =
+        clip(&s, -rest_of_row(&s, state->x) / s.pivot,
+             pf_finite(s.lower) ? 0.0 : -PF_INF, pf_finite(s.upper) ? 0.0 : PF_INF);
 }
 
 /* y' of the header: the multiplier of what became of the row. A normal of x_k on a

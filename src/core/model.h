@@ -40,6 +40,8 @@ typedef struct
     double *col_lo, *col_hi;
     double *c;
     double c0;
+    /* the largest |c_j|, found as c is validated (workspace.h) */
+    double cost_scale;
     PfCsr Q; /* upper triangle, sorted; 0 x 0 when absent */
     PfCsr R; /* 0 x n when absent */
     double *D;

@@ -393,6 +393,92 @@ static int rule_certificates(void)
     return 0;
 }
 
+/* A slack of coefficient 1 in a row of cone coordinates up to 1024 (SDPLIB arch):
+ * only pf_unreceived_singleton admits the pivot, so the singleton columns leave it
+ * to elimination, whose bound row moves x0 >= 0 into the side, and the cost of x0
+ * into the objective.
+ *   min -2^-10 x0 + x1  s.t.  x0 + 1024 x1 + 1024 x2 = 2,  x0 >= 0,
+ *   (x1, x2, x3) in the second-order cone. */
+static int rule_clipped_singleton(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1024, 1024, 0};
+    const double rl[] = {2}, ru[] = {2};
+    const double cl[] = {0, -INFINITY, -INFINITY, -INFINITY};
+    const double cu[] = {INFINITY, INFINITY, INFINITY, INFINITY};
+    const double c[] = {-0x1p-10, 1, 0, 0};
+    test_problem(&t, 1, 4, A, rl, ru, cl, cu, c);
+    static const int32_t members[] = {1, 2, 3};
+    const PreFOSCone soc = {PREFOS_SOC, 3, 0, 0.0, members};
+    t.p.n_cones = 1;
+    t.p.cones = &soc;
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p != NULL);
+    double steps = 0.0, singletons = 0.0;
+    CHECK(prefos_stat(p, "elimination.steps", &steps) == PREFOS_OK && steps == 1.0);
+    CHECK(prefos_stat(p, "singleton_columns.steps", &singletons) == PREFOS_OK &&
+          singletons == 0.0);
+    /* Reduced, the empty x3 projected out of the cone: min 2 x1 + x2 - 2^-9 s.t.
+     * 1024 (x1 + x2) <= 2, x1 >= |x2|, solved by x = 0 with the row slack: x0 = 2
+     * and y0 = -c0 / a0 = 2^-10. */
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r->n == 2 && r->A.rows == 1 && r->A.nnz == 2 && r->c0 == -0x1p-9);
+    CHECK(isinf(r->row_lower[0]) && r->row_upper[0] == 2.0);
+    CHECK(r->c[0] == 2.0 && r->c[1] == 1.0);
+    const double xr[] = {0, 0}, yr[] = {0}, zr[] = {-2, -1};
+    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
+    const PreFOSPointView view = {xr, yr, zr, NULL};
+    double x[4], y[1], z[4];
+    PreFOSPoint original = {x, y, z, NULL};
+    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    CHECK(x[0] == 2.0 && x[1] == 0.0 && y[0] == 0x1p-10 && z[0] == 0.0);
+    CHECK(z[1] == -2.0 && z[2] == -1.0 && z[3] == 0.0);
+    prefos_free(p);
+    return 0;
+}
+
+/* Pairs of a column that tie on the key are compared by count. The free x0 is in
+ * three rows of three, its other columns coordinates of a cone, which nothing
+ * removes:
+ *   min x1  s.t.  x0 + x1 + x2 = 1,  x0 + x3 + x4 = 2,  x0 + x3 + x5 = 3,
+ *   x0 free, x1 >= |(x2, x3, x4, x5)|.
+ * Its pairs on rows 0 and 1 tie, and row 0 comes first. Through it x0 would leave
+ * the other rows four entries each; through row 1, which shares x3 with row 2, it
+ * leaves x1 + x2 - x3 - x4 = -1 and x5 - x4 = 1. */
+static int rule_tied_pivots(void)
+{
+    TestProblem t;
+    const double A[] = {1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1};
+    const double rl[] = {1, 2, 3}, ru[] = {1, 2, 3};
+    const double cl[] = {-INFINITY, -INFINITY, -INFINITY,
+                         -INFINITY, -INFINITY, -INFINITY};
+    const double cu[] = {INFINITY, INFINITY, INFINITY, INFINITY, INFINITY, INFINITY};
+    const double c[] = {0, 1, 0, 0, 0, 0};
+    test_problem(&t, 3, 6, A, rl, ru, cl, cu, c);
+    static const int32_t members[] = {1, 2, 3, 4, 5};
+    const PreFOSCone soc = {PREFOS_SOC, 5, 0, 0.0, members};
+    t.p.n_cones = 1;
+    t.p.cones = &soc;
+    PreFOSPresolver *p = presolve(&t, true);
+    CHECK(p != NULL);
+    double steps = 0.0;
+    CHECK(prefos_stat(p, "elimination.steps", &steps) == PREFOS_OK && steps == 1.0);
+    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(r->n == 5 && r->A.rows == 2 && r->A.nnz == 6);
+    CHECK(r->row_lower[0] == -1.0 && r->row_upper[0] == -1.0);
+    CHECK(r->row_lower[1] == 1.0 && r->row_upper[1] == 1.0);
+    /* A point of the reduced problem, on the cone's boundary; x0 = 2 - x3 - x4. */
+    const double xr[] = {3, -2, 2, 0, 1};
+    const PreFOSRequest request = {PREFOS_PRIMAL, false, 1e-9};
+    const PreFOSPointView view = {xr, NULL, NULL, NULL};
+    double x[6];
+    PreFOSPoint original = {x, NULL, NULL, NULL};
+    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    CHECK(x[0] == 0.0 && x[1] == 3.0 && x[2] == -2.0 && x[5] == 1.0);
+    prefos_free(p);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -406,5 +492,7 @@ int main(void)
     RUN(rule_doubleton_quadratic, failures);
     RUN(rule_chain_solved, failures);
     RUN(rule_certificates, failures);
+    RUN(rule_clipped_singleton, failures);
+    RUN(rule_tied_pivots, failures);
     return failures != 0;
 }
