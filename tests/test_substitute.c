@@ -869,6 +869,16 @@ static int infeasible_transfer(void)
     CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
     CHECK(f.ws->col_lo[1] == 8 - 1e-9 && f.ws->col_hi[1] == 8 - 1e-9);
     close_fixture(&f);
+    /* Further apart, the row decides (design §11): x0 + 1e-9 x1 = 10 with x0 in
+     * [0, 10 - 5e-8] moves x1 into [50, 1e10], far past its bounds [0, 10], yet the
+     * row is met within its tolerance at x0 = 10 - 5e-8, x1 = 10. The excess is that
+     * tolerance divided by 1e-9, and the substitution is refused. */
+    const double A3[] = {1, 1e-9}, cu3[] = {10 - 5e-8, 10};
+    test_problem(&f.t, 1, 2, A3, rl, ru, cl, cu3, c);
+    CHECK(open_fixture(&f) == 0);
+    const Snapshot same = snapshot(&f);
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_REJECTED && unchanged(&f, same));
+    close_fixture(&f);
     return 0;
 }
 

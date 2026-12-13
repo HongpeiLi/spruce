@@ -25,6 +25,15 @@
  * With expose_new_bounds = 0 (interior point), a bound that is infinite, or too
  * large to enter activities, stays so unless the new value fixes the column.
  *
+ * A bound is exact up to rounding, never up to tolerance (design §11): a column is
+ * closed at its other bound only when the derived value coincides with it within
+ * the residue of the sum it came from (|side| and the |a_l b_l| of the others,
+ * divided by |a_k|), or crosses it within x_k's tolerance, where the row is relaxed
+ * by what it misses. Bounds that agree only within tolerance stay apart: closing
+ * them would cut the problem, and a row of small coefficients turns the cut into a
+ * large move of its other columns. A value whose residue exceeds x_k's tolerance,
+ * the cancellation of large terms, is not used.
+ *
  * Cones (design §6.8, §8). A row with cone entries is read on its extent: its
  * cone entries contribute zero on a side where each of its slices is supported,
  * and the activity of its box columns, over the bounds the plans will leave, does
@@ -130,12 +139,13 @@ static int64_t row_key(int32_t row)
     return row >= 0 ? row : (int64_t) INT32_MAX + 1 - (int64_t) row;
 }
 
-/* Extreme activities of a row over its box columns: finite parts, the number of
- * infinite contributions and the position of the last one; and the number of its
- * cone entries, whose slices decide the rest. */
+/* Extreme activities of a row over its box columns: finite parts, the magnitudes
+ * of their terms, the number of infinite contributions and the position of the
+ * last one; and the number of its cone entries, whose slices decide the rest. */
 typedef struct
 {
     double min, max;
+    double min_mag, max_mag; /* sum of |a_k b_k| over the finite part */
     int32_t inf_min, inf_max;
     int64_t at_min, at_max;
     int64_t cones;
@@ -206,7 +216,7 @@ static inline Extremes extremes_of(Propagation *p, const Line *row, bool conic)
     const double *vals = row->vals;
     const PfColTag *tag = p->ws->col_tag;
     PfAcc min = pf_acc(0.0), max = pf_acc(0.0);
-    Extremes e = {0.0, 0.0, 0, 0, -1, -1, 0};
+    Extremes e = {0.0, 0.0, 0.0, 0.0, 0, 0, -1, -1, 0};
     for (int64_t k = 0; k < row->len; ++k)
     {
         const double a = vals[k];
@@ -230,6 +240,8 @@ static inline Extremes extremes_of(Propagation *p, const Line *row, bool conic)
     }
     e.min = min.sum + min.compensation;
     e.max = max.sum + max.compensation;
+    e.min_mag = min.magnitude;
+    e.max_mag = max.magnitude;
     return e;
 }
 
@@ -267,29 +279,44 @@ static void propose(Propagation *p, int32_t j, PfSide side, double value,
     p->found[p->n_found++] = (Proposal) {j, row, side, value};
 }
 
-/* A bound of x_j, now in [lo, hi], that row `row` implies: proposed if it is worth
- * a plan. */
+/* A bound of x_j, now in [lo, hi], that row `row` implies, `value`, computed as
+ * used + (side - activity) / a from terms whose magnitudes sum to `terms`:
+ * proposed if it is worth a plan. Restrictions are exact (design §11): the bound
+ * closes x_j at its other bound only when the two coincide up to the residue of the
+ * computation, of magnitude |used| + terms / |a| on x_j's scale, never because they
+ * agree within tolerance; a row that knows x_j only to more than its tolerance (a
+ * coefficient small against the rest of the row) bounds nothing. What is worth a
+ * plan is decided first: a value within the residue of the other bound is within
+ * x_j's tolerance of it, so a bound that neither gains enough nor comes that close
+ * is left before its magnitude is computed. */
 static void consider(Propagation *p, int32_t j, double lo, double hi, PfSide side,
-                     double value, int32_t row)
+                     double value, double used, double terms, double a, int32_t row)
 {
     const PfNumerics *nm = p->nm;
     const double current = side == PF_UPPER ? hi : lo;
     const double other = side == PF_UPPER ? lo : hi;
-    /* A value past the other bound comes from an activity that used that bound and
-     * meets its side within tolerance (process_row checked it): the excess is that
-     * tolerance divided by a small coefficient. The column is fixed, not the
-     * problem infeasible. */
-    if (side == PF_UPPER ? value < other : value > other) value = other;
+    const bool near = usable(other, nm) && pf_eq(value, other, nm);
+    const bool crosses = side == PF_UPPER ? value < other : value > other;
     const bool improves = side == PF_UPPER ? pf_improves_upper(value, current, nm)
                                            : pf_improves_lower(value, current, nm);
     /* A bound that the preset does not expose, or that gains too little, is still
-     * worth a plan when it fixes the column. */
+     * worth a plan when it closes the column. A value past the other bound comes
+     * from an activity that used that bound and meets the side within the row's
+     * tolerance (process_row checked it): the data contradict each other by no
+     * more than that. Within x_j's tolerance, x_j closes at `other` (the row
+     * relaxed by what it misses); beyond it, the excess is the row's tolerance
+     * divided by a small coefficient, which says nothing on x_j's scale. */
     const bool exposes = !p->expose && !usable(current, nm);
-    const bool fixes = (exposes || !improves) && usable(other, nm) &&
-                       pf_eq(value, other, nm) && !pf_eq(current, other, nm);
-    if (((exposes || !improves) && !fixes) || pf_huge(value, nm) ||
-        (p->ws->col_tag[j] & PF_COL_IN_CONE))
+    if ((crosses || exposes || !improves) && !near) return;
+    if ((p->ws->col_tag[j] & PF_COL_IN_CONE) || pf_huge(value, nm)) return;
+    const double magnitude = fabs(used) + terms / fabs(a);
+    if (pf_residue(magnitude, nm) > pf_tolerance(value, value, nm)) return;
+    if (near && (crosses || pf_coincide(value, other, magnitude, nm)))
+    {
+        if (current != other) propose(p, j, side, other, row);
         return;
+    }
+    if (exposes || !improves) return;
     propose(p, j, side, value, row);
 }
 
@@ -332,6 +359,7 @@ static void derive(Propagation *p, int32_t id, const Line *row, const Extremes *
     const int64_t at = upper ? e->at_min : e->at_max;
     if (e->cones > 0 && !slices_allow(p, row, e, upper, infinite, at)) return;
     const double activity = upper ? e->min : e->max;
+    const double terms = fabs(side) + (upper ? e->min_mag : e->max_mag);
     const int64_t first = infinite == 0 ? 0 : at;
     const int64_t last = infinite == 0 ? row->len : first + 1;
     const int32_t *cols = row->cols;
@@ -341,13 +369,18 @@ static void derive(Propagation *p, int32_t id, const Line *row, const Extremes *
         const double a = vals[k];
         /* row_hi caps a x_k from above: an upper bound for a > 0. The activity used
          * the opposite bound of x_k, which the slack of the side extends; with one
-         * infinite contribution, the activity is that of the other columns. A
-         * coordinate of a direct cone, whose bounds are infinite, takes no bound:
-         * consider() passes over it. */
+         * infinite contribution, the activity is that of the other columns. The
+         * bound is computed from the side and the terms of the activity, divided by
+         * a, and from `used`. A value that does not tighten x_k proposes nothing,
+         * and most do not: they are left before consider(). A coordinate of a direct
+         * cone, whose bounds are infinite, takes no bound: consider() passes over
+         * it. */
         const PfSide bound = (a > 0.0) == upper ? PF_UPPER : PF_LOWER;
         const double lo = p->lo.data[k], hi = p->hi.data[k];
         const double used = infinite > 0 ? 0.0 : bound == PF_UPPER ? lo : hi;
-        consider(p, cols[k], lo, hi, bound, used + (side - activity) / a, id);
+        const double value = used + (side - activity) / a;
+        if (bound == PF_UPPER ? !(value < hi) : !(value > lo)) continue;
+        consider(p, cols[k], lo, hi, bound, value, used, terms, a, id);
     }
 }
 
@@ -449,7 +482,13 @@ static int32_t proof_of(int32_t row)
     return row >= 0 ? row : pf_affine_proof(-1 - row);
 }
 
-/* Proposes the wave's bounds and applies them to the overlay, as pf_bound will. */
+/* Proposes the wave's bounds and applies them to the overlay, as pf_bound will. A
+ * bound is compared with the other bound of its column as it stood when its row was
+ * read (consider); one proposed by another row of the same wave only closes the
+ * column when the two cross, which pf_bound settles: within x_j's tolerance it
+ * closes x_j at the other bound, beyond it it proves infeasibility or refuses the
+ * bound, and the waves stop. Bounds that merely come close meet again in the next
+ * wave, through the row that derived the second one. */
 static void close_wave(Propagation *p)
 {
     for (int64_t k = 0; k < p->n_found && !p->failed; ++k)
@@ -458,13 +497,18 @@ static void close_wave(Propagation *p)
         pf_plan_bound(p->plans, q.col, q.side, q.value, proof_of(q.row));
         Column *c = column(p, q.col);
         const double other = q.side == PF_UPPER ? c->lo : c->hi;
-        const double value = pf_eq(q.value, other, p->nm) ? other : q.value;
+        double value = q.value;
+        if (q.side == PF_UPPER ? value < other : value > other)
+        {
+            if (pf_eq(value, other, p->nm))
+                value = other;
+            else
+                p->crossed = true;
+        }
         if (q.side == PF_UPPER)
             c->hi = value;
         else
             c->lo = value;
-        /* Bounds that cross: the commit proves the problem infeasible. */
-        p->crossed |= pf_gt(c->lo, c->hi, p->nm);
         queue_rows(p, q.col, q.side);
     }
     p->n_found = 0;

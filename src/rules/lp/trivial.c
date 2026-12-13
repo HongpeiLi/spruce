@@ -11,6 +11,11 @@
 
 /* ---- Fixed columns ------------------------------------------------------ */
 
+/* A column whose bounds coincide up to rounding (pf_closed). Bounds that agree only
+ * within tolerance leave the column as it is: fixing it at either end would cut the
+ * problem by the gap, which a row of small coefficients turns into a large move of
+ * its other columns (design §11). */
+
 static bool fixed_columns_enabled(const PfOptions *o)
 {
     return o->rule_fixed_columns != 0.0;
@@ -22,8 +27,8 @@ static void find_fixed_columns(const PfContext *ctx)
     for (int64_t k = 0; k < ctx->n_cols; ++k)
     {
         const int32_t j = ctx->cols[k];
-        if (pf_ws_col_live(ws, j) && pf_finite(ws->col_lo[j]) &&
-            pf_eq(ws->col_lo[j], ws->col_hi[j], &ws->nm))
+        if (pf_ws_col_live(ws, j) &&
+            pf_closed(ws->col_lo[j], ws->col_hi[j], &ws->nm))
             pf_plan_fix(ctx->plans, j, ws->col_lo[j], PF_FIX_BOUNDS);
     }
 }

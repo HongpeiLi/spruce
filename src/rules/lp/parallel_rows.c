@@ -612,9 +612,9 @@ typedef struct
 } Sides;
 
 /* Proposes side `side` of row r from row p when `value` tightens the sides r has
- * by then; mirrors the snapping of pf_side, so that a side within tolerance of the
- * other one makes r an equality. Returns false when the step proves infeasibility.
- */
+ * by then; mirrors pf_side, so that a side that crosses the other one within
+ * tolerance, or coincides with it up to rounding, makes r an equality. Returns false
+ * when the step proves infeasibility. */
 static bool tighten(PfPlans *plans, const PfNumerics *nm, int32_t r, int32_t p,
                     double ratio, PfSide side, double value, Sides *sides)
 {
@@ -624,7 +624,9 @@ static bool tighten(PfPlans *plans, const PfNumerics *nm, int32_t r, int32_t p,
     if (side == PF_UPPER ? !(value < *current) : !(value > *current)) return true;
     const bool crosses =
         side == PF_UPPER ? pf_lt(value, other, nm) : pf_gt(value, other, nm);
-    const double result = !crosses && pf_eq(value, other, nm) ? other : value;
+    const bool closes =
+        side == PF_UPPER ? pf_closed(other, value, nm) : pf_closed(value, other, nm);
+    const double result = !crosses && closes ? other : value;
     if (!crosses && result == *current) return true; /* already an equality */
     pf_plan_side(plans, r, side, value, p, ratio);
     *current = result;

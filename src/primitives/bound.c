@@ -29,11 +29,16 @@
  * to -affine_z_k. Where the bound is active the proof is tight and every slice of it
  * zero, so complementarity holds.
  *
- * A tighter bound past the other bound of x_j is judged by the proof row at its own
- * scale: the problem is infeasible if the row cannot be met with x_j at that other
- * bound. Otherwise the row meets its side within tolerance there, and the excess is
- * that tolerance divided by a small coefficient, so the column closes at the other
- * bound, as it does for a bound within tolerance of it. */
+ * A tighter bound at or past the other bound of x_j is judged by the proof row at
+ * its own scale: the problem is infeasible if the row cannot be met with x_j at that
+ * other bound. Otherwise the row meets its side within its tolerance there, and the
+ * data contradict each other by no more than that: a bound past the other one by no
+ * more than x_j's tolerance closes the column at the other bound (the row relaxed by
+ * what it misses, design §11); one further past is the row's tolerance divided by a
+ * small coefficient, which says nothing on x_j's scale, and is refused. A bound
+ * short of the other one is set as it is, however close: closing the column there
+ * would cut the problem by the gap, and a rule that finds the two equal up to
+ * rounding proposes the other bound itself. */
 
 #include "primitives.h"
 
@@ -100,12 +105,11 @@ PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
     if (!implies(implied, tighter ? value : current, side, &ws->nm) ||
         value == current)
         return PF_REJECTED;
-    if (tighter)
+    if (tighter && (side == PF_UPPER ? value <= other : value >= other))
     {
-        const bool crosses = side == PF_UPPER ? pf_lt(value, other, &ws->nm)
-                                              : pf_gt(value, other, &ws->nm);
-        if (crosses && !meets_side(ws, &p, j, side, other)) return PF_INFEASIBLE;
-        if (crosses || pf_eq(value, other, &ws->nm)) value = other;
+        if (!meets_side(ws, &p, j, side, other)) return PF_INFEASIBLE;
+        if (!pf_eq(value, other, &ws->nm)) return PF_REJECTED;
+        value = other;
     }
     PfTape *tape = ws->tape;
     const int32_t snapshot = !tighter   ? -1

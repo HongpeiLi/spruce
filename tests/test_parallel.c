@@ -213,27 +213,29 @@ static int rows_candidates(void)
     return 0;
 }
 
-/* Sides within tolerance of each other. pf_side makes a row an equality when a new
- * side comes within tolerance of the other one; the rule follows it, so that later
- * rows of the group meet the side the kept row really has, and it proposes no side
- * that would change nothing.
+/* Sides close to each other. pf_side makes a row an equality when a new side
+ * coincides with the other one up to rounding, or crosses it within tolerance; one
+ * within tolerance but short of the other leaves a range (design §11). The rule
+ * follows it, so that later rows of the group meet the sides the kept row really
+ * has, and it proposes no side that would change nothing.
  *   row 0:  5 <= x0 + x1 + x2 <= 10        row 1:  x0 + x1 + x2 <= 5 + 1e-9
- *   row 2:       x0 + x1 + x2 <= 5 + 5e-10
+ *   row 2:       x0 + x1 + x2 <= 5 + 2^-48
  *   row 3:  x0 - x1 = 1                    row 4:  2 x0 - 2 x1 <= 2 - 2e-10
- * Row 1 closes row 0 at 5; rows 2 and 4 then go without a side change. */
+ * Row 1 leaves row 0 in [5, 5 + 1e-9], row 2 closes it at 5; row 4 crosses row 3
+ * within tolerance and goes without a side change. */
 static int rows_snapping(void)
 {
     Fixture f;
     const double A[] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, 0, 2, -2, 0};
     const double rl[] = {5, -INFINITY, -INFINITY, 1, -INFINITY};
-    const double ru[] = {10, 5 + 1e-9, 5 + 5e-10, 1, 2 - 2e-10};
+    const double ru[] = {10, 5 + 1e-9, 5 + 0x1p-48, 1, 2 - 2e-10};
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
     test_problem(&f.t, 5, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 3 && out.steps == 4 &&
+    CHECK(out.status == PF_OK && out.plans == 3 && out.steps == 5 &&
           out.rejected == 0);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 2 && f.tape.count == 4);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 2 && f.tape.count == 5);
     CHECK(f.ws->row_lo[0] == 5.0 && f.ws->row_hi[0] == 5.0 &&
           (f.ws->row_tag[0] & PF_ROW_EQ));
     CHECK(f.ws->row_lo[3] == 1.0 && f.ws->row_hi[3] == 1.0);

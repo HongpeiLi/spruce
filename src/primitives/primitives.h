@@ -25,7 +25,7 @@
 
 typedef enum
 {
-    PF_FIX_BOUNDS, /* the bounds of the column coincide */
+    PF_FIX_BOUNDS, /* the bounds of the column coincide (pf_closed) */
     PF_FIX_DUAL,   /* nothing stops the column from moving to the bound its cost
                       prefers */
     PF_FIX_EMPTY   /* an empty column (pf_empty_column): the minimizer of its

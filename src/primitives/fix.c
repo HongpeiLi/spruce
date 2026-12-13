@@ -26,11 +26,12 @@
 
 #include "primitives.h"
 
+/* Bounds closed to a point up to rounding (pf_closed): bounds that agree only
+ * within tolerance are not fixed, which would cut the problem (design §11). */
 static PfStatus check_bounds(const PfWorkspace *ws, int32_t j, double *value)
 {
     const double lo = ws->col_lo[j], hi = ws->col_hi[j];
-    if (!pf_finite(lo) || !pf_finite(hi) || !pf_eq(lo, hi, &ws->nm))
-        return PF_REJECTED;
+    if (!pf_closed(lo, hi, &ws->nm)) return PF_REJECTED;
     if (!pf_le(lo, *value, &ws->nm) || !pf_le(*value, hi, &ws->nm))
         return PF_REJECTED;
     *value = pf_min(pf_max(*value, lo), hi);
