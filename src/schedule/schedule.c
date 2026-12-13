@@ -164,7 +164,9 @@ static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
     ++stats->calls;
     stats->plans += run->plans.n_plans;
     status = memory_status(run);
+    const int64_t before = run->ws->A.nnz + run->ws->G.nnz;
     if (status == PF_OK) status = commit(run, stats, committed);
+    stats->nonzeros += before - (run->ws->A.nnz + run->ws->G.nnz);
     stats->seconds += pf_seconds() - started;
     return status;
 }

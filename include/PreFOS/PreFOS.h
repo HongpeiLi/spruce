@@ -166,11 +166,43 @@ extern "C"
 
     /* Where the reduced problem comes from: columns[k] is the input column of
      * reduced column k, rows[r] the input row of reduced row r or -1 for a row the
-     * presolve generated. Valid until the next prefos_presolve or prefos_free, also
-     * after prefos_release_reduced. */
+     * presolve generated, among them the rows of G that became rows of A (affine
+     * coordinates of orthants, and those faces and splits leave). Valid until the
+     * next prefos_presolve or prefos_free, also after prefos_release_reduced. */
     PREFOS_API PreFOSStatus prefos_reduced_indices(const PreFOSPresolver *presolver,
                                                    const int32_t **columns,
                                                    const int32_t **rows);
+
+    /* affine_rows[r] is the input row of G of reduced row r of G; rows of G keep
+     * their input index through the presolve, so that this map, like the others,
+     * places a reduced point in the input's numbering. Valid as
+     * prefos_reduced_indices; affine_rows may be NULL when the reduced problem has
+     * no rows of G. */
+    PREFOS_API PreFOSStatus prefos_reduced_affine_indices(
+        const PreFOSPresolver *presolver, const int32_t **affine_rows);
+
+    /* A proper face of a cone of the input problem to which the presolve reduced it
+     * (design §7, restrict_cone): the points of the cone whose `zero` slots vanish,
+     * F = K ∩ {x_zero = 0}. The rows that expose it force every feasible point onto
+     * it, so normals to F serve as well as normals to K, and its dual F* =
+     * cl(K* + span e_zero), larger than K*, holds the normals PREFOS_PRIMAL_DUAL and
+     * PREFOS_FARKAS recover with face_normals. Several faces of one cone (later
+     * faces of the face, faces of the blocks of a split) are listed as one, the
+     * union of their zero slots. */
+    typedef struct
+    {
+        int32_t affine; /* nonzero: affine[cone]; zero: cones[cone] */
+        int32_t cone;   /* the cone's index in the input problem */
+        int32_t n_zero; /* number of zero slots */
+        const int32_t
+            *zero; /* the zero slots, increasing, each below the cone's dim */
+    } PreFOSFace;
+
+    /* The proper faces of the last presolve, at most one per input cone, in the
+     * order of the input's direct cones, then its affine cones. Valid as
+     * prefos_reduced_indices; *faces may be NULL when *count is 0. */
+    PREFOS_API PreFOSStatus prefos_faces(const PreFOSPresolver *presolver,
+                                         int32_t *count, const PreFOSFace **faces);
 
     PREFOS_API void prefos_free(PreFOSPresolver *presolver);
 
@@ -189,9 +221,15 @@ extern "C"
     typedef struct
     {
         PreFOSRecovery kind;
-        int face_normals; /* nonzero: accept normals valid only on an exposed cone
-                             face */
-        double tolerance; /* feasibility tolerance of the reduced point */
+        /* Nonzero: accept, where the presolve reduced a cone to a proper face,
+         * normals to that face (PreFOSFace) in place of standard multipliers, for
+         * PRIMAL_DUAL and FARKAS. They pass prefos_evaluate_faces with the list of
+         * prefos_faces, not prefos_evaluate. */
+        int face_normals;
+        /* feasibility tolerance of the reduced point: the scale at which an inverse
+         * judges what the reduced point leaves, such as whether the repair of a
+         * multiplier after a face exists (design §10) */
+        double tolerance;
     } PreFOSRequest;
 
     /* A point of a problem in its own dimensions: x and z have n entries, y one per
@@ -209,15 +247,34 @@ extern "C"
     } PreFOSPointView;
 
     /* Maps a point of the reduced problem to the input problem.
-     *   PRIMAL       reduced x        ->  x
-     *   PRIMAL_DUAL  reduced x, y, z  ->  x, y, z
-     *   FARKAS       reduced y, z     ->  y, z
-     *   RAY          reduced x        ->  x
+     *
+     *   PRIMAL       reduced x                    ->  x
+     *   PRIMAL_DUAL  reduced x, y, z, affine_z    ->  x, y, z, affine_z
+     *   FARKAS       reduced y, z, affine_z       ->  y, z, affine_z
+     *   RAY          reduced x                    ->  x
+     *
+     * FARKAS takes a certificate that the reduced problem is infeasible, (y, z,
+     * affine_z) with A'y + z + G'affine_z = 0, y and z normal to the sides and
+     * bounds they point to, -z on a direct cone and -affine_z in the dual cones,
+     * and a negative support value, and returns one of the input problem with the
+     * same support value (prefos_evaluate, PREFOS_FARKAS). RAY takes a recession
+     * direction of the reduced problem with H x = 0 and c'x < 0 and returns one of
+     * the input problem with the same slope.
+     *
      * The reduced z carries the normals of bounds the presolve introduced; the
-     * returned z is recomputed from stationarity. affine_z is needed in and out for
-     * PRIMAL_DUAL and FARKAS when there are affine cones. Returns PREFOS_UNAVAILABLE
-     * when a reduction does not support the request, such as standard multipliers
-     * after a face reduction. */
+     * returned z is recomputed from stationarity, z = -(grad f(x) + A'y +
+     * G'affine_z), without the gradient for FARKAS, so that its part on a direct
+     * cone is the cone's multiplier. affine_z is read only when the reduced problem
+     * has rows of G, and written when the input has: the presolve moves rows of G to
+     * A, removes and regroups them, and recovery gives each its multiplier back.
+     *
+     * Returns PREFOS_UNAVAILABLE when a reduction does not support the request (a
+     * proper face, for standard multipliers, supports them only through a repair),
+     * PREFOS_NUMERICAL when a repair finds no standard multiplier at the request's
+     * tolerance: the reduced point's multiplier of a face lies too far from the
+     * cone's dual to be moved into it (design §10; face_normals returns the face's
+     * normal instead), and PREFOS_INVALID for a missing vector. Original vectors are
+     * written only on PREFOS_OK. */
     PREFOS_API PreFOSStatus prefos_recover(const PreFOSPresolver *presolver,
                                            const PreFOSRequest *request,
                                            const PreFOSPointView *reduced,
@@ -236,7 +293,8 @@ extern "C"
      * Certificates are directions and are measured at unit length: (y, z, affine_z)
      * with |y| + |z| + |affine_z| = 1 for FARKAS, |x| = 1 for RAY (infinity norms).
      * Normals recovered with face_normals belong to an exposed face, so their
-     * dual_cone_residual against the original cones is positive by design. */
+     * dual_cone_residual against the original cones may be positive by design;
+     * prefos_evaluate_faces measures them against the faces. */
     typedef struct
     {
         double primal_objective;
@@ -263,14 +321,50 @@ extern "C"
                                             const PreFOSPointView *point,
                                             PreFOSResiduals *residuals);
 
+    /* prefos_evaluate for normals recovered with face_normals: the multipliers of
+     * the cones that `faces` lists (prefos_faces of a presolve of this problem) are
+     * measured against the duals of their faces, F* = cl(K* + span e_zero), instead
+     * of K*, in dual_cone_residual. Each face must name a cone of the problem and
+     * slots within it; several faces of one cone count as their union. With no
+     * faces it is prefos_evaluate. */
+    PREFOS_API PreFOSStatus prefos_evaluate_faces(const PreFOSProblem *problem,
+                                                  PreFOSRecovery kind,
+                                                  const PreFOSPointView *point,
+                                                  int32_t n_faces,
+                                                  const PreFOSFace *faces,
+                                                  PreFOSResiduals *residuals);
+
     /* ---- Statistics
      * --------------------------------------------------------------------- */
 
-    /* A statistic of the last presolve, by key: "rows", "columns", "nonzeros" of the
-     * input; "reduced_rows", "reduced_columns", "reduced_nonzeros"; "seconds",
-     * "rounds", "records"; and "<rule>.calls", "<rule>.plans", "<rule>.steps",
-     * "<rule>.rejected",
-     * "<rule>.seconds" for every rule. */
+    /* A statistic of the last presolve, by key (design §13); PREFOS_INVALID for an
+     * unknown key.
+     *
+     * The problem, input and reduced (prefix "reduced_"):
+     *   "rows", "columns"
+     *   "nonzeros"            of A
+     *   "quadratic_nonzeros"  of Q, upper triangle
+     *   "affine_nonzeros"     of G
+     *   "cones", "cone_dimension"           direct cones other than orthants, which
+     *                                       are bounds, and the sum of their dims
+     *   "affine_cones", "affine_dimension"  affine cones and their rows of G (the
+     *                                       reduced problem has no affine orthants:
+     *                                       they are rows of A)
+     *   "psd_order", "psd_max_order"        PSD orders, direct and affine: sum and
+     *                                       largest
+     * The run:
+     *   "seconds", "rounds"   the presolve's time and level rounds
+     *   "records"             the reductions on the tape, which recovery replays
+     *   "faces"               input cones reduced to a proper face (prefos_faces)
+     *   "support_tests", "support_seconds"  cone slices tested, and the time to
+     *                                       group and test them (design §6.8)
+     * Per rule, by its name ("propagation", "elimination", ...):
+     *   "<rule>.calls", "<rule>.plans", "<rule>.steps" (steps committed),
+     *   "<rule>.rejected" (steps its primitives refused), "<rule>.nonzeros"
+     *   (nonzeros of A and G its commits removed, net), "<rule>.seconds"
+     * Per primitive, by its name ("fix", "bound", "side", "drop_row", "substitute",
+     * "merge", "fix_at_infinity", "project", "restrict_cone", ...):
+     *   "<primitive>.records" (its records on the tape) */
     PREFOS_API PreFOSStatus prefos_stat(const PreFOSPresolver *presolver,
                                         const char *key, double *value);
 

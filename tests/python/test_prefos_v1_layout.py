@@ -37,7 +37,10 @@ class V1Layout(unittest.TestCase):
         self.assertEqual(mismatches, {})
 
 
-@unittest.skipUnless(os.path.exists(prefos_v1.DEFAULT_LIBRARY), "v1 library not found")
+V1_LIB = os.environ.get("PREFOS_V1_LIB") or prefos_v1.DEFAULT_LIBRARY
+
+
+@unittest.skipUnless(os.path.exists(V1_LIB), "v1 library not found")
 class V1Library(unittest.TestCase):
     def test_default_settings(self):
         library = prefos_v1.Library()

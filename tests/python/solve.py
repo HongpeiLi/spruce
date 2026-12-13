@@ -96,6 +96,11 @@ class Solution:
     solver: str = ""
     detail: str = ""
     info: dict = field(default_factory=dict)
+    # Clarabel's certificates, in the PreFOS 2 convention: for 'infeasible' a Farkas
+    # certificate {"y", "z", "affine_z"} (A'y + z + G'affine_z = 0, negative support
+    # value), for 'unbounded' a ray x (H x = 0, c'x < 0, a recession direction).
+    certificate: dict | None = None
+    ray: np.ndarray | None = None
 
     @property
     def optimal(self):
@@ -429,11 +434,20 @@ def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None, thre
     status = CLARABEL_STATUS.get(status_text, "error")
     out = Solution(status=status, seconds=seconds, iterations=int(result.iterations),
                    solver="clarabel", detail=status_text)
-    if status != "optimal":
+    if status == "unbounded":
+        # Clarabel's dual infeasibility certificate: P x = 0, q'x < 0, -A x in K, which
+        # for the blocks below is a recession direction of the rows, bounds and cones.
+        out.ray = np.asarray(result.x, dtype=np.float64)
         return out
+    if status not in ("optimal", "infeasible"):
+        return out
+    # Clarabel's z: the multipliers of a solution, or, primal infeasible, a certificate
+    # A'z = 0, b'z < 0, z in K*; the blocks map both to PreFOS 2 normals alike, b'z
+    # becoming the support value.
     w = np.asarray(result.z, dtype=np.float64)
-    out.x = np.asarray(result.x, dtype=np.float64)
-    out.objective = model.objective(out.x)
+    if status == "optimal":
+        out.x = np.asarray(result.x, dtype=np.float64)
+        out.objective = model.objective(out.x)
     y = np.zeros(m)
     z = np.zeros(n)
     affine_z = np.zeros(model.G.shape[0]) if model.G is not None else None
@@ -461,5 +475,8 @@ def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None, thre
             z[index] = part
         else:
             affine_z[index] = part
-    out.y, out.z, out.affine_z = y, z, affine_z
+    if status == "infeasible":
+        out.certificate = {"y": y, "z": z, "affine_z": affine_z}
+    else:
+        out.y, out.z, out.affine_z = y, z, affine_z
     return out

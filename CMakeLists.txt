@@ -39,6 +39,7 @@ set(PREFOS_SOURCES
   src/primitives/snapshot.c
   src/primitives/substitute.c
   src/primitives/tape.c
+  src/recover/faces.c
   src/recover/recover.c
   src/rules/lp/doubleton_equations.c
   src/rules/lp/dual_fixing.c
@@ -108,7 +109,7 @@ if(PREFOS_BUILD_TESTING)
   foreach(name numerics matrix workspace primitives snapshot presolve dual_fixing cones
                evaluate parallel merge substitute elimination propagation dependent
                quadratic project eliminate eliminate_block conic_workspace
-               affine_substitute cone_geometry support)
+               affine_substitute cone_geometry certificates support)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

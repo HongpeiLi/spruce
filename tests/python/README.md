@@ -25,7 +25,7 @@ LPs only and is `unavailable` on QPs.
 
 | File | Content |
 |---|---|
-| `prefos2.py` | ctypes binding of `include/PreFOS/PreFOS.h`: structures, enums, prototypes; `Problem` (Model -> `PreFOSProblem`, arrays kept alive), `read_problem` (back to numpy/scipy), `Presolver` (create, presolve, reduced, release, recover, free), `evaluate` |
+| `prefos2.py` | ctypes binding of `include/PreFOS/PreFOS.h`: structures, enums, prototypes; `Problem` (Model -> `PreFOSProblem`, arrays kept alive), `read_problem` (back to numpy/scipy), `Presolver` (create, presolve, reduced, release, recover in every kind, faces, affine row map, free), `evaluate` (with faces: `prefos_evaluate_faces`) |
 | `prefos_v1.py` | ctypes binding of PreFOS v1 (the oracle), layouts copied from PreFOS-general/tests and its header; direct and affine cones both ways, full (and extended) conic recovery |
 | `oracles.py` | PSLP binding; oracles `none`, `pslp`, `pslp-relax`, `v1-ipm`, `v1-fo`, `prefos2-ipm`, `prefos2-fo`; `run_pipeline` |
 | `models.py` | `Model` (the PreFOS 2 problem form; `size()` with nnz(Q) of the upper triangle, nnz(G) and, for conic models, `cone_sizes()`), `read_model_list`, `read_optima`, `load_model` (picks the reader by name), CBF, SDPA and ChainSDP SOS readers (see "Conic models"), MPS loading through HiGHS (also `.QPS` and `.qps.gz` names, through an `.mps` symlink; the fixed-format parser when an RHS or RANGES set is named like a row, which HiGHS' free-format parser misreads), seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
@@ -55,6 +55,12 @@ Libraries and how to point elsewhere:
 | PreFOS 2 | `/scratch/tqd3850/prefos-v2/release/libPreFOS.so` | `PREFOS2_LIB`, `--prefos2-lib` |
 | PSLP | `/scratch/tqd3850/prefos-v2/pslp/libPSLP.so` | `PSLP_LIB`, `--pslp-lib` |
 | PreFOS v1 | `/scratch/tqd3850/chainsdp-release/prefos-sos-cpu/libPreFOS.so` | `PREFOS_V1_LIB`, `--v1-lib` |
+| PreFOS v1 headers (layout tests) | `/projects/p53143/tqd3850/PreFOS-general/include` | `PREFOS_V1_INCLUDE` |
+
+The corpus lists name models where they live on Quest. On another machine, copy them
+under one root with their absolute paths (`$ROOT/projects/p53143/...`) and set
+`PREFOS_DATA_ROOT=$ROOT`: a listed path that does not exist is read from its copy under the
+root when the copy exists (`models.data_path`).
 
 `prefos2.Library()` never fails: `available` says whether the presolve path is exported,
 `complete` whether every header function is, and `reason()` lists what is missing.
@@ -163,6 +169,17 @@ nonnegative), `affine_dim` (rows of G), `psd_order_sum` and `psd_order_sq_sum` (
 of order 2 or more, direct and affine). The summary adds a table of these totals per
 corpus and presolver, and `--compare` shows nnz(G) and cone sizes per model.
 
+Certificates. On an infeasible or unbounded model Clarabel's certificate (a Farkas
+certificate `y, z, affine_z` in the PreFOS 2 convention, or a ray) is kept in the solution,
+recovered through the presolver and audited on the original model: the residuals within the
+audit tolerance and the support value or slope negative beyond them
+(`audit.certificate_passes`; weakly infeasible models such as CBLIB's Liu-Pataki SDPs have
+values of 1e-7 to 1e-9 of the certificate's length). A recovered certificate that fails is a `fail`,
+or `inaccurate` when the reduced one already fails on the reduced model.
+`models.planted_conic_certificate(seed, kind, cone)` appends to `planted_conic` a block that
+is infeasible or unbounded through an SOC, RSOC, PSD, EXP or POW affine cone or a direct
+SOC, past a fixed column and a substitution that the presolve makes.
+
 Solves and audits. Clarabel takes every cone type in the PreFOS 2 conventions
 (`solve.clarabel_cone`); `affine_z` runs through solve, recovery and audit. Clarabel factors
 one dense block per PSD cone, of the cone's svec dimension squared (`solve.psd_load`):
@@ -222,6 +239,7 @@ One JSON object per line and (model, presolver). Main fields:
 | `reduced_audit_max_measure` | the same measure for the reduced point on the reduced model |
 | `chainsdp_*` | ChainSDP's audit of the recovered point (models in its form) |
 | `postsolve_variant`, `presolver_stats` | v1 on conic models: 'full' or 'extended' recovery, its cone counters |
+| `certificate_*` | an infeasible or unbounded reduced solve with Clarabel's certificate (`oracles.check_certificate`): `certificate_kind` ('farkas' or 'ray'), the measures of `audit.farkas_audit` or `audit.ray_audit` (`_residual`, `_cone_residual`, `_value`) of the reduced certificate on the reduced model (`certificate_reduced_*`) and of the recovered one on the original (PreFOS 2: `prefos_recover` FARKAS or RAY; `certificate_variant` 'face' when it needs face normals, measured by `prefos_evaluate_faces`), `certificate_passed`, `certificate_error` |
 
 ### Known optima
 

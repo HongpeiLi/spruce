@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -461,16 +462,30 @@ def write_mps(model, path, maximize=False):
         raise RuntimeError(f"HiGHS could not write {path}")
 
 
+def data_path(path):
+    """A model path as this machine holds it. The corpus lists name the files where they
+    live on Quest; with PREFOS_DATA_ROOT set, an absolute path that does not exist here is
+    taken under that root when the copy is there (/projects/p53143/... as
+    $PREFOS_DATA_ROOT/projects/p53143/...), and left as it is otherwise."""
+    path = Path(path)
+    root = os.environ.get("PREFOS_DATA_ROOT")
+    if root and path.is_absolute() and not path.exists():
+        copy = Path(root) / path.relative_to(path.anchor)
+        if copy.exists():
+            return copy
+    return path
+
+
 def read_model_list(path):
     """Paths in a corpus list: one per line; blank lines and '#' comments are skipped.
-    Relative paths are taken relative to the list file."""
+    Relative paths are taken relative to the list file, absolute ones through data_path."""
     path = Path(path)
     out = []
     for line in path.read_text().splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
             entry = Path(line)
-            out.append(entry if entry.is_absolute() else (path.parent / entry))
+            out.append(data_path(entry) if entry.is_absolute() else (path.parent / entry))
     return out
 
 
@@ -1286,6 +1301,120 @@ def planted_conic(seed, m=10, n_box=8, soc=(4, 4, 3), rsoc=(3,), density=0.3):
                   name=f"planted-conic-{seed}", source="generated")
     model.planted = {"status": "optimal", "x": x0, "y": y0, "z": z0,
                      "objective": model.objective(x0)}
+    return model
+
+
+def _append_block(model, A_new, row_lower, row_upper, col_lower, col_upper, c, G_new=None,
+                  h=None, affine=(), cones=(), suffix=""):
+    """``model`` with k new columns (bounds, costs), new rows over all columns (A_new is
+    the full width), new affine rows over the new columns only (G_new, k columns) and new
+    cones; direct cones of the new block give their index among the new columns."""
+    n, k = model.n, len(c)
+    A = sp.hstack([model.A, sp.csr_matrix((model.m, k))], format="csr")
+    A = sp.vstack([A, sp.csr_matrix(A_new)], format="csr")
+    G, hh, affine_all = model.G, model.h, list(model.affine)
+    if G_new is not None:
+        old = (sp.hstack([G, sp.csr_matrix((G.shape[0], k))], format="csr")
+               if G is not None else sp.csr_matrix((0, n + k)))
+        G = sp.vstack([old, sp.hstack([sp.csr_matrix((G_new.shape[0], n)),
+                                       sp.csr_matrix(G_new)])], format="csr")
+        hh = np.concatenate([model.h if model.h is not None else np.zeros(0), h])
+        affine_all += list(affine)
+    shifted = [Cone(cone.type, cone.dim, index=np.asarray(cone.index) + n, order=cone.order,
+                    alpha=cone.alpha) for cone in cones]
+    return model.replace(
+        A=A, row_lower=np.append(model.row_lower, row_lower),
+        row_upper=np.append(model.row_upper, row_upper),
+        col_lower=np.append(model.col_lower, col_lower),
+        col_upper=np.append(model.col_upper, col_upper), c=np.append(model.c, c),
+        cones=list(model.cones) + shifted, G=G, h=hh, affine=affine_all,
+        name=model.name + suffix)
+
+
+CERTIFICATE_CONES = ("SOC", "RSOC", "PSD", "EXP", "POW", "SOC-direct")
+
+# The appended block of planted_conic_certificate, columns (a, b, f, w), and t for the
+# direct cone: rows of G per kind and cone as {column: coefficient} per row, the rows
+# of A beyond the tie w - a = 0 as (coefficients, lower, upper), and f's value.
+_SQRT2 = math.sqrt(2.0)
+_INF = math.inf
+_CERTIFICATE_BLOCKS = {
+    ("infeasible", "SOC"): ([{2: 1}, {0: 1}, {1: 1}], "SOC", 0.0,
+                            [({3: 1, 1: 1}, 3.0, _INF)], 2.0),
+    ("infeasible", "RSOC"): ([{2: 1}, {2: 1}, {0: 1}, {1: 1}], "RSOC", 0.0,
+                             [({3: 1, 1: 1}, 2.5, _INF)], 1.0),
+    ("infeasible", "PSD"): ([{2: 1}, {0: _SQRT2}, {1: 1}], "PSD", 0.0,
+                            [({3: 1}, 1.5, _INF), ({1: 1}, -_INF, 2.0)], 1.0),
+    ("infeasible", "EXP"): ([{0: 1}, {2: 1}, {1: 1}], "EXP", 0.0,
+                            [({3: 1}, 1.0, _INF), ({1: 1}, -_INF, 2.0)], 1.0),
+    ("infeasible", "POW"): ([{2: 1}, {1: 1}, {0: 1}], "POW", 0.5,
+                            [({3: 1}, 1.5, _INF), ({1: 1}, -_INF, 2.0)], 1.0),
+    ("infeasible", "SOC-direct"): ([], None, 0.0,
+                                   [({3: 1, 1: 1}, 3.0, _INF), ({4: 1, 2: 1}, -_INF, 4.0)],
+                                   2.0),
+    ("unbounded", "SOC"): ([{2: 1, 1: 1}, {0: 1}], "SOC", 0.0, [], 1.0),
+    ("unbounded", "RSOC"): ([{2: 1, 1: 1}, {2: 1, 1: 1}, {0: 1}], "RSOC", 0.0, [], 1.0),
+    ("unbounded", "PSD"): ([{2: 1, 1: 1}, {0: _SQRT2}, {2: 1, 1: 1}], "PSD", 0.0, [], 1.0),
+    ("unbounded", "EXP"): ([{0: 1}, {2: 1}, {1: 1}], "EXP", 0.0, [], 1.0),
+    ("unbounded", "POW"): ([{2: 1, 1: 1}, {2: 1, 1: 1}, {0: 1}], "POW", 0.5, [], 1.0),
+    ("unbounded", "SOC-direct"): ([], None, 0.0, [], 1.0),
+}
+
+
+def planted_conic_certificate(seed, kind, cone="SOC"):
+    """planted_conic(seed) with a block appended that makes it infeasible or unbounded
+    through a cone, for the certificates of design §10 (planted status 'infeasible' or
+    'unbounded').
+
+    The block holds columns a and b, a column f fixed inside the cone's expression,
+    which the presolve folds into h, and a free linear column w tied to a by the
+    doubleton equation w - a = 0, which it substitutes; the affine cone's rows reach the
+    reduced problem rewritten, and the multipliers or the ray go back through fix and
+    substitute. Infeasible blocks (``cone``):
+
+      SOC         (f; a; b), f = 2: ||(a, b)|| <= 2 against w + b >= 3
+      RSOC        (f; f; a, b), f = 1: a^2 + b^2 <= 2 against w + b >= 2.5
+      PSD         svec [[f, a], [a, b]] = (f, sqrt2 a, b), f = 1: b >= a^2, against
+                  w >= 1.5 and b <= 2
+      EXP         (a; f; b), f = 1: b >= e^a, against w >= 1 and b <= 2
+      POW         (f; b; a), alpha 1/2, f = 1: b >= a^2, against w >= 1.5 and b <= 2
+      SOC-direct  a direct SOC (t, a, b) with t + f <= 4, f = 2, against w + b >= 3
+
+    Unbounded blocks drop those rows and put the cost -1 on w (+1 for EXP) along a ray
+    of the cone: SOC (f + b; a), RSOC (f + b; f + b; a), PSD [[f + b, a], [a, f + b]],
+    POW (f + b; f + b; a), all with a, b -> +inf, b >= a; EXP (a; f; b) with a -> -inf;
+    the direct SOC (t, a, b) with t, a -> +inf."""
+    if (kind, cone) not in _CERTIFICATE_BLOCKS:
+        raise ValueError(f"kind {kind!r}, cone {cone!r}")
+    g_rows, cone_type, alpha, extra, f_value = _CERTIFICATE_BLOCKS[(kind, cone)]
+    base = planted_conic(seed)
+    n = base.n
+    width = 5 if cone == "SOC-direct" else 4
+    lower = [-_INF, -_INF, f_value, -_INF] + [-_INF] * (width - 4)
+    upper = [_INF, _INF, f_value, _INF] + [_INF] * (width - 4)
+    rows = [({3: 1.0, 0: -1.0}, 0.0, 0.0)] + extra  # w - a = 0 first
+    A_new = np.zeros((len(rows), n + width))
+    for i, (coefficients, _, _) in enumerate(rows):
+        for column, value in coefficients.items():
+            A_new[i, n + column] = value
+    c = [0.0] * width
+    if kind == "unbounded":
+        c[3] = 1.0 if cone == "EXP" else -1.0
+    G_new = h = None
+    affine, cones = (), ()
+    if g_rows:
+        G_new = np.zeros((len(g_rows), width))
+        for i, row in enumerate(g_rows):
+            for column, value in row.items():
+                G_new[i, column] = value
+        G_new, h = sp.csr_matrix(G_new), np.zeros(len(g_rows))
+        order = 2 if cone_type == "PSD" else 0
+        affine = (Cone(cone_type, len(g_rows), order=order, alpha=alpha),)
+    else:
+        cones = (Cone("SOC", 3, index=np.array([4, 0, 1])),)
+    model = _append_block(base, A_new, [r[1] for r in rows], [r[2] for r in rows], lower,
+                          upper, c, G_new, h, affine, cones, suffix=f"-{kind}-{cone}")
+    model.planted = {"status": kind}
     return model
 
 

@@ -23,10 +23,14 @@ static unsigned required(PreFOSRecovery kind)
     return ~0u;
 }
 
+/* With face_normals, a record of a proper face gives the normals of its face for
+ * multipliers and certificates alike (design §10): a certificate whose cone part
+ * lies in the dual of a face the rows force proves infeasibility as well. */
 static bool supports(const PfRecord *record, unsigned need, bool face_normals)
 {
     unsigned have = pf_record_capabilities(record);
-    if (face_normals && (have & PF_CAN_FACE_DUAL)) have |= PF_CAN_DUAL;
+    if (face_normals && (have & PF_CAN_FACE_DUAL))
+        have |= PF_CAN_DUAL | PF_CAN_FARKAS;
     return (have & need) == need;
 }
 

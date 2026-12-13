@@ -22,7 +22,11 @@
  * - RAY divides each violation by 1 + the magnitude of the terms of the tested
  *   quantity: sum_j |a_j d_j| for a row, |d_j| for a bound, ||d_k||_2 for a direct
  *   cone block, the 2-norm of the row magnitudes of G_k d for an affine block, and
- *   the largest row magnitude of Q d + R'D(R d) for H d. */
+ *   the largest row magnitude of Q d + R'D(R d) for H d;
+ * - prefos_evaluate_faces measures the multiplier of a cone with a face against the
+ *   dual of the face, K ∩ {x_zero = 0}, exactly for the faces restrict_cone makes
+ *   (pf_verify_face_distance); the face list is data the presolver hands over,
+ *   and nothing of recovery is read. */
 
 #include "PreFOS/PreFOS.h"
 #include "check.h"
@@ -48,6 +52,11 @@ typedef struct
     double *block, *work;         /* one cone block; cone scratch */
     double *storage;
     PfAcc *acc; /* one accumulator per column */
+    /* Faces (prefos_evaluate_faces): per direct and per affine cone, the offset of
+     * its mask of zero slots in `zero`, or -1 for a cone measured whole. NULL
+     * without faces. */
+    int64_t *direct_face, *affine_face;
+    unsigned char *zero;
 } PfVerifyWork;
 
 /* ---- Arithmetic
@@ -225,6 +234,16 @@ static double slack_product(double s, double v, double l, double u)
 /* ---- Cone blocks
  * -------------------------------------------------------------------- */
 
+/* The distance of w->block to cone k, or to its dual when dual is set: to the dual
+ * of its face when `face` (an offset into w->zero) is not -1. */
+static double block_distance(PfVerifyWork *w, const PreFOSCone *cone, bool dual,
+                             const int64_t *face, int32_t k)
+{
+    if (dual && face && face[k] >= 0)
+        return pf_verify_face_distance(cone, w->block, w->zero + face[k], w->work);
+    return pf_verify_cone_distance(cone, w->block, dual, w->work);
+}
+
 /* The largest distance from sign * v_k to K_k, or to K_k* when dual is set, over the
  * direct cones other than the orthant, each divided by 1 + ||v_k||_2 when relative
  * is set. */
@@ -239,7 +258,7 @@ static double direct_cone_violation(PfVerifyWork *w, const double *v, double sig
         if (cone->type == PREFOS_NONNEGATIVE) continue;
         for (int32_t t = 0; t < cone->dim; ++t)
             w->block[t] = sign * v[cone->index[t]];
-        double violation = pf_verify_cone_distance(cone, w->block, dual, w->work);
+        double violation = block_distance(w, cone, dual, w->direct_face, k);
         if (relative) violation /= 1.0 + pf_verify_norm2(w->block, cone->dim);
         worst = vmax(worst, violation);
     }
@@ -258,7 +277,7 @@ static double affine_cone_violation(PfVerifyWork *w, const double *v, double sig
     {
         const PreFOSCone *cone = &p->affine[k];
         for (int32_t t = 0; t < cone->dim; ++t) w->block[t] = sign * v[row + t];
-        double violation = pf_verify_cone_distance(cone, w->block, dual, w->work);
+        double violation = block_distance(w, cone, dual, w->affine_face, k);
         if (scale) violation /= 1.0 + pf_verify_norm2(scale + row, cone->dim);
         worst = vmax(worst, violation);
         row += cone->dim;
@@ -560,6 +579,62 @@ static void work_destroy(PfVerifyWork *w)
     free(w->storage);
     free(w->acc);
     free(w->conic);
+    free(w->direct_face);
+    free(w->affine_face);
+    free(w->zero);
+}
+
+/* Whether every face names a cone of the problem and slots within it. */
+static bool faces_valid(const PreFOSProblem *p, int32_t n_faces,
+                        const PreFOSFace *faces)
+{
+    if (n_faces < 0 || (n_faces > 0 && !faces)) return false;
+    for (int32_t f = 0; f < n_faces; ++f)
+    {
+        const PreFOSFace *face = &faces[f];
+        const int32_t count = face->affine ? p->n_affine : p->n_cones;
+        if (face->cone < 0 || face->cone >= count || face->n_zero < 0 ||
+            (face->n_zero > 0 && !face->zero))
+            return false;
+        const int32_t dim =
+            face->affine ? p->affine[face->cone].dim : p->cones[face->cone].dim;
+        for (int32_t t = 0; t < face->n_zero; ++t)
+            if (face->zero[t] < 0 || face->zero[t] >= dim) return false;
+    }
+    return true;
+}
+
+/* One offset per cone into a mask of zero slots for the cones the faces name, the
+ * union of their slots. */
+static PreFOSStatus faces_create(PfVerifyWork *w, int32_t n_faces,
+                                 const PreFOSFace *faces)
+{
+    const PreFOSProblem *p = w->p;
+    if (n_faces == 0) return PREFOS_OK;
+    w->direct_face = malloc(((size_t) p->n_cones + 1) * sizeof(int64_t));
+    w->affine_face = malloc(((size_t) p->n_affine + 1) * sizeof(int64_t));
+    if (!w->direct_face || !w->affine_face) return PREFOS_NO_MEMORY;
+    for (int32_t k = 0; k < p->n_cones; ++k) w->direct_face[k] = -1;
+    for (int32_t k = 0; k < p->n_affine; ++k) w->affine_face[k] = -1;
+    int64_t slots = 0;
+    for (int32_t f = 0; f < n_faces; ++f)
+    {
+        const PreFOSFace *face = &faces[f];
+        int64_t *offset = face->affine ? w->affine_face : w->direct_face;
+        if (offset[face->cone] >= 0) continue;
+        offset[face->cone] = slots;
+        slots += face->affine ? p->affine[face->cone].dim : p->cones[face->cone].dim;
+    }
+    w->zero = calloc((size_t) slots + 1, 1);
+    if (!w->zero) return PREFOS_NO_MEMORY;
+    for (int32_t f = 0; f < n_faces; ++f)
+    {
+        const PreFOSFace *face = &faces[f];
+        const int64_t *offset = face->affine ? w->affine_face : w->direct_face;
+        for (int32_t t = 0; t < face->n_zero; ++t)
+            w->zero[offset[face->cone] + face->zero[t]] = 1;
+    }
+    return PREFOS_OK;
 }
 
 /* ---- Entry
@@ -592,10 +667,9 @@ static void evaluate(PfVerifyWork *w, PreFOSRecovery kind, const PreFOSPointView
     r->certificate_value = fail_safe(r->certificate_value);
 }
 
-PREFOS_API PreFOSStatus prefos_evaluate(const PreFOSProblem *problem,
-                                        PreFOSRecovery kind,
-                                        const PreFOSPointView *point,
-                                        PreFOSResiduals *residuals)
+PREFOS_API PreFOSStatus prefos_evaluate_faces(
+    const PreFOSProblem *problem, PreFOSRecovery kind, const PreFOSPointView *point,
+    int32_t n_faces, const PreFOSFace *faces, PreFOSResiduals *residuals)
 {
     if (!residuals) return PREFOS_INVALID;
     fail(residuals);
@@ -603,15 +677,25 @@ PREFOS_API PreFOSStatus prefos_evaluate(const PreFOSProblem *problem,
     int32_t *mark = malloc(((size_t) problem->n + 1) * sizeof(int32_t));
     if (!mark) return PREFOS_NO_MEMORY;
     const bool valid = pf_verify_check_problem(problem, mark) &&
-                       pf_verify_check_point(problem, kind, point);
+                       pf_verify_check_point(problem, kind, point) &&
+                       faces_valid(problem, n_faces, faces);
     free(mark);
     if (!valid) return PREFOS_INVALID;
     /* A point with a NaN or an infinite entry is not a point of the problem: its
      * measures stay at their failure values. */
     if (!pf_verify_point_finite(problem, kind, point)) return PREFOS_OK;
     PfVerifyWork w;
-    const PreFOSStatus status = work_create(&w, problem);
+    PreFOSStatus status = work_create(&w, problem);
+    if (status == PREFOS_OK) status = faces_create(&w, n_faces, faces);
     if (status == PREFOS_OK) evaluate(&w, kind, point, residuals);
     work_destroy(&w);
     return status;
+}
+
+PREFOS_API PreFOSStatus prefos_evaluate(const PreFOSProblem *problem,
+                                        PreFOSRecovery kind,
+                                        const PreFOSPointView *point,
+                                        PreFOSResiduals *residuals)
+{
+    return prefos_evaluate_faces(problem, kind, point, 0, NULL, residuals);
 }
