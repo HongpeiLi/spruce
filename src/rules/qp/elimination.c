@@ -121,6 +121,7 @@ enum
     PEEL_KNOWN = 4,   /* a row whose peelable() is known */
     PEELS = 8,        /* a row that the dependent-row rule peels */
     TRY = 16,         /* bits 4 and 5 count the pairs of a row tried */
+    WANTED = 64,      /* bits 6 and 7 count the pairs of the pass on a row, to 2 */
     REFUSING = 16     /* a column with a refused pair, whose count tidy clears */
 };
 
@@ -186,7 +187,6 @@ typedef struct
     int64_t n_flagged_rows, n_flagged_cols;
     double *largest, *sum; /* per row: its largest |entry| and its sum of them */
     int32_t *row_level, *col_level, *factor_level, *affine_level; /* latest batch */
-    uint8_t *wanted;      /* per row: the pairs of the pass on it, up to 2 */
     int32_t *mark, stamp; /* per column: the stamp of the row last marked */
     double *value;        /* per column: its entry in that row */
     int32_t *map;         /* per column, -1: the position map of the count of Q */
@@ -220,7 +220,6 @@ static void release(PfRuleState *state)
     free(s->largest);
     free(s->sum);
     free(s->row_level);
-    free(s->wanted);
     free(s->col_level);
     free(s->factor_level);
     free(s->affine_level);
@@ -263,8 +262,7 @@ static bool fit(Scan *s, const PfWorkspace *ws)
             !widen((void **) &s->flagged_rows, rows, m, sizeof(int32_t), -1) ||
             !widen((void **) &s->largest, rows, m, sizeof(double), -1) ||
             !widen((void **) &s->sum, rows, m, sizeof(double), -1) ||
-            !widen((void **) &s->row_level, rows, m, sizeof(int32_t), 0) ||
-            !widen((void **) &s->wanted, rows, m, 1, 0))
+            !widen((void **) &s->row_level, rows, m, sizeof(int32_t), 0))
             return false;
         s->row_capacity = m;
     }
@@ -347,7 +345,7 @@ static void set_col(Scan *s, int32_t j, unsigned flag)
 /* Counts a try of row i; false once it has had its tries. */
 static bool try_row(Scan *s, int32_t i)
 {
-    if (s->row_flag[i] / TRY >= PF_ELIMINATION_TRIES) return false;
+    if (((s->row_flag[i] / TRY) & 3) >= PF_ELIMINATION_TRIES) return false;
     set_row(s, i, s->row_flag[i] + TRY);
     return true;
 }
@@ -377,7 +375,7 @@ static void forget(const PfContext *ctx)
 
 /* Reads row i once per run: its largest |entry| and the sum of them, in the order
  * pf_substitute's own pivot test sums them. */
-static void read_row(Scan *s, int32_t i)
+static inline void read_row(Scan *s, int32_t i)
 {
     if (s->row_flag[i] & SEEN) return;
     set_row(s, i, s->row_flag[i] | SEEN);
@@ -425,6 +423,8 @@ static bool push_pair(Scan *s, Pair pair)
                 sizeof(Pair)) != PF_OK)
         return false;
     s->pairs[s->n_pairs++] = pair;
+    if (s->row_flag[pair.row] / WANTED < 2)
+        set_row(s, pair.row, s->row_flag[pair.row] + WANTED);
     return true;
 }
 
@@ -731,11 +731,11 @@ static bool screen_candidates(Scan *s, const PfContext *ctx)
     return ok && sort_pairs(s);
 }
 
-/* Lets every row be tried again in this run. */
+/* Lets every row be tried again in this run, by pairs not yet listed. */
 static void reset_tries(Scan *s)
 {
     for (int64_t k = 0; k < s->n_flagged_rows; ++k)
-        s->row_flag[s->flagged_rows[k]] &= (uint8_t) ~(3 * TRY);
+        s->row_flag[s->flagged_rows[k]] &= (uint8_t) ~(3 * TRY | 3 * WANTED);
 }
 
 /* The bound rows, once no implied-free pivot is left and work is: the waiting pairs
@@ -1070,8 +1070,37 @@ static bool tied_pair(Scan *s, int64_t k, const Pair *pair)
     if (k >= s->n_pairs) return false;
     const Pair *next = &s->pairs[k];
     return next->col == pair->col && next->key == pair->key &&
-           s->wanted[pair->row] == 1 && s->wanted[next->row] == 1 &&
+           s->row_flag[pair->row] / WANTED == 1 &&
+           s->row_flag[next->row] / WANTED == 1 &&
            !(s->row_flag[next->row] & USED) && try_row(s, next->row);
+}
+
+/* Counts *pair (count_pair) and, when it passes and the pair at place k of the pass
+ * ties with it (tied_pair; k is -1 for a loose pair), that pair too, and makes *pair
+ * the one whose count is lower: 1 when *pair passes, 0 when it is refused (refuse),
+ * -1 when memory runs out. One call of count_pair, so that it stays inlined. */
+static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work)
+{
+    int64_t net = 0;
+    const Pair *counting = pair;
+    for (bool first = true; counting != NULL; first = false)
+    {
+        int64_t count = 0;
+        uint8_t why = 0;
+        const int counted = count_pair(s, counting, work, &count, &why);
+        if (counted < 0) return -1;
+        if (first && counted == 0)
+        {
+            refuse(s, pair, why);
+            return 0;
+        }
+        if (first)
+            net = count;
+        else if (counted > 0 && count < net)
+            *pair = *counting;
+        counting = first && k >= 0 && tied_pair(s, k, pair) ? &s->pairs[k] : NULL;
+    }
+    return 1;
 }
 
 /* Takes the pairs in order, one per row and per column, whose fill, less the credit
@@ -1094,8 +1123,6 @@ static bool select_pivots(Scan *s, double budget)
 {
     double work = s->work;
     s->n_next = 0;
-    for (int64_t k = 0; k < s->n_pairs; ++k)
-        if (s->wanted[s->pairs[k].row] < 2) ++s->wanted[s->pairs[k].row];
     for (int64_t k = 0; work <= budget && (k < s->n_pairs || s->n_next > 0);)
     {
         const bool listed = k < s->n_pairs &&
@@ -1105,21 +1132,12 @@ static bool select_pivots(Scan *s, double budget)
         if ((s->row_flag[pair.row] & USED) || (s->col_flag[j] & USED) ||
             !try_row(s, pair.row))
             continue;
-        int64_t net, tied_net;
-        uint8_t why;
-        const int counted = count_pair(s, &pair, &work, &net, &why);
-        if (counted < 0) return false;
-        if (counted == 0)
+        const int chosen = choose_pair(s, &pair, listed ? k : -1, &work);
+        if (chosen < 0) return false;
+        if (chosen == 0)
         {
-            refuse(s, &pair, why);
             if (!follow(s, &pair)) return false;
             continue;
-        }
-        if (listed && tied_pair(s, k, &pair))
-        {
-            const int tied = count_pair(s, &s->pairs[k], &work, &tied_net, &why);
-            if (tied < 0) return false;
-            if (tied > 0 && tied_net < net) pair = s->pairs[k];
         }
         const int32_t i = pair.row;
         if (pf_grow((void **) &s->choices, &s->choice_capacity, s->n_choices + 1,
@@ -1132,7 +1150,6 @@ static bool select_pivots(Scan *s, double budget)
         work += (double) work_of(s->ws, i, j);
         s->choices[s->n_choices++] = (Choice) {s->order++, i, j, batch};
     }
-    for (int64_t k = 0; k < s->n_pairs; ++k) s->wanted[s->pairs[k].row] = 0;
     if (s->n_choices > 1)
         qsort(s->choices, (size_t) s->n_choices, sizeof(Choice), by_batch);
     s->work = work;
