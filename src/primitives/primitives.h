@@ -278,7 +278,8 @@ typedef struct
 
 /* Reduces cone k to the face or section its proof establishes, exactly, on the
  * stored data (design §7, restrict_cone.c): ORTHANT, EXPOSED, STRUCTURAL, SECTION
- * and EMPTY; REDUNDANT is rejected (wave 3). Coordinates that the face makes zero
+ * and EMPTY; REDUNDANT is rejected: the envelope rule that would prove it was
+ * measured and not built (design §8). Coordinates that the face makes zero
  * leave the problem at 0 (direct) or leave G (affine: removed when identically
  * zero, else moved to A as equalities); orthant ones leave the cone (bounds 0, or
  * rows of A); the rest is the reduced cone, which keeps the index k. */

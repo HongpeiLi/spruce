@@ -610,7 +610,7 @@ PfStatus pf_restrict_cone(PfWorkspace *ws, int32_t k, const PfConeProof *proof)
             case PF_RESTRICT_EMPTY:
                 status = empty(ws, k, &r);
                 break;
-            default: /* REDUNDANT: the envelopes' (design §17, wave 3) */
+            default: /* REDUNDANT: the envelopes', not built (design §8) */
                 status = PF_REJECTED;
                 break;
         }
