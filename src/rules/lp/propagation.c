@@ -34,12 +34,16 @@
  * whose box part alone misses the other side. A row r of G whose coordinate has
  * e_r in K_k* (pf_support_unit) is the row g_r'x >= -h_r and propagates as one,
  * its bounds proved by (k, e_r) (pf_affine_proof); its candidates are the rows of
- * G whose activity or coefficients changed. The waves hold rows of G as -1 - r,
- * and on ties a row of A comes before a row of G. */
+ * G whose activity or coefficients changed, and on the first run those of every
+ * affine cone, read through the cone: its PSD diagonals, or each of its rows,
+ * taken in increasing index. A change of a cone's membership leaves its rows as
+ * they are, e_r in K_k* included, and makes none a candidate. The waves hold rows
+ * of G as -1 - r, and on ties a row of A comes before a row of G. */
 
 #include "schedule/rule.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 enum
 {
@@ -54,6 +58,7 @@ typedef struct
     double lo, hi;   /* its bounds once the plans proposed so far commit */
     int64_t wave;    /* the wave best[] belongs to */
     int32_t best[2]; /* per side: index of the wave's proposal, or -1 */
+    int32_t col;
 } Column;
 
 typedef struct
@@ -69,12 +74,15 @@ typedef struct
     const PfNumerics *nm;
     PfPlans *plans;
     bool expose;
-    bool conic;    /* the workspace has direct cones */
-    int32_t *slot; /* [n]: 1 + index in cols, 0 for a column no plan touches */
+    bool conic;  /* the workspace has direct cones */
+    bool affine; /* it has live rows of G */
+    /* The rule's scratch (State), all zero between calls: */
+    int32_t *slot;     /* [n]: 1 + index in cols, 0 for a column no plan touches */
+    uint8_t *flags;    /* [m]: waves joined, and PF_QUEUED */
+    uint8_t *g_flags;  /* [rows of G], the same, for rows of G */
+    PfIntVec *touched; /* the rows whose flags this call set, as in the waves */
     Column *cols;
     int64_t n_cols, cols_capacity;
-    uint8_t *flags;   /* [m]: waves joined, and PF_QUEUED */
-    uint8_t *g_flags; /* [rows of G], the same, for rows of G; NULL without G */
     PfIntVec wave, next;
     PfDblVec lo, hi; /* bounds of the columns of the row in process, by position */
     Proposal *found; /* the current wave's proposals, one per column and side */
@@ -161,7 +169,7 @@ static Column *column(Propagation *p, int32_t j)
             return NULL;
         }
         p->cols[p->n_cols] =
-            (Column) {p->ws->col_lo[j], p->ws->col_hi[j], -1, {-1, -1}};
+            (Column) {p->ws->col_lo[j], p->ws->col_hi[j], -1, {-1, -1}, j};
         p->slot[j] = (int32_t) ++p->n_cols;
     }
     return &p->cols[p->slot[j] - 1];
@@ -178,7 +186,8 @@ static void queue(Propagation *p, int32_t row)
     if ((*flags & PF_QUEUED) || (*flags & ~PF_QUEUED) >= PF_VISITS ||
         len < (row >= 0 ? 2 : 1))
         return;
-    if (pf_int_push(&p->next, row) != PF_OK)
+    if ((*flags == 0 && pf_int_push(p->touched, row) != PF_OK) ||
+        pf_int_push(&p->next, row) != PF_OK)
     {
         p->failed = true;
         return;
@@ -379,7 +388,7 @@ static bool silent(const Propagation *p, const Line *row)
     const PfActivity *act =
         row->affine ? &ws->g_act[row->index] : &ws->act[row->index];
     if (act->inf_min < 2 || act->inf_max < 2) return false;
-    const int32_t entries = pf_support_entries(ws, row->affine, row->index, 0);
+    const int32_t entries = pf_support_entries(ws, row->affine, row->index);
     if (entries == 0) return false;
     if (entries == row->len) return true;
     return p->expose && side_silent(p, row, act, entries, true) &&
@@ -424,7 +433,7 @@ static void queue_rows(Propagation *p, int32_t j, PfSide side)
         const int32_t i = rows[k];
         if (pf_finite(min_changed ? ws->row_hi[i] : ws->row_lo[i])) queue(p, i);
     }
-    if (!p->g_flags) return;
+    if (!p->affine) return;
     rows = pf_matrix_cols(&ws->GT, j);
     vals = pf_matrix_vals(&ws->GT, j);
     for (int64_t k = 0; k < pf_ws_col_affine_len(ws, j); ++k)
@@ -463,19 +472,24 @@ static void close_wave(Propagation *p)
 
 /* ---- The rule ----------------------------------------------------------- */
 
-/* Whether a row of `len` entries, `entries` of them in cones, whose activity has
+/* Whether row i of A, or of G when `affine`, of `len` entries, whose activity has
  * `inf_min` and `inf_max` infinite contributions, can say anything through side hi
  * (its upper side, finite) or lo: it has a box column, its box part has at most
- * one infinite contribution on the activity that side reads, and no slice tested
- * at the row's epoch refutes the support that side needs (`refuted`,
- * pf_support_known). A row of cone entries only bounds nothing, and its extent is
- * never its box part (extent_is_box). */
-static bool conic_promising(int32_t entries, int64_t len, unsigned refuted,
-                            int32_t inf_min, int32_t inf_max, bool hi, bool lo)
+ * one infinite contribution on the activity that side reads, and no question asked
+ * at the row's epoch refuted the support that side needs (pf_support_refuted,
+ * asked last). A row of cone entries only bounds nothing, and its extent is never
+ * its box part (extent_is_box). */
+static bool conic_promising(const PfWorkspace *ws, bool affine, int32_t i,
+                            int64_t len, int32_t inf_min, int32_t inf_max, bool hi,
+                            bool lo)
 {
-    return entries > 0 && entries < len &&
-           ((hi && inf_min - entries <= 1 && !(refuted & (1u << PF_LOWER))) ||
-            (lo && inf_max - entries <= 1 && !(refuted & (1u << PF_UPPER))));
+    const int32_t entries = pf_support_entries(ws, affine, i);
+    hi = hi && inf_min - entries <= 1;
+    lo = lo && inf_max - entries <= 1;
+    if (entries == 0 || entries >= len || (!hi && !lo)) return false;
+    const unsigned refuted = pf_support_refuted(ws, affine, i);
+    return (hi && !(refuted & (1u << PF_LOWER))) ||
+           (lo && !(refuted & (1u << PF_UPPER)));
 }
 
 /* Whether row i, as it stands, can imply a bound or prove infeasibility; a row with
@@ -487,14 +501,7 @@ static bool promising(const PfWorkspace *ws, int32_t i)
     const bool hi = pf_finite(ws->row_hi[i]), lo = pf_finite(ws->row_lo[i]);
     if ((hi && act->inf_min <= 1) || (lo && act->inf_max <= 1)) return true;
     if (!ws->support || !(hi || lo)) return false;
-    /* A finite side needs inf - 1 cone entries or more: the count stops once fewer
-     * is certain for each. */
-    const int32_t need_hi = hi ? act->inf_min - 1 : INT32_MAX;
-    const int32_t need_lo = lo ? act->inf_max - 1 : INT32_MAX;
-    unsigned refuted;
-    const int32_t entries = pf_support_known(
-        ws, false, i, need_hi < need_lo ? need_hi : need_lo, &refuted);
-    return conic_promising(entries, pf_ws_row_len(ws, i), refuted, act->inf_min,
+    return conic_promising(ws, false, i, pf_ws_row_len(ws, i), act->inf_min,
                            act->inf_max, hi, lo);
 }
 
@@ -506,16 +513,36 @@ static bool affine_promising(const PfWorkspace *ws, int32_t r)
         return false;
     const PfActivity *act = &ws->g_act[r];
     if (act->inf_max <= 1) return true;
-    unsigned refuted;
-    const int32_t entries =
-        pf_support_known(ws, true, r, act->inf_max - 1, &refuted);
-    return conic_promising(entries, pf_ws_affine_len(ws, r), refuted, 0,
-                           act->inf_max, false, true);
+    return conic_promising(ws, true, r, pf_ws_affine_len(ws, r), 0, act->inf_max,
+                           false, true);
 }
 
 static bool enabled(const PfOptions *o)
 {
     return o->rule_propagation != 0.0;
+}
+
+/* The rows of G of the cones handed whole (a first run) that can have e_r in K_k*,
+ * PSD diagonals or every row of another cone, in increasing index, into `rows`. */
+static PfStatus rows_of_cones(const PfContext *ctx, PfIntVec *rows)
+{
+    const PfCones *cones = &ctx->ws->cones;
+    rows->count = 0;
+    for (int64_t t = 0; t < ctx->n_cones; ++t)
+    {
+        const PfConeInfo *cone = &cones->cone[ctx->cones[t]];
+        if (!cone->live || !cone->affine) continue;
+        const int32_t *coords = pf_cone_coords(cones, ctx->cones[t]);
+        const bool psd = cone->type == PREFOS_PSD;
+        const int32_t count = psd ? cone->order : cone->dim;
+        if (pf_int_reserve(rows, rows->count + count) != PF_OK) return PF_NO_MEMORY;
+        for (int32_t q = 0; q < count; ++q)
+        {
+            const int32_t r = coords[psd ? pf_geometry_psd_slot(q, q) : q];
+            if (r >= 0) rows->data[rows->count++] = r;
+        }
+    }
+    return pf_sort_ids(rows, ctx->ws->G.rows);
 }
 
 /* Runs the waves from the queued rows to the end. */
@@ -539,36 +566,114 @@ static void run_waves(Propagation *p)
     }
 }
 
+/* The scratch of the rule, kept from call to call so that a call costs what it
+ * reaches, not the size of the problem: zero between calls, the columns of `cols`
+ * and the rows of `touched` cleared at the end of each. */
+typedef struct
+{
+    PfRuleState base;
+    int32_t *slot;
+    uint8_t *flags, *g_flags;
+    int64_t cols, rows, g_rows; /* covered */
+    PfIntVec touched;
+} State;
+
+static void release(PfRuleState *state)
+{
+    State *s = (State *) state;
+    free(s->slot);
+    free(s->flags);
+    free(s->g_flags);
+    pf_int_free(&s->touched);
+    free(s);
+}
+
+/* Room for `count` zero entries of `size` bytes in *v, which covers *covered. */
+static bool cover(void **v, int64_t *covered, int64_t count, size_t size)
+{
+    if (count <= *covered) return true;
+    if (count < 2 * *covered) count = 2 * *covered;
+    void *grown = realloc(*v, (size_t) count * size);
+    if (!grown) return false;
+    memset((char *) grown + (size_t) *covered * size, 0,
+           (size_t) (count - *covered) * size);
+    *v = grown;
+    *covered = count;
+    return true;
+}
+
+/* The rule's scratch in *home, made there if none, covering the workspace; NULL
+ * when memory runs out. */
+static State *state_of(const PfWorkspace *ws, PfRuleState **home)
+{
+    if (!*home)
+    {
+        State *made = calloc(1, sizeof(State));
+        if (!made) return NULL;
+        made->base.release = release;
+        *home = &made->base;
+    }
+    State *s = (State *) *home;
+    return cover((void **) &s->slot, &s->cols, ws->n, sizeof(int32_t)) &&
+                   cover((void **) &s->flags, &s->rows, ws->m, sizeof(uint8_t)) &&
+                   cover((void **) &s->g_flags, &s->g_rows, ws->G.rows,
+                         sizeof(uint8_t))
+               ? s
+               : NULL;
+}
+
+/* Leaves the scratch zero. */
+static void clean(Propagation *p)
+{
+    for (int64_t k = 0; k < p->n_cols; ++k) p->slot[p->cols[k].col] = 0;
+    for (int64_t k = 0; k < p->touched->count; ++k)
+    {
+        const int32_t row = p->touched->data[k];
+        *(row >= 0 ? &p->flags[row] : &p->g_flags[-1 - row]) = 0;
+    }
+    p->touched->count = 0;
+}
+
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
+    PfRuleState *own = NULL; /* the scratch of this call, when none is kept */
+    State *s = state_of(ws, ctx->state ? ctx->state : &own);
+    if (!s)
+    {
+        if (own) own->release(own);
+        ctx->plans->failed = true;
+        return;
+    }
     Propagation p = {0};
     p.ws = ws;
     p.nm = &ws->nm;
     p.plans = ctx->plans;
     p.expose = ctx->options->expose_new_bounds != 0.0;
     p.conic = ws->support != NULL;
-    p.slot = calloc((size_t) (ws->n > 0 ? ws->n : 1), sizeof(int32_t));
-    p.flags = calloc((size_t) (ws->m > 0 ? ws->m : 1), sizeof(uint8_t));
-    p.failed = !p.slot || !p.flags;
-    if (ws->G.rows > 0 && ws->live_g_rows > 0)
-    {
-        p.g_flags = calloc((size_t) ws->G.rows, sizeof(uint8_t));
-        p.failed |= !p.g_flags;
-    }
+    p.affine = ws->G.rows > 0 && ws->live_g_rows > 0;
+    p.slot = s->slot;
+    p.flags = s->flags;
+    p.g_flags = s->g_flags;
+    p.touched = &s->touched;
     for (int64_t k = 0; k < ctx->n_rows && !p.failed; ++k)
         if (pf_ws_row_live(ws, ctx->rows[k]) && promising(ws, ctx->rows[k]))
             queue(&p, ctx->rows[k]);
-    for (int64_t k = 0; p.g_flags && k < ctx->n_affine_rows && !p.failed; ++k)
+    for (int64_t k = 0; p.affine && k < ctx->n_affine_rows && !p.failed; ++k)
         if (affine_promising(ws, ctx->affine_rows[k]))
             queue(&p, -1 - ctx->affine_rows[k]);
+    PfIntVec whole = {0};
+    if (p.affine && ctx->n_cones > 0 && !p.failed)
+        p.failed = rows_of_cones(ctx, &whole) != PF_OK;
+    for (int64_t k = 0; k < whole.count && !p.failed; ++k)
+        if (affine_promising(ws, whole.data[k])) queue(&p, -1 - whole.data[k]);
+    pf_int_free(&whole);
     run_waves(&p);
     if (p.proved && !p.failed)
         pf_plan_infeasible_row(ctx->plans, proof_of(p.infeasible));
     if (p.failed) ctx->plans->failed = true;
-    free(p.slot);
-    free(p.flags);
-    free(p.g_flags);
+    clean(&p);
+    if (own) own->release(own);
     free(p.cols);
     free(p.found);
     pf_int_free(&p.wave);

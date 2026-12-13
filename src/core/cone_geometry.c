@@ -492,30 +492,6 @@ PF_HD PfDual pf_geometry_dual(const PfConeShape *cone, PfSlice s, double sign,
     return PF_DUAL_UNCERTIFIED;
 }
 
-/* The weight of a slot in a vector e interior to K: <sigma, e> > 0 for every
- * nonzero sigma in K*, which tells the side a slice can be supported on. */
-PF_HD static double probe(const PfConeShape *cone, int32_t slot)
-{
-    int32_t i, j;
-    switch (cone->type)
-    {
-        case PREFOS_NONNEGATIVE:
-            return 1.0;
-        case PREFOS_SOC:
-            return slot == 0 ? 1.0 : 0.0;
-        case PREFOS_RSOC:
-            return slot < 2 ? 1.0 : 0.0;
-        case PREFOS_PSD:
-            pf_geometry_psd_pair(slot, &i, &j);
-            return i == j ? 1.0 : 0.0;
-        case PREFOS_EXP:
-            return slot == 0 ? -1.0 : 1.0; /* (-1, 1, 1): exp(-1) < 1 */
-        case PREFOS_POW:
-            return slot < 2 ? 1.0 : 0.0;
-    }
-    return 0.0;
-}
-
 PF_HD unsigned pf_geometry_support(const PfConeShape *cone, PfSlice s,
                                    PfGeometryWork work)
 {
@@ -526,7 +502,7 @@ PF_HD unsigned pf_geometry_support(const PfConeShape *cone, PfSlice s,
         if (!isfinite(s.val[k])) return 0;
         if (s.val[k] == 0.0) continue;
         zero = false;
-        const double t = s.val[k] * probe(cone, slot_at(s, k));
+        const double t = s.val[k] * pf_geometry_probe(cone, slot_at(s, k));
         dot += t;
         mag += fabs(t);
     }

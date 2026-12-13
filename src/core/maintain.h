@@ -66,6 +66,18 @@ static inline PfActivity pf_activity_exact(const PfWorkspace *ws, int32_t i)
     return pf_line_activity(ws, &ws->A, i);
 }
 
+/* Entry (i, col) of A, or of G when `affine`, appears (sign = +1) or goes (-1):
+ * the cone entries of row i follow when col, of tag `tag`, is a coordinate of a
+ * direct cone. */
+static inline void pf_cone_entry_add(PfWorkspace *ws, bool affine, int32_t i,
+                                     int32_t col, PfColTag tag, int32_t sign)
+{
+    if (!(tag & PF_COL_IN_CONE) || sign == 0) return;
+    PfConeEntries *count = &(affine ? ws->g_cone_entries : ws->cone_entries)[i];
+    count->entries += sign;
+    count->weighed += sign * pf_cone_weighs(&ws->cones, col);
+}
+
 /* Adds (sign = +1) or removes (sign = -1) one entry's contribution to an activity.
  */
 static inline void pf_activity_add(PfActivity *act, PfContribution part,

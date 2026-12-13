@@ -224,6 +224,7 @@ static bool set_entry(PfWorkspace *ws, int32_t i, int32_t col, int64_t k,
         pf_activity_add(&ws->act[i], pf_contribution(value, lo, hi, tag), +1);
         pf_lock_update(&ws->locks[col], value, ws->row_tag[i], +1);
     }
+    pf_cone_entry_add(ws, false, i, col, tag, (value != 0.0) - (old != 0.0));
     pf_changes_emit(&ws->changes, PF_COL_LOCKS, col);
     if ((old == 0.0) != (value == 0.0))
         pf_changes_emit(&ws->changes, PF_COL_SIZE, col);
@@ -415,6 +416,7 @@ void pf_ws_remove_col(PfWorkspace *ws, int32_t j, PfColTag why)
     if (!pf_ws_col_live(ws, j)) return;
     const double lo = ws->col_lo[j], hi = ws->col_hi[j];
     const PfColTag tag = ws->col_tag[j];
+    if (tag & PF_COL_IN_CONE) pf_cone_entries_col(ws, j, -1);
     const PfSpan span = ws->AT.span[j];
     for (int64_t q = span.start; q < span.end; ++q)
     {
@@ -450,6 +452,7 @@ void pf_ws_remove_row(PfWorkspace *ws, int32_t i)
     pf_matrix_clear_row(&ws->A, i);
     ws->row_tag[i] |= PF_ROW_INACTIVE;
     memset(&ws->act[i], 0, sizeof(PfActivity));
+    if (ws->cone_entries) ws->cone_entries[i] = (PfConeEntries){0, 0};
     --ws->live_rows;
     pf_changes_emit(&ws->changes, PF_ROW_REMOVED, i);
 }
@@ -477,6 +480,13 @@ static bool room_for_row(PfWorkspace *ws)
     uint32_t *epoch = realloc(ws->epoch, rows * sizeof(uint32_t));
     if (epoch) ws->epoch = epoch;
     if (!lo || !hi || !tag || !act || !epoch) return false;
+    if (ws->cone_entries)
+    {
+        PfConeEntries *count =
+            realloc(ws->cone_entries, rows * sizeof(PfConeEntries));
+        if (!count) return false;
+        ws->cone_entries = count;
+    }
     if ((int32_t) want > ws->scatter_lines)
     {
         int32_t *scatter = realloc(ws->scatter, rows * sizeof(int32_t));
@@ -516,6 +526,7 @@ int32_t pf_ws_add_row(PfWorkspace *ws, double lo, double hi, int64_t len,
         pf_changes_emit(&ws->changes, PF_COL_LOCKS, cols[k]);
     }
     ws->act[i] = pf_activity_exact(ws, i);
+    if (ws->cone_entries) ws->cone_entries[i] = pf_cone_entries_exact(ws, false, i);
     ws->epoch[i] = 0;
     pf_changes_emit(&ws->changes, PF_ROW_SIZE, i);
     pf_coefs_changed(ws, i);

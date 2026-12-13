@@ -64,6 +64,7 @@ static bool set_entry(PfWorkspace *ws, int32_t t, int32_t col, int64_t k,
         pf_activity_add(&ws->g_act[t], pf_contribution(old, lo, hi, tag), -1);
     if (value != 0.0)
         pf_activity_add(&ws->g_act[t], pf_contribution(value, lo, hi, tag), +1);
+    pf_cone_entry_add(ws, true, t, col, tag, (value != 0.0) - (old != 0.0));
     pf_affine_col_changed(ws, col);
     return true;
 }
@@ -196,6 +197,7 @@ static void leave(PfWorkspace *ws, int32_t r, PfAffineTag why)
     pf_matrix_clear_row(&ws->G, r);
     ws->g_tag[r] |= (PfAffineTag) (PF_AFF_INACTIVE | why);
     memset(&ws->g_act[r], 0, sizeof(PfActivity));
+    if (ws->g_cone_entries) ws->g_cone_entries[r] = (PfConeEntries){0, 0};
     --ws->live_g_rows;
     PfCones *cones = &ws->cones;
     const int32_t k = pf_cone_of_row(cones, r);

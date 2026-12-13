@@ -45,6 +45,14 @@ typedef struct
     PfIntVec eq, only;
 } PfQuadScratch;
 
+/* The entries of a row in coordinates of direct cones (design §6.3): all of them,
+ * and those whose coordinate weighs nonzero in the interior vector of its cone
+ * (pf_geometry_probe). Each is infinite both ways in the row's activity. */
+typedef struct
+{
+    int32_t entries, weighed;
+} PfConeEntries;
+
 /* Rows that forbid increasing (up) or decreasing (down) a column. */
 typedef struct
 {
@@ -92,6 +100,10 @@ typedef struct PfWorkspace
     /* The support cache (support.h): with direct cones only, NULL otherwise. Its
      * readers fill it through a const workspace: the one write a reader makes. */
     struct PfSupport *support;
+    /* Per row of A and of G, its entries in coordinates of direct cones,
+     * maintained with the entries and the cones: with direct cones only, NULL
+     * otherwise. */
+    PfConeEntries *cone_entries, *g_cone_entries;
 
     /* Coefficient epochs (design §6.3): per row of A and of G, a counter that every
      * change of its coefficients, or of the cone membership of one of its columns,
@@ -402,6 +414,14 @@ void pf_ws_cone_restrict(PfWorkspace *ws, int32_t k, int32_t order, int32_t coun
 int32_t pf_ws_cone_split(PfWorkspace *ws, int32_t k, int32_t blocks,
                          const int32_t *order, const int32_t *start,
                          const int32_t *keep);
+
+/* The cone entries of row i of A, or of G when `affine`, counted from its entries;
+ * none without direct cones. */
+PfConeEntries pf_cone_entries_exact(const PfWorkspace *ws, bool affine, int32_t i);
+
+/* The entries of column j, a coordinate of a direct cone at its slot, enter (sign
+ * +1) or leave (-1) the cone entries of their rows of A and of G. */
+void pf_cone_entries_col(PfWorkspace *ws, int32_t j, int32_t sign);
 
 /* ---- Removal and generated rows ---- */
 
