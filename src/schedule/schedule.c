@@ -312,6 +312,7 @@ PfStatus pf_schedule(PfWorkspace *ws, const PfOptions *options,
     }
     const PfStatus status = run_levels(&run);
     stats->seconds = pf_seconds() - started;
+    stats->support = pf_support_stats(ws);
     free_run(&run);
     return status;
 }

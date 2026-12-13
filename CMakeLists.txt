@@ -23,6 +23,7 @@ set(PREFOS_SOURCES
   src/core/matrix.c
   src/core/model.c
   src/core/quadratic.c
+  src/core/support.c
   src/core/workspace.c
   src/options/options.c
   src/primitives/bound.c

@@ -5,6 +5,7 @@
 
 #include "workspace.h"
 #include "maintain.h"
+#include "support.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -143,6 +144,9 @@ PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics 
     if (status == PF_OK && model->R.rows > 0) status = create_factor(ws, model);
     if (status == PF_OK && model->G.rows > 0) status = create_affine(ws, model);
     if (status == PF_OK) status = pf_cones_create(&ws->cones, model);
+    if (status == PF_OK && model->n_cones > 0 &&
+        !(ws->support = pf_support_create()))
+        status = PF_NO_MEMORY;
     if (status != PF_OK) return status;
     tag_columns(ws, model);
     derive_rows(ws);
@@ -165,6 +169,7 @@ void pf_ws_destroy(PfWorkspace *ws)
     free(ws->g_tag);
     free(ws->g_epoch);
     pf_cones_free(&ws->cones);
+    pf_support_free(ws->support);
     free(ws->epoch);
     pf_changes_free(&ws->changes);
     free(ws->row_lo);

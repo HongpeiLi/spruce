@@ -8,6 +8,7 @@
 #ifndef PF_SCHEDULE_H
 #define PF_SCHEDULE_H
 
+#include "core/support.h"
 #include "rule.h"
 
 typedef struct
@@ -23,6 +24,7 @@ typedef struct
     PfRuleStats *rules; /* one per rule of pf_rules, in that order */
     int64_t rounds;
     double seconds;
+    PfSupportStats support; /* the support cache's rows filled and slices tested */
 } PfScheduleStats;
 
 /* Runs the rules on the workspace. Returns PF_OK, PF_INFEASIBLE, PF_UNBOUNDED (an
