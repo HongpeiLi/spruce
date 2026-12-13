@@ -12,6 +12,7 @@
 #include "options/options.h"
 #include "primitives/primitives.h"
 #include "primitives/tape.h"
+#include "recover/faces.h"
 #include "recover/recover.h"
 #include "schedule/schedule.h"
 
@@ -48,6 +49,9 @@ struct PreFOSPresolver
     int32_t *col_of, *row_of; /* reduced index -> workspace index */
     int32_t *row_origin;      /* reduced row -> input row, or -1 */
     int32_t *affine_of;       /* reduced row of G -> row of G */
+    int32_t *direct_of;       /* direct cone of the model -> of the input */
+    PfFaceList faces;         /* the proper faces on the tape (design §10) */
+    int64_t records[PF_RECORD_KINDS]; /* on the tape, per kind */
     /* R of the reduced problem and the final offsets h_R, which recovery takes w =
      * D(Rx + h_R) from (design §7); kept apart from the reduced problem, which the
      * caller may release. */
@@ -91,6 +95,15 @@ PreFOSStatus prefos_create(const PreFOSProblem *problem,
         free(p);
         return public_status(status);
     }
+    /* The faces name the input's direct cones, of which the copy drops orthants. */
+    p->direct_of = malloc((size_t) (problem->n_cones + 1) * sizeof(int32_t));
+    if (!p->direct_of)
+    {
+        pf_model_free(&p->original);
+        free(p);
+        return PREFOS_NO_MEMORY;
+    }
+    pf_faces_direct_of(problem, p->direct_of);
     *out = p;
     return PREFOS_OK;
 }
@@ -114,6 +127,8 @@ static void clear_results(PreFOSPresolver *p)
     free(p->row_origin);
     free(p->affine_of);
     p->col_of = p->row_of = p->row_origin = p->affine_of = NULL;
+    pf_faces_free(&p->faces);
+    memset(p->records, 0, sizeof(p->records));
     pf_csr_destroy(&p->factor);
     free(p->offset);
     p->offset = NULL;
@@ -164,6 +179,26 @@ static PfSizes sizes_of(const PfModel *m)
     return s;
 }
 
+/* The proper faces on the tape, placed in the input's cones (PfFaceMap); the map is
+ * built only when the tape holds a face. */
+static PfStatus keep_faces(PreFOSPresolver *p, const PfWorkspace *ws)
+{
+    const PfModel *m = &p->original;
+    if (m->n_cones + m->n_affine == 0 || !pf_tape_has_face(&p->tape)) return PF_OK;
+    PfFaceMap map;
+    PfStatus status = pf_face_map_create(&map, m, p->direct_of, &ws->cones);
+    if (status == PF_OK) status = pf_faces_collect(&p->tape, &map, &p->faces);
+    pf_face_map_free(&map);
+    return status;
+}
+
+static void count_records(PreFOSPresolver *p)
+{
+    memset(p->records, 0, sizeof(p->records));
+    for (int64_t r = 0; r < p->tape.count; ++r)
+        if (p->tape.kind[r] < PF_RECORD_KINDS) ++p->records[p->tape.kind[r]];
+}
+
 static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
 {
     PfStatus status = pf_ws_emit(ws, &p->reduced, &p->col_of, &p->row_of);
@@ -192,15 +227,18 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
     }
     for (int32_t r = 0; r < p->reduced.m; ++r)
         p->row_origin[r] = p->row_of[r] < p->original.m ? p->row_of[r] : -1;
-    if (keep_factor(p, ws) != PF_OK)
+    status = keep_factor(p, ws);
+    if (status == PF_OK) status = keep_faces(p, ws);
+    if (status != PF_OK)
     {
         free(p->row_origin);
         free(p->reduced_cones);
         p->row_origin = NULL;
         p->reduced_cones = NULL;
         pf_model_free(&p->reduced);
-        return PF_NO_MEMORY;
+        return status;
     }
+    count_records(p);
     p->rows = ws->m;
     p->n_reduced = p->reduced.n;
     p->m_reduced = p->reduced.m;
@@ -268,6 +306,23 @@ PreFOSStatus prefos_reduced_indices(const PreFOSPresolver *p,
     return PREFOS_OK;
 }
 
+PreFOSStatus prefos_reduced_affine_indices(const PreFOSPresolver *p,
+                                           const int32_t **affine_rows)
+{
+    if (!p || !p->presolved || !affine_rows) return PREFOS_INVALID;
+    *affine_rows = p->affine_of;
+    return PREFOS_OK;
+}
+
+PreFOSStatus prefos_faces(const PreFOSPresolver *p, int32_t *count,
+                          const PreFOSFace **faces)
+{
+    if (!p || !p->presolved || !count || !faces) return PREFOS_INVALID;
+    *count = p->faces.count;
+    *faces = p->faces.faces;
+    return PREFOS_OK;
+}
+
 int prefos_version(void)
 {
     return PREFOS_VERSION;
@@ -278,6 +333,7 @@ void prefos_free(PreFOSPresolver *p)
     if (!p) return;
     clear_results(p);
     pf_model_free(&p->original);
+    free(p->direct_of);
     free(p);
 }
 
@@ -343,8 +399,12 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
                             .z = z,
                             .w = w,
                             .affine_z = affine_z};
-    status = PREFOS_UNAVAILABLE;
-    if (pf_replay(&p->tape, &state, request->face_normals) != PF_OK) goto done;
+    const PfStatus replayed = pf_replay(&p->tape, &state, request->face_normals);
+    /* An inverse that could not meet the request at its tolerance (a repair that
+     * finds no multiplier, design §10) fails the recovery; a record that does not
+     * support it makes it unavailable. */
+    status = state.failed ? PREFOS_NUMERICAL : PREFOS_UNAVAILABLE;
+    if (state.failed || replayed != PF_OK) goto done;
     if (multipliers)
     {
         pf_derive_z(&p->original, request->kind, x, y, affine_z, z);
@@ -386,10 +446,30 @@ static bool rule_stat(const PfScheduleStats *stats, const char *key, double *val
             *value = (double) rule->steps;
         else if (strcmp(field, "rejected") == 0)
             *value = (double) rule->rejected;
+        else if (strcmp(field, "nonzeros") == 0)
+            *value = (double) rule->nonzeros;
         else if (strcmp(field, "seconds") == 0)
             *value = rule->seconds;
         else
             return false;
+        return true;
+    }
+    return false;
+}
+
+/* "<primitive>.records": the records of a primitive on the tape, its commits. */
+static bool primitive_stat(const PreFOSPresolver *p, const char *key, double *value)
+{
+    const char *dot = strchr(key, '.');
+    if (!dot || strcmp(dot + 1, "records") != 0) return false;
+    for (int kind = 0; kind < PF_RECORD_KINDS; ++kind)
+    {
+        const char *name = pf_record_ops((PfRecordKind) kind)->name;
+        if (pf_record_ops((PfRecordKind) kind)->capabilities == 0 ||
+            strlen(name) != (size_t) (dot - key) ||
+            strncmp(name, key, (size_t) (dot - key)) != 0)
+            continue;
+        *value = (double) p->records[kind];
         return true;
     }
     return false;
@@ -443,6 +523,7 @@ PreFOSStatus prefos_stat(const PreFOSPresolver *p, const char *key, double *valu
         {"seconds", p->stats.seconds},
         {"rounds", (double) p->stats.rounds},
         {"records", (double) p->tape.count},
+        {"faces", (double) p->faces.count},
     };
     for (size_t k = 0; k < sizeof(plain) / sizeof(plain[0]); ++k)
         if (strcmp(plain[k].key, key) == 0)
@@ -450,7 +531,7 @@ PreFOSStatus prefos_stat(const PreFOSPresolver *p, const char *key, double *valu
             *value = plain[k].value;
             return PREFOS_OK;
         }
-    if (size_stat(p, key, value)) return PREFOS_OK;
+    if (size_stat(p, key, value) || primitive_stat(p, key, value)) return PREFOS_OK;
     return rule_stat(&p->stats, key, value) ? PREFOS_OK : PREFOS_INVALID;
 }
 
