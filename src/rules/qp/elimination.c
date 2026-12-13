@@ -21,10 +21,11 @@
  * being elimination's. There a pair whose row goes may grow the problem by up to
  * elimination_fill times the entries of the row, as long as the problem stays
  * within 1 + elimination_fill_budget times the input's nnz(A) + nnz(Q) + nnz(G),
- * and writes no entry below nm.pivot of its row's largest instead of nm.tiny. Its
- * plan carries the growth it counted as its fill limit; the budget left in a run
- * is the room less the growth of its choices so far. It keeps its own memo and
- * state; a refusal for the budget alone is, like one through Q, not remembered.
+ * and writes no entry below elimination_fill_tiny (1e-2) of its row's largest
+ * instead of nm.tiny. Its plan carries the growth it counted as its fill limit;
+ * the budget left in a run is the room less the growth of its choices so far. It
+ * keeps its own memo and state; a refusal for the budget alone is, like one
+ * through Q, not remembered.
  *
  * What a pair depends on. Its count of fill in A and G and its test of tiny entries
  * depend on the coefficients of row i and of the other rows of x_j, in A and in G,
@@ -379,7 +380,9 @@ static Scan *open_scan(const PfContext *ctx, double rate)
     s->memo = ctx->memo;
     s->peel = ctx->options->remove_dependent_rows != 0.0;
     s->rate = rate;
-    s->tiny = rate > 0.0 ? ctx->ws->nm.pivot : ctx->ws->nm.tiny;
+    s->tiny = rate > 0.0
+                  ? pf_max(ctx->ws->nm.tiny, ctx->options->elimination_fill_tiny)
+                  : ctx->ws->nm.tiny;
     s->room = rate > 0.0
                   ? (1.0 + ctx->options->elimination_fill_budget) *
                             input_size(ctx->ws->input) -
