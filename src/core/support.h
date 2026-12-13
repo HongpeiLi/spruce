@@ -13,16 +13,18 @@
  * supported, infinite otherwise. A row without cone entries has its activity as
  * extent, so that decisions without cones are those of the activities, to the bit.
  *
- * The support cache holds, per row of A and of G, the number of its cone entries
- * and its slices, each with its cone and supports, tested in order as far as the
- * questions asked of the row needed, and all valid at the coefficient epoch
- * of the row at which they were filled (design §6.3): every change of a row's
- * coefficients, and of the cone membership of one of its columns, advances it, so
- * that a stale row is refilled when it is next read and invalidation costs
- * nothing. Filling is the one write a reader makes; it is idempotent, and the
- * cache answers rules and primitives alike. Every support test goes through
- * cone_geometry.h, on the slice's own coordinates (a PSD slice on the matrix
- * indices it touches).
+ * The support cache holds, per row of A and of G, the sides refuted so far and its
+ * slices, each with its cone and supports, tested in order as far as the questions
+ * asked of the row needed, all valid at the coefficient epoch of the row at which
+ * they were filled (design §6.3): every change of a row's coefficients, and of the
+ * cone membership of one of its columns, advances it, so that a stale row is
+ * refilled when it is next read and invalidation costs nothing. Filling is the one
+ * write a reader makes; it is idempotent, and the cache answers rules and
+ * primitives alike. Every support test goes through cone_geometry.h, on the
+ * slice's own coordinates (a PSD slice on the matrix indices it touches); a row
+ * whose cone entries all weigh zero in the interior vectors of their cones
+ * (pf_geometry_probe, PfConeEntries) is refuted both ways without one, when a side
+ * is first asked.
  *
  * Readers ask for slices only when they can decide (design §6.8): the extent
  * readers below test a row's slices only when its box part is finite on the side
@@ -68,21 +70,20 @@ PfSupportStats pf_support_stats(const PfWorkspace *ws);
 
 /* ---- The cache ---------------------------------------------------------- */
 
-/* The cone entries of row i of A, or of row i of G when `affine`, when it has at
- * least `least` of them (any number when least <= 0): counted at the row's epoch,
- * without a test. Fewer otherwise, and then perhaps not their number: the count
- * stops once fewer is certain, and is kept only when it completes. Zero without
- * direct cones. */
-int32_t pf_support_entries(const PfWorkspace *ws, bool affine, int32_t i,
-                           int32_t least);
+/* The cone entries of row i of A, or of row i of G when `affine`, as the
+ * workspace maintains them (PfConeEntries). Zero without direct cones. */
+static inline int32_t pf_support_entries(const PfWorkspace *ws, bool affine,
+                                         int32_t i)
+{
+    if (!ws->cone_entries) return 0;
+    return (affine ? ws->g_cone_entries : ws->cone_entries)[i].entries;
+}
 
-/* The cone entries of row i of A, or of G (pf_support_entries with `least`), and
- * through `refuted` what the cache already settles at the row's epoch without a
- * test: bit PF_LOWER set when a tested slice is not supported below, bit PF_UPPER
- * when one is not supported above. A side so refuted cannot decide anything about
- * the row until its epoch moves. */
-int32_t pf_support_known(const PfWorkspace *ws, bool affine, int32_t i,
-                         int32_t least, unsigned *refuted);
+/* What the questions asked about row i of A, or of G, at its epoch settled, without
+ * a test: bit PF_LOWER set when a slice is not supported below, bit PF_UPPER when
+ * one is not supported above. A side so refuted cannot decide anything about the
+ * row until its epoch moves. */
+unsigned pf_support_refuted(const PfWorkspace *ws, bool affine, int32_t i);
 
 /* The slices of row i of A, or of G, at its epoch, tested when stale: their number,
  * and *slices pointing to them, in the order of their first entry in the row, valid
@@ -110,9 +111,8 @@ bool pf_support_covers(const PfWorkspace *ws, bool affine, int32_t i,
 /* Whether coordinate r of G has e_r in K_k*, k its affine cone (certified by
  * cone_geometry): the row g_r'x >= -h_r is then valid on its own, the proof (k,
  * e_r) of design §7 (SOC t, RSOC u and v, a PSD diagonal, EXP y and z, POW x and
- * y). False for a row of G that left its cone. Kept in the cache at the row's
- * epoch, which a change of its cone advances; computed each time, a test of one
- * entry, without direct cones. */
+ * y). False for a row of G that left its cone. Computed each time, a test of one
+ * entry: a change of the cone reports the cone, not its rows (design §6.5). */
 bool pf_support_unit(const PfWorkspace *ws, int32_t r);
 
 /* ---- Extents ------------------------------------------------------------ */

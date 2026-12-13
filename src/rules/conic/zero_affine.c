@@ -15,10 +15,11 @@
  * that it makes zero or orthant to A, where every rule of A takes them (v1 reduces
  * such faces only when every coupled row is zero).
  *
- * Candidates: the rows of G whose entries, h or cone changed. A PSD cone is read
- * through its diagonal rows, once per run, whatever number of its rows changed: a
- * split reports every row of the cone, and only diagonals expose faces. With
- * proper_faces 0, only collapses are taken. */
+ * Candidates: the rows of G whose entries or h changed, and the affine cones whose
+ * coordinates changed (a restriction or a split moves rows of G between cones
+ * without changing them), each read whole. A PSD cone is read through its diagonal
+ * rows, once per run, whatever number of its rows changed: only diagonals expose
+ * faces. With proper_faces 0, only collapses are taken. */
 
 #include "primitives/coordinates.h"
 #include "schedule/rule.h"
@@ -100,8 +101,9 @@ static bool propose(const PfContext *ctx, const Zero *zero, int64_t count,
 typedef struct
 {
     PfRuleState base;
-    PfConeSet psd;
-    Zero *zero; /* this run's zero rows */
+    PfConeSet psd;   /* PSD cones read through their diagonals */
+    PfConeSet whole; /* other cones read row by row */
+    Zero *zero;      /* this run's zero rows */
     int64_t count, capacity;
 } State;
 
@@ -109,6 +111,7 @@ static void release(PfRuleState *state)
 {
     State *s = (State *) state;
     pf_cone_set_free(&s->psd);
+    pf_cone_set_free(&s->whole);
     free(s->zero);
     free(s);
 }
@@ -148,30 +151,59 @@ static void classify(const PfContext *ctx, State *s, int32_t k, int32_t r, bool 
     }
 }
 
-/* The candidate rows of G that are empty; a PSD cone's are its diagonal rows, read
- * once per cone (its off-diagonal zero rows are the split rule's). */
+/* Row r of G, of cone k, unless it has entries. */
+static void consider(const PfContext *ctx, State *s, int32_t k, int32_t r)
+{
+    if (pf_ws_affine_len(ctx->ws, r) > 0) return;
+    const PfConeShape shape = pf_cone_shape(ctx->ws, k);
+    const int32_t slot = ctx->ws->cones.row_slot[r];
+    classify(ctx, s, k, r, pf_unit_dual(&shape, slot),
+             pf_section_slot(&shape, slot));
+}
+
+/* Adds cone k to the cones read whole, a PSD one to those read through their
+ * diagonals. */
+static void read_whole(const PfContext *ctx, State *s, int32_t k)
+{
+    const PfWorkspace *ws = ctx->ws;
+    PfConeSet *set = ws->cones.cone[k].type == PREFOS_PSD ? &s->psd : &s->whole;
+    if (!pf_cone_set_has(set, k) && !pf_cone_set_add(set, ws->cones.count, k))
+        ctx->plans->failed = true;
+}
+
+/* The candidate rows of G that are empty: those of the candidate rows, and of the
+ * candidate cones every row; a PSD cone's are its diagonal rows, read once per cone
+ * (its off-diagonal zero rows are the split rule's). */
 static void gather(const PfContext *ctx, State *s)
 {
     const PfWorkspace *ws = ctx->ws;
     s->count = 0;
+    for (int64_t t = 0; t < ctx->n_cones; ++t)
+    {
+        const int32_t k = ctx->cones[t];
+        if (ws->cones.cone[k].live && ws->cones.cone[k].affine)
+            read_whole(ctx, s, k);
+    }
     for (int64_t t = 0; t < ctx->n_affine_rows; ++t)
     {
         const int32_t r = ctx->affine_rows[t];
         const int32_t k = pf_cone_of_row(&ws->cones, r);
-        if (k < 0 || pf_cone_set_has(&s->psd, k) || !pf_ws_affine_live(ws, r) ||
-            pf_ws_affine_len(ws, r) > 0)
+        if (k < 0 || pf_cone_set_has(&s->psd, k) || pf_cone_set_has(&s->whole, k) ||
+            !pf_ws_affine_live(ws, r) || pf_ws_affine_len(ws, r) > 0)
             continue;
-        const PfConeShape shape = pf_cone_shape(ws, k);
-        if (shape.type == PREFOS_PSD)
-        {
-            if (!pf_cone_set_add(&s->psd, ws->cones.count, k))
-                ctx->plans->failed = true;
-            continue;
-        }
-        const int32_t slot = ws->cones.row_slot[r];
-        classify(ctx, s, k, r, pf_unit_dual(&shape, slot),
-                 pf_section_slot(&shape, slot));
+        if (ws->cones.cone[k].type == PREFOS_PSD)
+            read_whole(ctx, s, k);
+        else
+            consider(ctx, s, k, r);
     }
+    for (int64_t t = 0; t < s->whole.list.count; ++t)
+    {
+        const int32_t k = s->whole.list.data[t];
+        const int32_t *coords = pf_cone_coords(&ws->cones, k);
+        for (int32_t slot = 0; slot < ws->cones.cone[k].dim; ++slot)
+            if (coords[slot] >= 0) consider(ctx, s, k, coords[slot]);
+    }
+    pf_cone_set_clear(&s->whole);
     for (int64_t t = 0; t < s->psd.list.count; ++t)
     {
         const int32_t k = s->psd.list.data[t];
@@ -213,5 +245,6 @@ static void find(const PfContext *ctx)
     pf_int_free(&rows);
 }
 
-const PfRule pf_rule_zero_affine = {"zero_affine", PF_TRIVIAL,
-                                    PF_CHANGE(PF_AFFINE_COEFS), enabled, find};
+const PfRule pf_rule_zero_affine = {
+    "zero_affine", PF_TRIVIAL,
+    PF_CHANGE(PF_AFFINE_COEFS) | PF_CHANGE(PF_CONE_COORDS), enabled, find};

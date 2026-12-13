@@ -8,7 +8,8 @@
  * schedule hands it the rows and columns, and the cones and rows of G, that changed
  * in the ways it watches since it last ran, each once, in the order of their first
  * change — on its first run, every live line of each sort whose kinds of change it
- * watches — and commits its plans afterwards. */
+ * watches, the rows of G through their cones: every live cone, for a rule that
+ * watches a kind of cone or of row of G — and commits its plans afterwards. */
 
 #ifndef PF_RULE_H
 #define PF_RULE_H
@@ -54,7 +55,9 @@ typedef struct
     uint8_t *memo;
     PfRuleState **state; /* the rule's state, or NULL: none kept */
     /* The cones and rows of G among the candidates, and the rows of G that changed
-     * in an `alters` kind; empty for a rule that watches none of their kinds. */
+     * in an `alters` kind; empty for a rule that watches none of their kinds. A
+     * first run hands every live cone and no row of G: a rule that needs the rows
+     * of G of its first run reads them through their cones. */
     const int32_t *cones, *affine_rows, *altered_affine_rows;
     int64_t n_cones, n_affine_rows, n_altered_affine_rows;
 } PfContext;
@@ -96,5 +99,9 @@ bool pf_rule_conic(const PfRule *r);
  * columns that have one entry, each once, in increasing order. The caller frees
  * `rows`. */
 PfStatus pf_rows_of_singletons(const PfContext *ctx, PfIntVec *rows);
+
+/* Sorts ids of [0, bound) in increasing order without repeats, in time linear in
+ * their number (through room it reserves in `ids`). */
+PfStatus pf_sort_ids(PfIntVec *ids, int32_t bound);
 
 #endif

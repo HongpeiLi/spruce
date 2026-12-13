@@ -4,9 +4,11 @@
  */
 
 /* Cone faces and sections (design §8, FAST). For each side s of a candidate row i
- * that is exactly 0: one pass over the row checks that every box column takes a
- * bound exactly 0 at the row's extreme toward s (pf_forcing_box), stopping at the
- * first that does not; then the slices of the row, that each is supported toward s.
+ * that is exactly 0, with no infinite contribution toward it but the cone entries
+ * (pf_forcing_side, constant time): one pass over the row checks that every box
+ * column takes a bound exactly 0 at the row's extreme toward s (pf_forcing_box),
+ * stopping at the first that does not; then the slices of the row, that each is
+ * supported toward s.
  * Each slice that exposes a coordinate face is an exposure of its cone; the
  * exposures of one cone in a run give one plan restrict_cone(k, EXPOSED) over their
  * rows, whose face is the intersection of theirs (σ the sum of their slices): the
@@ -19,9 +21,9 @@
  *
  * Any forcing row restricts every cone it exposes, v1's singleton faces included
  * (Σ_k X^(k)_αα = 0 over several Gram matrices, u_1 + u_2 <= 0 over two RSOC axes).
- * The work is constant per candidate unless a side is exactly 0; then a pass over
- * the row that stops at its first free column, and its slices only when every box
- * column passes. With proper_faces 0 only collapses are taken.
+ * The work is constant per candidate unless a side can force; then a pass over the
+ * box columns of the row that stops at the first not at 0, and its slices only when
+ * every box column passes. With proper_faces 0 only collapses are taken.
  *
  * Candidates: the rows whose sides, coefficients (cone membership included) or
  * activity (the bounds of their columns) changed. */
@@ -270,8 +272,8 @@ static void find(const PfContext *ctx)
     {
         const int32_t i = ctx->rows[t];
         if (!pf_ws_row_live(ws, i)) continue;
-        const bool upper = pf_exact_zero(ws->row_hi[i]);
-        const bool lower = pf_exact_zero(ws->row_lo[i]);
+        const bool upper = pf_forcing_side(ws, i, PF_UPPER);
+        const bool lower = pf_forcing_side(ws, i, PF_LOWER);
         if (!upper && !lower) continue;
         const Section section =
             upper && lower ? section_of(ws, i) : (Section){-1, i};
