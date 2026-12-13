@@ -485,6 +485,126 @@ def audit(model, x, y=None, z=None, affine_z=None):
     return Audit(**result)
 
 
+# ---- certificates ---------------------------------------------------------------------
+
+
+CERTIFICATE_MEASURES = ("residual", "cone_residual", "value")
+
+
+def _box_columns(model):
+    """Bounds with nonnegative direct cones folded in, and the columns in other cones."""
+    col_lower = model.col_lower.copy()
+    cone_columns = np.zeros(model.n, dtype=bool)
+    for cone in model.cones:
+        if cone.type == "NONNEGATIVE":
+            col_lower[cone.index] = np.maximum(col_lower[cone.index], 0.0)
+        else:
+            cone_columns[cone.index] = True
+    return col_lower, cone_columns
+
+
+def farkas_audit(model, y, z, affine_z=None):
+    """Measures of a Farkas certificate (y, z, affine_z) of infeasibility, scaled to
+    ||y||_inf + ||z||_inf + ||affine_z||_inf = 1 (as prefos_evaluate's FARKAS):
+
+    residual       ||A'y + z + G'affine_z||_inf / (1 + the largest |term|)
+    cone_residual  the wrong-signed normals of rows and box columns, dist(-z_K, K*),
+                   dist(-affine_z_k, K_k*)
+    value          sum_i s_i(y_i) + sum_box s_j(z_j) - affine_z'h, the support value:
+                   negative for a certificate, which proves that the rows, bounds and
+                   cones have no common point once residual and cone_residual vanish.
+    """
+    y = np.asarray(y, dtype=np.float64)
+    z = np.asarray(z, dtype=np.float64)
+    w = (np.zeros(0) if model.G is None
+         else np.zeros(model.G.shape[0]) if affine_z is None
+         else np.asarray(affine_z, dtype=np.float64))
+    length = _max(np.abs(y)) + _max(np.abs(z)) + _max(np.abs(w))
+    length = length if length > 0 else 1.0
+    y, z, w = y / length, z / length, w / length
+    col_lower, cone_columns = _box_columns(model)
+    box = ~cone_columns
+    aty = model.A.T @ y
+    gtw = model.G.T @ w if model.G is not None else np.zeros(model.n)
+    terms = max(_max(np.abs(aty)), _max(np.abs(z)), _max(np.abs(gtw)))
+    residual = _max(np.abs(aty + z + gtw)) / (1.0 + terms)
+    zeros_m, zeros_n = np.zeros(model.m), np.zeros(int(np.sum(box)))
+    row_wrong, _, row_support = _normal_terms(zeros_m, y, model.row_lower, model.row_upper)
+    col_wrong, _, col_support = _normal_terms(zeros_n, z[box], col_lower[box],
+                                              model.col_upper[box])
+    wrong = [_max(row_wrong), _max(col_wrong)]
+    for cone in model.cones:
+        if cone.type != "NONNEGATIVE":
+            wrong.append(cone_distance(cone, -z[cone.index], dual=True))
+    start = 0
+    for cone in model.affine:
+        wrong.append(cone_distance(cone, -w[start:start + cone.dim], dual=True))
+        start += cone.dim
+    value = float(np.sum(row_support) + np.sum(col_support))
+    if model.G is not None:
+        value -= float(model.h @ w)
+    return {"residual": residual, "cone_residual": max(wrong), "value": value}
+
+
+def ray_audit(model, d):
+    """Measures of a ray d of unboundedness, scaled to ||d||_inf = 1 (as
+    prefos_evaluate's RAY):
+
+    residual       the recession conditions: A d within the recession cones of the row
+                   intervals (a finite lower side asks (A d)_i >= 0, an upper one <= 0),
+                   d within those of the bounds, d_K in K and G d in K_G, each relative
+                   to 1 + the magnitude of its terms; and H d = 0, relative to 1 +
+                   max (|H||d|)
+    cone_residual  0 (kept for the shape of farkas_audit)
+    value          c'd / ||c||_inf, the slope: negative for a certificate, which proves
+                   the problem unbounded if it is feasible.
+    """
+    d = np.asarray(d, dtype=np.float64)
+    length = _max(np.abs(d))
+    if length == 0:
+        return {"residual": 0.0, "cone_residual": 0.0, "value": 0.0}
+    d = d / length
+    col_lower, cone_columns = _box_columns(model)
+    ad = model.A @ d
+    ad_terms = abs(model.A) @ np.abs(d)
+    violation = [0.0]
+    finite_lower, finite_upper = np.isfinite(model.row_lower), np.isfinite(model.row_upper)
+    violation.append(_max(np.where(finite_lower, -ad, 0.0) / (1.0 + ad_terms)))
+    violation.append(_max(np.where(finite_upper, ad, 0.0) / (1.0 + ad_terms)))
+    box = ~cone_columns
+    violation.append(_max(np.where(np.isfinite(col_lower) & box, -d, 0.0)))
+    violation.append(_max(np.where(np.isfinite(model.col_upper) & box, d, 0.0)))
+    for cone in model.cones:
+        if cone.type != "NONNEGATIVE":
+            block = d[cone.index]
+            violation.append(cone_distance(cone, block) / (1.0 + float(np.linalg.norm(block))))
+    if model.G is not None:
+        gd = model.G @ d
+        gd_terms = abs(model.G) @ np.abs(d)
+        start = 0
+        for cone in model.affine:
+            block = slice(start, start + cone.dim)
+            violation.append(cone_distance(cone, gd[block])
+                             / (1.0 + float(np.linalg.norm(gd_terms[block]))))
+            start += cone.dim
+    hd = model.hessian_times(d)
+    violation.append(_max(np.abs(hd)) / (1.0 + _max(_abs_hessian_times(model, np.abs(d)))))
+    c_scale = _max(np.abs(model.c))
+    value = float(model.c @ d) / (c_scale if c_scale > 0 else 1.0)
+    return {"residual": max(violation), "cone_residual": 0.0, "value": value}
+
+
+def certificate_passes(measures, tolerance):
+    """Residuals within the tolerance, and a value negative beyond them (and beyond
+    rounding, 1e-12): the certificate then proves what it claims up to its residuals.
+    The value is not held to the tolerance itself: weakly infeasible problems (the
+    Liu-Pataki SDPs of CBLIB) have exact certificates whose support values are 1e-7 to
+    1e-9 of their length."""
+    worst = max(measures["residual"], measures["cone_residual"], 1e-12)
+    return (measures["residual"] <= tolerance and measures["cone_residual"] <= tolerance
+            and measures["value"] < -worst)
+
+
 def relative_difference(value, reference):
     """|value - reference| / max(1, |reference|): the objective agreement measure."""
     if value is None or reference is None:

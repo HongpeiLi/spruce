@@ -20,8 +20,9 @@ Layer by layer:
   triangle of Q, cone index arrays);
 * ``read_problem`` copies a PreFOSProblem (for instance the reduced problem) back into a
   Model with numpy/scipy arrays;
-* ``Presolver`` wraps create / presolve / reduced / release_reduced / recover / free, and
-  ``evaluate`` wraps prefos_evaluate.
+* ``Presolver`` wraps create / presolve / reduced / release_reduced / recover (PRIMAL,
+  PRIMAL_DUAL, FARKAS, RAY) / faces / free, and ``evaluate`` wraps prefos_evaluate and,
+  with faces, prefos_evaluate_faces.
 """
 
 from __future__ import annotations
@@ -156,6 +157,15 @@ class PreFOSResiduals(ct.Structure):
     ]
 
 
+class PreFOSFace(ct.Structure):
+    _fields_ = [
+        ("affine", ct.c_int32),
+        ("cone", ct.c_int32),
+        ("n_zero", ct.c_int32),
+        ("zero", ct.POINTER(ct.c_int32)),
+    ]
+
+
 STRUCTS = {
     "PreFOSSparse": PreFOSSparse,
     "PreFOSCone": PreFOSCone,
@@ -164,6 +174,7 @@ STRUCTS = {
     "PreFOSPoint": PreFOSPoint,
     "PreFOSPointView": PreFOSPointView,
     "PreFOSResiduals": PreFOSResiduals,
+    "PreFOSFace": PreFOSFace,
 }
 
 _problem_p = ct.POINTER(PreFOSProblem)
@@ -187,6 +198,13 @@ FUNCTIONS = {
     "prefos_stat": (ct.c_int, [ct.c_void_p, ct.c_char_p, ct.POINTER(ct.c_double)]),
     "prefos_reduced_indices": (ct.c_int, [ct.c_void_p, ct.POINTER(ct.POINTER(ct.c_int32)),
                                           ct.POINTER(ct.POINTER(ct.c_int32))]),
+    "prefos_reduced_affine_indices": (ct.c_int, [ct.c_void_p,
+                                                 ct.POINTER(ct.POINTER(ct.c_int32))]),
+    "prefos_faces": (ct.c_int, [ct.c_void_p, ct.POINTER(ct.c_int32),
+                                ct.POINTER(ct.POINTER(PreFOSFace))]),
+    "prefos_evaluate_faces": (ct.c_int, [_problem_p, ct.c_int, ct.POINTER(PreFOSPointView),
+                                         ct.c_int32, ct.POINTER(PreFOSFace),
+                                         ct.POINTER(PreFOSResiduals)]),
 }
 PRESOLVE_FUNCTIONS = ("prefos_options_create", "prefos_options_set", "prefos_options_free",
                       "prefos_create", "prefos_presolve", "prefos_reduced", "prefos_free",
@@ -464,17 +482,39 @@ def point_sizes(model, kind):
     return {"x": model.n, "y": model.m, "z": model.n, "affine_z": g_rows}
 
 
+def _face_array(faces):
+    """A PreFOSFace array of faces given as (affine, cone, zero slots), and what keeps
+    its slot arrays alive."""
+    array = (PreFOSFace * max(1, len(faces)))()
+    keep = [array]
+    for slot, (affine, cone, zero) in zip(array, faces):
+        zero = np.ascontiguousarray(zero, dtype=np.int32)
+        storage = zero if zero.size else np.zeros(1, dtype=np.int32)
+        keep.append(storage)
+        slot.affine, slot.cone, slot.n_zero = int(bool(affine)), int(cone), int(zero.size)
+        slot.zero = _as_pointer(storage, ct.c_int32)
+    return array, keep
+
+
 def evaluate(library, model, kind=Recovery.PRIMAL_DUAL, x=None, y=None, z=None,
-             affine_z=None, problem=None):
+             affine_z=None, problem=None, faces=None):
     """prefos_evaluate of a point on ``model`` (or on an existing ``problem`` structure,
-    e.g. the reduced one). Returns the PreFOSResiduals fields as a dict."""
-    library.require("prefos_evaluate")
+    e.g. the reduced one). Returns the PreFOSResiduals fields as a dict. With ``faces``,
+    a list of (affine, cone, zero slots) as Presolver.faces() gives it,
+    prefos_evaluate_faces measures the normals of those cones against their faces."""
+    library.require("prefos_evaluate" if faces is None else "prefos_evaluate_faces")
     problem = problem if problem is not None else Problem(model)
     point = _Points(PreFOSPointView, point_sizes(model, kind),
                     {"x": x, "y": y, "z": z, "affine_z": affine_z})
     residuals = PreFOSResiduals()
-    status = library.call("prefos_evaluate", ct.byref(problem.struct), int(kind),
-                          ct.byref(point.struct), ct.byref(residuals))
+    if faces is None:
+        status = library.call("prefos_evaluate", ct.byref(problem.struct), int(kind),
+                              ct.byref(point.struct), ct.byref(residuals))
+    else:
+        array, _keep = _face_array(faces)
+        status = library.call("prefos_evaluate_faces", ct.byref(problem.struct), int(kind),
+                              ct.byref(point.struct), len(faces), array,
+                              ct.byref(residuals))
     if status != Status.OK:
         raise RuntimeError(f"prefos_evaluate: {library.status_string(status)}")
     return {name: float(getattr(residuals, name)) for name, _ in PreFOSResiduals._fields_}
@@ -559,13 +599,47 @@ class Presolver:
         return (np.ctypeslib.as_array(columns, (n,)).copy() if n else np.zeros(0, np.int32),
                 np.ctypeslib.as_array(rows, (m,)).copy() if m else np.zeros(0, np.int32))
 
+    def reduced_affine_indices(self):
+        """Input row of G of each reduced row of G."""
+        self.library.require("prefos_reduced_affine_indices")
+        if self.reduced_sizes is None:
+            raise RuntimeError("call reduced() first")
+        rows = ct.POINTER(ct.c_int32)()
+        status = self.library.call("prefos_reduced_affine_indices", self.handle,
+                                   ct.byref(rows))
+        if status != Status.OK:
+            raise RuntimeError(f"prefos_reduced_affine_indices: "
+                               f"{self.library.status_string(status)}")
+        g = self.reduced_sizes["g_rows"] or 0
+        return np.ctypeslib.as_array(rows, (g,)).copy() if g else np.zeros(0, np.int32)
+
+    def faces(self):
+        """The proper faces of the presolve (prefos_faces) as a list of (affine, cone,
+        zero slots), in the input's numbering; for evaluate(..., faces=...)."""
+        self.library.require("prefos_faces")
+        count, faces = ct.c_int32(), ct.POINTER(PreFOSFace)()
+        status = self.library.call("prefos_faces", self.handle, ct.byref(count),
+                                   ct.byref(faces))
+        if status != Status.OK:
+            raise RuntimeError(f"prefos_faces: {self.library.status_string(status)}")
+        out = []
+        for k in range(count.value):
+            face = faces[k]
+            zero = (np.ctypeslib.as_array(face.zero, (face.n_zero,)).copy()
+                    if face.n_zero else np.zeros(0, np.int32))
+            out.append((bool(face.affine), int(face.cone), zero))
+        return out
+
     def release_reduced(self):
         if self.library.has("prefos_release_reduced"):
             self.library.call("prefos_release_reduced", self.handle)
 
     def recover(self, x=None, y=None, z=None, affine_z=None, kind=Recovery.PRIMAL_DUAL,
                 tolerance=1e-7, face_normals=False):
-        """prefos_recover of a reduced point; returns the original point as a dict.
+        """prefos_recover of a reduced point; returns the original point as a dict:
+        x, y, z, affine_z for PRIMAL_DUAL; y, z, affine_z of a Farkas certificate for
+        FARKAS (x unused); the ray x for RAY (only x read). affine_z is returned when
+        the original problem has rows of G.
 
         Call reduced() first (it records the reduced dimensions)."""
         if self.reduced_sizes is None:
