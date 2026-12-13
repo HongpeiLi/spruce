@@ -337,11 +337,32 @@ extern "C"
     /* ---- Statistics
      * --------------------------------------------------------------------- */
 
-    /* A statistic of the last presolve, by key: "rows", "columns", "nonzeros" of the
-     * input; "reduced_rows", "reduced_columns", "reduced_nonzeros"; "seconds",
-     * "rounds", "records"; and "<rule>.calls", "<rule>.plans", "<rule>.steps",
-     * "<rule>.rejected",
-     * "<rule>.seconds" for every rule. */
+    /* A statistic of the last presolve, by key (design §13); PREFOS_INVALID for an
+     * unknown key.
+     *
+     * The problem, input and reduced (prefix "reduced_"):
+     *   "rows", "columns"
+     *   "nonzeros"            of A
+     *   "quadratic_nonzeros"  of Q, upper triangle
+     *   "affine_nonzeros"     of G
+     *   "cones", "cone_dimension"           direct cones other than orthants, which
+     *                                       are bounds, and the sum of their dims
+     *   "affine_cones", "affine_dimension"  affine cones and their rows of G (the
+     *                                       reduced problem has no affine orthants:
+     *                                       they are rows of A)
+     *   "psd_order", "psd_max_order"        PSD orders, direct and affine: sum and
+     *                                       largest
+     * The run:
+     *   "seconds", "rounds"   the presolve's time and level rounds
+     *   "records"             the reductions on the tape, which recovery replays
+     *   "faces"               input cones reduced to a proper face (prefos_faces)
+     * Per rule, by its name ("propagation", "elimination", ...):
+     *   "<rule>.calls", "<rule>.plans", "<rule>.steps" (steps committed),
+     *   "<rule>.rejected" (steps its primitives refused), "<rule>.nonzeros"
+     *   (nonzeros of A and G its commits removed, net), "<rule>.seconds"
+     * Per primitive, by its name ("fix", "bound", "side", "drop_row", "substitute",
+     * "merge", "fix_at_infinity", "project", "restrict_cone", ...):
+     *   "<primitive>.records" (its records on the tape) */
     PREFOS_API PreFOSStatus prefos_stat(const PreFOSPresolver *presolver,
                                         const char *key, double *value);
 
