@@ -188,18 +188,23 @@ static void queue(Propagation *p, int32_t row)
 
 /* ---- One wave ----------------------------------------------------------- */
 
-/* The extreme activities of a row; also keeps the bounds of its columns. */
-static Extremes extremes(Propagation *p, const Line *row)
+/* The extreme activities of a row; also keeps the bounds of its columns. With
+ * `conic` constant in each call, the loop of a workspace without cones is that of
+ * a row of an LP. */
+static inline Extremes extremes_of(Propagation *p, const Line *row, bool conic)
 {
+    const int32_t *cols = row->cols;
+    const double *vals = row->vals;
+    const PfColTag *tag = p->ws->col_tag;
     PfAcc min = pf_acc(0.0), max = pf_acc(0.0);
     Extremes e = {0.0, 0.0, 0, 0, -1, -1, 0};
     for (int64_t k = 0; k < row->len; ++k)
     {
-        const double a = row->vals[k];
+        const double a = vals[k];
         double lo, hi;
-        bounds_of(p, row->cols[k], &lo, &hi);
+        bounds_of(p, cols[k], &lo, &hi);
         p->lo.data[k] = lo, p->hi.data[k] = hi;
-        if (p->conic && (p->ws->col_tag[row->cols[k]] & PF_COL_IN_CONE))
+        if (conic && (tag[cols[k]] & PF_COL_IN_CONE))
         {
             ++e.cones; /* its slice decides */
             continue;
@@ -217,6 +222,11 @@ static Extremes extremes(Propagation *p, const Line *row)
     e.min = min.sum + min.compensation;
     e.max = max.sum + max.compensation;
     return e;
+}
+
+static Extremes extremes(Propagation *p, const Line *row)
+{
+    return p->conic ? extremes_of(p, row, true) : extremes_of(p, row, false);
 }
 
 /* Keeps the tightest proposal per column and side of the wave. */
@@ -315,18 +325,20 @@ static void derive(Propagation *p, int32_t id, const Line *row, const Extremes *
     const double activity = upper ? e->min : e->max;
     const int64_t first = infinite == 0 ? 0 : at;
     const int64_t last = infinite == 0 ? row->len : first + 1;
+    const int32_t *cols = row->cols;
+    const double *vals = row->vals;
     for (int64_t k = first; k < last; ++k)
     {
-        if (e->cones > 0 && (p->ws->col_tag[row->cols[k]] & PF_COL_IN_CONE))
-            continue; /* a coordinate of a direct cone takes no bound */
-        const double a = row->vals[k];
+        const double a = vals[k];
         /* row_hi caps a x_k from above: an upper bound for a > 0. The activity used
          * the opposite bound of x_k, which the slack of the side extends; with one
-         * infinite contribution, the activity is that of the other columns. */
+         * infinite contribution, the activity is that of the other columns. A
+         * coordinate of a direct cone, whose bounds are infinite, takes no bound:
+         * consider() passes over it. */
         const PfSide bound = (a > 0.0) == upper ? PF_UPPER : PF_LOWER;
         const double lo = p->lo.data[k], hi = p->hi.data[k];
         const double used = infinite > 0 ? 0.0 : bound == PF_UPPER ? lo : hi;
-        consider(p, row->cols[k], lo, hi, bound, used + (side - activity) / a, id);
+        consider(p, cols[k], lo, hi, bound, used + (side - activity) / a, id);
     }
 }
 
