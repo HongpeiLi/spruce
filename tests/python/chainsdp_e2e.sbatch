@@ -13,7 +13,8 @@
 #   ROUTES=v1,prefos2 MODEL=... sbatch --export=ALL tests/python/chainsdp_e2e.sbatch
 #
 # The environment file (ENV_FILE) sets PY, CHAINSDP, GIPM_TOOLS, PREFOS2_LIB, PREFOS_V1_LIB
-# and the library path of ChainSDP's build; OUT is where records and points go. One node type
+# and the library path of ChainSDP's build, and BRISK_CHAINSDP (a build with SOS_WITH_BRISK)
+# for the brisk route; OUT is where records and points go. One node type
 # (quest12) and one core count for every run; EXTRA is passed to chainsdp_e2e.py (--gpu,
 # with a GPU build in ENV_FILE and sbatch -p gengpu --gres=gpu:a100:1).
 #SBATCH --account=p53143
@@ -44,6 +45,7 @@ for eps in $EPS_LIST; do
     "$PY" -B "$HERE/chainsdp_e2e.py" --model "$MODEL" --chainsdp "$CHAINSDP" \
       --gipm-tools "$GIPM_TOOLS" --v1-lib "$PREFOS_V1_LIB" --prefos2-lib "$PREFOS2_LIB" \
       --out "$OUT/$NAME" --tag "eps${eps}_rep${rep}" --eps "$eps" --routes "$ROUTES" \
-      --jsonl "$OUT/$NAME.jsonl" ${EXTRA:-} | cut -c1-400
+      --jsonl "$OUT/$NAME.jsonl" ${BRISK_CHAINSDP:+--brisk-chainsdp "$BRISK_CHAINSDP"} ${EXTRA:-} \
+      | cut -c1-400
   done
 done
