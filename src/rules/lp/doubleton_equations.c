@@ -27,7 +27,7 @@ static bool enabled(const PfOptions *o)
 }
 
 /* Whether pf_substitute accepts x_j, with coefficient a, against the other
- * coefficient of the row; the pivot test holds for free singleton columns too. */
+ * coefficient of the row; the pivot test holds for singleton columns too. */
 static bool eligible(const PfWorkspace *ws, int32_t j, double a, double other)
 {
     const double largest = pf_max(fabs(a), fabs(other));

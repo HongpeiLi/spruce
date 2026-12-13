@@ -42,7 +42,7 @@ static void plan_row(const PfContext *ctx, int32_t i)
     for (int64_t p = 0; p < len; ++p) largest = pf_max(largest, fabs(vals[p]));
     for (int64_t p = 0; p < len && len >= 2; ++p)
         if (pf_ws_col_len(ws, cols[p]) == 1 &&
-            (pf_free_singleton(ws, cols[p]) ||
+            (pf_unreceived_singleton(ws, cols[p]) ||
              fabs(vals[p]) >= ws->nm.pivot * largest) &&
             pf_substitute_settles_side(ws, cols[p], i))
             pf_plan_substitute(ctx->plans, cols[p], i, 0);

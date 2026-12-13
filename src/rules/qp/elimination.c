@@ -34,7 +34,12 @@
  * Candidates are the columns that changed and the columns of the rows that
  * changed, screened in index order: a column of two entries or more in an equality
  * row of three or more, with each row whose pivot passes. Rows of two entries and
- * columns of one belong to the doubleton and singleton rules (FAST). A column enters
+ * columns of one belong to the doubleton and singleton rules (FAST), but for a
+ * column of one entry whose pivot only pf_unreceived_singleton admits and that has
+ * a bound (pf_clipped_singleton): its pair, a bound row, waits as the others do,
+ * since one of the columns that hold the row's weight may pivot on the equality
+ * first, and comes after every other pair of its run, since it saves its entry
+ * and no more, the least any pair saves. A column enters
  * its best PF_ELIMINATION_TRIES pairs. When dependent equality rows are removed
  * (the interior-point preset), a bound row is made only of a row that the
  * dependent-row rule peels, one with a column in no other equality row: such a row
@@ -519,14 +524,17 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
             ++*(is_loose ? &loose : &tight);
             if (!after && is_loose && tight > 0) continue; /* counted only */
             const int64_t others = pf_ws_row_len(ws, i) - 1;
-            Pair pair = {
-                order_key(others * receiving, quadratic, fabs(a[p]) / s->largest[i]),
-                i,
-                j,
-                (uint8_t) *free,
-                0,
-                is_loose,
-                0};
+            /* a column of one entry saves its entry and no more, the least any
+             * pair saves, and takes the row's equality: it comes last */
+            Pair pair = {len == 1 ? UINT32_MAX
+                                  : order_key(others * receiving, quadratic,
+                                              fabs(a[p]) / s->largest[i]),
+                         i,
+                         j,
+                         (uint8_t) *free,
+                         0,
+                         is_loose,
+                         0};
             if (after)
             {
                 if (is_loose && before(after, &pair) &&
@@ -573,6 +581,17 @@ static void enter(Scan *s, int32_t j, const Pair *pair)
     if (s->tried[j] == 1 || before(&s->last[j], pair)) s->last[j] = *pair;
 }
 
+/* Whether column j, of one entry, is elimination's rather than the singleton
+ * rules': its pivot is one that only pf_unreceived_singleton admits, and it has a
+ * bound to keep (pf_clipped_singleton), so its pair is a bound row, which waits. */
+static bool clipped_singleton(Scan *s, int32_t j)
+{
+    const int32_t i = pf_matrix_cols(&s->ws->AT, j)[0];
+    read_row(s, i);
+    return pf_clipped_singleton(s->ws, j, pf_matrix_vals(&s->ws->AT, j)[0],
+                                s->largest[i]);
+}
+
 /* Screens column j with each of its rows and keeps its best PF_ELIMINATION_TRIES
  * pairs, unless its memo settles it: for this run if x_j is implied free, in the
  * waiting list if not; false when memory runs out. Implied freeness is looked at
@@ -586,7 +605,8 @@ static bool screen(Scan *s, int32_t j)
     const int64_t len = pf_ws_col_len(ws, j);
     ++s->generation[j];
     if (s->memo[j] == MEMO_REFUSED || !pf_ws_col_live(ws, j) ||
-        !pf_col_substitutable(ws->col_tag[j]) || len < 2)
+        !pf_col_substitutable(ws->col_tag[j]) || len < 1 ||
+        (len == 1 && !clipped_singleton(s, j)))
         return true;
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     bool equality = false;

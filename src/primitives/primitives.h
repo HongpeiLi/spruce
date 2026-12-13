@@ -174,36 +174,56 @@ static inline bool pf_implied_free(const PfWorkspace *ws, int32_t j)
     return lower && upper;
 }
 
-/* A singleton column without finite bounds outside the quadratic terms and G, whose
- * pivot pf_substitute does not test: nothing of its row is left, no other row, nor
- * Q, R or G, receives it, and x_j, computed from the row in recovery, has no bound
- * that a small pivot could make it miss. */
-static inline bool pf_free_singleton(const PfWorkspace *ws, int32_t j)
+/* A singleton column outside the quadratic terms and G, whose pivot pf_substitute
+ * does not test: no other row, nor Q, R or G, receives its row. The substitution
+ * writes nothing but the bounds of x_j into the row's sides (or into the bounds of
+ * the other column of a row of two entries, which is the same constraint), or
+ * removes the row with a free x_j; and the objective takes c_j / a_j times the
+ * row, exactly, as the row's multiplier takes -c_j / a_j. What a small pivot puts
+ * at risk is x_j itself, which recovery computes from the row: a reduced point that
+ * misses a side of the row by d misses the bound of x_j by d / |a_j|. The record of
+ * a pivot below nm.pivot of its row clips x_j into its bounds
+ * (pf_clipped_singleton), so that the miss stays in the row, as large as the reduced
+ * point left it. */
+static inline bool pf_unreceived_singleton(const PfWorkspace *ws, int32_t j)
 {
-    return pf_ws_col_len(ws, j) == 1 && !pf_finite(ws->col_lo[j]) &&
-           !pf_finite(ws->col_hi[j]) && !pf_col_quadratic(ws->col_tag[j]) &&
+    return pf_ws_col_len(ws, j) == 1 && !pf_col_quadratic(ws->col_tag[j]) &&
            !(ws->col_tag[j] & PF_COL_IN_G);
+}
+
+/* Whether x_j, with coefficient a in a row whose entries reach `largest` in
+ * magnitude, is a singleton that only pf_unreceived_singleton admits and that has
+ * a bound to keep: a finite bound, and a pivot below nm.pivot of the row. Its
+ * substitution leaves the row as a bound row of which x_j was a small part, and its
+ * record clips x_j into its bounds (substitute.c, SUB_CLIPPED). Of an equality row,
+ * elimination takes it, as a bound row that waits for the free pivots, rather than
+ * the singleton columns: the row's other columns hold its weight, and one of them
+ * may pivot on the equality (elimination.c). */
+static inline bool pf_clipped_singleton(const PfWorkspace *ws, int32_t j, double a,
+                                        double largest)
+{
+    return pf_unreceived_singleton(ws, j) &&
+           (pf_finite(ws->col_lo[j]) || pf_finite(ws->col_hi[j])) &&
+           fabs(a) < ws->nm.pivot * largest;
 }
 
 /* Whether x_j, with coefficient a, is an acceptable pivot of a row whose entries
  * reach `largest` in magnitude (x_j included) and whose other entries sum to
- * `others` in magnitude. The pivot must be a sizable part of the row; when other
- * rows, of A or of G, receive the row, the substitution coefficients a_k / a_j,
+ * `others` in magnitude. The pivot must be a sizable part of the row; the other
+ * rows, of A or of G, receive the row, so the substitution coefficients a_k / a_j,
  * which scale their entries, must sum to at most `growth`; and when Q or R
  * receives it, the reduced Hessian T'HT, T = [I; e'], whose entries grow by up to
  * (1 + max |a_k / a_j|)^2 times the largest they combine, must stay within
- * `hessian_growth`. A free singleton column outside the quadratic terms and G needs
- * none of it (pf_free_singleton). */
+ * `hessian_growth`. A singleton column outside the quadratic terms and G, whose
+ * row nothing receives, needs none of it (pf_unreceived_singleton). */
 static inline bool pf_substitution_pivot(const PfWorkspace *ws, int32_t j, double a,
                                          double largest, double others)
 {
-    if (pf_free_singleton(ws, j)) return true;
+    if (pf_unreceived_singleton(ws, j)) return true;
     const double pivot = fabs(a);
-    if (pivot < ws->nm.pivot * largest) return false;
+    if (pivot < ws->nm.pivot * largest || others > ws->nm.growth * pivot)
+        return false;
     const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
-    const bool received =
-        pf_ws_col_len(ws, j) > 1 || quadratic || (ws->col_tag[j] & PF_COL_IN_G);
-    if (received && others > ws->nm.growth * pivot) return false;
     const double spread = 1.0 + largest / pivot;
     return !quadratic || spread * spread <= ws->nm.hessian_growth;
 }
