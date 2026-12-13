@@ -64,14 +64,14 @@ static void find(const PfContext *ctx)
         if (!pf_ws_row_live(ws, i)) continue;
         const double lo = ws->row_lo[i], hi = ws->row_hi[i];
         double min = pf_ws_min_activity(ws, i), max = pf_ws_max_activity(ws, i);
-        /* A cone entry is infinite both ways in the activity. */
+        /* A cone entry is infinite both ways in the activity: such an equality row
+         * is never asked about, nor does its activity settle anything. */
+        const bool both = ws->act[i].inf_min > 0 && ws->act[i].inf_max > 0;
+        if (both && (ws->row_tag[i] & PF_ROW_EQ) && pf_finite(lo)) continue;
         const int32_t entries =
-            ws->support && ws->act[i].inf_min > 0 && ws->act[i].inf_max > 0
-                ? pf_support_entries(ws, false, i)
-                : 0;
+            ws->support && both ? pf_support_entries(ws, false, i) : 0;
         if (entries > 0)
         {
-            if (ws->row_tag[i] & PF_ROW_EQ) continue;
             min = extent_if_deciding(ws, i, PF_LOWER, entries);
             max = extent_if_deciding(ws, i, PF_UPPER, entries);
         }

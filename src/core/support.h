@@ -72,6 +72,14 @@ PfSupportStats pf_support_stats(const PfWorkspace *ws);
  * row's epoch, without a test. Zero without direct cones. */
 int32_t pf_support_entries(const PfWorkspace *ws, bool affine, int32_t i);
 
+/* The cone entries of row i of A, or of G (pf_support_entries), and through
+ * `refuted` what the cache already settles at the row's epoch without a test: bit
+ * PF_LOWER set when a tested slice is not supported below, bit PF_UPPER when one is
+ * not supported above. A side so refuted cannot decide anything about the row
+ * until its epoch moves. */
+int32_t pf_support_known(const PfWorkspace *ws, bool affine, int32_t i,
+                         unsigned *refuted);
+
 /* The slices of row i of A, or of G, at its epoch, tested when stale: their number,
  * and *slices pointing to them, in the order of their first entry in the row, valid
  * until the next call that fills a row. With `faces`, each supported slice also

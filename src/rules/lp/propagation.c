@@ -418,8 +418,21 @@ static void close_wave(Propagation *p)
 
 /* ---- The rule ----------------------------------------------------------- */
 
+/* Whether a row with `entries` cone entries, whose activity has `inf_min` and
+ * `inf_max` infinite contributions, can say anything through side hi (its upper
+ * side, finite) or lo: its box part has at most one infinite contribution on the
+ * activity that side reads, and no slice tested at the row's epoch refutes the
+ * support that side needs (`refuted`, pf_support_known). */
+static bool conic_promising(int32_t entries, unsigned refuted, int32_t inf_min,
+                            int32_t inf_max, bool hi, bool lo)
+{
+    return entries > 0 &&
+           ((hi && inf_min - entries <= 1 && !(refuted & (1u << PF_LOWER))) ||
+            (lo && inf_max - entries <= 1 && !(refuted & (1u << PF_UPPER))));
+}
+
 /* Whether row i, as it stands, can imply a bound or prove infeasibility; a row with
- * cone entries is judged on its box part, its entries apart. */
+ * cone entries is judged on its box part and what its slices are known to allow. */
 static bool promising(const PfWorkspace *ws, int32_t i)
 {
     const PfActivity *act = &ws->act[i];
@@ -427,9 +440,9 @@ static bool promising(const PfWorkspace *ws, int32_t i)
     const bool hi = pf_finite(ws->row_hi[i]), lo = pf_finite(ws->row_lo[i]);
     if ((hi && act->inf_min <= 1) || (lo && act->inf_max <= 1)) return true;
     if (!ws->support || !(hi || lo)) return false;
-    const int32_t entries = pf_support_entries(ws, false, i);
-    return entries > 0 && ((hi && act->inf_min - entries <= 1) ||
-                           (lo && act->inf_max - entries <= 1));
+    unsigned refuted;
+    const int32_t entries = pf_support_known(ws, false, i, &refuted);
+    return conic_promising(entries, refuted, act->inf_min, act->inf_max, hi, lo);
 }
 
 /* The same for row r of G as g_r'x >= -h_r, which needs e_r in K_k*. */
@@ -439,7 +452,10 @@ static bool affine_promising(const PfWorkspace *ws, int32_t r)
         !pf_support_unit(ws, r))
         return false;
     const PfActivity *act = &ws->g_act[r];
-    return act->inf_max - pf_support_entries(ws, true, r) <= 1;
+    if (act->inf_max <= 1) return true;
+    unsigned refuted;
+    const int32_t entries = pf_support_known(ws, true, r, &refuted);
+    return conic_promising(entries, refuted, 0, act->inf_max, false, true);
 }
 
 static bool enabled(const PfOptions *o)

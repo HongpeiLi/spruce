@@ -71,6 +71,14 @@ struct PfSupport
     int32_t *cone_of, *start, *next, *slot, *index;
     double *val;
     int64_t room; /* of the arrays of entries */
+    /* The row whose grouping the scratch holds, at its epoch: a row asked twice in
+     * a row (both sides of propagation) is grouped once. */
+    struct
+    {
+        bool valid, affine;
+        int32_t row, slices;
+        uint32_t epoch;
+    } held;
     PfGeometryWork work;
     PfGeometrySize work_size;
     PfSupportStats stats;
@@ -285,6 +293,19 @@ static Lines *counted(const PfWorkspace *ws, bool affine, int32_t i)
     return l;
 }
 
+int32_t pf_support_known(const PfWorkspace *ws, bool affine, int32_t i,
+                         unsigned *refuted)
+{
+    *refuted = 0;
+    if (!ws->support) return 0;
+    const Lines *l = counted(ws, affine, i);
+    if (!l) return count_entries(ws, affine, i);
+    if (l->state[i] & GROUPED)
+        *refuted = (l->below[i] > 0 ? 1u << PF_LOWER : 0u) |
+                   (l->above[i] > 0 ? 1u << PF_UPPER : 0u);
+    return l->entries[i];
+}
+
 int32_t pf_support_entries(const PfWorkspace *ws, bool affine, int32_t i)
 {
     if (!ws->support) return 0;
@@ -299,6 +320,11 @@ int32_t pf_support_entries(const PfWorkspace *ws, bool affine, int32_t i)
 static int32_t group(const PfWorkspace *ws, bool affine, int32_t i, int32_t entries)
 {
     struct PfSupport *s = ws->support;
+    const uint32_t epoch = affine ? ws->g_epoch[i] : ws->epoch[i];
+    if (s->held.valid && s->held.affine == affine && s->held.row == i &&
+        s->held.epoch == epoch)
+        return s->held.slices;
+    s->held.valid = false;
     const PfCones *cones = &ws->cones;
     const PfMatrix *M = matrix_of(ws, affine);
     const int64_t len = pf_matrix_len(M, i);
@@ -336,6 +362,11 @@ static int32_t group(const PfWorkspace *ws, bool affine, int32_t i, int32_t entr
         s->val[p] = vals[k];
     }
     for (int32_t t = 0; t < slices; ++t) s->of_cone[s->cone_of[t]] = -1;
+    s->held.valid = true;
+    s->held.affine = affine;
+    s->held.row = i;
+    s->held.slices = slices;
+    s->held.epoch = epoch;
     return slices;
 }
 
