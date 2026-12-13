@@ -15,8 +15,10 @@
  * that it makes zero or orthant to A, where every rule of A takes them (v1 reduces
  * such faces only when every coupled row is zero).
  *
- * Candidates: the rows of G whose entries, h or cone changed. With proper_faces 0,
- * only collapses are taken. */
+ * Candidates: the rows of G whose entries, h or cone changed. A PSD cone is read
+ * through its diagonal rows, once per run, whatever number of its rows changed: a
+ * split reports every row of the cone, and only diagonals expose faces. With
+ * proper_faces 0, only collapses are taken. */
 
 #include "primitives/coordinates.h"
 #include "schedule/rule.h"
@@ -95,16 +97,63 @@ static bool propose(const PfContext *ctx, const Zero *zero, int64_t count,
     return true;
 }
 
-static void find(const PfContext *ctx)
+typedef struct
+{
+    PfRuleState base;
+    PfConeSet psd;
+    Zero *zero; /* this run's zero rows */
+    int64_t count, capacity;
+} State;
+
+static void release(PfRuleState *state)
+{
+    State *s = (State *) state;
+    pf_cone_set_free(&s->psd);
+    free(s->zero);
+    free(s);
+}
+
+static State *state_of(const PfContext *ctx)
+{
+    if (!*ctx->state)
+    {
+        State *s = calloc(1, sizeof(State));
+        if (!s) return NULL;
+        s->base.release = release;
+        *ctx->state = &s->base;
+    }
+    return (State *) *ctx->state;
+}
+
+/* Row r of G, empty, of cone k: a zero to restrict, or a constant that proves
+ * infeasibility. */
+static void classify(const PfContext *ctx, State *s, int32_t k, int32_t r, bool dual,
+                     bool section)
 {
     const PfWorkspace *ws = ctx->ws;
-    Zero *zero = malloc((size_t) (ctx->n_affine_rows + 1) * sizeof(Zero));
-    if (!zero)
+    if (!pf_exact_zero(ws->h[r]))
     {
-        ctx->plans->failed = true;
-        return;
+        if (dual && pf_lt(ws->h[r], 0.0, &ws->nm))
+            pf_plan_infeasible_affine(ctx->plans, r);
     }
-    int64_t n = 0;
+    else if (dual || section)
+    {
+        if (pf_grow((void **) &s->zero, &s->capacity, s->count + 1, sizeof(Zero)) !=
+            PF_OK)
+        {
+            ctx->plans->failed = true;
+            return;
+        }
+        s->zero[s->count++] = (Zero){k, dual ? 0 : 1, r};
+    }
+}
+
+/* The candidate rows of G that are empty; a PSD cone's are its diagonal rows, read
+ * once per cone (its off-diagonal zero rows are the split rule's). */
+static void gather(const PfContext *ctx, State *s)
+{
+    const PfWorkspace *ws = ctx->ws;
+    s->count = 0;
     for (int64_t t = 0; t < ctx->n_affine_rows; ++t)
     {
         const int32_t r = ctx->affine_rows[t];
@@ -112,16 +161,40 @@ static void find(const PfContext *ctx)
         if (k < 0 || !pf_ws_affine_live(ws, r) || pf_ws_affine_len(ws, r) > 0)
             continue;
         const PfConeShape shape = pf_cone_shape(ws, k);
-        const int32_t s = ws->cones.row_slot[r];
-        const bool dual = pf_unit_dual(&shape, s);
-        if (!pf_exact_zero(ws->h[r]))
+        if (shape.type == PREFOS_PSD)
         {
-            if (dual && pf_lt(ws->h[r], 0.0, &ws->nm))
-                pf_plan_infeasible_affine(ctx->plans, r);
+            if (!pf_cone_set_add(&s->psd, ws->cones.count, k))
+                ctx->plans->failed = true;
+            continue;
         }
-        else if (dual || pf_section_slot(&shape, s))
-            zero[n++] = (Zero){k, dual ? 0 : 1, r};
+        const int32_t slot = ws->cones.row_slot[r];
+        classify(ctx, s, k, r, pf_unit_dual(&shape, slot),
+                 pf_section_slot(&shape, slot));
     }
+    for (int64_t t = 0; t < s->psd.list.count; ++t)
+    {
+        const int32_t k = s->psd.list.data[t];
+        const int32_t *coords = pf_cone_coords(&ws->cones, k);
+        for (int32_t i = 0; i < ws->cones.cone[k].order; ++i)
+        {
+            const int32_t r = coords[pf_geometry_psd_slot(i, i)];
+            if (pf_ws_affine_len(ws, r) == 0) classify(ctx, s, k, r, true, false);
+        }
+    }
+    pf_cone_set_clear(&s->psd);
+}
+
+static void find(const PfContext *ctx)
+{
+    State *s = state_of(ctx);
+    if (!s)
+    {
+        ctx->plans->failed = true;
+        return;
+    }
+    gather(ctx, s);
+    Zero *zero = s->zero;
+    const int64_t n = s->count;
     if (n > 1) qsort(zero, (size_t) n, sizeof(Zero), compare);
     PfIntVec rows = {0};
     for (int64_t t = 0; t < n;)
@@ -137,7 +210,6 @@ static void find(const PfContext *ctx)
         t = end;
     }
     pf_int_free(&rows);
-    free(zero);
 }
 
 const PfRule pf_rule_zero_affine = {"zero_affine", PF_TRIVIAL,

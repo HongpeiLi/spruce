@@ -14,7 +14,7 @@
  *
  * Candidates: PSD cones whose coordinates changed, the cones of the columns of rows
  * of one entry whose sides or size changed, and the cones of rows of G whose entries
- * or h changed and that are now empty. */
+ * or h changed and that are now empty; each cone once, by a mark. */
 
 #include "primitives/coordinates.h"
 #include "schedule/rule.h"
@@ -26,38 +26,59 @@ static bool enabled(const PfOptions *o)
     return o->rule_psd_split != 0.0;
 }
 
-static int compare_ids(const void *a, const void *b)
+typedef struct
 {
-    const int32_t x = *(const int32_t *) a, y = *(const int32_t *) b;
-    return (x > y) - (x < y);
+    PfRuleState base;
+    PfConeSet cones;
+    PfIntVec block;
+} State;
+
+static void release(PfRuleState *state)
+{
+    State *s = (State *) state;
+    pf_cone_set_free(&s->cones);
+    pf_int_free(&s->block);
+    free(s);
 }
 
-static bool push_psd(const PfWorkspace *ws, PfIntVec *cones, int32_t k)
+static State *state_of(const PfContext *ctx)
+{
+    if (!*ctx->state)
+    {
+        State *s = calloc(1, sizeof(State));
+        if (!s) return NULL;
+        s->base.release = release;
+        *ctx->state = &s->base;
+    }
+    return (State *) *ctx->state;
+}
+
+static bool add_psd(const PfWorkspace *ws, PfConeSet *set, int32_t k)
 {
     if (k < 0 || !ws->cones.cone[k].live || ws->cones.cone[k].type != PREFOS_PSD ||
         ws->cones.cone[k].order < 2)
         return true;
-    return pf_int_push(cones, k) == PF_OK;
+    return pf_cone_set_add(set, ws->cones.count, k);
 }
 
-static bool gather(const PfContext *ctx, PfIntVec *cones)
+static bool gather(const PfContext *ctx, PfConeSet *set)
 {
     const PfWorkspace *ws = ctx->ws;
     bool ok = true;
     for (int64_t t = 0; ok && t < ctx->n_cones; ++t)
-        ok = push_psd(ws, cones, ctx->cones[t]);
+        ok = add_psd(ws, set, ctx->cones[t]);
     for (int64_t t = 0; ok && t < ctx->n_rows; ++t)
     {
         const int32_t i = ctx->rows[t];
         if (pf_ws_row_live(ws, i) && pf_ws_row_len(ws, i) == 1)
-            ok = push_psd(ws, cones,
-                          pf_cone_of_col(&ws->cones, pf_matrix_cols(&ws->A, i)[0]));
+            ok = add_psd(ws, set,
+                         pf_cone_of_col(&ws->cones, pf_matrix_cols(&ws->A, i)[0]));
     }
     for (int64_t t = 0; ok && t < ctx->n_affine_rows; ++t)
     {
         const int32_t r = ctx->affine_rows[t];
         if (pf_ws_affine_live(ws, r) && pf_ws_affine_len(ws, r) == 0)
-            ok = push_psd(ws, cones, pf_cone_of_row(&ws->cones, r));
+            ok = add_psd(ws, set, pf_cone_of_row(&ws->cones, r));
     }
     return ok;
 }
@@ -65,28 +86,25 @@ static bool gather(const PfContext *ctx, PfIntVec *cones)
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
-    PfIntVec cones = {0}, block = {0};
-    if (!gather(ctx, &cones))
+    State *s = state_of(ctx);
+    if (!s || !gather(ctx, &s->cones))
     {
         ctx->plans->failed = true;
-        pf_int_free(&cones);
+        if (s) pf_cone_set_clear(&s->cones);
         return;
     }
-    if (cones.count > 1)
-        qsort(cones.data, (size_t) cones.count, sizeof(int32_t), compare_ids);
-    for (int64_t t = 0; t < cones.count; ++t)
+    for (int64_t t = 0; t < s->cones.list.count; ++t)
     {
-        const int32_t k = cones.data[t];
-        if (t > 0 && k == cones.data[t - 1]) continue;
-        if (pf_int_reserve(&block, ws->cones.cone[k].order) != PF_OK)
+        const int32_t k = s->cones.list.data[t];
+        if (pf_int_reserve(&s->block, ws->cones.cone[k].order) != PF_OK)
         {
             ctx->plans->failed = true;
             break;
         }
-        if (pf_psd_blocks(ws, k, block.data) >= 2) pf_plan_split_cone(ctx->plans, k);
+        if (pf_psd_blocks(ws, k, s->block.data) >= 2)
+            pf_plan_split_cone(ctx->plans, k);
     }
-    pf_int_free(&cones);
-    pf_int_free(&block);
+    pf_cone_set_clear(&s->cones);
 }
 
 const PfRule pf_rule_psd_split = {

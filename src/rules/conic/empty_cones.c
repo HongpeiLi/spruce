@@ -26,33 +26,48 @@ static bool enabled(const PfOptions *o)
     return o->rule_empty_cones != 0.0;
 }
 
-static int compare_ids(const void *a, const void *b)
+typedef struct
 {
-    const int32_t x = *(const int32_t *) a, y = *(const int32_t *) b;
-    return (x > y) - (x < y);
+    PfRuleState base;
+    PfConeSet cones;
+} State;
+
+static void release(PfRuleState *state)
+{
+    State *s = (State *) state;
+    pf_cone_set_free(&s->cones);
+    free(s);
 }
 
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
-    PfIntVec cones = {0};
+    if (!*ctx->state)
+    {
+        State *made = calloc(1, sizeof(State));
+        if (!made)
+        {
+            ctx->plans->failed = true;
+            return;
+        }
+        made->base.release = release;
+        *ctx->state = &made->base;
+    }
+    PfConeSet *cones = &((State *) *ctx->state)->cones;
     for (int64_t t = 0; t < ctx->n_cols; ++t)
     {
         const int32_t j = ctx->cols[t];
         const int32_t k = pf_cone_of_col(&ws->cones, j);
         if (k < 0 || !pf_ws_col_live(ws, j) || !pf_column_empty(ws, j)) continue;
-        if (pf_int_push(&cones, k) != PF_OK)
+        if (!pf_cone_set_add(cones, ws->cones.count, k))
         {
             ctx->plans->failed = true;
             break;
         }
     }
-    if (cones.count > 1)
-        qsort(cones.data, (size_t) cones.count, sizeof(int32_t), compare_ids);
-    for (int64_t t = 0; t < cones.count; ++t)
+    for (int64_t t = 0; t < cones->list.count; ++t)
     {
-        const int32_t k = cones.data[t];
-        if (t > 0 && k == cones.data[t - 1]) continue;
+        const int32_t k = cones->list.data[t];
         const PfEmptyKind kind = pf_cone_empty(ws, k, NULL);
         if (kind == PF_EMPTY_UNBOUNDED)
             pf_plan_unbounded_cone(ctx->plans, k);
@@ -62,7 +77,7 @@ static void find(const PfContext *ctx)
             pf_plan_restrict_cone(ctx->plans, k, &proof);
         }
     }
-    pf_int_free(&cones);
+    pf_cone_set_clear(cones);
 }
 
 const PfRule pf_rule_empty_cones = {"empty_cones", PF_TRIVIAL,

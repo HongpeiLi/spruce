@@ -169,15 +169,22 @@ int32_t pf_psd_blocks(const PfWorkspace *ws, int32_t k, int32_t *block)
     for (int32_t i = 0; i < order; ++i) block[i] = i;
     int32_t components = order;
     for (int32_t i = 1; i < order && components > 1; ++i)
+    {
+        /* row i of the lower triangle, slots i (i + 1) / 2 + j in order */
+        const int32_t *row = coords + (int64_t) i * (i + 1) / 2;
+        int32_t a = root(block, i);
         for (int32_t j = 0; j < i && components > 1; ++j)
         {
-            const int32_t a = root(block, i), b = root(block, j);
-            if (a == b || pf_structural_zero(ws, cone->affine,
-                                             coords[pf_geometry_psd_slot(i, j)]))
-                continue;
-            block[a > b ? a : b] = a > b ? b : a; /* the least index is the root */
+            const int32_t b = root(block, j);
+            if (a == b || pf_structural_zero(ws, cone->affine, row[j])) continue;
+            /* the least index is the root */
+            if (a < b)
+                block[b] = a;
+            else
+                block[a] = b, a = b;
             --components;
         }
+    }
     if (components <= 1) return 1;
     for (int32_t i = 0; i < order; ++i) block[i] = root(block, i);
     /* number the roots in increasing order: each is its block's least index, so it
@@ -296,6 +303,36 @@ void pf_row_slices_free(PfRowSlices *s)
     free(s->ints);
     free(s->doubles);
     memset(s, 0, sizeof(*s));
+}
+
+/* ---- Sets of cones -------------------------------------------------------- */
+
+bool pf_cone_set_add(PfConeSet *set, int32_t cones, int32_t k)
+{
+    if (cones > set->mark_capacity)
+    {
+        uint8_t *mark = realloc(set->mark, (size_t) cones);
+        if (!mark) return false;
+        memset(mark + set->mark_capacity, 0, (size_t) (cones - set->mark_capacity));
+        set->mark = mark;
+        set->mark_capacity = cones;
+    }
+    if (set->mark[k]) return true;
+    set->mark[k] = 1;
+    return pf_int_push(&set->list, k) == PF_OK;
+}
+
+void pf_cone_set_clear(PfConeSet *set)
+{
+    for (int64_t t = 0; t < set->list.count; ++t) set->mark[set->list.data[t]] = 0;
+    set->list.count = 0;
+}
+
+void pf_cone_set_free(PfConeSet *set)
+{
+    pf_int_free(&set->list);
+    free(set->mark);
+    memset(set, 0, sizeof(*set));
 }
 
 /* ---- Direct coordinates that leave at zero ------------------------------- */

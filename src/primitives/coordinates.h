@@ -153,6 +153,26 @@ PfGeometryWork pf_row_slices_work(PfRowSlices *s, const PfConeShape *cone,
 
 void pf_row_slices_free(PfRowSlices *s);
 
+/* ---- Sets of cones -------------------------------------------------------- */
+
+/* Distinct cones, gathered in the order they are added: a mark per cone, which the
+ * rules keep from run to run, so that gathering costs a constant per candidate
+ * and nothing is sorted. */
+typedef struct
+{
+    PfIntVec list;
+    uint8_t *mark;
+    int32_t mark_capacity;
+} PfConeSet;
+
+/* Adds cone k unless it is in; false when memory runs out. */
+bool pf_cone_set_add(PfConeSet *set, int32_t cones, int32_t k);
+
+/* Empties the set (its marks), keeping its storage. */
+void pf_cone_set_clear(PfConeSet *set);
+
+void pf_cone_set_free(PfConeSet *set);
+
 /* ---- Direct coordinates that leave at zero ------------------------------- */
 
 /* Appends to the open record the column of x_j (design §7, the record of fix) and

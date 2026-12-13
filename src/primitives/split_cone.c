@@ -20,12 +20,11 @@
  *
  * Record:
  *
- *   (k, alpha) (order, blocks of order two or more) (dim, affine)
+ *   (k, alpha) (order, blocks of order two or more) (dim, affine) (m, 0)
  *   (x, b)...        the coordinates in slot order; b their block, -1 for a cross
- *                    coordinate, -2 for the block of order one
- *   (M, 0) (m, 0)    the rows of G of the blocks of order one, moved to A as rows
- *   (r, 0)...        m, m + 1, ...
- *   (R, 0) (r, 0)... the cross rows of G, removed
+ *                    coordinate, -2 for a block of order one: of an affine cone,
+ *                    these rows of G became the rows m, m + 1, ... of A, in slot
+ *                    order, and the cross rows were removed
  *   (Z, 0) Z columns the direct cross coordinates, each with its row of one entry
  *                    (pf_record_zero_column)
  *
@@ -41,7 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SPLIT_HEADER 3
+#define SPLIT_HEADER 4
 
 enum
 {
@@ -85,13 +84,12 @@ static PfStatus partition(const PfWorkspace *ws, int32_t k, Split *p)
     for (int32_t i = 0; i < p->order; ++i) ++p->size[p->block[i]];
     for (int32_t b = 0; b < p->blocks; ++b)
         p->number[b] = p->size[b] >= 2 ? p->big++ : -1;
-    for (int32_t s = 0; s < p->dim; ++s)
-    {
-        int32_t i, j;
-        pf_geometry_psd_pair(s, &i, &j);
-        const int32_t b = p->block[i];
-        p->of_slot[s] = b != p->block[j] ? CROSS : p->size[b] == 1 ? SCALAR : b;
-    }
+    for (int32_t i = 0, s = 0; i < p->order; ++i)
+        for (int32_t j = 0; j <= i; ++j, ++s)
+        {
+            const int32_t b = p->block[i];
+            p->of_slot[s] = b != p->block[j] ? CROSS : p->size[b] == 1 ? SCALAR : b;
+        }
     return PF_OK;
 }
 
@@ -105,20 +103,13 @@ static void record(PfWorkspace *ws, int32_t k, const Split *p)
     pf_tape_push(tape, k, cone->alpha);
     pf_tape_push(tape, p->order, (double) p->big);
     pf_tape_push(tape, p->dim, affine ? 1.0 : 0.0);
-    int32_t scalars = 0, cross = 0;
+    pf_tape_push(tape, ws->m, 0.0);
+    int32_t cross = 0;
     for (int32_t s = 0; s < p->dim; ++s)
     {
         pf_tape_push(tape, coords[s], (double) p->of_slot[s]);
-        scalars += p->of_slot[s] == SCALAR;
         cross += p->of_slot[s] == CROSS;
     }
-    pf_tape_push(tape, affine ? scalars : 0, 0.0);
-    pf_tape_push(tape, ws->m, 0.0);
-    for (int32_t s = 0; affine && s < p->dim; ++s)
-        if (p->of_slot[s] == SCALAR) pf_tape_push(tape, coords[s], 0.0);
-    pf_tape_push(tape, affine ? cross : 0, 0.0);
-    for (int32_t s = 0; affine && s < p->dim; ++s)
-        if (p->of_slot[s] == CROSS) pf_tape_push(tape, coords[s], 0.0);
     pf_tape_push(tape, affine ? 0 : cross, 0.0);
     for (int32_t s = 0; !affine && s < p->dim; ++s)
         if (p->of_slot[s] == CROSS)
@@ -214,8 +205,10 @@ PfStatus pf_split_cone(PfWorkspace *ws, int32_t k)
 
 typedef struct
 {
-    int32_t dim, moved, first_row, removed, zero;
-    const int32_t *moved_row, *removed_row;
+    int32_t dim, first_row, zero;
+    bool affine;
+    const int32_t *coord;
+    const double *of_slot;
     int64_t columns;
 } SplitRecord;
 
@@ -223,14 +216,11 @@ static SplitRecord decode(const PfRecord *r)
 {
     SplitRecord d;
     d.dim = r->idx[2];
-    int64_t at = SPLIT_HEADER + d.dim;
-    d.moved = r->idx[at];
-    d.first_row = r->idx[at + 1];
-    d.moved_row = r->idx + at + 2;
-    at += 2 + d.moved;
-    d.removed = r->idx[at];
-    d.removed_row = r->idx + at + 1;
-    at += 1 + d.removed;
+    d.affine = r->val[2] != 0.0;
+    d.first_row = r->idx[3];
+    d.coord = r->idx + SPLIT_HEADER;
+    d.of_slot = r->val + SPLIT_HEADER;
+    const int64_t at = SPLIT_HEADER + d.dim;
     d.zero = r->idx[at];
     d.columns = at + 1;
     return d;
@@ -251,10 +241,12 @@ static void undo_primal(const PfRecord *record, PfRecoverState *s)
 static void multipliers(const PfRecord *record, PfRecoverState *s, bool gradient)
 {
     const SplitRecord d = decode(record);
-    for (int32_t t = 0; s->affine_z && t < d.moved; ++t)
-        s->affine_z[d.moved_row[t]] = s->y[d.first_row + t];
-    for (int32_t t = 0; s->affine_z && t < d.removed; ++t)
-        s->affine_z[d.removed_row[t]] = 0.0;
+    /* a moved row of G takes the multiplier of its row of A, a cross row 0 */
+    for (int32_t t = 0, moved = 0; d.affine && s->affine_z && t < d.dim; ++t)
+        if (d.of_slot[t] == SCALAR)
+            s->affine_z[d.coord[t]] = s->y[d.first_row + moved++];
+        else if (d.of_slot[t] == CROSS)
+            s->affine_z[d.coord[t]] = 0.0;
     int64_t at = d.columns;
     for (int32_t t = 0; t < d.zero; ++t)
     {
