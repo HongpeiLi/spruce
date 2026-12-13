@@ -13,7 +13,9 @@
 
 /* Replays the tape on a point already placed in the workspace's index space. Returns
  * PF_INVALID (mapped to PREFOS_UNAVAILABLE) when a record does not support the
- * request. */
+ * request. A record that supports a standard request only through a repair
+ * (PF_CAN_REPAIR) attempts it; when one fails the replay stops with state->failed
+ * set (mapped to PREFOS_NUMERICAL). */
 PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals);
 
 /* w = D(Rx + h) over the rows of R, for a point x numbered as R's columns: what the

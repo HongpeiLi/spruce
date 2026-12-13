@@ -137,6 +137,43 @@ void pf_plan_project(PfPlans *plans, int32_t j, int64_t max_fill, int32_t max_ro
                          0.0, 0});
 }
 
+void pf_plan_restrict_cone(PfPlans *plans, int32_t k, const PfConeProof *proof)
+{
+    const int32_t count = proof->count;
+    const int64_t data = plans->payload_idx.count;
+    if (pf_int_reserve(&plans->payload_idx, data + count) != PF_OK ||
+        pf_dbl_reserve(&plans->payload_val, data + count) != PF_OK)
+    {
+        plans->failed = true;
+        return;
+    }
+    for (int32_t t = 0; t < count; ++t)
+    {
+        plans->payload_idx.data[data + t] = proof->rows[t];
+        plans->payload_val.data[data + t] = 0.0;
+    }
+    plans->payload_idx.count = plans->payload_val.count = data + count;
+    /* the form and the side share b; the list is c entries from data */
+    add(plans, (PfStep){PF_STEP_RESTRICT_CONE, k,
+                        (int32_t) proof->form | (int32_t) proof->side << 8, count,
+                        (double) proof->row, 0.0, data});
+}
+
+void pf_plan_split_cone(PfPlans *plans, int32_t k)
+{
+    add(plans, (PfStep){PF_STEP_SPLIT_CONE, k, 0, 0, 0.0, 0.0, 0});
+}
+
+void pf_plan_unbounded_cone(PfPlans *plans, int32_t k)
+{
+    add(plans, (PfStep){PF_STEP_UNBOUNDED_CONE, k, 0, 0, 0.0, 0.0, 0});
+}
+
+void pf_plan_infeasible_affine(PfPlans *plans, int32_t r)
+{
+    add(plans, (PfStep){PF_STEP_INFEASIBLE_AFFINE, r, 0, 0, 0.0, 0.0, 0});
+}
+
 void pf_plans_clear(PfPlans *plans)
 {
     plans->n_steps = plans->n_plans = 0;
@@ -197,6 +234,19 @@ PfStatus pf_step_apply(PfWorkspace *ws, const PfPlans *plans, int64_t step)
             const int32_t *cols = plans->payload_idx.data + s->data;
             return pf_eliminate_block(ws, s->a, cols, cols + s->a, s->b);
         }
+        case PF_STEP_RESTRICT_CONE:
+        {
+            const PfConeProof proof = {
+                (PfRestrictForm) (s->b & 0xff), (int32_t) s->x, (PfSide) (s->b >> 8),
+                s->c, s->c > 0 ? plans->payload_idx.data + s->data : NULL};
+            return pf_restrict_cone(ws, s->a, &proof);
+        }
+        case PF_STEP_SPLIT_CONE:
+            return pf_split_cone(ws, s->a);
+        case PF_STEP_UNBOUNDED_CONE:
+            return pf_prove_unbounded_cone(ws, s->a);
+        case PF_STEP_INFEASIBLE_AFFINE:
+            return pf_prove_infeasible_affine(ws, s->a);
     }
     return PF_REJECTED;
 }

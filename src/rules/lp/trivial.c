@@ -108,6 +108,10 @@ static void find_singleton_rows(const PfContext *ctx)
     }
 }
 
+/* A coordinate that leaves a cone becomes a column a bound may take; its rows are
+ * reported as changed in their coefficients (design §6.5). Without cones every
+ * change of coefficients comes with one of size, so nothing else changes. */
 const PfRule pf_rule_singleton_rows = {
-    "singleton_rows", PF_TRIVIAL, PF_CHANGE(PF_ROW_SIZE) | PF_CHANGE(PF_ROW_SIDES),
+    "singleton_rows", PF_TRIVIAL,
+    PF_CHANGE(PF_ROW_SIZE) | PF_CHANGE(PF_ROW_SIDES) | PF_CHANGE(PF_ROW_COEFS),
     singleton_rows_enabled, find_singleton_rows};

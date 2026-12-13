@@ -210,28 +210,52 @@ typedef enum
 {
     PF_RESTRICT_ORTHANT = 0, /* affine cone k is an orthant: its rows go to A */
     PF_RESTRICT_EXPOSED,     /* side `side` of row `row` of A exposes a face */
-    PF_RESTRICT_STRUCTURAL,  /* row `row` of G is empty with h exactly 0 */
-    PF_RESTRICT_SECTION,     /* a tail coordinate, or POW z, is zero (`row`) */
+    PF_RESTRICT_STRUCTURAL,  /* rows of G, empty with h exactly 0, expose a face */
+    PF_RESTRICT_SECTION,     /* tail coordinates, or POW z, are zero */
     PF_RESTRICT_EMPTY,       /* coordinates in no term project out */
     PF_RESTRICT_REDUNDANT    /* the extents of the rows of G lie inside the cone */
 } PfRestrictForm;
 
+/* The proof of a restriction. EXPOSED: row `row` of A and its side `side`, or
+ * several rows that each expose a face of cone k, their list naming each with its
+ * side (pf_exposed_entry), which expose the intersection.
+ * STRUCTURAL: rows of G of cone k, each without an entry and with h exactly 0, whose
+ * unit vectors sum to a σ in K* that exposes the face. SECTION: per coordinate, a
+ * row of A of one entry with sides exactly 0 (a direct cone) or an identically zero
+ * row of G (an affine cone). Either list is `rows[count]`, or `row` alone when count
+ * is 0. ORTHANT and EMPTY take none. */
 typedef struct
 {
     PfRestrictForm form;
     int32_t row;
     PfSide side;
+    int32_t count;
+    const int32_t *rows;
 } PfConeProof;
 
 /* Reduces cone k to the face or section its proof establishes, exactly, on the
- * stored data (design §7). Implemented so far: ORTHANT, which moves each row of
- * affine cone k, an orthant (pf_cone_orthant), to A as g_r'x >= -h_r, and removes
- * the cone; the other forms are rejected. */
+ * stored data (design §7, restrict_cone.c): ORTHANT, EXPOSED, STRUCTURAL, SECTION
+ * and EMPTY; REDUNDANT is rejected (wave 3). Coordinates that the face makes zero
+ * leave the problem at 0 (direct) or leave G (affine: removed when identically
+ * zero, else moved to A as equalities); orthant ones leave the cone (bounds 0, or
+ * rows of A); the rest is the reduced cone, which keeps the index k. */
 PfStatus pf_restrict_cone(PfWorkspace *ws, int32_t k, const PfConeProof *proof);
+
+/* An entry of an EXPOSED list: i for the upper side of row i, -1 - i for its lower
+ * side. */
+static inline int32_t pf_exposed_entry(int32_t i, PfSide side)
+{
+    return side == PF_UPPER ? i : -1 - i;
+}
 
 /* restrict_cone ORTHANT of every live affine orthant cone: the last step of the
  * build, before any rule runs (design §6.6, §6.7). */
 PfStatus pf_restrict_orthants(PfWorkspace *ws);
+
+/* Replaces PSD cone k by the blocks of the graph on its matrix indices whose edges
+ * are its off-diagonal coordinates that are not structurally zero (design §7,
+ * split_cone.c); rejected unless there are two blocks or more. */
+PfStatus pf_split_cone(PfWorkspace *ws, int32_t k);
 
 /* ---- Proofs ------------------------------------------------------------- */
 
@@ -243,6 +267,16 @@ PfStatus pf_prove_infeasible_row(const PfWorkspace *ws, int32_t i);
  * in which its bound is infinite and no row blocks it: the problem is then unbounded
  * if it is feasible. PF_REJECTED otherwise. */
 PfStatus pf_prove_unbounded_column(const PfWorkspace *ws, int32_t j);
+
+/* Returns PF_UNBOUNDED when every coordinate of direct cone k is empty (in no row,
+ * Q, R or G) and a direction of K, certified, has c'x < 0, certified: the problem is
+ * then unbounded if it is feasible (design §8, empty cones). Else PF_REJECTED. */
+PfStatus pf_prove_unbounded_cone(const PfWorkspace *ws, int32_t k);
+
+/* Returns PF_INFEASIBLE when row r of G has no entry, e_r lies in K* of its cone,
+ * and h_r < 0 beyond the feasibility tolerance: the coordinate is the constant h_r,
+ * outside the cone (design §8, zero affine coordinates). PF_REJECTED otherwise. */
+PfStatus pf_prove_infeasible_affine(const PfWorkspace *ws, int32_t r);
 
 /* ---- Recovery ----------------------------------------------------------- */
 
@@ -261,6 +295,7 @@ typedef struct
     double *x, *y, *z;
     const double *w;
     double *affine_z;
+    bool face_normals; /* normals valid only on a face are accepted (design §10) */
     bool failed;
 } PfRecoverState;
 
@@ -313,7 +348,7 @@ const PfRecordOps *pf_record_ops(PfRecordKind kind);
  * differ (the forms of restrict_cone, design §7), the record's own. */
 unsigned pf_record_capabilities(const PfRecord *record);
 
-/* Those of a record of restrict_cone, by its form. */
+/* Those of a record of restrict_cone, by its form and face. */
 unsigned pf_restrict_cone_capabilities(const PfRecord *record);
 
 #endif
