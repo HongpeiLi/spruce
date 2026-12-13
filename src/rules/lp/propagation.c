@@ -279,44 +279,44 @@ static void propose(Propagation *p, int32_t j, PfSide side, double value,
     p->found[p->n_found++] = (Proposal) {j, row, side, value};
 }
 
-/* A bound of x_j, now in [lo, hi], that row `row` implies, computed from terms
- * whose magnitudes sum to `magnitude` on x_j's scale: proposed if it is worth a
- * plan. Restrictions are exact (design §11): the bound closes x_j at its other
- * bound only when the two coincide up to the residue of the computation, never
- * because they agree within tolerance; a row that knows x_j only to more than its
- * tolerance (a coefficient small against the rest of the row) bounds nothing. */
+/* A bound of x_j, now in [lo, hi], that row `row` implies, `value`, computed as
+ * used + (side - activity) / a from terms whose magnitudes sum to `terms`:
+ * proposed if it is worth a plan. Restrictions are exact (design §11): the bound
+ * closes x_j at its other bound only when the two coincide up to the residue of the
+ * computation, of magnitude |used| + terms / |a| on x_j's scale, never because they
+ * agree within tolerance; a row that knows x_j only to more than its tolerance (a
+ * coefficient small against the rest of the row) bounds nothing. What is worth a
+ * plan is decided first: a value within the residue of the other bound is within
+ * x_j's tolerance of it, so a bound that neither gains enough nor comes that close
+ * is left before its magnitude is computed. */
 static void consider(Propagation *p, int32_t j, double lo, double hi, PfSide side,
-                     double value, double magnitude, int32_t row)
+                     double value, double used, double terms, double a, int32_t row)
 {
     const PfNumerics *nm = p->nm;
-    if ((p->ws->col_tag[j] & PF_COL_IN_CONE) || pf_huge(value, nm) ||
-        pf_residue(magnitude, nm) > pf_tolerance(value, value, nm))
-        return;
     const double current = side == PF_UPPER ? hi : lo;
     const double other = side == PF_UPPER ? lo : hi;
-    if (usable(other, nm))
-    {
-        if (pf_coincide(value, other, magnitude, nm))
-            value = other;
-        else if (side == PF_UPPER ? value < other : value > other)
-        {
-            /* The activity used `other` and meets the side within the row's
-             * tolerance (process_row checked it): the data contradict each other
-             * by no more than that. Within x_j's tolerance, x_j closes at `other`
-             * (the row relaxed by what it misses); beyond it, the excess is the
-             * row's tolerance divided by a small coefficient, which says nothing
-             * on x_j's scale. */
-            if (!pf_eq(value, other, nm)) return;
-            value = other;
-        }
-    }
+    const bool near = usable(other, nm) && pf_eq(value, other, nm);
+    const bool crosses = side == PF_UPPER ? value < other : value > other;
     const bool improves = side == PF_UPPER ? pf_improves_upper(value, current, nm)
                                            : pf_improves_lower(value, current, nm);
     /* A bound that the preset does not expose, or that gains too little, is still
-     * worth a plan when it fixes the column. */
+     * worth a plan when it closes the column. A value past the other bound comes
+     * from an activity that used that bound and meets the side within the row's
+     * tolerance (process_row checked it): the data contradict each other by no
+     * more than that. Within x_j's tolerance, x_j closes at `other` (the row
+     * relaxed by what it misses); beyond it, the excess is the row's tolerance
+     * divided by a small coefficient, which says nothing on x_j's scale. */
     const bool exposes = !p->expose && !usable(current, nm);
-    const bool fixes = value == other && current != other;
-    if ((exposes || !improves) && !fixes) return;
+    if ((crosses || exposes || !improves) && !near) return;
+    if ((p->ws->col_tag[j] & PF_COL_IN_CONE) || pf_huge(value, nm)) return;
+    const double magnitude = fabs(used) + terms / fabs(a);
+    if (pf_residue(magnitude, nm) > pf_tolerance(value, value, nm)) return;
+    if (near && (crosses || pf_coincide(value, other, magnitude, nm)))
+    {
+        if (current != other) propose(p, j, side, other, row);
+        return;
+    }
+    if (exposes || !improves) return;
     propose(p, j, side, value, row);
 }
 
@@ -371,16 +371,16 @@ static void derive(Propagation *p, int32_t id, const Line *row, const Extremes *
          * the opposite bound of x_k, which the slack of the side extends; with one
          * infinite contribution, the activity is that of the other columns. The
          * bound is computed from the side and the terms of the activity, divided by
-         * a, and from `used`: its magnitude on x_k's scale. A value that does not
-         * tighten x_k proposes nothing, and most do not: they are left before the
-         * magnitude is computed. A coordinate of a direct cone, whose bounds are
-         * infinite, takes no bound: consider() passes over it. */
+         * a, and from `used`. A value that does not tighten x_k proposes nothing,
+         * and most do not: they are left before consider(). A coordinate of a direct
+         * cone, whose bounds are infinite, takes no bound: consider() passes over
+         * it. */
         const PfSide bound = (a > 0.0) == upper ? PF_UPPER : PF_LOWER;
         const double lo = p->lo.data[k], hi = p->hi.data[k];
         const double used = infinite > 0 ? 0.0 : bound == PF_UPPER ? lo : hi;
         const double value = used + (side - activity) / a;
         if (bound == PF_UPPER ? !(value < hi) : !(value > lo)) continue;
-        consider(p, cols[k], lo, hi, bound, value, fabs(used) + terms / fabs(a), id);
+        consider(p, cols[k], lo, hi, bound, value, used, terms, a, id);
     }
 }
 
