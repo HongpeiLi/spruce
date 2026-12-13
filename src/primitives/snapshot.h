@@ -24,6 +24,10 @@ struct PfSnapshotCache;
  * fails the tape. */
 int32_t pf_snapshot_row(struct PfWorkspace *ws, int32_t i);
 
+/* The same for row r of G (design §7, conic proofs): rows of G have snapshots as
+ * rows of A do, on the same tape, reused while the row's entries stay. */
+int32_t pf_snapshot_affine_row(struct PfWorkspace *ws, int32_t r);
+
 void pf_snapshot_cache_free(struct PfSnapshotCache *cache);
 
 #endif

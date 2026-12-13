@@ -6,10 +6,11 @@
 /* side(i, side, v, proof, ratio): sets a side of row i.
  *
  * Without a proof row the side is relaxed to infinity, which requires that the
- * activity of the row implies it. With a proof row p, row i is `ratio` times row p
- * and the new side is implied by the matching side of p. Record: (i, v) (side,
- * previous side) (proof, ratio). The normal of a side taken from row p belongs to p;
- * the inverse moves it there. */
+ * extent of the row implies it: its activity over the bounds and the supports of
+ * its slices (design §6.8), which, being facts about the cones, stay. With a proof
+ * row p, row i is `ratio` times row p and the new side is implied by the matching
+ * side of p. Record: (i, v) (side, previous side) (proof, ratio). The normal of a
+ * side taken from row p belongs to p; the inverse moves it there. */
 
 #include "primitives.h"
 
@@ -32,10 +33,10 @@ static PfStatus check_relax(const PfWorkspace *ws, int32_t i, PfSide side,
 {
     const double current = side == PF_LOWER ? ws->row_lo[i] : ws->row_hi[i];
     if (side == PF_UPPER)
-        return value == PF_INF && pf_le(pf_ws_max_activity(ws, i), current, &ws->nm)
+        return value == PF_INF && pf_le(pf_extent_max(ws, i), current, &ws->nm)
                    ? PF_OK
                    : PF_REJECTED;
-    return value == -PF_INF && pf_ge(pf_ws_min_activity(ws, i), current, &ws->nm)
+    return value == -PF_INF && pf_ge(pf_extent_min(ws, i), current, &ws->nm)
                ? PF_OK
                : PF_REJECTED;
 }
