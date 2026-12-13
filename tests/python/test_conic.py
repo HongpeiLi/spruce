@@ -25,9 +25,9 @@ import prefos2  # noqa: E402
 import prefos_v1  # noqa: E402
 from audit import (audit, certificate_passes, chainsdp_audit, chainsdp_form,  # noqa: E402
                    farkas_audit, ray_audit)
-from models import (CERTIFICATE_CONES, Cone, Model, Unsupported, load_model,  # noqa: E402
-                    model_name, planted_conic, planted_conic_certificate, read_cbf, read_sdpa,
-                    read_sos_npz, svec_index)
+from models import (CERTIFICATE_CONES, Cone, Model, Unsupported,  # noqa: E402
+                    data_path, load_model, model_name, planted_conic,
+                    planted_conic_certificate, read_cbf, read_sdpa, read_sos_npz, svec_index)
 from oracles import NoPresolve, PreFOS2Oracle, PreFOSv1Oracle, run_pipeline  # noqa: E402
 import run_corpus  # noqa: E402
 from solve import psd_load, solve_clarabel, solve_model  # noqa: E402
@@ -36,6 +36,7 @@ V1_LIB = os.environ.get("PREFOS_V1_LIB") or prefos_v1.DEFAULT_LIBRARY
 HAVE_V1 = os.path.exists(V1_LIB)
 HAVE_PREFOS2 = prefos2.Library().available
 TOLERANCE = 1e-6
+THETA1 = data_path("/projects/p53143/tqd3850/datasets/sdplib/data/theta1.dat-s")
 
 
 def cbf(text):
@@ -414,10 +415,9 @@ class Readers(unittest.TestCase):
         self.assertEqual(lmi.size()["affine_dim"], 5)
         self.solve_and_check(lmi, 2.0 + math.sqrt(5.0) + 6.0, "sdpa lmi")
 
-    @unittest.skipUnless(Path("/projects/p53143/tqd3850/datasets/sdplib/data/theta1.dat-s").exists(),
-                         "SDPLIB not available")
+    @unittest.skipUnless(THETA1.exists(), "SDPLIB not available")
     def test_sdplib_theta1(self):
-        model = load_model("/projects/p53143/tqd3850/datasets/sdplib/data/theta1.dat-s")
+        model = load_model(THETA1)
         self.solve_and_check(model, 23.0, "theta1")  # SDPLIB's optimal value
 
     def sos_model(self):

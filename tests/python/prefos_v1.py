@@ -3,8 +3,9 @@
 """ctypes binding of PreFOS v1, the test oracle (not the code under test).
 
 Library: /scratch/tqd3850/chainsdp-release/prefos-sos-cpu/libPreFOS.so (or env
-PREFOS_V1_LIB), built from /projects/p53143/tqd3850/PreFOS-general. The structures follow
-that tree's include/PreFOS/PreFOS.h and DependentRows.h; the CSR, cone, problem and settings
+PREFOS_V1_LIB), built from /projects/p53143/tqd3850/PreFOS-general (its headers: env
+PREFOS_V1_INCLUDE). The structures follow that tree's include/PreFOS/PreFOS.h and
+DependentRows.h; the CSR, cone, problem and settings
 layouts are copied from PreFOS-general/tests/differential_prefos.py and the statistics
 layout was generated from the header. test_prefos_v1_layout.py compares sizes and offsets
 with the header when a C compiler is available.
@@ -40,7 +41,7 @@ import scipy.sparse as sp
 from models import CONE_TYPES, Cone, Model, canonical_csr
 
 DEFAULT_LIBRARY = "/scratch/tqd3850/chainsdp-release/prefos-sos-cpu/libPreFOS.so"
-HEADER_DIR = "/projects/p53143/tqd3850/PreFOS-general/include"
+HEADER_DIR = os.environ.get("PREFOS_V1_INCLUDE", "/projects/p53143/tqd3850/PreFOS-general/include")
 
 STATUS = {
     0: "ok",

@@ -55,6 +55,12 @@ Libraries and how to point elsewhere:
 | PreFOS 2 | `/scratch/tqd3850/prefos-v2/release/libPreFOS.so` | `PREFOS2_LIB`, `--prefos2-lib` |
 | PSLP | `/scratch/tqd3850/prefos-v2/pslp/libPSLP.so` | `PSLP_LIB`, `--pslp-lib` |
 | PreFOS v1 | `/scratch/tqd3850/chainsdp-release/prefos-sos-cpu/libPreFOS.so` | `PREFOS_V1_LIB`, `--v1-lib` |
+| PreFOS v1 headers (layout tests) | `/projects/p53143/tqd3850/PreFOS-general/include` | `PREFOS_V1_INCLUDE` |
+
+The corpus lists name models where they live on Quest. On another machine, copy them
+under one root with their absolute paths (`$ROOT/projects/p53143/...`) and set
+`PREFOS_DATA_ROOT=$ROOT`: a listed path that does not exist is read from its copy under the
+root when the copy exists (`models.data_path`).
 
 `prefos2.Library()` never fails: `available` says whether the presolve path is exported,
 `complete` whether every header function is, and `reason()` lists what is missing.
