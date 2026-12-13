@@ -77,9 +77,9 @@ typedef struct
     bool conic;  /* the workspace has direct cones */
     bool affine; /* it has live rows of G */
     /* The rule's scratch (State), all zero between calls: */
-    int32_t *slot;     /* [n]: 1 + index in cols, 0 for a column no plan touches */
-    uint8_t *flags;    /* [m]: waves joined, and PF_QUEUED */
-    uint8_t *g_flags;  /* [rows of G], the same, for rows of G */
+    int32_t *slot;    /* [n]: 1 + index in cols, 0 for a column no plan touches */
+    uint8_t *flags;   /* [m]: waves joined, and PF_QUEUED */
+    uint8_t *g_flags; /* [rows of G], the same, for rows of G */
     /* The rows queued in this call, as in the waves: each wave is the rows queued
      * while the one before it ran, which follow it here. */
     PfIntVec *queued;
