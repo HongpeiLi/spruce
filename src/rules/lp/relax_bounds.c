@@ -63,8 +63,8 @@ typedef struct
 } Proof;
 
 /* The contribution of column j with coefficient a, given the sides in `removed`. */
-static PfContribution contribution(const PfWorkspace *ws, int32_t j, double a,
-                                   uint8_t removed)
+static inline PfContribution contribution(const PfWorkspace *ws, int32_t j, double a,
+                                          uint8_t removed)
 {
     PfColTag tag = ws->col_tag[j];
     if (removed & bit(PF_LOWER)) tag |= PF_COL_LOWER_INF;
