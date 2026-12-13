@@ -7,11 +7,15 @@
  * that is exactly 0: one pass over the row checks that every box column takes a
  * bound exactly 0 at the row's extreme toward s (pf_forcing_box), stopping at the
  * first that does not; then the slices of the row, that each is supported toward s.
- * Each slice that exposes a coordinate face gives a plan restrict_cone(k, EXPOSED
- * (i, s)); the plans of one row touch disjoint cones, and each checks the row again
- * when it commits, so the second sees the row the first left. A row of one entry
- * with sides exactly [0, 0] on an SOC or RSOC tail coordinate or POW z gives a
- * SECTION, one plan per cone for the rows of a run.
+ * Each slice that exposes a coordinate face is an exposure of its cone; the
+ * exposures of one cone in a run give one plan restrict_cone(k, EXPOSED) over their
+ * rows, whose face is the intersection of theirs (σ the sum of their slices): the
+ * diagonal rows X_ii <= 0 of a PSD cone collapse it at once, and the collapse
+ * repairs exactly where faces taken one by one may not. When the rows do not prove
+ * the intersection together (pf_exposed_face), each row is planned alone. Each plan
+ * checks its rows again when it commits, so a later one sees what an earlier left.
+ * A row of one entry with sides exactly [0, 0] on an SOC or RSOC tail coordinate or
+ * POW z gives a SECTION, one plan per cone for the rows of a run.
  *
  * Any forcing row restricts every cone it exposes, v1's singleton faces included
  * (Σ_k X^(k)_αα = 0 over several Gram matrices, u_1 + u_2 <= 0 over two RSOC axes).
@@ -32,12 +36,22 @@ static bool enabled(const PfOptions *o)
     return o->rule_cone_faces != 0.0;
 }
 
+/* A slice that exposes a face: its cone, its row and side (pf_exposed_entry), and
+ * whether the face is a collapse. */
+typedef struct
+{
+    int32_t cone, entry, order;
+    bool collapse;
+} Exposure;
+
 typedef struct
 {
     PfRuleState base;
     PfRowSlices slices;
     int32_t *index; /* a PSD face's I */
     int64_t index_capacity;
+    Exposure *exposure; /* this run's */
+    int64_t count, capacity;
 } State;
 
 static void release(PfRuleState *state)
@@ -45,6 +59,7 @@ static void release(PfRuleState *state)
     State *s = (State *) state;
     pf_row_slices_free(&s->slices);
     free(s->index);
+    free(s->exposure);
     free(s);
 }
 
@@ -118,7 +133,7 @@ static PfFaceKind face_of(const PfWorkspace *ws, State *s, int32_t t, PfSide sid
     return pf_geometry_face(&shape, slice, sign, s->index, work).kind;
 }
 
-/* The faces row i exposes on its side `side`, one plan per cone; false when the
+/* The faces row i exposes on its side `side`, an exposure per cone; false when the
  * side forces nothing. */
 static bool expose(const PfContext *ctx, State *s, int32_t i, PfSide side)
 {
@@ -129,16 +144,74 @@ static bool expose(const PfContext *ctx, State *s, int32_t i, PfSide side)
         ctx->plans->failed = ctx->plans->failed || failed;
         return false;
     }
-    const bool proper = ctx->options->proper_faces != 0.0;
     for (int32_t t = 0; t < s->slices.count && !failed; ++t)
     {
         const PfFaceKind face = face_of(ws, s, t, side, &failed);
-        if (face == PF_FACE_NONE || (!proper && face != PF_FACE_COLLAPSE)) continue;
-        const PfConeProof proof = {PF_RESTRICT_EXPOSED, i, side, 0, NULL};
-        pf_plan_restrict_cone(ctx->plans, s->slices.cone[t], &proof);
+        if (face == PF_FACE_NONE) continue;
+        if (pf_grow((void **) &s->exposure, &s->capacity, s->count + 1,
+                    sizeof(Exposure)) != PF_OK)
+        {
+            failed = true;
+            break;
+        }
+        s->exposure[s->count] =
+            (Exposure){s->slices.cone[t], pf_exposed_entry(i, side),
+                       (int32_t) s->count, face == PF_FACE_COLLAPSE};
+        ++s->count;
     }
     ctx->plans->failed = ctx->plans->failed || failed;
     return true;
+}
+
+static int by_cone(const void *a, const void *b)
+{
+    const Exposure *x = a, *y = b;
+    if (x->cone != y->cone) return x->cone < y->cone ? -1 : 1;
+    return (x->order > y->order) - (x->order < y->order);
+}
+
+/* One exposure alone: a collapse always, a proper face with proper_faces. */
+static void plan_one(const PfContext *ctx, const Exposure *e)
+{
+    if (ctx->options->proper_faces == 0.0 && !e->collapse) return;
+    const int32_t i = e->entry >= 0 ? e->entry : -1 - e->entry;
+    const PfConeProof proof = {PF_RESTRICT_EXPOSED, i,
+                               e->entry >= 0 ? PF_UPPER : PF_LOWER, 0, NULL};
+    pf_plan_restrict_cone(ctx->plans, e->cone, &proof);
+}
+
+/* The exposures of each cone together, or one by one when together they prove
+ * nothing (or, without proper_faces, no collapse). */
+static void plan_exposures(const PfContext *ctx, State *s)
+{
+    Exposure *e = s->exposure;
+    const int64_t n = s->count;
+    if (n > 1) qsort(e, (size_t) n, sizeof(Exposure), by_cone);
+    PfIntVec entries = {0};
+    for (int64_t t = 0; t < n && !ctx->plans->failed;)
+    {
+        int64_t end = t + 1;
+        while (end < n && e[end].cone == e[t].cone) ++end;
+        bool together = false;
+        if (end - t > 1)
+        {
+            entries.count = 0;
+            for (int64_t u = t; u < end; ++u)
+                if (pf_int_push(&entries, e[u].entry) != PF_OK)
+                    ctx->plans->failed = true;
+            const PfConeProof proof = {PF_RESTRICT_EXPOSED, -1, PF_UPPER,
+                                       (int32_t) entries.count, entries.data};
+            const PfFaceKind face =
+                ctx->plans->failed ? PF_FACE_NONE
+                                   : pf_exposed_face(ctx->ws, e[t].cone, &proof);
+            together = face != PF_FACE_NONE && (ctx->options->proper_faces != 0.0 ||
+                                                face == PF_FACE_COLLAPSE);
+            if (together) pf_plan_restrict_cone(ctx->plans, e[t].cone, &proof);
+        }
+        for (int64_t u = t; !together && u < end; ++u) plan_one(ctx, &e[u]);
+        t = end;
+    }
+    pf_int_free(&entries);
 }
 
 /* ---- Sections ----------------------------------------------------------- */
@@ -205,6 +278,7 @@ static void find(const PfContext *ctx)
         return;
     }
     int64_t n = 0;
+    s->count = 0;
     for (int64_t t = 0; t < ctx->n_rows && !ctx->plans->failed; ++t)
     {
         const int32_t i = ctx->rows[t];
@@ -219,6 +293,7 @@ static void find(const PfContext *ctx)
         else if (!(upper && expose(ctx, s, i, PF_UPPER)) && lower)
             expose(ctx, s, i, PF_LOWER);
     }
+    plan_exposures(ctx, s);
     sections(ctx, found, n);
     free(found);
 }

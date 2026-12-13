@@ -35,6 +35,12 @@ static inline bool pf_column_empty(const PfWorkspace *ws, int32_t j)
            pf_ws_col_affine_len(ws, j) == 0;
 }
 
+/* The face an EXPOSED proof would reduce cone k to, checked as restrict_cone does
+ * (restrict_cone.c); PF_FACE_NONE when it proves none. A rule asks before it plans
+ * rows together. */
+PfFaceKind pf_exposed_face(const PfWorkspace *ws, int32_t k,
+                           const PfConeProof *proof);
+
 /* Whether row r of G is identically zero: no entry and h_r exactly 0. */
 static inline bool pf_affine_zero(const PfWorkspace *ws, int32_t r)
 {
@@ -167,6 +173,13 @@ typedef struct
 
 /* Adds cone k unless it is in; false when memory runs out. */
 bool pf_cone_set_add(PfConeSet *set, int32_t cones, int32_t k);
+
+/* Whether cone k is in the set: one read, so that a loop over candidates skips the
+ * coordinates of the cones it has met (a split or restriction reports them all). */
+static inline bool pf_cone_set_has(const PfConeSet *set, int32_t k)
+{
+    return k < set->mark_capacity && set->mark[k];
+}
 
 /* Empties the set (its marks), keeping its storage. */
 void pf_cone_set_clear(PfConeSet *set);

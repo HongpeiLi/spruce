@@ -77,8 +77,10 @@ static bool gather(const PfContext *ctx, PfConeSet *set)
     for (int64_t t = 0; ok && t < ctx->n_affine_rows; ++t)
     {
         const int32_t r = ctx->affine_rows[t];
-        if (pf_ws_affine_live(ws, r) && pf_ws_affine_len(ws, r) == 0)
-            ok = add_psd(ws, set, pf_cone_of_row(&ws->cones, r));
+        const int32_t k = pf_cone_of_row(&ws->cones, r);
+        if (k >= 0 && !pf_cone_set_has(set, k) && pf_ws_affine_live(ws, r) &&
+            pf_ws_affine_len(ws, r) == 0)
+            ok = add_psd(ws, set, k);
     }
     return ok;
 }

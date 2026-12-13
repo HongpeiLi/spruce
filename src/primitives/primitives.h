@@ -216,7 +216,9 @@ typedef enum
     PF_RESTRICT_REDUNDANT    /* the extents of the rows of G lie inside the cone */
 } PfRestrictForm;
 
-/* The proof of a restriction. EXPOSED: row `row` of A and its side `side`.
+/* The proof of a restriction. EXPOSED: row `row` of A and its side `side`, or
+ * several rows that each expose a face of cone k, their list naming each with its
+ * side (pf_exposed_entry), which expose the intersection.
  * STRUCTURAL: rows of G of cone k, each without an entry and with h exactly 0, whose
  * unit vectors sum to a σ in K* that exposes the face. SECTION: per coordinate, a
  * row of A of one entry with sides exactly 0 (a direct cone) or an identically zero
@@ -238,6 +240,13 @@ typedef struct
  * zero, else moved to A as equalities); orthant ones leave the cone (bounds 0, or
  * rows of A); the rest is the reduced cone, which keeps the index k. */
 PfStatus pf_restrict_cone(PfWorkspace *ws, int32_t k, const PfConeProof *proof);
+
+/* An entry of an EXPOSED list: i for the upper side of row i, -1 - i for its lower
+ * side. */
+static inline int32_t pf_exposed_entry(int32_t i, PfSide side)
+{
+    return side == PF_UPPER ? i : -1 - i;
+}
 
 /* restrict_cone ORTHANT of every live affine orthant cone: the last step of the
  * build, before any rule runs (design §6.6, §6.7). */

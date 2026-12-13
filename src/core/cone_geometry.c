@@ -255,17 +255,20 @@ PF_HD static void sort_ints(int32_t *a, int32_t n)
 /* The matrix indices a PSD slice touches. pair holds the indices i >= j of each
  * entry, decoded once; idx (sorted) is NULL for a dense slice, whose touched index t
  * is t; pos[t] is the position of index t in I, the indices with a positive
- * diagonal, or -1. */
+ * diagonal, or -1. A sparse slice that passes touches only I (below), so its idx is
+ * I and pos[t] = t; map, when the scratch holds one, takes an index to its place in
+ * idx (-1 outside), and a search does otherwise. */
 typedef struct
 {
     int32_t k, n_index, n_off;
-    const int32_t *pair, *idx;
+    const int32_t *pair, *idx, *map;
     int32_t *pos;
 } PsdIndices;
 
 PF_HD static int32_t psd_local(const PsdIndices *g, int32_t i)
 {
     if (!g->idx) return i;
+    if (g->map) return g->map[i];
     int32_t lo = 0, hi = g->k - 1;
     while (lo < hi)
     {
@@ -278,60 +281,78 @@ PF_HD static int32_t psd_local(const PsdIndices *g, int32_t i)
     return lo;
 }
 
+/* The place of index i in idx, or -1 when the slice does not touch it. */
+PF_HD static int32_t psd_find(const PsdIndices *g, int32_t i)
+{
+    const int32_t t = psd_local(g, i);
+    return t >= 0 && t < g->k && (!g->idx || g->idx[t] == i) ? t : -1;
+}
+
 /* Collects the touched indices and I. Fails, exactly, on a nonfinite or negative
- * diagonal entry and on an off-diagonal entry in a row whose diagonal is zero. */
+ * diagonal entry and on an off-diagonal entry in a row whose diagonal is zero, the
+ * signs before anything is sorted: a sparse slice sorts its positive diagonals
+ * alone (O(n log n) in the diagonal entries, O(1) per other entry when the order is
+ * at most 2n + 4, a search otherwise), and an off-diagonal entry outside I x I
+ * fails. */
 PF_HD static bool psd_indices(const PfConeShape *cone, PfSlice s, double sign,
                               int32_t *ints, PsdIndices *g)
 {
-    const int64_t n2 = 2 * (int64_t) s.n;
     int32_t *pair = ints, k = 0;
     for (int32_t e = 0; e < s.n; ++e)
     {
         if (!isfinite(s.val[e])) return false;
         pf_geometry_psd_pair(slot_at(s, e), &pair[2 * e], &pair[2 * e + 1]);
+        if (pair[2 * e] == pair[2 * e + 1] && sign * s.val[e] < 0.0) return false;
     }
     g->pair = pair;
+    g->map = NULL;
+    g->n_off = 0;
     if (s.slot)
     {
-        int32_t *idx = ints + n2;
+        int32_t *idx = ints + 2 * (int64_t) s.n;
         for (int32_t e = 0; e < s.n; ++e)
-        {
-            if (s.val[e] == 0.0) continue;
-            idx[k++] = pair[2 * e];
-            if (pair[2 * e] != pair[2 * e + 1]) idx[k++] = pair[2 * e + 1];
-        }
+            if (pair[2 * e] == pair[2 * e + 1] && sign * s.val[e] > 0.0)
+                idx[k++] = pair[2 * e];
         sort_ints(idx, k);
         int32_t unique = 0;
         for (int32_t t = 0; t < k; ++t)
             if (unique == 0 || idx[t] != idx[unique - 1]) idx[unique++] = idx[t];
-        k = unique;
         g->idx = idx;
-        g->pos = ints + 2 * n2;
+        g->k = g->n_index = k = unique;
+        g->pos = ints + 3 * (int64_t) s.n;
+        for (int32_t t = 0; t < k; ++t) g->pos[t] = t;
+        if (cone->order <= 2 * (int64_t) s.n + 4)
+        {
+            int32_t *map = ints + 4 * (int64_t) s.n;
+            for (int32_t i = 0; i < cone->order; ++i) map[i] = -1;
+            for (int32_t t = 0; t < k; ++t) map[idx[t]] = t;
+            g->map = map;
+        }
+        for (int32_t e = 0; e < s.n; ++e)
+        {
+            const int32_t i = pair[2 * e], j = pair[2 * e + 1];
+            if (s.val[e] == 0.0 || i == j) continue;
+            if (psd_find(g, i) < 0 || psd_find(g, j) < 0) return false;
+            ++g->n_off;
+        }
+        return true;
     }
-    else
-    {
-        k = cone->order;
-        g->idx = NULL;
-        g->pos = ints + n2;
-    }
+    k = cone->order;
+    g->idx = NULL;
+    g->pos = ints + 2 * (int64_t) s.n;
     g->k = k;
     for (int32_t t = 0; t < k; ++t) g->pos[t] = -1;
     for (int32_t e = 0; e < s.n; ++e)
-    {
-        const double v = sign * s.val[e];
-        if (pair[2 * e] != pair[2 * e + 1] || v == 0.0) continue;
-        if (v < 0.0) return false;
-        g->pos[psd_local(g, pair[2 * e])] = -2;
-    }
+        if (pair[2 * e] == pair[2 * e + 1] && sign * s.val[e] > 0.0)
+            g->pos[pair[2 * e]] = -2;
     g->n_index = 0;
     for (int32_t t = 0; t < k; ++t)
         if (g->pos[t] == -2) g->pos[t] = g->n_index++;
-    g->n_off = 0;
     for (int32_t e = 0; e < s.n; ++e)
     {
         const int32_t i = pair[2 * e], j = pair[2 * e + 1];
         if (s.val[e] == 0.0 || i == j) continue;
-        if (g->pos[psd_local(g, i)] < 0 || g->pos[psd_local(g, j)] < 0) return false;
+        if (g->pos[i] < 0 || g->pos[j] < 0) return false;
         ++g->n_off;
     }
     return true;

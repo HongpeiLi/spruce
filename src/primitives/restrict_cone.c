@@ -19,7 +19,11 @@
  *               supported toward s, and its slice on direct cone k, negated for a
  *               lower side, is a σ in K* that exposes a coordinate face (§7's
  *               table, pf_geometry_face). Meeting the side puts each slice at zero,
- *               so x_k lies in K ∩ σ^⊥.
+ *               so x_k lies in K ∩ σ^⊥. Several rows, each with its side and each
+ *               proved so, expose the intersection of their faces, the coordinates
+ *               zero on any of them zero (each face is K ∩ {x_Z = 0}); σ is the sum
+ *               of their slices, whose face must be that one, so that a collapse
+ *               proved row by row repairs as one.
  *   STRUCTURAL  rows of G of affine cone k without entries and with h exactly 0:
  *               σ = Σ e_r, in K*, exposes the face.
  *   SECTION     SOC or RSOC tail coordinates, or POW z, are zero: held by a row of
@@ -52,9 +56,11 @@
  *   (r, 0)...      each, in the order of their rows of A
  *   ORTHANT ends here. The other forms go on:
  *   (R, 0) (r, 0)...             rows of G removed, identically zero
- *   (row, side)                  EXPOSED: the proof row of A; -1 otherwise
- *   (snapshot, face)             EXPOSED: the snapshot of the proof row
- *   (n, sign) (slot, value)...   σ = sign * slice, n entries (EXPOSED, STRUCTURAL)
+ *   (P, face)                    EXPOSED: its P proof rows (0 otherwise); the face
+ *   (row, side) (snapshot, 0)... EXPOSED: each proof row of A, with its side and
+ *                                its snapshot
+ *   (n, sign) (slot, value)...   σ = sign * slice, n entries (EXPOSED, STRUCTURAL):
+ *                                the row's slice, or the sum of the signed slices
  *   (n, 0) (i, 0)...             the face's index set I (PSD)
  *   (n, 0) (r, 0)...             STRUCTURAL: the rows of G of σ
  *   (Z, 0) Z columns             the direct coordinates that left at 0
@@ -68,7 +74,7 @@
  * its gradient so that its cone multiplier is 0. The cone's multiplier S = -z_K
  * (-ẑ_K) then lies in the dual of the face, not always in K*: the repair (design
  * §10) adds the least λ >= 0 with S + λσ in K* to the proof's multiplier, y_i of
- * the exposing row (its other columns absorbing -λ a_il through its snapshot) or
+ * each exposing row (its other columns absorbing -λ a_il through its snapshot) or
  * ẑ_r of the rows of G of σ, which no stationarity reads (they are empty). The
  * side and bounds of the proof are exactly 0, so λ changes neither objective nor
  * complementarity. A collapse (σ interior) always has one; a proper face only where
@@ -99,6 +105,10 @@ typedef struct
     double *sigma_val, sign;
     PfFace face;
     int32_t *index;
+    /* EXPOSED: the proof rows and their sides */
+    int32_t n_proof;
+    int32_t *proof_row;
+    PfSide *proof_side;
 } Restriction;
 
 static void release(Restriction *r)
@@ -108,6 +118,8 @@ static void release(Restriction *r)
     free(r->sigma_slot);
     free(r->sigma_val);
     free(r->index);
+    free(r->proof_row);
+    free(r->proof_side);
 }
 
 static PfStatus prepare(const PfWorkspace *ws, int32_t k, Restriction *r)
@@ -139,41 +151,182 @@ static bool face_roles(Restriction *r, PfGeometryWork work)
     return true;
 }
 
-/* EXPOSED (i, side): the box columns at bounds exactly 0, every slice supported
- * toward the side, and the slice on cone k exposing a coordinate face. */
-static PfStatus exposed(const PfWorkspace *ws, int32_t k, const PfConeProof *proof,
-                        Restriction *r)
+/* Row `row` of an EXPOSED proof and its side: `row` and `side` alone when count is
+ * 0, else entry t of the list (pf_exposed_entry). */
+static void exposed_row(const PfConeProof *proof, int32_t t, int32_t *row,
+                        PfSide *side)
 {
-    const int32_t i = proof->row;
-    if (ws->cones.cone[k].affine || i < 0 || i >= ws->m ||
-        !pf_forcing_box(ws, i, proof->side))
-        return PF_REJECTED;
-    PfRowSlices slices = {0};
-    PfStatus status = pf_row_slices(ws, i, &slices);
-    const double sign = proof->side == PF_UPPER ? 1.0 : -1.0;
-    bool found = false;
-    for (int32_t t = 0; status == PF_OK && t < slices.count; ++t)
+    if (proof->count == 0)
     {
-        const int32_t cone = slices.cone[t];
-        const PfConeShape shape = pf_cone_shape(ws, cone);
-        const PfSlice slice = pf_row_slice(&slices, t);
-        const PfGeometryWork work = pf_row_slices_work(&slices, &shape, slice.n);
+        *row = proof->row;
+        *side = proof->side;
+        return;
+    }
+    const int32_t e = proof->rows[t];
+    *row = e >= 0 ? e : -1 - e;
+    *side = e >= 0 ? PF_UPPER : PF_LOWER;
+}
+
+/* Row i forcing toward `side`: its box columns at bounds exactly 0, every slice
+ * supported toward the side; *at receives its slice on cone k. */
+static PfStatus forcing(const PfWorkspace *ws, int32_t k, int32_t i, PfSide side,
+                        PfRowSlices *slices, int32_t *at)
+{
+    *at = -1;
+    if (i < 0 || i >= ws->m || !pf_forcing_box(ws, i, side)) return PF_REJECTED;
+    PfStatus status = pf_row_slices(ws, i, slices);
+    const double sign = side == PF_UPPER ? 1.0 : -1.0;
+    for (int32_t t = 0; status == PF_OK && t < slices->count; ++t)
+    {
+        const PfConeShape shape = pf_cone_shape(ws, slices->cone[t]);
+        const PfSlice slice = pf_row_slice(slices, t);
+        const PfGeometryWork work = pf_row_slices_work(slices, &shape, slice.n);
         if (!work.ints)
             status = PF_NO_MEMORY;
         else if (pf_geometry_dual(&shape, slice, sign, work) == PF_DUAL_UNCERTIFIED)
             status = PF_REJECTED;
-        else if (cone == k)
+        else if (slices->cone[t] == k)
+            *at = t;
+    }
+    return status == PF_OK && *at < 0 ? PF_REJECTED : status;
+}
+
+typedef struct
+{
+    int32_t slot, order;
+    double val;
+} Term;
+
+static int by_slot(const void *a, const void *b)
+{
+    const Term *x = a, *y = b;
+    if (x->slot != y->slot) return x->slot < y->slot ? -1 : 1;
+    return (x->order > y->order) - (x->order < y->order);
+}
+
+/* Several proof rows: each forcing, each slice on k exposing a face; the face is
+ * their intersection, whose zero coordinates are those zero on any (each face is K
+ * ∩ {x_Z = 0}, and these faces imply no other zero). σ, the sum of the signed
+ * slices, must expose exactly it: its face gives the roles and the repair's σ.
+ * Rejected when it does not (its sum rounded) or when a row repeats. */
+static PfStatus exposed_rows(const PfWorkspace *ws, int32_t k,
+                             const PfConeProof *proof, Restriction *r)
+{
+    const int32_t dim = r->shape.dim, n = proof->count;
+    uint8_t *zero = calloc((size_t) dim, sizeof(uint8_t));
+    Term *terms = NULL;
+    int64_t count = 0, capacity = 0;
+    PfRowSlices slices = {0};
+    PfStatus status = zero ? PF_OK : PF_NO_MEMORY;
+    for (int32_t t = 0; status == PF_OK && t < n; ++t)
+    {
+        int32_t i, at;
+        PfSide side;
+        exposed_row(proof, t, &i, &side);
+        for (int32_t u = 0; u < t; ++u)
+            if (r->proof_row[u] == i) status = PF_REJECTED;
+        if (status == PF_OK) status = forcing(ws, k, i, side, &slices, &at);
+        if (status != PF_OK) break;
+        r->proof_row[t] = i;
+        r->proof_side[t] = side;
+        const double sign = side == PF_UPPER ? 1.0 : -1.0;
+        const PfSlice slice = pf_row_slice(&slices, at);
+        const PfGeometryWork work = pf_row_slices_work(&slices, &r->shape, slice.n);
+        if (!work.ints || pf_grow((void **) &terms, &capacity, count + slice.n,
+                                  sizeof(Term)) != PF_OK)
         {
-            r->n_sigma = slice.n;
-            memcpy(r->sigma_slot, slice.slot, (size_t) slice.n * sizeof(int32_t));
-            memcpy(r->sigma_val, slice.val, (size_t) slice.n * sizeof(double));
-            r->sign = sign;
-            found = face_roles(r, work);
-            if (!found) status = PF_REJECTED;
+            status = PF_NO_MEMORY;
+            break;
         }
+        const PfFace face = pf_geometry_face(&r->shape, slice, sign, r->index, work);
+        if (face.kind == PF_FACE_NONE)
+        {
+            status = PF_REJECTED;
+            break;
+        }
+        for (int32_t s = 0; s < dim; ++s)
+            if (pf_geometry_role(&r->shape, &face, r->index, s) == PF_ROLE_ZERO)
+                zero[s] = 1;
+        for (int32_t e = 0; e < slice.n; ++e, ++count)
+            terms[count] =
+                (Term){slice.slot[e], (int32_t) count, sign * slice.val[e]};
+    }
+    if (status == PF_OK)
+    {
+        /* σ: the terms by slot, summed in the order of the rows */
+        if (count > 1) qsort(terms, (size_t) count, sizeof(Term), by_slot);
+        r->n_sigma = 0;
+        for (int64_t e = 0; e < count;)
+        {
+            double sum = 0.0;
+            const int32_t slot = terms[e].slot;
+            for (; e < count && terms[e].slot == slot; ++e) sum += terms[e].val;
+            if (sum == 0.0) continue;
+            r->sigma_slot[r->n_sigma] = slot;
+            r->sigma_val[r->n_sigma++] = sum;
+        }
+        r->sign = 1.0;
+        PfRowSlices scratch = {0};
+        const PfGeometryWork work =
+            pf_row_slices_work(&scratch, &r->shape, r->n_sigma);
+        if (!work.ints)
+            status = PF_NO_MEMORY;
+        else if (!face_roles(r, work))
+            status = PF_REJECTED;
+        for (int32_t s = 0; status == PF_OK && s < dim; ++s)
+            if ((r->role[s] == PF_ROLE_ZERO) != (zero[s] != 0)) status = PF_REJECTED;
+        pf_row_slices_free(&scratch);
     }
     pf_row_slices_free(&slices);
-    return status == PF_OK && !found ? PF_REJECTED : status;
+    free(zero);
+    free(terms);
+    return status;
+}
+
+/* EXPOSED: one proof row, its slice on cone k the σ; or several (exposed_rows). */
+static PfStatus exposed(const PfWorkspace *ws, int32_t k, const PfConeProof *proof,
+                        Restriction *r)
+{
+    if (ws->cones.cone[k].affine || proof->count < 0) return PF_REJECTED;
+    r->n_proof = proof->count > 0 ? proof->count : 1;
+    r->proof_row = malloc((size_t) r->n_proof * sizeof(int32_t));
+    r->proof_side = malloc((size_t) r->n_proof * sizeof(PfSide));
+    if (!r->proof_row || !r->proof_side) return PF_NO_MEMORY;
+    if (proof->count > 1) return exposed_rows(ws, k, proof, r);
+    int32_t at;
+    exposed_row(proof, 0, &r->proof_row[0], &r->proof_side[0]);
+    PfRowSlices slices = {0};
+    PfStatus status =
+        forcing(ws, k, r->proof_row[0], r->proof_side[0], &slices, &at);
+    if (status == PF_OK)
+    {
+        const PfSlice slice = pf_row_slice(&slices, at);
+        const PfGeometryWork work = pf_row_slices_work(&slices, &r->shape, slice.n);
+        r->n_sigma = slice.n;
+        memcpy(r->sigma_slot, slice.slot, (size_t) slice.n * sizeof(int32_t));
+        memcpy(r->sigma_val, slice.val, (size_t) slice.n * sizeof(double));
+        r->sign = r->proof_side[0] == PF_UPPER ? 1.0 : -1.0;
+        if (!work.ints)
+            status = PF_NO_MEMORY;
+        else if (!face_roles(r, work))
+            status = PF_REJECTED;
+    }
+    pf_row_slices_free(&slices);
+    return status;
+}
+
+PfFaceKind pf_exposed_face(const PfWorkspace *ws, int32_t k,
+                           const PfConeProof *proof)
+{
+    if (k < 0 || k >= ws->cones.count || !ws->cones.cone[k].live ||
+        proof->form != PF_RESTRICT_EXPOSED)
+        return PF_FACE_NONE;
+    Restriction r;
+    PfStatus status = prepare(ws, k, &r);
+    if (status == PF_OK) status = exposed(ws, k, proof, &r);
+    const PfFaceKind kind = status == PF_OK ? r.face.kind : PF_FACE_NONE;
+    release(&r);
+    return kind;
 }
 
 /* The rows of a proof's list: `rows[count]`, or `row` alone. */
@@ -321,7 +474,7 @@ static void record_rows(PfWorkspace *ws, const int32_t *coords, const Restrictio
 }
 
 static void record(PfWorkspace *ws, int32_t k, const PfConeProof *proof,
-                   const Restriction *r, int32_t snapshot)
+                   const Restriction *r, const int32_t *snapshot)
 {
     PfTape *tape = ws->tape;
     const PfConeInfo *cone = &ws->cones.cone[k];
@@ -330,9 +483,13 @@ static void record(PfWorkspace *ws, int32_t k, const PfConeProof *proof,
         proof->form == PF_RESTRICT_EXPOSED || proof->form == PF_RESTRICT_STRUCTURAL;
     record_cone(tape, cone, coords, k, proof->form, face ? r->role : NULL);
     record_rows(ws, coords, r, cone->affine);
-    const bool row = proof->form == PF_RESTRICT_EXPOSED;
-    pf_tape_push(tape, row ? proof->row : -1, row ? (double) proof->side : 0.0);
-    pf_tape_push(tape, row ? snapshot : -1, face ? (double) r->face.kind : 0.0);
+    const int32_t n_proof = proof->form == PF_RESTRICT_EXPOSED ? r->n_proof : 0;
+    pf_tape_push(tape, n_proof, face ? (double) r->face.kind : 0.0);
+    for (int32_t t = 0; t < n_proof; ++t)
+    {
+        pf_tape_push(tape, r->proof_row[t], (double) r->proof_side[t]);
+        pf_tape_push(tape, snapshot[t], 0.0);
+    }
     pf_tape_push(tape, face ? r->n_sigma : 0, r->sign);
     for (int32_t t = 0; face && t < r->n_sigma; ++t)
         pf_tape_push(tape, r->sigma_slot[t], r->sigma_val[t]);
@@ -458,14 +615,20 @@ PfStatus pf_restrict_cone(PfWorkspace *ws, int32_t k, const PfConeProof *proof)
                 break;
         }
     }
+    int32_t *snapshot = NULL;
+    if (status == PF_OK && r.n_proof > 0)
+    {
+        snapshot = malloc((size_t) r.n_proof * sizeof(int32_t));
+        if (!snapshot) status = PF_NO_MEMORY;
+        for (int32_t t = 0; snapshot && t < r.n_proof; ++t)
+            snapshot[t] = pf_snapshot_row(ws, r.proof_row[t]);
+    }
     if (status == PF_OK)
     {
-        const int32_t snapshot = proof->form == PF_RESTRICT_EXPOSED
-                                     ? pf_snapshot_row(ws, proof->row)
-                                     : -1;
         record(ws, k, proof, &r, snapshot);
         status = ws->tape->failed ? PF_NO_MEMORY : apply(ws, k, &r);
     }
+    free(snapshot);
     release(&r);
     return status;
 }
@@ -494,12 +657,11 @@ typedef struct
     bool affine;
     const int32_t *coord, *moved_row, *removed_row;
     /* the forms but ORTHANT */
-    int32_t proof_row, snapshot, n_sigma, n_rows, zero;
-    PfSide side;
+    int32_t n_proof, n_sigma, n_rows, zero;
     PfFace face;
     double sign;
-    const int32_t *sigma_slot, *index, *rows;
-    const double *sigma_val;
+    const int32_t *proof, *sigma_slot, *index, *rows; /* proof: (row, snapshot)... */
+    const double *proof_side, *sigma_val;             /* at the rows' entries */
     int64_t columns; /* the entry of the first zero column */
 } RestrictRecord;
 
@@ -524,15 +686,16 @@ static RestrictRecord decode(const PfRecord *r)
     d.removed = r->idx[at];
     d.removed_row = r->idx + at + 1;
     at += 1 + d.removed;
-    d.proof_row = r->idx[at];
-    d.side = (PfSide) r->val[at];
-    d.snapshot = r->idx[at + 1];
-    d.face.kind = (PfFaceKind) r->val[at + 1];
-    d.n_sigma = r->idx[at + 2];
-    d.sign = r->val[at + 2];
-    d.sigma_slot = r->idx + at + 3;
-    d.sigma_val = r->val + at + 3;
-    at += 3 + d.n_sigma;
+    d.n_proof = r->idx[at];
+    d.face.kind = (PfFaceKind) r->val[at];
+    d.proof = r->idx + at + 1;
+    d.proof_side = r->val + at + 1;
+    at += 1 + 2 * (int64_t) d.n_proof;
+    d.n_sigma = r->idx[at];
+    d.sign = r->val[at];
+    d.sigma_slot = r->idx + at + 1;
+    d.sigma_val = r->val + at + 1;
+    at += 1 + d.n_sigma;
     d.face.n_index = r->idx[at];
     d.index = r->idx + at + 1;
     at += 1 + d.face.n_index;
@@ -565,7 +728,7 @@ static void undo_primal(const PfRecord *record, PfRecoverState *s)
     }
 }
 
-/* Adds λ to the multiplier of the proof: y_i of the exposing row, its columns
+/* Adds λ to the multiplier of the proof: y_i of each exposing row, its columns
  * absorbing -λ a_il through its snapshot, or ẑ_r of the rows of σ. */
 static void add_to_proof(const PfRecord *record, const RestrictRecord *d,
                          PfRecoverState *s, double lambda)
@@ -575,10 +738,14 @@ static void add_to_proof(const PfRecord *record, const RestrictRecord *d,
         for (int32_t t = 0; t < d->n_rows; ++t) s->affine_z[d->rows[t]] -= lambda;
         return;
     }
-    const double dy = d->side == PF_UPPER ? lambda : -lambda;
-    s->y[d->proof_row] += dy;
-    const PfLine row = pf_record_line(record, d->snapshot);
-    for (int64_t p = 0; p < row.len; ++p) s->z[row.idx[p]] -= dy * row.val[p];
+    for (int32_t t = 0; t < d->n_proof; ++t)
+    {
+        const double dy =
+            (PfSide) d->proof_side[2 * t] == PF_UPPER ? lambda : -lambda;
+        s->y[d->proof[2 * t]] += dy;
+        const PfLine row = pf_record_line(record, d->proof[2 * t + 1]);
+        for (int64_t p = 0; p < row.len; ++p) s->z[row.idx[p]] -= dy * row.val[p];
+    }
 }
 
 /* The repair (design §10): the least λ >= 0 with S + λσ in K*, S = -z_K or -ẑ_K

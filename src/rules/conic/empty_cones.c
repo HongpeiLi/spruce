@@ -58,7 +58,9 @@ static void find(const PfContext *ctx)
     {
         const int32_t j = ctx->cols[t];
         const int32_t k = pf_cone_of_col(&ws->cones, j);
-        if (k < 0 || !pf_ws_col_live(ws, j) || !pf_column_empty(ws, j)) continue;
+        if (k < 0 || pf_cone_set_has(cones, k) || !pf_ws_col_live(ws, j) ||
+            !pf_column_empty(ws, j))
+            continue;
         if (!pf_cone_set_add(cones, ws->cones.count, k))
         {
             ctx->plans->failed = true;

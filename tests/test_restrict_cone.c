@@ -7,8 +7,10 @@
  * type, direct (EXPOSED, from a forcing row) and affine (STRUCTURAL, from zero rows
  * of G), in PRIMAL, PRIMAL_DUAL, FARKAS and RAY; the repair, which the tests force
  * by moving the multiplier of the proof to zero in the reduced point, succeeding,
- * failing, and skipped for face normals; SECTION and EMPTY for their cone types,
- * direct and affine; and the preconditions that reject. */
+ * failing, and skipped for face normals; several rows that expose faces of one cone
+ * together, their intersection (a collapse from faces that are proper one by one);
+ * SECTION and EMPTY for their cone types, direct and affine; and the preconditions
+ * that reject. */
 
 #include "conic_fixture.h"
 #include "primitives/coordinates.h"
@@ -471,6 +473,197 @@ static int psd_repair_fails(void)
     return 0;
 }
 
+/* ---- Rows together ------------------------------------------------------- */
+
+/* Rows σ_r'x <= 0 that each expose a face of one cone, with planted multipliers
+ * y_r; together they expose the intersection, a collapse when the faces alone are
+ * proper (PSD diagonals, RSOC u and v, POW x and y). */
+typedef struct
+{
+    const char *name;
+    PreFOSConeType type;
+    int32_t dim, order;
+    double alpha;
+    int32_t rows;
+    double sigma[3][6], y[3], x[6], S[6];
+    PfFaceKind face;
+    int32_t kept;
+} RowsCase;
+
+static const RowsCase rows_cases[] = {
+    {"psd diagonals",
+     PREFOS_PSD,
+     6,
+     3,
+     0,
+     3,
+     {{1, 0, 0, 0, 0, 0}, {0, 0, 1, 0, 0, 0}, {0, 0, 0, 0, 0, 1}},
+     {3, 2, 1},
+     {0},
+     {2, 0.5 * R2, 1.5, 0.3 * R2, -0.2 * R2, 1},
+     PF_FACE_COLLAPSE,
+     0},
+    {"psd two diagonals",
+     PREFOS_PSD,
+     6,
+     3,
+     0,
+     2,
+     {{1, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 1}},
+     {2, 1},
+     {0, 0, 1.5, 0, 0, 0},
+     {1, 0, 0, 0.5 * R2, 0, 1},
+     PF_FACE_PSD,
+     0},
+    {"rsoc u and v",
+     PREFOS_RSOC,
+     4,
+     0,
+     0,
+     2,
+     {{1, 0, 0, 0}, {0, 1, 0, 0}},
+     {2, 1},
+     {0},
+     {1, 2, 0.5, -0.5},
+     PF_FACE_COLLAPSE,
+     0},
+    {"exp y and z",
+     PREFOS_EXP,
+     3,
+     0,
+     0,
+     2,
+     {{0, 1, 0}, {0, 0, 1}},
+     {2, 1},
+     {-1, 0, 0},
+     {0, 1, 2},
+     PF_FACE_EXP_YZ,
+     0},
+    {"pow x and y",
+     PREFOS_POW,
+     3,
+     0,
+     0.35,
+     2,
+     {{1, 0, 0}, {0, 1, 0}},
+     {1, 1},
+     {0},
+     {1, 1, 0.3},
+     PF_FACE_COLLAPSE,
+     0},
+};
+
+#define N_ROWS_CASES ((int32_t) (sizeof(rows_cases) / sizeof(rows_cases[0])))
+
+/* The cone's coordinates 0 .. dim - 1 and a free column f. The rows σ_r'x <= 0;
+ * PRIMAL_DUAL a row l'x + x_f = rhs; FARKAS u'x >= 1 with u = Σ y_r σ_r - S; RAY
+ * the cost -1 on x_f. */
+static void rows_model(Conic *t, const RowsCase *c, PreFOSRecovery kind, Point *p)
+{
+    const int32_t d = c->dim, n = d + 1, f = d, P = c->rows;
+    double A[4 * C_MAX] = {0}, rl[4], ru[4];
+    memset(p, 0, sizeof(*p));
+    for (int32_t r = 0; r < P; ++r)
+    {
+        for (int32_t s = 0; s < d; ++s) A[r * n + s] = c->sigma[r][s];
+        rl[r] = -INFINITY, ru[r] = 0.0;
+        p->y[r] = c->y[r];
+    }
+    for (int32_t s = 0; s < d; ++s) p->z[s] = -c->S[s];
+    if (kind == PREFOS_FARKAS)
+    {
+        for (int32_t s = 0; s < d; ++s)
+        {
+            A[P * n + s] = -c->S[s];
+            for (int32_t r = 0; r < P; ++r) A[P * n + s] += c->y[r] * c->sigma[r][s];
+        }
+        rl[P] = 1.0, ru[P] = INFINITY;
+        p->y[P] = -1.0;
+    }
+    else if (kind != PREFOS_RAY)
+    {
+        double rhs = 0.3;
+        for (int32_t s = 0; s < d; ++s)
+        {
+            A[P * n + s] = link_weight(s);
+            rhs += link_weight(s) * c->x[s];
+        }
+        A[P * n + f] = 1.0;
+        rl[P] = ru[P] = rhs;
+        p->y[P] = 0.7;
+    }
+    for (int32_t s = 0; s < d; ++s) p->x[s] = kind == PREFOS_FARKAS ? 0.0 : c->x[s];
+    p->x[f] = kind == PREFOS_RAY ? 1.0 : kind == PREFOS_FARKAS ? 0.0 : 0.3;
+    conic_init(t, kind == PREFOS_RAY ? P : P + 1, n, A, rl, ru);
+    const PreFOSCone cone = conic_cone(c->type, d, c->order, c->alpha);
+    int32_t index[C_MAX];
+    for (int32_t s = 0; s < d; ++s) index[s] = s;
+    conic_direct(t, 1, &cone, index);
+    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_PRIMAL) conic_plant_costs(t, p);
+    if (kind == PREFOS_RAY) t->c[f] = -1.0;
+}
+
+static int rows_case(const RowsCase *c, PreFOSRecovery kind, bool move)
+{
+    Fixture f;
+    Point planted;
+    rows_model(&f.t, c, kind, &planted);
+    CHECK(fixture_open(&f) == 0);
+    int32_t entries[3];
+    for (int32_t r = 0; r < c->rows; ++r) entries[r] = pf_exposed_entry(r, PF_UPPER);
+    const PfConeProof proof = {PF_RESTRICT_EXPOSED, -1, PF_UPPER, c->rows, entries};
+    CHECK(pf_exposed_face(f.ws, 0, &proof) == c->face);
+    CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
+    CHECK(declares(&f, c->face));
+    CHECK(c->kept == 0 ? !f.ws->cones.cone[0].live
+                       : f.ws->cones.cone[0].dim == c->kept);
+    CHECK(round_trip(&f, kind, &planted, move ? 0 : -1, false) == 0);
+    CHECK(!f.failed);
+    /* the repair raises every proof row by λ, the moved one from 0 */
+    if (move) CHECK(f.out.y[0] > 0.0 && f.out.y[1] > c->y[1] - 1e-12);
+    fixture_close(&f);
+    return 0;
+}
+
+static int rows_together(void)
+{
+    const PreFOSRecovery kinds[] = {PREFOS_PRIMAL, PREFOS_PRIMAL_DUAL, PREFOS_FARKAS,
+                                    PREFOS_RAY};
+    for (int32_t k = 0; k < N_ROWS_CASES; ++k)
+    {
+        const RowsCase *c = &rows_cases[k];
+        for (int32_t t = 0; t < 4; ++t)
+            if (rows_case(c, kinds[t], false) != 0)
+            {
+                fprintf(stderr, "  rows %s, recovery %d\n", c->name, (int) kinds[t]);
+                return 1;
+            }
+        if (rows_case(c, PREFOS_PRIMAL_DUAL, true) != 0 ||
+            rows_case(c, PREFOS_FARKAS, true) != 0)
+        {
+            fprintf(stderr, "  rows %s, repaired\n", c->name);
+            return 1;
+        }
+    }
+    /* a row twice, a row off the cone, a row whose side is not 0: rejected */
+    Fixture f;
+    Point planted;
+    rows_model(&f.t, &rows_cases[0], PREFOS_PRIMAL_DUAL, &planted);
+    CHECK(fixture_open(&f) == 0);
+    const int32_t twice[] = {0, 0}, off[] = {0, 3}, lower[] = {0, -2};
+    const int32_t *lists[] = {twice, off, lower};
+    for (int32_t t = 0; t < 3; ++t)
+    {
+        const PfConeProof proof = {PF_RESTRICT_EXPOSED, -1, PF_UPPER, 2, lists[t]};
+        CHECK(pf_exposed_face(f.ws, 0, &proof) == PF_FACE_NONE);
+        CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_REJECTED);
+        CHECK(f.tape.count == 0 && f.ws->cones.cone[0].dim == 6 &&
+              pf_ws_check(f.ws));
+    }
+    fixture_close(&f);
+    return 0;
+}
+
 /* ---- Preconditions ------------------------------------------------------- */
 
 /* EXPOSED needs a side exactly 0, box columns at bounds exactly 0, every slice
@@ -805,6 +998,7 @@ int main(void)
     RUN(every_face, failures);
     RUN(repair_fails, failures);
     RUN(psd_repair_fails, failures);
+    RUN(rows_together, failures);
     RUN(exposed_rejects, failures);
     RUN(two_cones, failures);
     RUN(every_section, failures);

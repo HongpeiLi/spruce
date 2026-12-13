@@ -86,6 +86,9 @@ static void classify_cost(const PfWorkspace *ws, int32_t k, bool *dual, bool *ou
 static bool empty_index(const PfWorkspace *ws, const int32_t *coords, int32_t order,
                         int32_t i)
 {
+    /* the diagonal first: it is in a row or has a cost far more often */
+    const int32_t d = coords[pf_geometry_psd_slot(i, i)];
+    if (!pf_column_empty(ws, d) || !pf_exact_zero(ws->c[d])) return false;
     for (int32_t j = 0; j < order; ++j)
     {
         const int32_t x = coords[pf_geometry_psd_slot(i, j)];
@@ -133,8 +136,14 @@ PfEmptyKind pf_cone_empty(const PfWorkspace *ws, int32_t k, uint8_t *role)
     {
         index = malloc((size_t) shape.order * sizeof(bool));
         if (!index) return PF_EMPTY_NONE;
+        bool some = false;
         for (int32_t i = 0; i < shape.order; ++i)
-            index[i] = empty_index(ws, coords, shape.order, i);
+            some = (index[i] = empty_index(ws, coords, shape.order, i)) || some;
+        if (!some)
+        {
+            free(index);
+            return PF_EMPTY_NONE;
+        }
     }
     bool any = false;
     for (int32_t s = 0; s < shape.dim; ++s)
@@ -175,8 +184,12 @@ int32_t pf_psd_blocks(const PfWorkspace *ws, int32_t k, int32_t *block)
         int32_t a = root(block, i);
         for (int32_t j = 0; j < i && components > 1; ++j)
         {
+            /* most rows of G of a sparse image are zero: test that first; most
+             * columns are not, and their roots come first */
+            if (cone->affine && pf_affine_zero(ws, row[j])) continue;
             const int32_t b = root(block, j);
-            if (a == b || pf_structural_zero(ws, cone->affine, row[j])) continue;
+            if (a == b || (!cone->affine && pf_zero_singleton(ws, row[j]) >= 0))
+                continue;
             /* the least index is the root */
             if (a < b)
                 block[b] = a;

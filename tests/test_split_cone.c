@@ -278,6 +278,41 @@ static int faces_rule(void)
     return 0;
 }
 
+/* The diagonal rows X_ii <= 0 of a PSD cone of order 3, each a proper face alone,
+ * plan one restriction together: a collapse, whose multipliers recover exactly
+ * (one by one, the last face's repair can fail where this one cannot). */
+static int faces_together(void)
+{
+    Conic t;
+    double A[4 * 7] = {0};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY, 1};
+    const double ru[] = {0, 0, 0, 1};
+    const int32_t diagonal[] = {0, 2, 5};
+    for (int32_t r = 0; r < 3; ++r) A[r * 7 + diagonal[r]] = 1.0;
+    for (int32_t s = 0; s < 7; ++s) A[3 * 7 + s] = s == 6 ? 1.0 : 0.5;
+    conic_init(&t, 4, 7, A, rl, ru);
+    for (int32_t s = 0; s < 6; ++s) t.c[s] = s == 1 || s == 4 ? R2 : -1.0;
+    const PreFOSCone cone = conic_cone(PREFOS_PSD, 6, 3, 0);
+    const int32_t index[] = {0, 1, 2, 3, 4, 5};
+    conic_direct(&t, 1, &cone, index);
+    PreFOSPresolver *p = NULL;
+    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
+    CHECK(prefos_presolve(p) == PREFOS_OK);
+    double v;
+    CHECK(prefos_stat(p, "cone_faces.steps", &v) == PREFOS_OK && v == 1.0);
+    CHECK(prefos_stat(p, "reduced_cones", &v) == PREFOS_OK && v == 0.0);
+    CHECK(prefos_stat(p, "reduced_columns", &v) == PREFOS_OK && v == 0.0);
+    Point out;
+    CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 0, &out) == PREFOS_OK);
+    PreFOSResiduals r;
+    CHECK(point_passes(&t.p, PREFOS_PRIMAL_DUAL, &out, &r));
+    int32_t count;
+    const PreFOSFace *faces;
+    CHECK(prefos_faces(p, &count, &faces) == PREFOS_OK && count == 0);
+    prefos_free(p);
+    return 0;
+}
+
 /* min x1 over RSOC (u, v, x1, x2), u <= 0, v = 1: no multiplier is attained; a
  * standard request returns PREFOS_NUMERICAL, primal and face normals succeed. */
 static int numerical(void)
@@ -427,6 +462,7 @@ int main(void)
     RUN(every_split, failures);
     RUN(no_split, failures);
     RUN(faces_rule, failures);
+    RUN(faces_together, failures);
     RUN(numerical, failures);
     RUN(empty_cones_rule, failures);
     RUN(zero_affine_rule, failures);

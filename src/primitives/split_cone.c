@@ -20,13 +20,17 @@
  *
  * Record:
  *
- *   (k, alpha) (order, blocks of order two or more) (dim, affine) (m, 0)
- *   (x, b)...        the coordinates in slot order; b their block, -1 for a cross
- *                    coordinate, -2 for a block of order one: of an affine cone,
- *                    these rows of G became the rows m, m + 1, ... of A, in slot
- *                    order, and the cross rows were removed
+ *   (k, alpha) (order, blocks of order two or more) (dim, affine) (m, out)
+ *   (x, b)...        the coordinates that leave, in slot order: b = -1 for a cross
+ *                    coordinate, -2 for a block of order one; of an affine cone,
+ *                    the latter rows of G became the rows m, m + 1, ... of A, in
+ *                    slot order, and the cross rows were removed. The coordinates
+ *                    that stay keep their columns and rows of G, and need nothing.
  *   (Z, 0) Z columns the direct cross coordinates, each with its row of one entry
  *                    (pf_record_zero_column)
+ *
+ * The work is one pass over the slots, which pf_ws_cone_split needs anyway, and
+ * the rest in the coordinates that leave.
  *
  * Inverses, all exact. PRIMAL and RAY: cross coordinates 0. DUAL: ẑ = 0 on the
  * cross rows of G and ẑ_r = y of its row for a moved one; a direct cross
@@ -48,13 +52,23 @@ enum
     SCALAR = -2 /* the diagonal of a block of order one */
 };
 
+/* A coordinate that leaves: its slot's coordinate, its fate, and for a direct
+ * cross one the row of one entry that holds it. */
+typedef struct
+{
+    int32_t x, fate, single;
+} Out;
+
 typedef struct
 {
     int32_t order, dim, blocks, big; /* blocks of order >= 2 */
     int32_t *block;                  /* per index */
     int32_t *size;                   /* per block: its order */
     int32_t *number;                 /* per block: its cone among the big ones */
-    int32_t *of_slot;                /* per slot: block number, CROSS or SCALAR */
+    int32_t *cone_order, *start;     /* per big block: order, first place in keep */
+    int32_t *keep;                   /* the slots kept, block by block */
+    Out *out;                        /* the coordinates that leave, in slot order */
+    int64_t n_out;
 } Split;
 
 static void release(Split *p)
@@ -62,10 +76,15 @@ static void release(Split *p)
     free(p->block);
     free(p->size);
     free(p->number);
-    free(p->of_slot);
+    free(p->cone_order);
+    free(p->start);
+    free(p->keep);
+    free(p->out);
 }
 
-/* The blocks of cone k and the fate of every slot; PF_REJECTED for one block. */
+/* The blocks of cone k, the slots each big one keeps (in slot order, which is the
+ * svec order of its indices) and the coordinates that leave; PF_REJECTED for one
+ * block. */
 static PfStatus partition(const PfWorkspace *ws, int32_t k, Split *p)
 {
     memset(p, 0, sizeof(*p));
@@ -77,19 +96,51 @@ static PfStatus partition(const PfWorkspace *ws, int32_t k, Split *p)
     p->block = malloc(order * sizeof(int32_t));
     p->size = calloc(order, sizeof(int32_t));
     p->number = malloc(order * sizeof(int32_t));
-    p->of_slot = malloc((size_t) p->dim * sizeof(int32_t));
-    if (!p->block || !p->size || !p->number || !p->of_slot) return PF_NO_MEMORY;
+    if (!p->block || !p->size || !p->number) return PF_NO_MEMORY;
     p->blocks = pf_psd_blocks(ws, k, p->block);
     if (p->blocks < 2) return PF_REJECTED;
     for (int32_t i = 0; i < p->order; ++i) ++p->size[p->block[i]];
     for (int32_t b = 0; b < p->blocks; ++b)
         p->number[b] = p->size[b] >= 2 ? p->big++ : -1;
-    for (int32_t i = 0, s = 0; i < p->order; ++i)
-        for (int32_t j = 0; j <= i; ++j, ++s)
+    /* the kept slots, as pf_ws_cone_split takes them */
+    const size_t big = (size_t) p->big + 1;
+    p->cone_order = malloc(big * sizeof(int32_t));
+    p->start = calloc(big, sizeof(int32_t));
+    int32_t *fill = malloc(big * sizeof(int32_t));
+    int64_t kept = 0;
+    for (int32_t b = 0; b < p->blocks; ++b)
+        if (p->number[b] >= 0) kept += (int64_t) p->size[b] * (p->size[b] + 1) / 2;
+    p->keep = malloc((size_t) (kept > 0 ? kept : 1) * sizeof(int32_t));
+    p->out = malloc((size_t) (p->dim - kept > 0 ? p->dim - kept : 1) * sizeof(Out));
+    if (!p->cone_order || !p->start || !fill || !p->keep || !p->out)
+    {
+        free(fill);
+        return PF_NO_MEMORY;
+    }
+    for (int32_t b = 0; b < p->blocks; ++b)
+        if (p->number[b] >= 0)
         {
-            const int32_t b = p->block[i];
-            p->of_slot[s] = b != p->block[j] ? CROSS : p->size[b] == 1 ? SCALAR : b;
+            p->cone_order[p->number[b]] = p->size[b];
+            p->start[p->number[b] + 1] = p->size[b] * (p->size[b] + 1) / 2;
         }
+    for (int32_t c = 0; c < p->big; ++c) p->start[c + 1] += p->start[c];
+    memcpy(fill, p->start, big * sizeof(int32_t));
+    const int32_t *coords = pf_cone_coords(&ws->cones, k);
+    for (int32_t i = 0, s = 0; i < p->order; ++i)
+    {
+        const int32_t b = p->block[i], n = p->number[b];
+        for (int32_t j = 0; j <= i; ++j, ++s)
+            if (b != p->block[j])
+                p->out[p->n_out++] = (Out){coords[s], CROSS, -1};
+            else if (n < 0)
+                p->out[p->n_out++] = (Out){coords[s], SCALAR, -1};
+            else
+                p->keep[fill[n]++] = s;
+    }
+    free(fill);
+    for (int64_t t = 0; !cone->affine && t < p->n_out; ++t)
+        if (p->out[t].fate == CROSS)
+            p->out[t].single = pf_zero_singleton(ws, p->out[t].x);
     return PF_OK;
 }
 
@@ -97,61 +148,23 @@ static void record(PfWorkspace *ws, int32_t k, const Split *p)
 {
     PfTape *tape = ws->tape;
     const PfConeInfo *cone = &ws->cones.cone[k];
-    const int32_t *coords = pf_cone_coords(&ws->cones, k);
     const bool affine = cone->affine;
     pf_tape_begin(tape, PF_REC_SPLIT_CONE);
     pf_tape_push(tape, k, cone->alpha);
     pf_tape_push(tape, p->order, (double) p->big);
     pf_tape_push(tape, p->dim, affine ? 1.0 : 0.0);
-    pf_tape_push(tape, ws->m, 0.0);
+    pf_tape_push(tape, ws->m, (double) p->n_out);
     int32_t cross = 0;
-    for (int32_t s = 0; s < p->dim; ++s)
+    for (int64_t t = 0; t < p->n_out; ++t)
     {
-        pf_tape_push(tape, coords[s], (double) p->of_slot[s]);
-        cross += p->of_slot[s] == CROSS;
+        pf_tape_push(tape, p->out[t].x, (double) p->out[t].fate);
+        cross += p->out[t].fate == CROSS;
     }
     pf_tape_push(tape, affine ? 0 : cross, 0.0);
-    for (int32_t s = 0; !affine && s < p->dim; ++s)
-        if (p->of_slot[s] == CROSS)
-            pf_record_zero_column(tape, ws, coords[s],
-                                  pf_zero_singleton(ws, coords[s]));
+    for (int64_t t = 0; !affine && t < p->n_out; ++t)
+        if (p->out[t].fate == CROSS)
+            pf_record_zero_column(tape, ws, p->out[t].x, p->out[t].single);
     pf_tape_end(tape);
-}
-
-/* The blocks of order two or more as pf_ws_cone_split takes them: their orders,
- * and their slots, which in slot order are the svec order of each block's indices
- * (the row-major lower triangle, indices increasing). */
-static PfStatus split(PfWorkspace *ws, int32_t k, const Split *p)
-{
-    const size_t big = (size_t) p->big + 1;
-    int32_t *order = malloc(big * sizeof(int32_t));
-    int32_t *start = calloc(big, sizeof(int32_t));
-    int32_t *fill = malloc(big * sizeof(int32_t));
-    int32_t *keep = malloc((size_t) p->dim * sizeof(int32_t));
-    PfStatus status = order && start && fill && keep ? PF_OK : PF_NO_MEMORY;
-    if (status == PF_OK)
-    {
-        for (int32_t b = 0; b < p->blocks; ++b)
-            if (p->number[b] >= 0)
-            {
-                order[p->number[b]] = p->size[b];
-                start[p->number[b] + 1] = p->size[b] * (p->size[b] + 1) / 2;
-            }
-        for (int32_t c = 0; c < p->big; ++c) start[c + 1] += start[c];
-        memcpy(fill, start, big * sizeof(int32_t));
-        for (int32_t s = 0; s < p->dim; ++s)
-            if (p->of_slot[s] >= 0) keep[fill[p->number[p->of_slot[s]]]++] = s;
-        if (p->big > 0)
-            pf_ws_cone_split(ws, k, p->big, order, start, keep);
-        else
-            pf_ws_cone_restrict(ws, k, 0, 0, NULL);
-        status = ws->failed ? PF_NO_MEMORY : PF_OK;
-    }
-    free(order);
-    free(start);
-    free(fill);
-    free(keep);
-    return status;
 }
 
 PfStatus pf_split_cone(PfWorkspace *ws, int32_t k)
@@ -166,37 +179,30 @@ PfStatus pf_split_cone(PfWorkspace *ws, int32_t k)
         return status;
     }
     const bool affine = ws->cones.cone[k].affine;
-    int32_t *old = malloc((size_t) p.dim * sizeof(int32_t));
-    int32_t *single = malloc((size_t) p.dim * sizeof(int32_t));
-    if (!old || !single)
-    {
-        free(old);
-        free(single);
-        release(&p);
-        return PF_NO_MEMORY;
-    }
-    memcpy(old, pf_cone_coords(&ws->cones, k), (size_t) p.dim * sizeof(int32_t));
-    for (int32_t s = 0; s < p.dim; ++s)
-        single[s] =
-            !affine && p.of_slot[s] == CROSS ? pf_zero_singleton(ws, old[s]) : -1;
     record(ws, k, &p);
     status = ws->tape->failed ? PF_NO_MEMORY : PF_OK;
-    for (int32_t s = 0; status == PF_OK && affine && s < p.dim; ++s)
-        if (p.of_slot[s] == SCALAR)
-            pf_ws_move_affine(ws, old[s], PF_AFFINE_AT_LEAST);
-        else if (p.of_slot[s] == CROSS)
-            pf_ws_remove_affine(ws, old[s]);
-    if (status == PF_OK && !ws->failed) status = split(ws, k, &p);
-    for (int32_t s = 0; status == PF_OK && !affine && s < p.dim; ++s)
-        if (p.of_slot[s] == SCALAR)
-            pf_ws_set_bound(ws, old[s], PF_LOWER, 0.0);
-        else if (p.of_slot[s] == CROSS)
+    for (int64_t t = 0; status == PF_OK && affine && t < p.n_out; ++t)
+        if (p.out[t].fate == SCALAR)
+            pf_ws_move_affine(ws, p.out[t].x, PF_AFFINE_AT_LEAST);
+        else
+            pf_ws_remove_affine(ws, p.out[t].x);
+    if (status == PF_OK && !ws->failed)
+    {
+        /* the blocks of order two or more; none, and the cone goes */
+        if (p.big > 0)
+            pf_ws_cone_split(ws, k, p.big, p.cone_order, p.start, p.keep);
+        else
+            pf_ws_cone_restrict(ws, k, 0, 0, NULL);
+    }
+    for (int64_t t = 0; status == PF_OK && !ws->failed && !affine && t < p.n_out;
+         ++t)
+        if (p.out[t].fate == SCALAR)
+            pf_ws_set_bound(ws, p.out[t].x, PF_LOWER, 0.0);
+        else
         {
-            pf_ws_remove_col(ws, old[s], PF_COL_FIXED);
-            pf_ws_remove_row(ws, single[s]);
+            pf_ws_remove_col(ws, p.out[t].x, PF_COL_FIXED);
+            pf_ws_remove_row(ws, p.out[t].single);
         }
-    free(old);
-    free(single);
     release(&p);
     return status == PF_OK && ws->failed ? PF_NO_MEMORY : status;
 }
@@ -205,22 +211,23 @@ PfStatus pf_split_cone(PfWorkspace *ws, int32_t k)
 
 typedef struct
 {
-    int32_t dim, first_row, zero;
+    int32_t first_row, zero;
+    int64_t out;
     bool affine;
     const int32_t *coord;
-    const double *of_slot;
+    const double *fate;
     int64_t columns;
 } SplitRecord;
 
 static SplitRecord decode(const PfRecord *r)
 {
     SplitRecord d;
-    d.dim = r->idx[2];
     d.affine = r->val[2] != 0.0;
     d.first_row = r->idx[3];
+    d.out = (int64_t) r->val[3];
     d.coord = r->idx + SPLIT_HEADER;
-    d.of_slot = r->val + SPLIT_HEADER;
-    const int64_t at = SPLIT_HEADER + d.dim;
+    d.fate = r->val + SPLIT_HEADER;
+    const int64_t at = SPLIT_HEADER + d.out;
     d.zero = r->idx[at];
     d.columns = at + 1;
     return d;
@@ -242,11 +249,9 @@ static void multipliers(const PfRecord *record, PfRecoverState *s, bool gradient
 {
     const SplitRecord d = decode(record);
     /* a moved row of G takes the multiplier of its row of A, a cross row 0 */
-    for (int32_t t = 0, moved = 0; d.affine && s->affine_z && t < d.dim; ++t)
-        if (d.of_slot[t] == SCALAR)
-            s->affine_z[d.coord[t]] = s->y[d.first_row + moved++];
-        else if (d.of_slot[t] == CROSS)
-            s->affine_z[d.coord[t]] = 0.0;
+    for (int64_t t = 0, moved = 0; d.affine && s->affine_z && t < d.out; ++t)
+        s->affine_z[d.coord[t]] =
+            d.fate[t] == SCALAR ? s->y[d.first_row + moved++] : 0.0;
     int64_t at = d.columns;
     for (int32_t t = 0; t < d.zero; ++t)
     {

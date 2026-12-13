@@ -158,7 +158,8 @@ static void gather(const PfContext *ctx, State *s)
     {
         const int32_t r = ctx->affine_rows[t];
         const int32_t k = pf_cone_of_row(&ws->cones, r);
-        if (k < 0 || !pf_ws_affine_live(ws, r) || pf_ws_affine_len(ws, r) > 0)
+        if (k < 0 || pf_cone_set_has(&s->psd, k) || !pf_ws_affine_live(ws, r) ||
+            pf_ws_affine_len(ws, r) > 0)
             continue;
         const PfConeShape shape = pf_cone_shape(ws, k);
         if (shape.type == PREFOS_PSD)
