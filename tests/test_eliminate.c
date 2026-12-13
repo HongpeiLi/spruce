@@ -528,6 +528,238 @@ static int rule_loose(void)
     return 0;
 }
 
+/* ---- Elimination with fill (interior point) ----------------------------- */
+
+extern const PfRule pf_rule_elimination_with_fill;
+
+/* The plans of one run of the rule with fill, under the interior-point preset with
+ * `rate` (elimination_fill) and `budget` (elimination_fill_budget), every line a
+ * candidate: their columns, rows and fill limits; the plans stay in *plans. */
+static int64_t run_fill(const Fixture *f, double rate, double budget, uint8_t *memo,
+                        PfPlans *plans, int32_t *cols, int32_t *rows,
+                        int32_t *limits)
+{
+    PfOptions options;
+    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    options.elimination_fill = rate;
+    options.elimination_fill_budget = budget;
+    int32_t all_rows[T_MAX], all_cols[T_MAX];
+    for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
+    for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
+    *plans = (PfPlans){0};
+    const PfContext ctx = {f->ws,    &options, all_rows, all_cols, f->ws->m,
+                           f->ws->n, plans,    NULL,     NULL,     0,
+                           0,        memo,     NULL};
+    pf_rule_elimination_with_fill.find(&ctx);
+    int64_t count = 0;
+    for (int64_t s = 0; s < plans->n_steps; ++s)
+        if (plans->steps[s].kind == PF_STEP_ELIMINATE)
+        {
+            cols[count] = plans->steps[s].a;
+            rows[count] = plans->steps[s].b;
+            limits[count++] = plans->steps[s].c;
+        }
+    return count;
+}
+
+/* `copies` times, on columns 5k to 5k + 4 and rows 4k to 4k + 3: x_5k free and
+ *   row 4k:          x_5k + p x_5k+1 + x_5k+2 + x_5k+3 = 1
+ *   rows 4k+1..4k+3: x_5k + w x_5k+4 <= 3
+ * the others in [0, 1]. Eliminating x_5k through row 4k copies x_5k+1..x_5k+3
+ * into the three other rows (+6) and removes row 4k (-4): it grows the problem by
+ * 2, which a rate of 1/2 (2 for the row of 4) pays for. */
+static void fill_problem(TestProblem *t, int copies, double p, double w)
+{
+    double A[T_MAX * T_MAX] = {0}, rl[T_MAX], ru[T_MAX], cl[T_MAX], cu[T_MAX],
+                     c[T_MAX] = {0};
+    const int32_t m = 4 * copies, n = 5 * copies;
+    for (int k = 0; k < copies; ++k)
+    {
+        const int32_t i = 4 * k, j = 5 * k;
+        A[i * n + j] = 1, A[i * n + j + 1] = p,
+                  A[i * n + j + 2] = A[i * n + j + 3] = 1;
+        rl[i] = ru[i] = 1;
+        for (int32_t r = i + 1; r < i + 4; ++r)
+        {
+            A[r * n + j] = 1, A[r * n + j + 4] = w;
+            rl[r] = -INFINITY, ru[r] = 3;
+        }
+        cl[j] = -INFINITY, cu[j] = INFINITY;
+        for (int32_t q = j + 1; q < j + 5; ++q) cl[q] = 0, cu[q] = 1;
+    }
+    test_problem(t, m, n, A, rl, ru, cl, cu, c);
+}
+
+/* A pair that grows the problem by 2 removes a free column and its row: refused
+ * by elimination, proposed with fill limit 2 by the rule with fill once the
+ * allowance (rate times the row's 4 entries) covers it; the primitive takes it,
+ * nnz(A) grows by exactly 2. Below the allowance at any budget, the refusal is a
+ * fact about the coefficients: the memo keeps it. Only the interior-point preset
+ * runs the rule. */
+static int fill_accepted(void)
+{
+    Fixture f;
+    fill_problem(&f.t, 1, 1.0, 1.0);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
+    CHECK(proposed(&f, cols, rows) == 0);
+    uint8_t memo[T_MAX] = {0};
+    PfPlans plans;
+    CHECK(run_fill(&f, 0.25, 1.0, memo, &plans, cols, rows, limits) == 0);
+    pf_plans_free(&plans);
+    CHECK(memo[0] == 1); /* REFUSED */
+    memset(memo, 0, sizeof(memo));
+    CHECK(run_fill(&f, 0.5, 1.0, memo, &plans, cols, rows, limits) == 1);
+    CHECK(cols[0] == 0 && rows[0] == 0 && limits[0] == 2);
+    const int64_t nnz = f.ws->A.nnz;
+    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(f.ws->A.nnz == nnz + 2 && !pf_ws_row_live(f.ws, 0) &&
+          !pf_ws_col_live(f.ws, 0));
+    pf_plans_free(&plans);
+    PfOptions options;
+    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    CHECK(pf_rule_elimination_with_fill.enabled(&options) &&
+          options.elimination_fill > 0);
+    pf_options_preset(&options, PREFOS_PRESET_FIRST_ORDER);
+    CHECK(!pf_rule_elimination_with_fill.enabled(&options) &&
+          options.elimination_fill == 0.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* The budget: two copies, 20 entries, each pair growing the problem by 2. With
+ * room for 3 the first pair takes 2 and the second, refused for the budget alone,
+ * is not remembered: with room for both, both go. */
+static int fill_budget(void)
+{
+    Fixture f;
+    fill_problem(&f.t, 2, 1.0, 1.0);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
+    uint8_t memo[T_MAX] = {0};
+    PfPlans plans;
+    CHECK(run_fill(&f, 1.0, 3.0 / 20.0, memo, &plans, cols, rows, limits) == 1);
+    CHECK(cols[0] == 0 && limits[0] == 2 && memo[5] == 0);
+    pf_plans_free(&plans);
+    CHECK(run_fill(&f, 1.0, 4.0 / 20.0, memo, &plans, cols, rows, limits) == 2);
+    CHECK(cols[0] == 0 && cols[1] == 5 && limits[0] == 2 && limits[1] == 2);
+    pf_plans_free(&plans);
+    close_fixture(&f);
+    return 0;
+}
+
+/* The pivot guards hold whatever the allowance: a pivot below nm.pivot of its row
+ * (p = 200), substitution coefficients beyond nm.growth (p = 70: 72 > 64), and an
+ * entry written below nm.pivot of its row's largest (w = 200: the copies, of size
+ * 1, join rows whose largest is 200), which elimination without fill admits down
+ * to nm.tiny. x0 is remembered refused, and no other column is screened. */
+static int fill_guards(void)
+{
+    const double p[] = {200, 70, 1}, w[] = {1, 1, 200};
+    for (int k = 0; k < 3; ++k)
+    {
+        Fixture f;
+        fill_problem(&f.t, 1, p[k], w[k]);
+        CHECK(open_fixture(&f) == 0);
+        int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
+        uint8_t memo[T_MAX] = {0};
+        PfPlans plans;
+        const int64_t n =
+            run_fill(&f, 1000.0, 1.0, memo, &plans, cols, rows, limits);
+        for (int64_t t = 0; t < n; ++t) CHECK(cols[t] != 0 && limits[t] == 0);
+        CHECK(memo[0] == 1);
+        pf_plans_free(&plans);
+        close_fixture(&f);
+    }
+    return 0;
+}
+
+/* Only a column free in the input earns the allowance: with bounds [-100, 100],
+ * which row 0 implies (x0 in [-2, 1]), x0 is implied free and the pair the same,
+ * but the rule with fill does not screen it, at any rate; without them it
+ * proposes the pair (fill_accepted). */
+static int fill_free_only(void)
+{
+    Fixture f;
+    fill_problem(&f.t, 1, 1.0, 1.0);
+    f.t.col_lo[0] = -100, f.t.col_hi[0] = 100;
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_implied_free(f.ws, 0));
+    int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
+    uint8_t memo[T_MAX] = {0};
+    PfPlans plans;
+    CHECK(run_fill(&f, 1000.0, 1.0, memo, &plans, cols, rows, limits) == 0);
+    CHECK(memo[0] == 0);
+    pf_plans_free(&plans);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Fill in Q: x0 also has Q_00 = 1, and the substitution writes the clique of x1,
+ * x2, x3 into Q: its upper triangle goes from 1 entry to 6 (9 in the workspace's
+ * full pattern). An allowance that covers A (+2) but not Q refuses the pair through
+ * Q, which the memo does not follow; one that covers both proposes it with the fill
+ * of both, 7, as its limit, and the primitive agrees at commit. */
+static int fill_q(void)
+{
+    Fixture f;
+    fill_problem(&f.t, 1, 1.0, 1.0);
+    double Q[25] = {0};
+    Q[0] = 1;
+    test_quadratic(&f.t, Q);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
+    uint8_t memo[T_MAX] = {0};
+    PfPlans plans;
+    CHECK(run_fill(&f, 0.5, 1.0, memo, &plans, cols, rows, limits) == 0);
+    CHECK(memo[0] == 0);
+    pf_plans_free(&plans);
+    CHECK(run_fill(&f, 4.0, 1.0, memo, &plans, cols, rows, limits) == 1);
+    const int64_t a = f.ws->A.nnz, q = f.ws->Q.nnz;
+    CHECK(cols[0] == 0 && limits[0] == 7);
+    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(f.ws->A.nnz == a + 2 && q == 1 && f.ws->Q.nnz == 9);
+    pf_plans_free(&plans);
+    close_fixture(&f);
+    return 0;
+}
+
+/* A count through the columns of row i (by_columns): x0 free in five equalities,
+ *   row 0:     x0 + x1 + x2 = 1
+ *   row 1..4:  x0 + x_2r+1 + x_2r+2 = 1
+ * the others in [0, 1]. Every row is read when the pairs of x0 are screened; then
+ * the columns of row 0 (2 entries) read less than its other rows (12), and the
+ * count goes through them. Each other row gains x1 and x2 and loses x0 (+4), row 0
+ * goes (-3): the pair grows the problem by 1, its fill limit, which the commit
+ * confirms. */
+static int fill_through_columns(void)
+{
+    Fixture f;
+    double A[5 * 11] = {0}, rl[5], ru[5], cl[11], cu[11], c[11] = {0};
+    A[0] = A[1] = A[2] = 1;
+    for (int32_t r = 1; r < 5; ++r)
+        A[r * 11] = A[r * 11 + 2 * r + 1] = A[r * 11 + 2 * r + 2] = 1;
+    for (int32_t r = 0; r < 5; ++r) rl[r] = ru[r] = 1;
+    cl[0] = -INFINITY, cu[0] = INFINITY;
+    for (int32_t q = 1; q < 11; ++q) cl[q] = 0, cu[q] = 1;
+    test_problem(&f.t, 5, 11, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
+    uint8_t memo[T_MAX] = {0};
+    PfPlans plans;
+    CHECK(run_fill(&f, 0.25, 1.0, memo, &plans, cols, rows, limits) == 0);
+    pf_plans_free(&plans);
+    memset(memo, 0, sizeof(memo));
+    CHECK(run_fill(&f, 0.5, 1.0, memo, &plans, cols, rows, limits) == 1);
+    CHECK(cols[0] == 0 && rows[0] == 0 && limits[0] == 1);
+    const int64_t nnz = f.ws->A.nnz;
+    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(f.ws->A.nnz == nnz + 1 && !pf_ws_row_live(f.ws, 0));
+    pf_plans_free(&plans);
+    close_fixture(&f);
+    return 0;
+}
+
 /* ---- Planted problems --------------------------------------------------- */
 
 static uint64_t next_random(uint64_t *s)
@@ -830,6 +1062,12 @@ int main(void)
     RUN(rule_order, failures);
     RUN(rule_memo, failures);
     RUN(rule_loose, failures);
+    RUN(fill_accepted, failures);
+    RUN(fill_budget, failures);
+    RUN(fill_guards, failures);
+    RUN(fill_free_only, failures);
+    RUN(fill_q, failures);
+    RUN(fill_through_columns, failures);
     RUN(planted, failures);
     RUN(through_api, failures);
     return failures != 0;

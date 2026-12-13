@@ -180,6 +180,9 @@ static PfStatus run_level(PfRun *run, PfLevel level, int64_t *committed)
         {
             const PfStatus status = run_rule(run, r, committed);
             if (status != PF_OK) return status;
+            /* a STALLED rule's commit could preempt what the levels before find
+             * next: it ends the round, and the loop starts again (design §9) */
+            if (level == PF_STALLED && *committed > 0) break;
         }
     return PF_OK;
 }
