@@ -79,19 +79,16 @@ static State *state_of(const PfContext *ctx)
 
 /* Whether each slice of row i is supported toward `side`: below (σ in K*) for an
  * upper side, above for a lower one, by conic-support's cache at the row's epoch
- * (pf_support_slices, design §6.8), which tests each slice once per epoch; then the
- * slices grouped by cone in s->slices, which face_of classifies. Returns false when
- * a slice is not supported that way, or on a failed allocation (*failed). */
+ * (pf_support_supported, design §6.8), which tests the slices in order once per
+ * epoch and stops at the first that is not; then the slices grouped by cone in
+ * s->slices, which face_of classifies. Returns false when a slice is not supported
+ * that way, or on a failed allocation (*failed). */
 static bool supported_toward(const PfWorkspace *ws, int32_t i, PfSide side, State *s,
                              bool *failed)
 {
-    const PfSliceInfo *info;
-    const int32_t n = pf_support_slices(ws, false, i, false, &info);
-    const unsigned need = side == PF_UPPER ? PF_SUPPORT_BELOW : PF_SUPPORT_ABOVE;
-    for (int32_t t = 0; t < n; ++t)
-        if (!(info[t].flags & need)) return false;
-    if (pf_row_slices(ws, i, &s->slices) != PF_OK ||
-        (n == 0 && s->slices.count > 0)) /* the cache had no memory */
+    if (!pf_support_supported(ws, false, i, side == PF_UPPER ? PF_LOWER : PF_UPPER))
+        return false;
+    if (pf_row_slices(ws, i, &s->slices) != PF_OK)
     {
         *failed = true;
         return false;
