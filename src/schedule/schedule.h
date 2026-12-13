@@ -14,6 +14,7 @@ typedef struct
 {
     const char *name;
     int64_t calls, plans, steps, rejected;
+    int64_t nonzeros; /* of A and G, net, that its commits removed */
     double seconds;
 } PfRuleStats;
 

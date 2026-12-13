@@ -11,7 +11,10 @@ convention (see solve.py). run_pipeline then does
     HiGHS for QPs) -> postsolve -> audit on the original
     -> compare the recovered objective with the direct solve
 
-and returns one flat record (a dict ready for JSON).
+and returns one flat record (a dict ready for JSON). When the reduced solve proves the
+model infeasible or unbounded with a certificate (Clarabel's), the certificate is
+recovered (PreFOS 2: FARKAS or RAY) and audited on the original model (check_certificate,
+the certificate_* fields).
 
 PSLP takes LPs only; on any other model its oracle is unavailable.
 
@@ -49,7 +52,8 @@ import scipy.sparse as sp
 
 import prefos2
 import prefos_v1
-from audit import audit, chainsdp_audit, chainsdp_form, relative_difference
+from audit import (audit, certificate_passes, chainsdp_audit, chainsdp_form, farkas_audit,
+                   ray_audit, relative_difference)
 from models import Model, canonical_csr
 from solve import solve_model
 
@@ -219,6 +223,13 @@ class PresolveRun:
         x, y, z = self.postsolve(x, y, z)
         return x, y, z, None
 
+    def recover_certificate(self, solution):
+        """The certificate of the reduced solve in the original model: for 'infeasible'
+        a Farkas certificate {"y", "z", "affine_z"}, for 'unbounded' a ray {"x"}; with
+        the faces its normals belong to (prefos2 faces), or None for standard ones.
+        Runs that cannot recover certificates raise NotImplementedError."""
+        raise NotImplementedError(f"{self.name} does not recover certificates")
+
     def close(self):
         pass
 
@@ -238,6 +249,11 @@ class IdentityRun(PresolveRun):
 
     def postsolve(self, x, y, z):
         return x, y, z
+
+    def recover_certificate(self, solution):
+        if solution.status == "unbounded":
+            return {"x": solution.ray}, None
+        return dict(solution.certificate), None
 
     def postsolve_conic(self, x, y, z, affine_z=None):
         x, y, z = self.postsolve(x, y, z)
@@ -422,6 +438,25 @@ class PreFOS2Run(PresolveRun):
                                        tolerance=self.tolerance)
         return point["x"], point["y"], point["z"], point.get("affine_z")
 
+    def recover_certificate(self, solution):
+        """FARKAS or RAY through prefos_recover; a Farkas certificate that standard
+        multipliers cannot carry past a face (UNAVAILABLE, NUMERICAL) is recovered
+        once more with face normals, for prefos_evaluate_faces."""
+        if solution.status == "unbounded":
+            point = self.presolver.recover(x=solution.ray, kind=prefos2.Recovery.RAY,
+                                           tolerance=self.tolerance)
+            return {"x": point["x"]}, None
+        c = solution.certificate
+        args = dict(y=c["y"], z=c["z"], affine_z=c.get("affine_z"),
+                    kind=prefos2.Recovery.FARKAS, tolerance=self.tolerance)
+        try:
+            return self.presolver.recover(**args), None
+        except RuntimeError:
+            if not self.presolver.library.has("prefos_faces"):
+                raise
+            point = self.presolver.recover(face_normals=True, **args)
+            return point, self.presolver.faces()
+
     def close(self):
         if getattr(self, "presolver", None):
             self.presolver.close()
@@ -543,6 +578,59 @@ def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance
 
 def _audit_fields(result):
     return {f"audit_{key}": value for key, value in result.as_dict().items()}
+
+
+def _certificate_measures(model, certificate, faces=None, library=None):
+    """farkas_audit or ray_audit of a certificate on ``model``; normals of faces go to
+    prefos_evaluate_faces of ``library``, its independent verification, which knows
+    faces."""
+    if "x" in certificate:
+        return ray_audit(model, certificate["x"])
+    if faces is None:
+        return farkas_audit(model, certificate["y"], certificate["z"],
+                            certificate.get("affine_z"))
+    measures = prefos2.evaluate(library, model, kind=prefos2.Recovery.FARKAS,
+                                y=certificate["y"], z=certificate["z"],
+                                affine_z=certificate.get("affine_z"), faces=faces)
+    return {"residual": measures["dual_residual"],
+            "cone_residual": measures["dual_cone_residual"],
+            "value": measures["certificate_value"]}
+
+
+def check_certificate(run, model, reduced, solution, tolerance):
+    """Recovers the certificate of an infeasible or unbounded reduced solve and audits
+    it on the original model, and the reduced one on the reduced model. Returns the
+    record's certificate_* fields: certificate_kind ('farkas' or 'ray'),
+    certificate_variant ('standard' or 'face'), the measures of farkas_audit or
+    ray_audit (certificate_residual, _cone_residual, _value; certificate_reduced_* for
+    the reduced certificate), certificate_passed, and certificate_error when the run
+    cannot recover it. Empty when the solve gave no certificate."""
+    if solution.status == "infeasible" and solution.certificate is not None:
+        kind, given = "farkas", solution.certificate
+    elif solution.status == "unbounded" and solution.ray is not None:
+        kind, given = "ray", {"x": solution.ray}
+    else:
+        return {}
+    fields = {"certificate_kind": kind}
+    reduced_measures = _certificate_measures(reduced, given)
+    fields.update({f"certificate_reduced_{k}": v for k, v in reduced_measures.items()})
+    fields["certificate_reduced_passed"] = certificate_passes(reduced_measures, tolerance)
+    try:
+        start = time.perf_counter()
+        certificate, faces = run.recover_certificate(solution)
+        fields["certificate_seconds"] = time.perf_counter() - start
+    except NotImplementedError as error:
+        fields["certificate_error"] = f"unsupported: {error}"
+        return fields
+    except Exception as error:  # a failed recovery is a result
+        fields.update(certificate_error=f"recovery: {error!r}", certificate_passed=False)
+        return fields
+    library = getattr(getattr(run, "presolver", None), "library", None)
+    measures = _certificate_measures(model, certificate, faces, library)
+    fields["certificate_variant"] = "standard" if faces is None else "face"
+    fields.update({f"certificate_{k}": v for k, v in measures.items()})
+    fields["certificate_passed"] = certificate_passes(measures, tolerance)
+    return fields
 
 
 def run_pipeline(oracle, model, reference=None, solve_options=None, objective_tolerance=1e-6,
@@ -667,7 +755,21 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
             elif solution.status == "time_limit":
                 record.update(outcome="timeout", error="reduced solve hit the time limit")
             elif solution.status in INFEASIBLE_STATUSES and reference_infeasible:
-                record.update(outcome="pass", error=None)
+                # A certificate of the reduced solve must survive recovery: one that the
+                # recovery breaks fails, one already off on the reduced model is the
+                # solver's.
+                certificate = check_certificate(run, model, reduced, solution,
+                                                audit_tolerance)
+                record.update(certificate)
+                passed = certificate.get("certificate_passed", True)
+                if oracle.name == "none" or passed:
+                    record.update(outcome="pass", error=None)
+                elif not certificate.get("certificate_reduced_passed"):
+                    record.update(outcome="inaccurate", error="the reduced certificate "
+                                  "fails its own audit")
+                else:
+                    record.update(outcome="fail", error=certificate.get(
+                        "certificate_error", "the recovered certificate fails the audit"))
             elif not settled:
                 record.update(outcome="unsolved",
                               error=f"reduced solve: {solution.status}; "

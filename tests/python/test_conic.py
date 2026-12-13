@@ -23,9 +23,11 @@ sys.path.insert(0, str(HERE))
 
 import prefos2  # noqa: E402
 import prefos_v1  # noqa: E402
-from audit import audit, chainsdp_audit, chainsdp_form  # noqa: E402
-from models import (Cone, Model, Unsupported, load_model, model_name, planted_conic,  # noqa: E402
-                    read_cbf, read_sdpa, read_sos_npz, svec_index)
+from audit import (audit, certificate_passes, chainsdp_audit, chainsdp_form,  # noqa: E402
+                   farkas_audit, ray_audit)
+from models import (CERTIFICATE_CONES, Cone, Model, Unsupported, load_model,  # noqa: E402
+                    model_name, planted_conic, planted_conic_certificate, read_cbf, read_sdpa,
+                    read_sos_npz, svec_index)
 from oracles import NoPresolve, PreFOS2Oracle, PreFOSv1Oracle, run_pipeline  # noqa: E402
 import run_corpus  # noqa: E402
 from solve import psd_load, solve_clarabel, solve_model  # noqa: E402
@@ -577,6 +579,75 @@ class ConicPipeline(unittest.TestCase):
     @unittest.skipUnless(HAVE_PREFOS2, "PreFOS 2 library unavailable")
     def test_prefos2(self):
         self.run_all([PreFOS2Oracle("ipm"), PreFOS2Oracle("fo")])
+
+
+class Certificates(unittest.TestCase):
+    """Infeasible and unbounded conic models (models.planted_conic_certificate): Clarabel's
+    Farkas certificates and rays of the reduced problems recover through PreFOS 2 (FARKAS,
+    RAY) and pass the certificate audit on the original model (audit.farkas_audit,
+    ray_audit)."""
+
+    def test_audits_of_planted_certificates(self):
+        model = planted_conic_certificate(1, "infeasible", "SOC")
+        solution = solve_clarabel(model, tolerance=1e-10)
+        self.assertEqual(solution.status, "infeasible")
+        measures = farkas_audit(model, **solution.certificate)
+        self.assertTrue(certificate_passes(measures, 1e-8), measures)
+        wrong = dict(solution.certificate, y=-solution.certificate["y"])
+        self.assertFalse(certificate_passes(farkas_audit(model, **wrong), 1e-8))
+        model = planted_conic_certificate(1, "unbounded", "EXP")
+        solution = solve_clarabel(model, tolerance=1e-10)
+        self.assertEqual(solution.status, "unbounded")
+        self.assertTrue(certificate_passes(ray_audit(model, solution.ray), 1e-8))
+        self.assertFalse(certificate_passes(ray_audit(model, -solution.ray), 1e-8))
+
+    @unittest.skipUnless(HAVE_PREFOS2, "PreFOS 2 library unavailable")
+    def test_prefos2_recovers_certificates(self):
+        options = {"clarabel_tolerance": 1e-10}
+        for kind in ("infeasible", "unbounded"):
+            for cone in CERTIFICATE_CONES:
+                model = planted_conic_certificate(1, kind, cone)
+                reference = run_pipeline(NoPresolve(), model, solve_options=options)
+                self.assertEqual(reference["reference_status"], kind, model.name)
+                for preset in ("ipm", "fo"):
+                    record = run_pipeline(PreFOS2Oracle(preset), model, reference,
+                                          solve_options=options)
+                    self.assertEqual(record["outcome"], "pass", (preset, model.name,
+                                                                 record.get("error")))
+                    self.assertEqual(record["presolve_status"], "reduced")
+                    self.assertTrue(record["certificate_passed"], (preset, model.name))
+                    self.assertEqual(record["certificate_variant"], "standard")
+
+    @unittest.skipUnless(HAVE_PREFOS2 and prefos2.Library().has("prefos_faces"),
+                         "PreFOS 2 library without faces")
+    def test_faces_and_affine_rows(self):
+        library = prefos2.Library()
+        model = planted_conic_certificate(2, "infeasible", "RSOC")
+        with prefos2.Presolver(library, model) as presolver:
+            self.assertEqual(presolver.presolve(), prefos2.Status.OK)
+            reduced = presolver.reduced()
+            rows = presolver.reduced_affine_indices()
+            self.assertEqual(len(rows), reduced.G.shape[0])
+            self.assertTrue(np.all(rows >= 0) and np.all(np.diff(rows) > 0))
+            faces = presolver.faces()
+            self.assertEqual(faces, [])
+            self.assertEqual(presolver.stat("faces"), 0.0)
+            self.assertGreaterEqual(presolver.stat("fix.records"), 1.0)  # f, at least
+        # an RSOC face u = 0 (slots 0 and 2 of the input's affine cone 0) admits
+        # -affine_z = (-1, 1, 0, 0), which K* does not
+        model = Model(A=sp.identity(2, format="csr"), row_lower=[0.0, 0.0],
+                      row_upper=[0.0, 0.0], col_lower=[-np.inf] * 2,
+                      col_upper=[np.inf] * 2, c=[0.0, 0.0],
+                      G=sp.csr_matrix(np.array([[1.0, 0], [0, 1], [0, 0], [0, 0]])),
+                      h=np.zeros(4), affine=[Cone("RSOC", 4)])
+        point = {"y": np.array([-1.0, 1.0]), "z": np.zeros(2),
+                 "affine_z": np.array([1.0, -1.0, 0.0, 0.0])}
+        whole = prefos2.evaluate(library, model, kind=prefos2.Recovery.FARKAS, **point)
+        face = prefos2.evaluate(library, model, kind=prefos2.Recovery.FARKAS,
+                                faces=[(True, 0, [0, 2])], **point)
+        self.assertGreater(whole["dual_cone_residual"], 1e-3)
+        self.assertLess(face["dual_cone_residual"], 1e-15)
+        self.assertLess(face["dual_residual"], 1e-15)
 
 
 class CorpusRunner(unittest.TestCase):
