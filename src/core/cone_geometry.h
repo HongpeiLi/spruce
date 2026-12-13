@@ -77,6 +77,40 @@ PF_HD static inline void pf_geometry_psd_pair(int32_t slot, int32_t *i, int32_t 
     *j = (int32_t) (slot - r * (r + 1) / 2);
 }
 
+/* ---- The probe ---------------------------------------------------------------- */
+
+/* The weight of a slot in a vector e interior to K: <sigma, e> > 0 for every
+ * nonzero sigma in K*, which tells the side a slice can be supported on. A nonzero
+ * slice whose entries all weigh zero lies in neither K* nor -K*: so
+ * pf_geometry_support finds it, and so the support cache screens rows (design
+ * §6.8). */
+PF_HD static inline double pf_geometry_probe(const PfConeShape *cone, int32_t slot)
+{
+    switch (cone->type)
+    {
+        case PREFOS_NONNEGATIVE:
+            return 1.0;
+        case PREFOS_SOC:
+            return slot == 0 ? 1.0 : 0.0;
+        case PREFOS_RSOC:
+            return slot < 2 ? 1.0 : 0.0;
+        case PREFOS_PSD:
+        {
+            /* The diagonal X_rr is slot r (r + 3) / 2, where 8 slot + 9 is the
+             * square (2 r + 3)^2, which the rounded square root finds exactly
+             * below 2^52. */
+            const int64_t n = 8 * (int64_t) slot + 9;
+            const int64_t q = (int64_t) sqrt((double) n);
+            return q * q == n ? 1.0 : 0.0;
+        }
+        case PREFOS_EXP:
+            return slot == 0 ? -1.0 : 1.0; /* (-1, 1, 1): exp(-1) < 1 */
+        case PREFOS_POW:
+            return slot < 2 ? 1.0 : 0.0;
+    }
+    return 0.0;
+}
+
 /* ---- Certified membership in K* (§11) --------------------------------------- */
 
 /* Whether sign * s lies in the dual cone, certified: accepted only when rounding

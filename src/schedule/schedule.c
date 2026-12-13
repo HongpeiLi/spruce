@@ -51,25 +51,25 @@ static void take(PfRun *run, int32_t subscriber, uint32_t kinds, PfIntVec *rows,
         pf_changes_take_conic(changes, subscriber, cones, affine);
 }
 
-/* Every live cone and every live row of G, for the first run of a rule that
- * watches a kind of theirs. */
-static PfStatus every_conic_line(PfRun *run, uint32_t watches)
+/* Every live cone, for the first run of a rule that watches a kind of cone or of
+ * row of G. A live row of G lies in a live cone, and such a rule reads the rows of
+ * G of its first run through their cones (design §8): the run costs the cones, not
+ * the rows of G, which may be many more (every entry of an LMI's matrix). */
+static PfStatus every_cone(PfRun *run, uint32_t watches)
 {
     const PfWorkspace *ws = run->ws;
     PfStatus status = PF_OK;
-    if (watches & PF_CONE_CHANGES)
+    if (watches & (PF_CONE_CHANGES | PF_AFFINE_CHANGES))
         for (int32_t k = 0; k < ws->cones.count && status == PF_OK; ++k)
             if (ws->cones.cone[k].live) status = pf_int_push(&run->cones, k);
-    if (watches & PF_AFFINE_CHANGES)
-        for (int32_t t = 0; t < ws->G.rows && status == PF_OK; ++t)
-            if (pf_ws_affine_live(ws, t)) status = pf_int_push(&run->affine, t);
     return status;
 }
 
 /* The lines rule r should look at: what changed in the ways it watches since it
  * last ran or, on its first run, every live line it could receive (rows if it
- * watches a kind of row change, columns if a kind of column change, and so for
- * cones and rows of G), after which it subscribes. */
+ * watches a kind of row change, columns if a kind of column change, cones if a
+ * kind of cone or row of G change, the rows of G through them), after which it
+ * subscribes. */
 static PfStatus gather(PfRun *run, int32_t r)
 {
     PfWorkspace *ws = run->ws;
@@ -101,7 +101,7 @@ static PfStatus gather(PfRun *run, int32_t r)
     if (watches & PF_COL_CHANGES)
         for (int32_t j = 0; j < ws->n && status == PF_OK; ++j)
             if (pf_ws_col_live(ws, j)) status = pf_int_push(&run->cols, j);
-    if (status == PF_OK) status = every_conic_line(run, watches);
+    if (status == PF_OK) status = every_cone(run, watches);
     run->subscriber[r] = pf_changes_subscribe(&ws->changes, watches);
     return run->subscriber[r] < 0 ? PF_NO_MEMORY : status;
 }
@@ -213,11 +213,7 @@ static int64_t nonzeros(const PfRun *run)
  * removes some (design §9). Zero without cones. */
 static int64_t cone_coordinates(const PfRun *run)
 {
-    const PfCones *cones = &run->ws->cones;
-    int64_t sum = 0;
-    for (int32_t k = 0; cones->live > 0 && k < cones->count; ++k)
-        if (cones->cone[k].live) sum += cones->cone[k].dim;
-    return sum;
+    return run->ws->cones.coords;
 }
 
 /* Progress of a FAST round (design §9): it removed PF_PROGRESS of the nonzeros,
@@ -351,17 +347,64 @@ void pf_schedule_stats_free(PfScheduleStats *stats)
     memset(stats, 0, sizeof(*stats));
 }
 
-static int compare_ids(const void *a, const void *b)
+/* Sorts n ids of [0, bound) in increasing order without repeats, and returns how
+ * many are left, in linear time. Many ids, a 64th of the bound or more, are marked
+ * in a map of a byte per id, which is read eight bytes at a time. Fewer are sorted
+ * by their bytes, the lowest first, each pass a stable distribution through
+ * `scratch` (n more) and as many passes as the largest id has bytes; then their
+ * repeats go. */
+static int64_t sort_ids(int32_t *ids, int64_t n, int32_t bound, int32_t *scratch)
 {
-    const int32_t x = *(const int32_t *) a, y = *(const int32_t *) b;
-    return (x > y) - (x < y);
+    uint8_t *mark = n >= bound / 64 ? calloc((size_t) bound / 8 + 1, 8) : NULL;
+    if (mark)
+    {
+        for (int64_t k = 0; k < n; ++k) mark[ids[k]] = 1;
+        int64_t count = 0;
+        for (int64_t w = 0; w < bound; w += 8)
+        {
+            uint64_t word;
+            memcpy(&word, mark + w, sizeof word);
+            if (word == 0) continue;
+            for (int64_t b = w; b < w + 8; ++b)
+                if (mark[b]) ids[count++] = (int32_t) b;
+        }
+        free(mark);
+        return count;
+    }
+    int32_t largest = 0;
+    for (int64_t k = 0; k < n; ++k) largest = ids[k] > largest ? ids[k] : largest;
+    int32_t *from = ids, *to = scratch;
+    for (int shift = 0; shift < 31 && (largest >> shift) > 0; shift += 8)
+    {
+        int64_t start[257] = {0};
+        for (int64_t k = 0; k < n; ++k) ++start[((from[k] >> shift) & 255) + 1];
+        for (int d = 0; d < 256; ++d) start[d + 1] += start[d];
+        for (int64_t k = 0; k < n; ++k)
+            to[start[(from[k] >> shift) & 255]++] = from[k];
+        int32_t *sorted = to;
+        to = from;
+        from = sorted;
+    }
+    if (from != ids) memcpy(ids, from, (size_t) n * sizeof(int32_t));
+    int64_t kept = 0;
+    for (int64_t k = 0; k < n; ++k)
+        if (kept == 0 || ids[k] != ids[kept - 1]) ids[kept++] = ids[k];
+    return kept;
+}
+
+PfStatus pf_sort_ids(PfIntVec *ids, int32_t bound)
+{
+    if (pf_int_reserve(ids, 2 * ids->count) != PF_OK) return PF_NO_MEMORY;
+    ids->count = sort_ids(ids->data, ids->count, bound, ids->data + ids->count);
+    return PF_OK;
 }
 
 PfStatus pf_rows_of_singletons(const PfContext *ctx, PfIntVec *rows)
 {
     const PfWorkspace *ws = ctx->ws;
     rows->count = 0;
-    if (pf_int_reserve(rows, ctx->n_rows + ctx->n_cols) != PF_OK)
+    /* the rows, and room to sort them */
+    if (pf_int_reserve(rows, 2 * (ctx->n_rows + ctx->n_cols)) != PF_OK)
         return PF_NO_MEMORY;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
     {
@@ -371,12 +414,6 @@ PfStatus pf_rows_of_singletons(const PfContext *ctx, PfIntVec *rows)
     }
     for (int64_t k = 0; k < ctx->n_rows; ++k)
         rows->data[rows->count++] = ctx->rows[k];
-    if (rows->count > 1)
-        qsort(rows->data, (size_t) rows->count, sizeof(int32_t), compare_ids);
-    int64_t kept = 0;
-    for (int64_t k = 0; k < rows->count; ++k)
-        if (kept == 0 || rows->data[k] != rows->data[kept - 1])
-            rows->data[kept++] = rows->data[k];
-    rows->count = kept;
+    rows->count = sort_ids(rows->data, rows->count, ws->m, rows->data + rows->count);
     return PF_OK;
 }

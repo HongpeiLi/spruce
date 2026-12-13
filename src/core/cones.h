@@ -42,6 +42,7 @@ typedef struct
 {
     int32_t count, live; /* cones, the removed ones included, and those live */
     int32_t capacity;
+    int64_t coords; /* the slots of the live cones, direct and affine */
     PfConeInfo *cone;
     int32_t *slot; /* the coordinates of the cones, cone by cone */
     int64_t slots, slot_capacity;
@@ -49,6 +50,9 @@ typedef struct
      * cone. NULL without direct cones, or without affine ones. */
     int32_t *col_cone, *col_slot;
     int32_t *row_cone, *row_slot;
+    /* Per column of a direct cone: whether its slot weighs nonzero in the interior
+     * vector of the cone (pf_geometry_probe); NULL without direct cones. */
+    bool *col_weighs;
 } PfCones;
 
 /* The tables of the model's cones: its direct cones, then its affine cones, whose
@@ -72,6 +76,13 @@ static inline int32_t pf_cone_of_col(const PfCones *cones, int32_t j)
 static inline int32_t pf_cone_of_row(const PfCones *cones, int32_t r)
 {
     return cones->row_cone ? cones->row_cone[r] : -1;
+}
+
+/* Whether column j, a coordinate of a direct cone, weighs nonzero in the interior
+ * vector of its cone at its slot (pf_geometry_probe). */
+static inline bool pf_cone_weighs(const PfCones *cones, int32_t j)
+{
+    return cones->col_weighs[j];
 }
 
 /* Whether live cone k is an orthant (pf_cone_orthant). */

@@ -6,6 +6,7 @@
 /* The cone tables (cones.h) and the membership functions of the workspace (design
  * §6.5): the only code that changes which coordinates a cone holds. */
 
+#include "cone_geometry.h"
 #include "maintain.h"
 
 #include <assert.h>
@@ -32,6 +33,13 @@ static PfConeInfo info_of(const PfCone *in, bool affine, int64_t first)
     return cone;
 }
 
+/* Whether slot s of cone `cone` weighs nonzero in its interior vector. */
+static bool weighs(const PfConeInfo *cone, int32_t s)
+{
+    const PfConeShape shape = {cone->type, cone->dim, cone->order, cone->alpha};
+    return pf_geometry_probe(&shape, s) != 0.0;
+}
+
 PfStatus pf_cones_create(PfCones *c, const PfModel *model)
 {
     memset(c, 0, sizeof(*c));
@@ -46,6 +54,7 @@ PfStatus pf_cones_create(PfCones *c, const PfModel *model)
     {
         c->col_cone = minus_ones(model->n);
         c->col_slot = minus_ones(model->n);
+        c->col_weighs = calloc((size_t) (model->n > 0 ? model->n : 1), sizeof(bool));
     }
     if (model->n_affine > 0)
     {
@@ -53,11 +62,11 @@ PfStatus pf_cones_create(PfCones *c, const PfModel *model)
         c->row_slot = minus_ones(model->G.rows);
     }
     if (!c->cone || !c->slot ||
-        (model->n_cones > 0 && (!c->col_cone || !c->col_slot)) ||
+        (model->n_cones > 0 && (!c->col_cone || !c->col_slot || !c->col_weighs)) ||
         (model->n_affine > 0 && (!c->row_cone || !c->row_slot)))
         return PF_NO_MEMORY;
     c->capacity = c->count = c->live = count;
-    c->slot_capacity = slots;
+    c->slot_capacity = c->coords = slots;
     for (int32_t k = 0; k < model->n_cones; ++k)
     {
         const PfCone *in = &model->cones[k];
@@ -68,6 +77,7 @@ PfStatus pf_cones_create(PfCones *c, const PfModel *model)
             c->slot[c->slots++] = j;
             c->col_cone[j] = k;
             c->col_slot[j] = s;
+            c->col_weighs[j] = weighs(&c->cone[k], s);
         }
     }
     int32_t r = 0; /* rows of G come cone by cone */
@@ -91,29 +101,78 @@ void pf_cones_free(PfCones *c)
     free(c->slot);
     free(c->col_cone);
     free(c->col_slot);
+    free(c->col_weighs);
     free(c->row_cone);
     free(c->row_slot);
     memset(c, 0, sizeof(*c));
 }
 
+/* ---- Cone entries ------------------------------------------------------- */
+
+PfConeEntries pf_cone_entries_exact(const PfWorkspace *ws, bool affine, int32_t i)
+{
+    PfConeEntries count = {0, 0};
+    if (!ws->cone_entries) return count;
+    const PfMatrix *M = affine ? &ws->G : &ws->A;
+    const int32_t *cols = pf_matrix_cols(M, i);
+    for (int64_t p = 0; p < pf_matrix_len(M, i); ++p)
+        if (ws->col_tag[cols[p]] & PF_COL_IN_CONE)
+        {
+            ++count.entries;
+            count.weighed += pf_cone_weighs(&ws->cones, cols[p]);
+        }
+    return count;
+}
+
+void pf_cone_entries_col(PfWorkspace *ws, int32_t j, int32_t sign)
+{
+    const int32_t weighed = sign * pf_cone_weighs(&ws->cones, j);
+    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
+    {
+        ws->cone_entries[rows[p]].entries += sign;
+        ws->cone_entries[rows[p]].weighed += weighed;
+    }
+    for (int64_t p = 0; p < pf_ws_col_affine_len(ws, j); ++p)
+    {
+        PfConeEntries *count = &ws->g_cone_entries[pf_matrix_cols(&ws->GT, j)[p]];
+        count->entries += sign;
+        count->weighed += weighed;
+    }
+}
+
+/* The coordinates of direct cone k, placed, weigh as their slots do and enter the
+ * cone entries of their rows (slices_changed took them out). */
+static void count_cone(PfWorkspace *ws, int32_t k)
+{
+    const PfConeInfo *cone = &ws->cones.cone[k];
+    if (cone->affine) return;
+    const int32_t *coords = pf_cone_coords(&ws->cones, k);
+    for (int32_t s = 0; s < cone->dim; ++s)
+    {
+        ws->cones.col_weighs[coords[s]] = weighs(cone, s);
+        pf_cone_entries_col(ws, coords[s], +1);
+    }
+}
+
 /* ---- Membership --------------------------------------------------------- */
 
-/* The rows whose slices or cone the change of cone k alters: of a direct cone, the
- * rows of A and of G that hold its coordinates; of an affine cone, its rows. Each
- * is reported as a change of its coefficients, its epoch advanced (design §6.5). */
+/* The rows whose slices the change of direct cone k alters, those of A and of G
+ * that hold its coordinates: each is reported as a change of its coefficients, its
+ * epoch advanced (design §6.5), and their entries in the coordinates leave its cone
+ * entries, to enter again where the change places them (count_cone). The rows of
+ * an affine cone keep their entries: the cone itself is reported, and its readers
+ * read its rows at cone level. */
 static void slices_changed(PfWorkspace *ws, int32_t k)
 {
     const PfConeInfo *cone = &ws->cones.cone[k];
+    if (cone->affine) return;
     const int32_t *coords = pf_cone_coords(&ws->cones, k);
     for (int32_t s = 0; s < cone->dim; ++s)
     {
         const int32_t x = coords[s];
         if (x < 0) continue;
-        if (cone->affine)
-        {
-            pf_affine_coefs_changed(ws, x);
-            continue;
-        }
+        pf_cone_entries_col(ws, x, -1);
         const int32_t *rows = pf_matrix_cols(&ws->AT, x);
         for (int64_t p = 0; p < pf_ws_col_len(ws, x); ++p)
             pf_coefs_changed(ws, rows[p]);
@@ -205,8 +264,10 @@ void pf_ws_cone_restrict(PfWorkspace *ws, int32_t k, int32_t order, int32_t coun
     place(c, k, old, count, keep);
     release(ws, c->cone[k].affine, old, dim);
     free(old);
+    c->coords += count - c->cone[k].dim;
     c->cone[k].dim = count;
     if (c->cone[k].type == PREFOS_PSD) c->cone[k].order = order;
+    count_cone(ws, k);
     if (count == 0)
         remove_cone(ws, k);
     else
@@ -261,11 +322,13 @@ int32_t pf_ws_cone_split(PfWorkspace *ws, int32_t k, int32_t blocks,
         c->cone[block].first = c->slots;
         c->slots += size;
         place(c, block, old, size, keep + start[b]);
+        count_cone(ws, block);
         ++c->live;
         pf_changes_emit(&ws->changes, PF_CONE_COORDS, block);
     }
     release(ws, c->cone[k].affine, old, dim);
     free(old);
+    c->coords += start[blocks] - dim;
     remove_cone(ws, k);
     return first;
 }

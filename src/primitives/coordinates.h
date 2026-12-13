@@ -112,10 +112,22 @@ static inline bool pf_structural_zero(const PfWorkspace *ws, bool affine, int32_
  * structurally zero. Returns their number, or 1 as soon as they are known to be
  * one; block[i] (order entries) receives the block of index i, the blocks numbered
  * by their least index. A coordinate is tested only when it would join two
- * components. */
+ * components, and a row of the triangle is left once its index and those before it
+ * are one component. */
 int32_t pf_psd_blocks(const PfWorkspace *ws, int32_t k, int32_t *block);
 
 /* ---- Forcing rows (EXPOSED) ---------------------------------------------- */
+
+/* Whether side `side` of live row i can be forcing, in constant time: it is exactly
+ * 0, and the activity toward it has no infinite contribution but the cone entries,
+ * as a box column at 0 there gives none. */
+static inline bool pf_forcing_side(const PfWorkspace *ws, int32_t i, PfSide side)
+{
+    const bool upper = side == PF_UPPER;
+    return pf_exact_zero(upper ? ws->row_hi[i] : ws->row_lo[i]) &&
+           (upper ? ws->act[i].inf_min : ws->act[i].inf_max) ==
+               pf_support_entries(ws, false, i);
+}
 
 /* Whether side `side` of row i is exactly 0 and every column of the row outside the
  * direct cones takes, at the row's extreme toward that side, a bound exactly 0: the

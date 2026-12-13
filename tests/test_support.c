@@ -292,9 +292,8 @@ static int cache_epochs(void)
     CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
     PfWorkspace *ws = f.ws;
     CHECK(ws->support != NULL);
-    CHECK(pf_support_entries(ws, false, 0, 0) == 2 &&
-          pf_support_entries(ws, false, 1, 3) < 3 && /* stops early, not kept */
-          pf_support_entries(ws, false, 1, 0) == 2);
+    CHECK(pf_support_entries(ws, false, 0) == 2 &&
+          pf_support_entries(ws, false, 1) == 2);
     CHECK(tests_of(&f) == 0); /* counting tests nothing */
     const PfSliceInfo *s;
     CHECK(pf_support_slices(ws, false, 0, false, &s) == 1 && tests_of(&f) == 1);
@@ -323,6 +322,38 @@ static int cache_epochs(void)
     CHECK(s[0].flags == (PF_SUPPORT_BELOW | PF_SUPPORT_FACE) && tests_of(&f) == 6);
     CHECK(pf_support_slices(ws, false, 1, true, &s) == 2);
     CHECK(s[0].flags == 0 && (s[1].flags & PF_SUPPORT_FACE) && tests_of(&f) == 6);
+    close_fixture(&f);
+    return 0;
+}
+
+/* A row whose nonzero cone entries all weigh zero in the probe is refuted both ways
+ * without a grouping or a test, once a question is asked: before, nothing is known,
+ * as of a row whose slices wait for one. Rows of cache_model with row 0 now X10 +
+ * X21 + x9: off the diagonal only. */
+static int cache_screen(void)
+{
+    Fixture f;
+    cache_model(&f.t);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    PfWorkspace *ws = f.ws;
+    pf_ws_set_coef(ws, 0, 0, 0.0);
+    pf_ws_set_coef(ws, 0, 2, 0.0);
+    pf_ws_set_coef(ws, 0, 1, 1.0);
+    pf_ws_set_coef(ws, 0, 4, -2.0);
+    const unsigned both = (1u << PF_LOWER) | (1u << PF_UPPER);
+    CHECK(pf_support_entries(ws, false, 0) == 2 &&
+          pf_support_refuted(ws, false, 0) == 0);
+    CHECK(!pf_support_supported(ws, false, 0, PF_UPPER));
+    CHECK(pf_support_refuted(ws, false, 0) == both);
+    CHECK(!pf_support_supported(ws, false, 0, PF_LOWER));
+    CHECK(tests_of(&f) == 0 && pf_support_stats(ws).fills == 0);
+    /* Asked for every slice, the row is grouped and tested: the same answer. */
+    const PfSliceInfo *s;
+    CHECK(pf_support_slices(ws, false, 0, false, &s) == 1 && s[0].flags == 0);
+    CHECK(tests_of(&f) == 1 && pf_support_stats(ws).fills == 1);
+    /* Row 1 holds the SOC's t, which weighs one: its slices are tested in order. */
+    CHECK(!pf_support_supported(ws, false, 1, PF_LOWER) && tests_of(&f) == 2);
+    CHECK(pf_support_refuted(ws, false, 1) == both);
     close_fixture(&f);
     return 0;
 }
@@ -611,6 +642,7 @@ int main(void)
 {
     int failures = 0;
     RUN(cache_epochs, failures);
+    RUN(cache_screen, failures);
     RUN(extents, failures);
     RUN(redundant_rows, failures);
     RUN(primitives_check, failures);

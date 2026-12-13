@@ -179,10 +179,12 @@ int32_t pf_psd_blocks(const PfWorkspace *ws, int32_t k, int32_t *block)
     int32_t components = order;
     for (int32_t i = 1; i < order && components > 1; ++i)
     {
-        /* row i of the lower triangle, slots i (i + 1) / 2 + j in order */
+        /* row i of the lower triangle, slots i (i + 1) / 2 + j in order; the indices
+         * after i are alone, so that once i and those before it are one component,
+         * order - i components in all, the rest of the row joins nothing */
         const int32_t *row = coords + (int64_t) i * (i + 1) / 2;
         int32_t a = root(block, i);
-        for (int32_t j = 0; j < i && components > 1; ++j)
+        for (int32_t j = 0; j < i && components > order - i; ++j)
         {
             /* most rows of G of a sparse image are zero: test that first; most
              * columns are not, and their roots come first */
@@ -213,9 +215,8 @@ int32_t pf_psd_blocks(const PfWorkspace *ws, int32_t k, int32_t *block)
 
 bool pf_forcing_box(const PfWorkspace *ws, int32_t i, PfSide side)
 {
-    if (!pf_ws_row_live(ws, i) ||
-        !pf_exact_zero(side == PF_UPPER ? ws->row_hi[i] : ws->row_lo[i]))
-        return false;
+    if (!pf_ws_row_live(ws, i) || !pf_forcing_side(ws, i, side)) return false;
+    if (pf_support_entries(ws, false, i) == pf_ws_row_len(ws, i)) return true;
     const int32_t *cols = pf_matrix_cols(&ws->A, i);
     const double *vals = pf_matrix_vals(&ws->A, i);
     for (int64_t p = 0; p < pf_ws_row_len(ws, i); ++p)
