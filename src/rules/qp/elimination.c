@@ -35,8 +35,8 @@
  * changed, screened in index order: a column of two entries or more in an equality
  * row of three or more, with each row whose pivot passes. Rows of two entries and
  * columns of one belong to the doubleton and singleton rules (FAST), but for a
- * column of one entry whose pivot only pf_unreceived_singleton admits and that has
- * a bound (pf_clipped_singleton): its pair, a bound row, waits as the others do,
+ * column of one entry whose pivot only pf_unreceived_pivot admits and that has a
+ * bound (pf_clipped_singleton): its pair, a bound row, waits as the others do,
  * since one of the columns that hold the row's weight may pivot on the equality
  * first, and comes after every other pair of its run, since it saves its entry
  * and no more, the least any pair saves. A column enters
@@ -456,15 +456,20 @@ static bool postpone(Scan *s, Pair pair)
 
 /* Whether pf_eliminate would accept x_j, with coefficient a, and row i, the fill
  * aside: an equality of three entries or more whose pivot test x_j passes, against
- * the row and against `largest`, the largest entry of column j. */
-static bool acceptable(Scan *s, int32_t i, int32_t j, double a, double largest)
+ * the row and against `largest`, the largest entry of column j. Of a column of two
+ * entries or more, another row receives row i (pf_received_pivot); `single` says
+ * which, once per column. */
+static bool acceptable(Scan *s, int32_t i, int32_t j, double a, double largest,
+                       bool single)
 {
     const PfWorkspace *ws = s->ws;
     if (!(ws->row_tag[i] & PF_ROW_EQ) || !pf_finite(ws->row_lo[i]) ||
         pf_ws_row_len(ws, i) < 3 || fabs(a) < ws->nm.pivot * largest)
         return false;
     read_row(s, i);
-    return pf_substitution_pivot(ws, j, a, s->largest[i], s->sum[i] - fabs(a));
+    const double others = s->sum[i] - fabs(a);
+    return single ? pf_substitution_pivot(ws, j, a, s->largest[i], others)
+                  : pf_received_pivot(ws, j, a, s->largest[i], others);
 }
 
 /* The order of the pairs as one key: the Markowitz count (|row i| - 1)(|col j| -
@@ -516,7 +521,7 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
         for (int64_t p = 0; p < len; ++p)
         {
             const int32_t i = rows[p];
-            if (!acceptable(s, i, j, a[p], largest)) continue;
+            if (!acceptable(s, i, j, a[p], largest, len == 1)) continue;
             if (*free < 0) *free = pf_implied_free(ws, j);
             if (!*free && s->peel && !peelable(s, i))
             {
@@ -587,8 +592,8 @@ static void enter(Scan *s, int32_t j, const Pair *pair)
 }
 
 /* Whether column j, of one entry, is elimination's rather than the singleton
- * rules': its pivot is one that only pf_unreceived_singleton admits, and it has a
- * bound to keep (pf_clipped_singleton), so its pair is a bound row, which waits. */
+ * rules': its pivot is one that only pf_unreceived_pivot admits, and it has a bound
+ * to keep (pf_clipped_singleton), so its pair is a bound row, which waits. */
 static bool clipped_singleton(Scan *s, int32_t j)
 {
     const PfWorkspace *ws = s->ws;

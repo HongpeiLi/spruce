@@ -19,11 +19,12 @@
  *
  * Left to elimination: a column outside Q, R and G with a finite bound whose pivot
  * is below nm.pivot of its row (pf_clipped_singleton). pf_substitute takes it, since
- * nothing receives its row, but what it leaves is a bound row of which x_j was a
- * small part, and the equality may serve better as the pivot row of one of the
- * columns that hold the row's weight; elimination proposes it as a bound row, which
- * waits for the free pivots (db-shear-wall lost 568 nonzeros, and QSHARE1B 4, when
- * this rule took them at once).
+ * only the objective receives its row and what it takes keeps the objective's
+ * scale, but what it leaves is a bound row of which x_j was a small part, and the
+ * equality may serve better as the pivot row of one of the columns that hold the
+ * row's weight; elimination proposes it as a bound row, which waits for the free
+ * pivots (db-shear-wall lost 568 nonzeros, and QSHARE1B 4, when this rule took
+ * them at once).
  *
  * Skipped: singleton columns in inequality rows. When such a column is implied free,
  * PSLP makes the row an equality at the side the column's cost pushes it to and then

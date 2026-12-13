@@ -57,7 +57,9 @@
  * tape.
  *
  * Clipped pivots. A singleton column outside Q, R and G (pf_unreceived_singleton)
- * is substituted whatever its pivot: nothing receives its row. Recovery computes
+ * is substituted below nm.pivot of its row when it is free, or when what the
+ * objective, its row's one receiver, takes stays within growth times the
+ * objective's scale (pf_unreceived_pivot). Recovery computes
  * x_j = (b - s) / a_j from what is left of the row, s; a reduced point that misses
  * a side of s by d puts x_j beyond its bound by d / |a_j|, which the pivot test
  * keeps within 1 / nm.pivot times the row's largest entry, and nothing else does.

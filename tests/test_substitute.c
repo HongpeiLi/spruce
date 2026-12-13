@@ -798,6 +798,57 @@ static int clipped_pivot(void)
     return 0;
 }
 
+/* What the objective takes from a pivot below nm.pivot of its row, of a column with
+ * a bound, stays within growth times the objective's scale, its largest input cost
+ * (pf_unreceived_pivot):
+ *   min x0 + x1 - 2 x2  s.t.  2^-30 x0 + x1 + x2 = 1,  x1 + x2 <= 5,
+ *   x0 >= 0, x1, x2 in [0, 10].
+ * Substituting x0 would put entries of 2^30 into an objective of 2, and into the
+ * multiplier of row 0: refused, and so in the inequality row 1 <= 2^-30 x0 + x1 +
+ * x2 <= 3 with the cost -1, which settles its upper side. A cost of zero writes
+ * nothing, and the same pivot passes; so does a free x0, whose multiplier every dual
+ * solution has. */
+static int objective_scale(void)
+{
+    Fixture f;
+    const double A[] = {0x1p-30, 1, 1, 0, 1, 1};
+    const double rl[] = {1, -INFINITY}, ru[] = {1, 5}, ru2[] = {3, 5};
+    const double cl[] = {0, 0, 0}, cl2[] = {-INFINITY, 0, 0};
+    const double cu[] = {INFINITY, 10, 10};
+    const double c[] = {1, 1, -2}, c2[] = {-1, 1, -2}, c3[] = {0, 1, -2};
+    for (int k = 0; k < 2; ++k)
+    {
+        test_problem(&f.t, 2, 3, A, rl, k ? ru2 : ru, cl, cu, k ? c2 : c);
+        CHECK(open_fixture(&f) == 0);
+        CHECK(f.ws->cost_scale == 2.0 &&
+              (k == 0 || pf_substitute_settles_side(f.ws, 0, 0)));
+        CHECK(!pf_substitution_pivot(f.ws, 0, 0x1p-30, 1.0, 2.0) &&
+              !pf_clipped_singleton(f.ws, 0, 0x1p-30, 1.0));
+        const Snapshot before = snapshot(&f);
+        CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_REJECTED && unchanged(&f, before));
+        close_fixture(&f);
+    }
+    /* A pure slack: the row keeps the bound of x0, x1 + x2 <= 1, the objective is as
+     * it was, and the record keeps the bounds of x0 to clip it (10 entries). */
+    test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c3);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_clipped_singleton(f.ws, 0, 0x1p-30, 1.0));
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(f.ws->row_lo[0] == -INFINITY && f.ws->row_hi[0] == 1.0);
+    CHECK(f.ws->c[1] == 1.0 && f.ws->c[2] == -2.0 && f.ws->c0 == 0.0);
+    CHECK(f.tape.count == 1 && pf_tape_record(&f.tape, 0).len == 10);
+    close_fixture(&f);
+    /* A free x0: y0 = -2^30 and z0 = 0 in every dual solution, and the objective
+     * takes the reduced costs it leaves. */
+    test_problem(&f.t, 2, 3, A, rl, ru, cl2, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+    CHECK(f.ws->c[1] == 1.0 - 0x1p30 && f.ws->c[2] == -2.0 - 0x1p30 &&
+          f.ws->c0 == 0x1p30);
+    close_fixture(&f);
+    return 0;
+}
+
 /* Bounds moved from x0 cross those of x1: x0 + x1 = 10, x0 in [0, 2], x1 in [0, u].
  */
 static int infeasible_transfer(void)
@@ -846,6 +897,7 @@ int main(void)
     RUN(rays, failures);
     RUN(rejections, failures);
     RUN(clipped_pivot, failures);
+    RUN(objective_scale, failures);
     RUN(infeasible_transfer, failures);
     return failures != 0;
 }

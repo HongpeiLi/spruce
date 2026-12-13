@@ -37,6 +37,20 @@ static bool all_finite(const double *x, int64_t count)
     return true;
 }
 
+/* all_finite, which also gives the largest magnitude, from the same pass. */
+static bool finite_scale(const double *x, int64_t count, double *largest)
+{
+    double scale = 0.0;
+    for (int64_t k = 0; k < count; ++k)
+    {
+        const double v = fabs(x[k]);
+        if (!(v <= DBL_MAX)) return false;
+        scale = v > scale ? v : scale;
+    }
+    *largest = scale;
+    return true;
+}
+
 static bool no_nan(const double *x, int64_t count)
 {
     for (int64_t k = 0; k < count; ++k)
@@ -144,7 +158,8 @@ static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p)
 
 static PfStatus copy_objective(PfModel *model, const PreFOSProblem *p)
 {
-    if (!all_finite(p->c, model->n) || !isfinite(p->c0)) return PF_INVALID;
+    if (!finite_scale(p->c, model->n, &model->cost_scale) || !isfinite(p->c0))
+        return PF_INVALID;
     model->c = copy_doubles(p->c, model->n);
     model->c0 = p->c0;
     if (!model->c) return PF_NO_MEMORY;
