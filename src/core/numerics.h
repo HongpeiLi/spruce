@@ -45,6 +45,9 @@ typedef struct
     /* substitution into Q or R: entries of the Hessian grow by at most this factor
      * of those they combine (design §7) */
     double hessian_growth;
+    /* envelope combinations: weights inflated by this share so that their slices are
+     * certified interior (design §8, §11) */
+    double cone_slack;
 } PfNumerics;
 
 static inline PfNumerics pf_numerics_default(void)
@@ -62,6 +65,7 @@ static inline PfNumerics pf_numerics_default(void)
     nm.gain_rel = 1e-2;
     nm.dependency = 1e-9;
     nm.weight = 1e3;
+    nm.cone_slack = 1e-9;
     nm.strict = false;
     return nm;
 }
@@ -71,6 +75,14 @@ static inline PfNumerics pf_numerics_default(void)
 PF_HD static inline bool pf_finite(double x)
 {
     return isfinite(x);
+}
+
+/* The one sanctioned exact comparison with zero (design §11): the sides, bounds
+ * and h_r that faces and splits read. A value that rounding made zero was within
+ * rounding of zero, which a face may take; a tolerance could not be taken. */
+PF_HD static inline bool pf_exact_zero(double x)
+{
+    return x == 0.0;
 }
 
 PF_HD static inline bool pf_huge(double x, const PfNumerics *nm)
