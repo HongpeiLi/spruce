@@ -476,3 +476,23 @@ def unpermute_solution(path, row_order, block_order):
         arrays[key] = out
     arrays["tI_size"] = orders
     np.savez(path, **arrays)
+
+
+def exact_free_dual(layout, y, c_free=None):
+    """The least-norm change dy of a reduced dual y that makes the stationarity of the reduced
+    model's free columns exact, c_f + A_f'(y + dy) = 0 (ChainSDP holds it only to its
+    tolerance: its free columns are the tail of one SOC whose dual tends to zero). Solved by
+    the normal equations of size n_free, (A_f'A_f) w = -(c_f + A_f'y), dy = A_f w, with a tiny
+    shift if A_f has dependent columns. Returns (y + dy, z of the bounded columns from it)."""
+    import scipy.sparse.linalg as spla
+    free = np.flatnonzero(layout.kind == FREE)
+    y = np.asarray(y, dtype=np.float64)
+    if not len(free):
+        return y, None
+    Aft = layout.A.tocsc()[:, free].T.tocsr()
+    residual = layout.c[free] + Aft @ y
+    N = (Aft @ Aft.T).tocsc()
+    shift = 1e-14 * max(1.0, float(N.diagonal().max()))
+    w = spla.spsolve(N + shift * sp.identity(N.shape[0], format="csc"), -residual)
+    y_new = y + Aft.T @ w
+    return y_new, -(layout.c + layout.A.T @ y_new)

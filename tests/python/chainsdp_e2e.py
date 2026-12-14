@@ -281,6 +281,21 @@ def solve_reduced(args, out, tag, reduced, auditor, recover, sos, presolve_secon
     point = out / f"{tag}_point.npz"
     bridge.write_original_point(point, sos, orders, n_free, x, y)
     record.update(auditor(point))
+    if args.exact_free_dual and layout.n_free:
+        # The same point with the reduced free columns' stationarity made exact (fix_*).
+        start = time.perf_counter()
+        y2, z_all = bridge.exact_free_dual(layout, yr)
+        z2 = np.array(zr)
+        bounded = layout.kind >= bridge.LOWER
+        z2[bounded] = z_all[bounded]
+        x2, y2o = recover(xr, y2, z2)
+        record["fix_seconds"] = time.perf_counter() - start
+        record["fix_dy_norm"] = float(np.linalg.norm(y2 - yr))
+        fixed = out / f"{tag}_point_fix.npz"
+        bridge.write_original_point(fixed, sos, orders, n_free, x2, y2o)
+        record.update({f"fix_{key}": value for key, value in auditor(fixed).items()})
+        if not args.keep_files:
+            fixed.unlink(missing_ok=True)
     if not args.keep_files:
         npz.unlink(missing_ok=True)
     return record
@@ -461,6 +476,9 @@ def main():
     parser.add_argument("--cost-shift", metavar="lsq|point:PATH",
                         help="prefos2 and v1-bridge: hand ChainSDP the equivalent cost c + A_E'delta "
                              "(cost_shift)")
+    parser.add_argument("--exact-free-dual", action="store_true",
+                        help="prefos2 and v1-bridge: also audit the point whose reduced free "
+                             "columns' stationarity is made exact (chainsdp_bridge.exact_free_dual)")
     parser.add_argument("--checks", action="store_true",
                         help="run ChainSDP at -v 3 and record its Newton direction checks "
                              "(chk_*); times are then not comparable with -v 1")
