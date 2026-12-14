@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chainsdp_bridge as bridge  # noqa: E402
+from chainsdp_structure import measure  # noqa: E402
 import oracles  # noqa: E402
 import prefos2  # noqa: E402
 from models import data_path, read_sos_npz  # noqa: E402
@@ -62,7 +63,7 @@ def main():
             model = stage(spec, model, args, keep)
         target = args.out / (variant.replace(":", "_").replace(",", "_").replace("+", "__") + ".npz")
         layout = bridge.write_npz(model, target)
-        print(json.dumps(dict(variant=variant, file=str(target), **layout.meta, cs=layout.cs)),
+        print(json.dumps(dict(variant=variant, file=str(target), **measure(target, layout))),
               flush=True)
         for handle in keep:
             handle.close()
