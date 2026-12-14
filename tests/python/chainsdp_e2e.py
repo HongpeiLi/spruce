@@ -247,12 +247,18 @@ def solve_reduced(args, out, tag, reduced, auditor, recover, sos, presolve_secon
                   prefos_rows=int(reduced.m), prefos_cols=int(reduced.n),
                   prefos_nnz=int(reduced.A.nnz), bs=layout.bs, cs=layout.cs, **extra,
                   **{f"reduced_{k}": v for k, v in layout.meta.items()})
+    permuted = args.permute_rows is not None or args.permute_blocks is not None
+    if permuted:
+        orders = bridge.permute_npz(npz, args.permute_rows, args.permute_blocks)
+        record.update(permute_rows=args.permute_rows, permute_blocks=args.permute_blocks)
     code, wall, log = run_chainsdp([args.chainsdp, "-f", npz, *args.solve, "-o", solution],
                                    out / f"{tag}.log")
     record.update(exit=code, wall_seconds=wall)
     if code != 0 or not solution.exists():
         record["error"] = log[-2000:]
         return record
+    if permuted:
+        bridge.unpermute_solution(solution, *orders)
     scalars = point_scalars(solution)
     record.update(native_status=scalars.get("status"), iterations=scalars.get("iters"),
                   solve_seconds=scalars.get("runtime_sec"),
@@ -405,6 +411,10 @@ def main():
     parser.add_argument("--keep-files", action="store_true")
     parser.add_argument("--tag", default="")
     parser.add_argument("--gpu", action="store_true", help="ChainSDP's CUDA backend (-g)")
+    parser.add_argument("--permute-rows", type=int, metavar="SEED",
+                        help="prefos2 and v1-bridge: hand ChainSDP the rows in a random order")
+    parser.add_argument("--permute-blocks", type=int, metavar="SEED",
+                        help="prefos2 and v1-bridge: hand ChainSDP the blocks in a random order")
     parser.add_argument("--checks", action="store_true",
                         help="run ChainSDP at -v 3 and record its Newton direction checks "
                              "(chk_*); times are then not comparable with -v 1")

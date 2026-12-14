@@ -414,3 +414,65 @@ def write_solution(path, orders, n_free, x, y, z, **scalars):
     if n_free:
         arrays["x_lin"] = x[:n_free]
     np.savez(path, **arrays)
+
+
+# ---- order perturbations of a written file, for sensitivity checks -------------------------
+
+
+def permute_npz(path, row_seed=None, block_seed=None):
+    """Rewrite a ChainSDP NPZ at ``path`` with its rows and/or its blocks (PSD blocks among
+    themselves, order-one blocks among themselves) in a random order: the same problem, another
+    order of ChainSDP's input. Returns (row order, block order) for unpermute_solution."""
+    with np.load(path, allow_pickle=False) as data:
+        arrays = {key: np.asarray(data[key]) for key in data.files}
+    rows = len(arrays["b"])
+    orders = arrays["tI_size"].astype(np.int64)
+    row_order = np.arange(rows)
+    block_order = np.arange(len(orders))
+    if row_seed is not None:
+        row_order = np.random.default_rng(row_seed).permutation(rows)
+    if block_seed is not None:
+        rng = np.random.default_rng(block_seed)
+        psd = np.flatnonzero(orders >= 2)
+        scalar = np.flatnonzero(orders < 2)
+        block_order = np.concatenate([rng.permutation(psd), rng.permutation(scalar)])
+    new_row = np.argsort(row_order)
+    new_block = np.argsort(block_order)
+    A = arrays["A"].reshape(-1, 5).copy()
+    A[:, 0] = new_row[A[:, 0].astype(np.int64)]
+    A[:, 1] = new_block[A[:, 1].astype(np.int64)]
+    arrays["A"] = A
+    if "a" in arrays:
+        a = arrays["a"].reshape(-1, 3).copy()
+        a[:, 0] = new_row[a[:, 0].astype(np.int64)]
+        arrays["a"] = a
+    C = arrays["C"].reshape(-1, 4).copy()
+    C[:, 0] = new_block[C[:, 0].astype(np.int64)]
+    arrays["C"] = C
+    arrays["b"] = arrays["b"][row_order]
+    arrays["tI_size"] = orders[block_order]
+    np.savez(path, **arrays)
+    return row_order, block_order
+
+
+def unpermute_solution(path, row_order, block_order):
+    """Rewrite ChainSDP's solution of a permute_npz file in the order of the unpermuted file."""
+    with np.load(path, allow_pickle=False) as data:
+        arrays = {key: np.asarray(data[key]) for key in data.files}
+    y = arrays["y"].ravel()
+    restored = np.empty_like(y)
+    restored[row_order] = y
+    arrays["y"] = restored
+    orders_new = arrays["tI_size"].ravel().astype(np.int64)
+    orders = np.empty_like(orders_new)
+    orders[block_order] = orders_new
+    new_offsets = _block_offsets(orders_new)
+    offsets = _block_offsets(orders)
+    for key in ("X", "s"):
+        values = arrays[key].ravel()
+        out = np.empty_like(values)
+        for j, k in enumerate(block_order):
+            out[offsets[k]:offsets[k + 1]] = values[new_offsets[j]:new_offsets[j + 1]]
+        arrays[key] = out
+    arrays["tI_size"] = orders
+    np.savez(path, **arrays)
