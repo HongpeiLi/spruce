@@ -161,7 +161,10 @@ extern "C"
     PREFOS_API const PreFOSProblem *prefos_reduced(const PreFOSPresolver *presolver);
 
     /* Frees the reduced problem after the caller has copied it; recovery stays
-     * available. */
+     * available. What recovery may read of it (the free columns' system, design
+     * §10) is kept first; without memory for that, the reduced problem stays, as if
+     * not released (prefos_reduced still returns it), until prefos_presolve or
+     * prefos_free. */
     PREFOS_API void prefos_release_reduced(PreFOSPresolver *presolver);
 
     /* Where the reduced problem comes from: columns[k] is the input column of
@@ -241,7 +244,7 @@ extern "C"
          * max(1, |z_j|) for a column, ||dz_K||_2 / max(1, max |z_K|) for a cone; the
          * change is refused when it exceeds the request's tolerance */
         double move;
-        double seconds;
+        double seconds; /* the correction's, the build of its system included */
     } PreFOSFreeReport;
 
     typedef struct

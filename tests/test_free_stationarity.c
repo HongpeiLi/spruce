@@ -137,19 +137,47 @@ static int lp_exact(void)
     return 0;
 }
 
-/* The same with the reduced problem released: the system outlives it. */
+/* Two reports alike but for their time. */
+static bool same_report(const PreFOSFreeReport *a, const PreFOSFreeReport *b)
+{
+    return a->columns == b->columns && a->rows == b->rows &&
+           a->iterations == b->iterations && a->applied == b->applied &&
+           a->refused == b->refused && a->residual == b->residual &&
+           a->residual_after == b->residual_after && a->step == b->step &&
+           a->move == b->move;
+}
+
+/* The same with the reduced problem released, before any recovery or after one,
+ * twice, and presolved again: a request reads the system the release kept, which
+ * the next presolve drops, and recovers what it would from the reduced problem. */
 static int lp_released(void)
 {
     TestProblem t;
     lp(&t, 0);
-    PreFOSPresolver *p = bare(&t.p, 0);
-    CHECK(p);
-    const Recovered before =
-        recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    PreFOSPresolver *held = bare(&t.p, 0), *p = bare(&t.p, 0);
+    CHECK(held && p);
+    const Recovered reference =
+        recover(held, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(reference.status == PREFOS_OK && reference.report.applied);
     prefos_release_reduced(p);
-    const Recovered after =
+    CHECK(prefos_reduced(p) == NULL);
+    const Recovered first =
         recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
-    CHECK(before.report.applied && same(&before, &after, 4, 3));
+    CHECK(same(&reference, &first, 4, 3));
+    CHECK(same_report(&reference.report, &first.report));
+    prefos_release_reduced(p);
+    const Recovered again =
+        recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(same(&reference, &again, 4, 3));
+    CHECK(prefos_presolve(p) == PREFOS_OK && prefos_reduced(p) != NULL);
+    const Recovered presolved =
+        recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(same(&reference, &presolved, 4, 3));
+    prefos_release_reduced(held);
+    const Recovered after =
+        recover(held, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(same(&reference, &after, 4, 3));
+    prefos_free(held);
     prefos_free(p);
     return 0;
 }
@@ -284,6 +312,10 @@ static int qp_exact(void)
     CHECK(on.report.residual_after <= 1e-14);
     CHECK(on.y[2] == off.y[2]); /* x leaves the inequality row slack: y stays */
     for (int j = 0; j < 5; ++j) CHECK(on.x[j] == off.x[j]);
+    /* released before recovering: the kept system holds Q's and R's parts */
+    prefos_release_reduced(p);
+    const Recovered released = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.5, x, y, z);
+    CHECK(same(&on, &released, 5, 3) && same_report(&on.report, &released.report));
     prefos_free(p);
     return 0;
 }

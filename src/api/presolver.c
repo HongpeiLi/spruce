@@ -7,6 +7,7 @@
  * workspace lives only during prefos_presolve; recovery needs the tape and the input
  * model alone. */
 
+#include "core/clock.h"
 #include "core/model.h"
 #include "core/workspace.h"
 #include "options/options.h"
@@ -59,8 +60,11 @@ struct PreFOSPresolver
     PfCsr factor;
     double *offset;
     /* What the correction of free stationarity reads of the reduced problem (design
-     * §10), kept for the same reason. */
+     * §10). A request builds it from the reduced problem; prefos_release_reduced
+     * builds it here before it frees its source (free_kept), so that a presolve
+     * whose caller never asks for the correction pays nothing for it. */
     PfFreeSystem free_system;
+    bool free_kept;
 };
 
 static PreFOSStatus public_status(PfStatus status)
@@ -112,18 +116,27 @@ PreFOSStatus prefos_create(const PreFOSProblem *problem,
     return PREFOS_OK;
 }
 
-void prefos_release_reduced(PreFOSPresolver *p)
+static void drop_reduced(PreFOSPresolver *p)
 {
-    if (!p || !p->has_reduced) return;
     pf_model_free(&p->reduced);
     free(p->reduced_cones);
     p->reduced_cones = NULL;
     p->has_reduced = false;
 }
 
+/* The free system is built before its source goes (design §10). Without memory for
+ * it the reduced problem stays, and requests build the system from it as before. */
+void prefos_release_reduced(PreFOSPresolver *p)
+{
+    if (!p || !p->has_reduced) return;
+    if (pf_free_build(&p->free_system, &p->reduced) != PF_OK) return;
+    p->free_kept = true;
+    drop_reduced(p);
+}
+
 static void clear_results(PreFOSPresolver *p)
 {
-    prefos_release_reduced(p);
+    drop_reduced(p);
     pf_tape_free(&p->tape);
     pf_schedule_stats_free(&p->stats);
     free(p->col_of);
@@ -137,6 +150,7 @@ static void clear_results(PreFOSPresolver *p)
     free(p->offset);
     p->offset = NULL;
     pf_free_destroy(&p->free_system);
+    p->free_kept = false;
     p->presolved = false;
 }
 
@@ -233,7 +247,6 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
     for (int32_t r = 0; r < p->reduced.m; ++r)
         p->row_origin[r] = p->row_of[r] < p->original.m ? p->row_of[r] : -1;
     status = keep_factor(p, ws);
-    if (status == PF_OK) status = pf_free_build(&p->free_system, &p->reduced);
     if (status == PF_OK) status = keep_faces(p, ws);
     if (status != PF_OK)
     {
@@ -372,6 +385,7 @@ static bool request_valid(const PreFOSPresolver *p, const PreFOSRequest *request
 
 /* Copies of the reduced y and z, corrected for free stationarity (design §10). */
 static PreFOSStatus corrected_point(const PreFOSPresolver *p,
+                                    const PfFreeSystem *system,
                                     const PreFOSRequest *request,
                                     const PreFOSPointView *in, double **y,
                                     double **z)
@@ -383,8 +397,8 @@ static PreFOSStatus corrected_point(const PreFOSPresolver *p,
     if (m > 0) memcpy(*y, in->y, (size_t) m * sizeof(double));
     if (n > 0) memcpy(*z, in->z, (size_t) n * sizeof(double));
     const PfStatus status =
-        pf_free_correct(&p->free_system, &p->factor, p->original.D, in->x,
-                        request->tolerance, *y, *z, request->free_report);
+        pf_free_correct(system, &p->factor, p->original.D, in->x, request->tolerance,
+                        *y, *z, request->free_report);
     return status == PF_OK ? PREFOS_OK : PREFOS_NO_MEMORY;
 }
 
@@ -394,9 +408,21 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
     if (!request_valid(p, request, in, out)) return PREFOS_INVALID;
     if (request->free_stationarity && request->free_report)
         memset(request->free_report, 0, sizeof(PreFOSFreeReport));
-    const bool correct = request->free_stationarity &&
-                         request->kind == PREFOS_PRIMAL_DUAL &&
-                         p->free_system.n_free > 0;
+    /* The free system: the one prefos_release_reduced kept, or one built for this
+     * request from the reduced problem; recovery writes nothing to the presolver. */
+    PfFreeSystem built = {0};
+    const PfFreeSystem *system = &p->free_system;
+    const bool free_request =
+        request->free_stationarity && request->kind == PREFOS_PRIMAL_DUAL;
+    double build_seconds = 0.0;
+    if (free_request && !p->free_kept)
+    {
+        const double start = pf_seconds();
+        if (pf_free_build(&built, &p->reduced) != PF_OK) return PREFOS_NO_MEMORY;
+        build_seconds = pf_seconds() - start;
+        system = &built;
+    }
+    const bool correct = free_request && system->n_free > 0;
     double *in_y = NULL, *in_z = NULL; /* the corrected reduced y and z */
     const int32_t n = p->original.n, m = p->original.m;
     const int32_t g = p->original.g_coords;
@@ -414,9 +440,12 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
     if (!x || !y || !z || (multipliers && g > 0 && !affine_z) || (factor && !w))
         goto done;
     if (factor) pf_factor_point(&p->factor, p->original.D, p->offset, in->x, w);
-    if (correct &&
-        (status = corrected_point(p, request, in, &in_y, &in_z)) != PREFOS_OK)
+    if (correct && (status = corrected_point(p, system, request, in, &in_y,
+                                             &in_z)) != PREFOS_OK)
         goto done;
+    /* the report's time is the request's: the build counts */
+    if (correct && request->free_report)
+        request->free_report->seconds += build_seconds;
     const double *reduced_y = correct ? in_y : in->y;
     const double *reduced_z = correct ? in_z : in->z;
     for (int32_t k = 0; k < p->n_reduced; ++k)
@@ -459,6 +488,7 @@ done:
     free(w);
     free(in_y);
     free(in_z);
+    pf_free_destroy(&built);
     return status;
 }
 
