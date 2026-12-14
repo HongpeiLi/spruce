@@ -411,9 +411,11 @@ V2_STATUS = {prefos2.Status.INFEASIBLE: "infeasible",
 
 
 class PreFOS2Run(PresolveRun):
-    def __init__(self, name, library, model, preset, options, tolerance):
+    def __init__(self, name, library, model, preset, options, tolerance,
+                 free_stationarity=False):
         super().__init__(name, model)
         self.tolerance = tolerance
+        self.free_stationarity = free_stationarity
         self.presolver = prefos2.Presolver(library, model, preset, options)
         code = self.presolver.presolve()
         self.seconds = self.presolver.create_seconds + self.presolver.presolve_seconds
@@ -437,6 +439,15 @@ class PreFOS2Run(PresolveRun):
                                        kind=prefos2.Recovery.PRIMAL_DUAL,
                                        tolerance=self.tolerance)
         return point["x"], point["y"], point["z"], point.get("affine_z")
+
+    def postsolve_free(self, x, y, z, affine_z=None):
+        """postsolve_conic with free_stationarity (design §10): the point and the
+        correction's report."""
+        point = self.presolver.recover(x=x, y=y, z=z, affine_z=affine_z,
+                                       kind=prefos2.Recovery.PRIMAL_DUAL,
+                                       tolerance=self.tolerance, free_stationarity=True)
+        return (point["x"], point["y"], point["z"], point.get("affine_z"),
+                point["free_report"])
 
     def recover_certificate(self, solution):
         """FARKAS or RAY through prefos_recover; a Farkas certificate that standard
@@ -538,7 +549,8 @@ class PreFOSv1Oracle(Oracle):
 class PreFOS2Oracle(Oracle):
     """PreFOS 2 with preset 'ipm' or 'fo'; Unavailable until the library has the API."""
 
-    def __init__(self, preset="ipm", path=None, options=None, tolerance=1e-7):
+    def __init__(self, preset="ipm", path=None, options=None, tolerance=1e-7,
+                 free_stationarity=False):
         if preset not in ("ipm", "fo"):
             raise ValueError("preset is 'ipm' or 'fo'")
         self.name = f"prefos2-{preset}"
@@ -546,12 +558,13 @@ class PreFOS2Oracle(Oracle):
         self.library = prefos2.Library(path)
         self.options = options or {}
         self.tolerance = tolerance
+        self.free_stationarity = free_stationarity
 
     def presolve(self, model):
         if not self.library.available:
             raise Unavailable(self.library.reason())
         return PreFOS2Run(self.name, self.library, model, self.preset, self.options,
-                          self.tolerance)
+                          self.tolerance, self.free_stationarity)
 
 
 ORACLE_NAMES = ("none", "pslp", "pslp-relax", "v1-ipm", "v1-fo", "v1-chainsdp", "prefos2-ipm",
@@ -559,7 +572,7 @@ ORACLE_NAMES = ("none", "pslp", "pslp-relax", "v1-ipm", "v1-fo", "v1-chainsdp", 
 
 
 def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance=1e-6,
-                prefos2_tolerance=1e-7):
+                prefos2_tolerance=1e-7, free_stationarity=False):
     if name == "none":
         return NoPresolve()
     if name == "pslp":
@@ -569,7 +582,8 @@ def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance
     if name in ("v1-ipm", "v1-fo", "v1-chainsdp"):
         return PreFOSv1Oracle(name[3:], v1_lib, tolerance=v1_tolerance)
     if name in ("prefos2-ipm", "prefos2-fo"):
-        return PreFOS2Oracle(name[8:], prefos2_lib, tolerance=prefos2_tolerance)
+        return PreFOS2Oracle(name[8:], prefos2_lib, tolerance=prefos2_tolerance,
+                             free_stationarity=free_stationarity)
     raise ValueError(f"unknown presolver {name!r}; choose from {', '.join(ORACLE_NAMES)}")
 
 
@@ -578,6 +592,27 @@ def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance
 
 def _audit_fields(result):
     return {f"audit_{key}": value for key, value in result.as_dict().items()}
+
+
+def _free_stationarity(run, model, solution, record):
+    """The reduced point recovered once more with free_stationarity (design §10) and
+    audited on the original: fs_* fields beside the plain recovery's (fs_report_* the
+    correction's report, fs_audit_* the audit, fs_chainsdp_* ChainSDP's measures)."""
+    try:
+        start = time.perf_counter()
+        x, y, z, affine_z, report = run.postsolve_free(solution.x, solution.y, solution.z,
+                                                       solution.affine_z)
+        record["fs_postsolve_seconds"] = time.perf_counter() - start
+    except Exception as error:  # a failed recovery is a result
+        record["fs_error"] = repr(error)
+        return
+    record.update({f"fs_report_{key}": value for key, value in report.items()})
+    result = audit(model, x, y, z, affine_z)
+    record.update({f"fs_{key}": value for key, value in _audit_fields(result).items()})
+    record["fs_recovered_objective"] = model.objective(x)
+    if chainsdp_form(model):
+        measures = chainsdp_audit(model, x, y)
+        record.update({f"fs_chainsdp_{key}": value for key, value in measures.items()})
 
 
 def _certificate_measures(model, certificate, faces=None, library=None):
@@ -793,6 +828,8 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
         if chainsdp_form(model):
             measures = chainsdp_audit(model, x, y)
             record.update({f"chainsdp_{key}": value for key, value in measures.items()})
+        if getattr(run, "free_stationarity", False):
+            _free_stationarity(run, model, solution, record)
         # The reduced point on the reduced model: recovery promises nothing for a point that
         # is not a KKT point of the reduced model to the tolerance.
         reduced_audit = (result if oracle.name == "none"

@@ -13,6 +13,7 @@
 #include "primitives/primitives.h"
 #include "primitives/tape.h"
 #include "recover/faces.h"
+#include "recover/free.h"
 #include "recover/recover.h"
 #include "schedule/schedule.h"
 
@@ -57,6 +58,9 @@ struct PreFOSPresolver
      * caller may release. */
     PfCsr factor;
     double *offset;
+    /* What the correction of free stationarity reads of the reduced problem (design
+     * §10), kept for the same reason. */
+    PfFreeSystem free_system;
 };
 
 static PreFOSStatus public_status(PfStatus status)
@@ -132,6 +136,7 @@ static void clear_results(PreFOSPresolver *p)
     pf_csr_destroy(&p->factor);
     free(p->offset);
     p->offset = NULL;
+    pf_free_destroy(&p->free_system);
     p->presolved = false;
 }
 
@@ -228,6 +233,7 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
     for (int32_t r = 0; r < p->reduced.m; ++r)
         p->row_origin[r] = p->row_of[r] < p->original.m ? p->row_of[r] : -1;
     status = keep_factor(p, ws);
+    if (status == PF_OK) status = pf_free_build(&p->free_system, &p->reduced);
     if (status == PF_OK) status = keep_faces(p, ws);
     if (status != PF_OK)
     {
@@ -364,10 +370,34 @@ static bool request_valid(const PreFOSPresolver *p, const PreFOSRequest *request
     return false;
 }
 
+/* Copies of the reduced y and z, corrected for free stationarity (design §10). */
+static PreFOSStatus corrected_point(const PreFOSPresolver *p,
+                                    const PreFOSRequest *request,
+                                    const PreFOSPointView *in, double **y,
+                                    double **z)
+{
+    const int32_t n = p->n_reduced, m = p->m_reduced;
+    *y = malloc((size_t) (m > 0 ? m : 1) * sizeof(double));
+    *z = malloc((size_t) (n > 0 ? n : 1) * sizeof(double));
+    if (!*y || !*z) return PREFOS_NO_MEMORY;
+    if (m > 0) memcpy(*y, in->y, (size_t) m * sizeof(double));
+    if (n > 0) memcpy(*z, in->z, (size_t) n * sizeof(double));
+    const PfStatus status =
+        pf_free_correct(&p->free_system, &p->factor, p->original.D, in->x,
+                        request->tolerance, *y, *z, request->free_report);
+    return status == PF_OK ? PREFOS_OK : PREFOS_NO_MEMORY;
+}
+
 PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *request,
                             const PreFOSPointView *in, PreFOSPoint *out)
 {
     if (!request_valid(p, request, in, out)) return PREFOS_INVALID;
+    if (request->free_stationarity && request->free_report)
+        memset(request->free_report, 0, sizeof(PreFOSFreeReport));
+    const bool correct = request->free_stationarity &&
+                         request->kind == PREFOS_PRIMAL_DUAL &&
+                         p->free_system.n_free > 0;
+    double *in_y = NULL, *in_z = NULL; /* the corrected reduced y and z */
     const int32_t n = p->original.n, m = p->original.m;
     const int32_t g = p->original.G.rows;
     const bool multipliers =
@@ -384,12 +414,18 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
     if (!x || !y || !z || (multipliers && g > 0 && !affine_z) || (factor && !w))
         goto done;
     if (factor) pf_factor_point(&p->factor, p->original.D, p->offset, in->x, w);
+    if (correct &&
+        (status = corrected_point(p, request, in, &in_y, &in_z)) != PREFOS_OK)
+        goto done;
+    const double *reduced_y = correct ? in_y : in->y;
+    const double *reduced_z = correct ? in_z : in->z;
     for (int32_t k = 0; k < p->n_reduced; ++k)
     {
         if (in->x) x[p->col_of[k]] = in->x[k];
-        if (in->z) z[p->col_of[k]] = in->z[k];
+        if (reduced_z) z[p->col_of[k]] = reduced_z[k];
     }
-    for (int32_t r = 0; in->y && r < p->m_reduced; ++r) y[p->row_of[r]] = in->y[r];
+    for (int32_t r = 0; reduced_y && r < p->m_reduced; ++r)
+        y[p->row_of[r]] = reduced_y[r];
     for (int32_t r = 0; affine_z && r < p->g_reduced; ++r)
         affine_z[p->affine_of[r]] = in->affine_z[r];
     PfRecoverState state = {.kind = request->kind,
@@ -421,6 +457,8 @@ done:
     free(z);
     free(affine_z);
     free(w);
+    free(in_y);
+    free(in_z);
     return status;
 }
 

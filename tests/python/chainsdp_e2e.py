@@ -282,23 +282,53 @@ def solve_reduced(args, out, tag, reduced, auditor, recover, sos, presolve_secon
     bridge.write_original_point(point, sos, orders, n_free, x, y)
     record.update(auditor(point))
     if args.exact_free_dual and layout.n_free:
-        # The same point with the reduced free columns' stationarity made exact (fix_*).
+        fix_free(args, out, tag, layout, sos, recover, auditor, record, xr, yr, zr)
+    if not args.keep_files:
+        npz.unlink(missing_ok=True)
+    return record
+
+
+def fix_free(args, out, tag, layout, sos, recover, auditor, record, xr, yr, zr):
+    """The same point with the reduced free columns' stationarity made exact, audited
+    (fix_*): by PreFOS 2's recovery with free_stationarity (--exact-free-dual c, where
+    the route's recover supports it: prefos2; fix_report_* its report) or by
+    chainsdp_bridge.exact_free_dual before recovery (python, every route). 'both'
+    records C's as fix_* and Python's as pyfix_*, and their largest differences in the
+    recovered y and x relative to max(1, |Python's|) (fix_vs_python_y, _x)."""
+    orders, n_free = bridge.sos_layout(args.model)
+    method = args.exact_free_dual
+    use_c = method in ("c", "both") and getattr(recover, "free_stationarity", False)
+    points = {}
+    if use_c:
+        start = time.perf_counter()
+        x2, y2o, report = recover(xr, yr, zr, free=True)
+        record["fix_seconds"] = time.perf_counter() - start
+        record.update({f"fix_report_{key}": value for key, value in report.items()})
+        points["fix"] = (x2, y2o)
+    if not use_c or method == "both":
+        prefix = "pyfix" if use_c else "fix"
         start = time.perf_counter()
         y2, z_all = bridge.exact_free_dual(layout, yr)
         z2 = np.array(zr)
         bounded = layout.kind >= bridge.LOWER
         z2[bounded] = z_all[bounded]
         x2, y2o = recover(xr, y2, z2)
-        record["fix_seconds"] = time.perf_counter() - start
-        record["fix_dy_norm"] = float(np.linalg.norm(y2 - yr))
-        fixed = out / f"{tag}_point_fix.npz"
+        record[f"{prefix}_seconds"] = time.perf_counter() - start
+        record[f"{prefix}_dy_norm"] = float(np.linalg.norm(y2 - yr))
+        points[prefix] = (x2, y2o)
+    record["fix_method"] = "c" if use_c else "python"
+    for prefix, (x2, y2o) in points.items():
+        fixed = out / f"{tag}_point_{prefix}.npz"
         bridge.write_original_point(fixed, sos, orders, n_free, x2, y2o)
-        record.update({f"fix_{key}": value for key, value in auditor(fixed).items()})
+        record.update({f"{prefix}_{key}": value for key, value in auditor(fixed).items()})
         if not args.keep_files:
             fixed.unlink(missing_ok=True)
-    if not args.keep_files:
-        npz.unlink(missing_ok=True)
-    return record
+    if "fix" in points and "pyfix" in points:
+        (xc, yc), (xp, yp) = points["fix"], points["pyfix"]
+        record["fix_vs_python_y"] = float(np.max(np.abs(yc - yp), initial=0.0)
+                                          / max(1.0, float(np.max(np.abs(yp), initial=0.0))))
+        record["fix_vs_python_x"] = float(np.max(np.abs(xc - xp), initial=0.0)
+                                          / max(1.0, float(np.max(np.abs(xp), initial=0.0))))
 
 
 def cost_shift(reduced, spec):
@@ -385,12 +415,17 @@ def route_prefos2(args, out, auditor, sos):
         if args.free_split:
             reduced, back = free_split(reduced)
 
-        def recover(x, y, z):
+        def recover(x, y, z, free=False):
             if back is not None:
                 x, y, z = back(x, y, z)
             point = presolver.recover(x=x, y=y + delta, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
-                                      tolerance=args.recover_tolerance)
+                                      tolerance=args.recover_tolerance,
+                                      free_stationarity=free)
+            if free:
+                return point["x"], point["y"], point["free_report"]
             return point["x"], point["y"]
+
+        recover.free_stationarity = True
 
         stats = {f"prefos2_{key}": presolver.stat(key)
                  for key in ("faces", "records", "rounds", "seconds")}
@@ -443,9 +478,11 @@ def summarize(paths):
         route = record["route"] + ("-gpu" if record.get("gpu") else "")
         groups.setdefault((record["model"], float(record["eps"]), route), []).append(record)
     order = {route: k for k, route in enumerate(ROUTES)}
+    fixed = any("fix_audit_max" in record for record in records)
     lines = ["| model | eps | route | runs | rows | nnz | PSD | free | iters | status | "
-             "presolve s | IPM s | postsolve s | core s | wall s | audit max | pass |",
-             "|" + "---|" * 17]
+             "presolve s | IPM s | postsolve s | core s | wall s | audit max | pass |"
+             + (" fix audit max | fix pass | fix s |" if fixed else ""),
+             "|" + "---|" * (20 if fixed else 17)]
     for (model, eps, route), group in sorted(groups.items(),
                                              key=lambda item: (item[0][0], item[0][1],
                                                                item[0][2].endswith("-gpu"),
@@ -483,7 +520,12 @@ def summarize(paths):
             fmt(_median(r.get("core_seconds") for r in group)),
             fmt(_median(wall)),
             fmt(max(audits) if audits else None, 2),
-            f"{sum(bool(r.get('audit_pass')) for r in group)}/{len(group)}"]) + " |")
+            f"{sum(bool(r.get('audit_pass')) for r in group)}/{len(group)}"]
+            + ([fmt(max((r["fix_audit_max"] for r in group if "fix_audit_max" in r),
+                        default=None), 2),
+                f"{sum(bool(r.get('fix_audit_pass')) for r in group)}/"
+                f"{sum('fix_audit_max' in r for r in group)}",
+                fmt(_median(r.get("fix_seconds") for r in group))] if fixed else [])) + " |")
     return "\n".join(lines)
 
 
@@ -518,9 +560,13 @@ def main():
     parser.add_argument("--cost-shift", metavar="lsq|point:PATH",
                         help="prefos2 and v1-bridge: hand ChainSDP the equivalent cost c + A_E'delta "
                              "(cost_shift)")
-    parser.add_argument("--exact-free-dual", action="store_true",
+    parser.add_argument("--exact-free-dual", nargs="?", const="python",
+                        choices=("python", "c", "both"),
                         help="prefos2 and v1-bridge: also audit the point whose reduced free "
-                             "columns' stationarity is made exact (chainsdp_bridge.exact_free_dual)")
+                             "columns' stationarity is made exact (fix_*): python "
+                             "(chainsdp_bridge.exact_free_dual, the default), c (PreFOS 2's "
+                             "recovery with free_stationarity; prefos2 only, v1-bridge falls back "
+                             "to python) or both (C as fix_*, Python as pyfix_*, compared)")
     parser.add_argument("--free-split", action="store_true",
                         help="prefos2 and v1-bridge: hand ChainSDP each free column as a pair of "
                              "nonnegative ones (free_split), not as its free SOC")

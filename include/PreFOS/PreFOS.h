@@ -218,6 +218,30 @@ extern "C"
         PREFOS_RAY          /* recession direction x: unboundedness certificate */
     } PreFOSRecovery;
 
+    /* What the correction of free stationarity did (PreFOSRequest.free_stationarity,
+     * design §10). F is the set of the reduced problem's free columns: both bounds
+     * infinite, in no direct cone and in no row of G, so that their normal z is 0.
+     */
+    typedef struct
+    {
+        int32_t columns; /* |F| */
+        int32_t rows;    /* equality rows of A with an entry in F: where y moves */
+        int32_t iterations; /* of the least-squares solve (CGLS) */
+        int32_t applied;    /* nonzero: the reduced point was corrected */
+        int32_t refused;    /* nonzero: the change would move another normal by more
+                               than the tolerance, and was not applied */
+        /* max over F of |grad f_j + (A'y)_j| on the reduced problem, before and
+         * after the change (after: rounding, or the part a rank-deficient A_F cannot
+         * reach) */
+        double residual, residual_after;
+        double step; /* the change of y, infinity norm */
+        /* the largest move of another normal, relative to its scale: |dz_j| /
+         * max(1, |z_j|) for a column, ||dz_K||_2 / max(1, max |z_K|) for a cone; the
+         * change is refused when it exceeds the request's tolerance */
+        double move;
+        double seconds;
+    } PreFOSFreeReport;
+
     typedef struct
     {
         PreFOSRecovery kind;
@@ -230,6 +254,17 @@ extern "C"
          * judges what the reduced point leaves, such as whether the repair of a
          * multiplier after a face exists (design §10) */
         double tolerance;
+        /* Nonzero, for PRIMAL_DUAL: before the replay, change the reduced y on the
+         * equality rows by the least-norm amount that makes the stationarity of the
+         * reduced problem's free columns exact, grad f_j + (A'y)_j = 0, and move the
+         * other normals of those rows' columns with it (design §10). Refused, and
+         * the point recovered as it is, when another normal would move by more than
+         * `tolerance` at its scale. Ignored by the other kinds; 0 leaves recovery as
+         * it was. */
+        int free_stationarity;
+        /* Optional: written with what that correction did whenever
+         * free_stationarity is set (zero for the other kinds). */
+        PreFOSFreeReport *free_report;
     } PreFOSRequest;
 
     /* A point of a problem in its own dimensions: x and z have n entries, y one per
@@ -267,6 +302,11 @@ extern "C"
      * cone is the cone's multiplier. affine_z is read only when the reduced problem
      * has rows of G, and written when the input has: the presolve moves rows of G to
      * A, removes and regroups them, and recovery gives each its multiplier back.
+     *
+     * A free column's normal is zero, so the residual of its stationarity at the
+     * reduced point becomes a dual infeasibility of the input. With
+     * free_stationarity, PRIMAL_DUAL removes it on the reduced problem first (see
+     * PreFOSRequest); the reduced point itself is not modified.
      *
      * Returns PREFOS_UNAVAILABLE when a reduction does not support the request (a
      * proper face, for standard multipliers, supports them only through a repair),

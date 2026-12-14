@@ -105,7 +105,8 @@ def worker(args):
     for name in args.presolvers.split(","):
         emit({"event": "begin", "presolver": name})
         oracle = make_oracle(name, args.pslp_lib, args.v1_lib, args.prefos2_lib,
-                             args.v1_tolerance, args.prefos2_tolerance)
+                             args.v1_tolerance, args.prefos2_tolerance,
+                             args.free_stationarity)
         record = run_pipeline(oracle, model, reference, solve_options, args.objective_tolerance,
                               args.audit_tolerance, args.optimum, solve=not args.no_solve)
         record.update(model_path=str(args.model), load_seconds=load_seconds,
@@ -137,6 +138,8 @@ def _worker_command(args, model, presolvers, reference, optimum=None):
         command += ["--solve-time-limit", repr(args.solve_time_limit)]
     if args.no_solve:
         command.append("--no-solve")
+    if args.free_stationarity:
+        command.append("--free-stationarity")
     if args.max_psd_load is not None:
         command += ["--max-psd-load", repr(args.max_psd_load)]
     for flag, value in (("--pslp-lib", args.pslp_lib), ("--v1-lib", args.v1_lib),
@@ -539,6 +542,9 @@ def main(argv=None):
                         help="tolerance passed to v1 primal-dual postsolve")
     parser.add_argument("--prefos2-tolerance", type=float, default=1e-7,
                         help="PreFOSRequest.tolerance for PreFOS 2 recovery")
+    parser.add_argument("--free-stationarity", action="store_true",
+                        help="PreFOS 2: also recover each solved point with "
+                             "free_stationarity (design §10) and audit it (fs_* fields)")
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
     parser.add_argument("--pslp-lib")

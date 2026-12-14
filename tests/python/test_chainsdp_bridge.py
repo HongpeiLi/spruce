@@ -356,6 +356,44 @@ class SosChain(unittest.TestCase):
                 self.assertLess(free, free0)
                 self.assertGreater(nnz, nnz0)
 
+    def test_free_stationarity_matches_python(self):
+        """prefos_recover with free_stationarity (design §10) against the harness's
+        chainsdp_bridge.exact_free_dual before recovery, on chains whose reduced problem
+        keeps free columns (no elimination with fill): the same recovered point within
+        rounding, with the reduced free columns' stationarity exact."""
+        for seed in range(2):
+            with tempfile.TemporaryDirectory() as directory:
+                path = chained_sos_model(Path(directory) / "chained.npz", seed)
+                model = read_sos_npz(path)
+                with prefos2.Presolver(prefos2.Library(), model, prefos2.Preset.IPM,
+                                       options={"elimination_fill": 0}) as presolver:
+                    self.assertEqual(presolver.presolve(), prefos2.Status.OK)
+                    reduced = presolver.reduced()
+                    npz = Path(directory) / "reduced.npz"
+                    solution = Path(directory) / "point.npz"
+                    layout = bridge.write_npz(reduced, npz)
+                    self.assertGreater(layout.n_free, 0)
+                    clarabel_as_chainsdp(npz, solution)
+                    xr, yr, zr = bridge.read_solution(layout, solution)
+                    # Clarabel leaves the free columns stationary to rounding: a residual
+                    # of 1e-7 to remove, as a solver at its tolerance leaves.
+                    yr = yr + 1e-7 * np.random.default_rng(seed).standard_normal(len(yr))
+                    kind = prefos2.Recovery.PRIMAL_DUAL
+                    c = presolver.recover(x=xr, y=yr, z=zr, kind=kind, tolerance=1e-6,
+                                          free_stationarity=True)
+                    report = c["free_report"]
+                    self.assertEqual(report["columns"], layout.n_free)
+                    self.assertTrue(report["applied"], report)
+                    self.assertLess(report["residual_after"], 1e-12)
+                    y2, z_all = bridge.exact_free_dual(layout, yr)
+                    z2 = np.array(zr)
+                    bounded = layout.kind >= bridge.LOWER
+                    z2[bounded] = z_all[bounded]
+                    python = presolver.recover(x=xr, y=y2, z=z2, kind=kind, tolerance=1e-6)
+                    np.testing.assert_array_equal(c["x"], python["x"])
+                    scale = max(1.0, float(np.abs(python["y"]).max()))
+                    np.testing.assert_allclose(c["y"], python["y"], rtol=0, atol=1e-10 * scale)
+
     @unittest.skipUnless(CHAINSDP_BIN and Path(CHAINSDP_BIN).exists(), "CHAINSDP_BIN not set")
     def test_through_chainsdp(self):
         def chainsdp(npz, solution):
