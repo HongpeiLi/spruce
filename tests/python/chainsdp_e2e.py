@@ -98,6 +98,22 @@ def run_chainsdp(command, log):
     return result.returncode, wall, Path(log).read_text(errors="replace")
 
 
+CHECK = re.compile(r"\[chk\] \|E1\|=(\S+) \|E2\|=(\S+) \|E3\|=(\S+) \|E4\|=(\S+) \|E5\|=(\S+)")
+
+
+def newton_checks(log):
+    """ChainSDP's -v 3 direction checks (src/ipm/ipm_solver.c: E1 the primal equation's
+    residual, E3 the gap equation's, E4 the complementarity equation's, per iteration) as
+    the maxima, the iterations with E3 above 1e-3 and the per-iteration E1 and E3."""
+    rows = [[float(v) for v in match.groups()] for match in CHECK.finditer(log)]
+    if not rows:
+        return {}
+    e = np.array(rows)
+    return dict(chk_count=len(rows), chk_max_e1=float(e[:, 0].max()),
+                chk_max_e3=float(e[:, 2].max()), chk_e3_gt_1e3=int(np.sum(e[:, 2] > 1e-3)),
+                chk_max_e4=float(e[:, 3].max()), chk_e1=e[:, 0].tolist(), chk_e3=e[:, 2].tolist())
+
+
 def point_scalars(path):
     point = bridge.read_chainsdp_point(path)
     return {key: point[key] for key in ("status", "iters", "pobj", "dobj", "rel_primal_res",
@@ -389,6 +405,9 @@ def main():
     parser.add_argument("--keep-files", action="store_true")
     parser.add_argument("--tag", default="")
     parser.add_argument("--gpu", action="store_true", help="ChainSDP's CUDA backend (-g)")
+    parser.add_argument("--checks", action="store_true",
+                        help="run ChainSDP at -v 3 and record its Newton direction checks "
+                             "(chk_*); times are then not comparable with -v 1")
     args = parser.parse_args()
     if args.summarize:
         print(summarize(args.summarize))
@@ -396,7 +415,8 @@ def main():
     if not (args.model and args.chainsdp and args.gipm_tools and args.out):
         parser.error("--model, --chainsdp, --gipm-tools and --out are required")
     args.model = str(data_path(args.model))
-    args.solve = ["-e", args.eps, "-i", args.iters, "-t", args.time_limit, "-v", "1"]
+    args.solve = ["-e", args.eps, "-i", args.iters, "-t", args.time_limit, "-v",
+                  "3" if args.checks else "1"]
     if args.gpu:
         args.solve.append("-g")
     if args.tag:
@@ -436,6 +456,10 @@ def main():
             import traceback
             record = dict(error=f"{type(error).__name__}: {error}",
                           traceback=traceback.format_exc()[-3000:])
+        if args.checks:
+            log = args.out / f"{route}.log"
+            if log.exists():
+                record.update(newton_checks(log.read_text(errors="replace")))
         record = dict(common, route=route, route_seconds=time.perf_counter() - start, **record)
         line = json.dumps(record, default=float)
         print(line, flush=True)
