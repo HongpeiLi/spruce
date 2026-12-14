@@ -248,17 +248,57 @@ def staged_sos_model(path, seed=0):
     return path
 
 
+def chained_sos_model(path, seed=0, stages=6):
+    """PushT's chain, in which every elimination grows the problem: free columns z_0..z_T,
+    a PSD block of order 4 per stage, the dynamics z_t+1 - z_t + <E_t, X_t> = b_t over three
+    off-diagonal entries of X_t, a trace row tr(X_t) + z_t = .. per stage, and an end block
+    whose diagonal meets z_0 and z_T. Every z_t lies in three rows of four entries or more,
+    so substituting it copies its row twice: +1 at least. Strictly feasible at X = I, and
+    dual feasible with the cost F'lam of a lam whose G'lam is positive definite."""
+    rng = np.random.default_rng(seed)
+    orders = [4] * stages + [2]
+    end = stages
+    rows = []  # per row: ([(block, i, j, value)], [(free column, value)])
+    for t in range(stages):
+        psd = [(t, i, j, float(rng.choice([-1.0, 1.0, 0.5]))) for i, j in ((0, 1), (0, 2), (1, 3))]
+        rows.append((psd, [(t + 1, 1.0), (t, -1.0)]))
+    traces = []
+    for t in range(stages):
+        traces.append(len(rows))
+        rows.append(([(t, i, i, 1.0) for i in range(4)], [(t, 1.0)]))
+    for i, column in ((0, 0), (1, stages)):
+        traces.append(len(rows))
+        rows.append(([(end, i, i, 1.0)], [(column, 1.0)]))
+    n_free = stages + 1
+    A = [(r, *e) for r, (psd, _) in enumerate(rows) for e in psd]
+    a = [(r, *e) for r, (_, free) in enumerate(rows) for e in free]
+    m = len(rows)
+    z0 = rng.uniform(-1, 1, n_free)
+    b = np.zeros(m)
+    for r, block, i, j, v in A:
+        b[r] += v if i == j else 0.0  # X = I
+    F = np.zeros((m, n_free))
+    for r, col, v in a:
+        F[r, col] += v
+    b += F @ z0
+    lam = 0.01 * rng.uniform(-1, 1, m)
+    lam[traces] = 1.0  # G'lam = I + 0.01 R, positive definite
+    np.savez(path, A=np.array(A, dtype=float), a=np.array(a, dtype=float), b=b,
+             c=F.T @ lam, tI_size=np.array(orders))
+    return path
+
+
 @unittest.skipUnless(HAVE_PREFOS2, "PreFOS 2 library unavailable")
 class SosChain(unittest.TestCase):
     """read_sos_npz -> PreFOS 2 (IPM preset) -> write_npz -> Clarabel as ChainSDP ->
     read_solution -> prefos_recover -> write_original_point -> ChainSDP's audit."""
 
-    def chain(self, path, solver):
+    def chain(self, path, solver, options=None):
         model = read_sos_npz(path)
         reference = solve_clarabel(model, tolerance=1e-11)
         self.assertEqual(reference.status, "optimal")
         library = prefos2.Library()
-        with prefos2.Presolver(library, model, prefos2.Preset.IPM) as presolver:
+        with prefos2.Presolver(library, model, prefos2.Preset.IPM, options=options) as presolver:
             self.assertEqual(presolver.presolve(), prefos2.Status.OK)
             reduced = presolver.reduced()
             with tempfile.TemporaryDirectory() as directory:
@@ -300,6 +340,21 @@ class SosChain(unittest.TestCase):
         for seed in range(3):
             with tempfile.TemporaryDirectory() as directory:
                 self.chain(staged_sos_model(Path(directory) / "staged.npz", seed), self.clarabel)
+
+    def test_elimination_with_fill(self):
+        """The interior-point preset's elimination with fill (design §8) on PushT's chain:
+        fewer rows and free columns than without it, more nonzeros, and the chain's audits
+        pass on the recovered point."""
+        def sizes(layout):
+            return layout.meta["rows"], layout.meta["free"], layout.meta["nnz_psd"] + layout.meta["nnz_free"]
+        for seed in range(3):
+            with tempfile.TemporaryDirectory() as directory:
+                path = chained_sos_model(Path(directory) / "chained.npz", seed)
+                rows, free, nnz = sizes(self.chain(path, self.clarabel))
+                rows0, free0, nnz0 = sizes(self.chain(path, self.clarabel, {"elimination_fill": 0}))
+                self.assertLess(rows, rows0)
+                self.assertLess(free, free0)
+                self.assertGreater(nnz, nnz0)
 
     @unittest.skipUnless(CHAINSDP_BIN and Path(CHAINSDP_BIN).exists(), "CHAINSDP_BIN not set")
     def test_through_chainsdp(self):

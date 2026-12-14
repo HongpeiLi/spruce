@@ -19,6 +19,12 @@ PF_OPTION(hessian_growth, 400, 64, 1, INFINITY,
           "factor by which a substitution into Q or R may grow the Hessian's entries")
 PF_OPTION(elimination_work, 16, 8, 0, INFINITY,
           "work an elimination run may propose, in units of nnz(A) + nnz(Q)")
+PF_OPTION(elimination_fill, 8, 0, 0, 1024,
+          "nonzeros an elimination that removes its row may add, per entry of the row")
+PF_OPTION(elimination_fill_budget, 1, 0, 0, INFINITY,
+          "growth elimination with fill may reach, in units of the input's nnz(A) + nnz(Q)")
+PF_OPTION(elimination_fill_tiny, 1e-2, 1e-2, 0, 1,
+          "smallest entry elimination with fill may write, relative to its row's largest")
 PF_OPTION(projection_rows, 0, 1, 0, INFINITY,
           "rows a projection may add per row it removes; nonzeros never grow")
 PF_OPTION(verbose, 0, 0, 0, 2, "0 quiet, 1 summary, 2 every round")

@@ -266,7 +266,9 @@ def solve_reduced(args, out, tag, reduced, auditor, recover, sos, presolve_secon
 
 def route_prefos2(args, out, auditor, sos):
     library = prefos2.Library(args.prefos2_lib)
-    with prefos2.Presolver(library, sos, prefos2.Preset.IPM) as presolver:
+    options = dict((key, float(value)) for key, value in
+                   (item.split("=") for item in args.prefos2_options.split(",") if item))
+    with prefos2.Presolver(library, sos, prefos2.Preset.IPM, options=options or None) as presolver:
         code = presolver.presolve()
         seconds = presolver.create_seconds + presolver.presolve_seconds
         if code != prefos2.Status.OK:
@@ -281,6 +283,7 @@ def route_prefos2(args, out, auditor, sos):
 
         stats = {f"prefos2_{key}": presolver.stat(key)
                  for key in ("faces", "records", "rounds", "seconds")}
+        stats["prefos2_options"] = args.prefos2_options
         return solve_reduced(args, out, "prefos2", reduced, auditor, recover, sos, seconds,
                              {"prefos2_lib_sha256": sha256(library.path), **stats})
 
@@ -380,6 +383,8 @@ def main():
     parser.add_argument("--audit-tolerance", type=float, default=1e-6)
     parser.add_argument("--recover-tolerance", type=float, default=1e-6)
     parser.add_argument("--prefos2-lib")
+    parser.add_argument("--prefos2-options", default="",
+                        help="PreFOS 2 options for the prefos2 route, key=value,...")
     parser.add_argument("--v1-lib")
     parser.add_argument("--keep-files", action="store_true")
     parser.add_argument("--tag", default="")
