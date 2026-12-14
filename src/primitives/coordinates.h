@@ -99,21 +99,13 @@ typedef enum
  * restriction, pf_settle_roles applied. */
 PfEmptyKind pf_cone_empty(const PfWorkspace *ws, int32_t k, uint8_t *role);
 
-/* Whether coordinate x of a cone, a column (direct) or a row of G (affine), is
- * structurally zero (design §7, split_cone): a row of G identically zero, or a
- * column with a row of one entry and sides exactly 0. */
-static inline bool pf_structural_zero(const PfWorkspace *ws, bool affine, int32_t x)
-{
-    return affine ? pf_affine_zero(ws, x) : pf_zero_singleton(ws, x) >= 0;
-}
-
 /* The blocks of PSD cone k (design §7, split_cone): the components of the graph on
  * its matrix indices whose edges are its off-diagonal coordinates that are not
  * structurally zero. Returns their number, or 1 as soon as they are known to be
  * one; block[i] (order entries) receives the block of index i, the blocks numbered
- * by their least index. A coordinate is tested only when it would join two
- * components, and a row of the triangle is left once its index and those before it
- * are one component. */
+ * by their least index. A direct cone tests a column only when it would join two
+ * components, and leaves a row of the triangle once its index and those before it
+ * are one component; an affine cone walks its rows of G alone (design §6.7). */
 int32_t pf_psd_blocks(const PfWorkspace *ws, int32_t k, int32_t *block);
 
 /* ---- Forcing rows (EXPOSED) ---------------------------------------------- */
@@ -204,7 +196,9 @@ void pf_cone_set_free(PfConeSet *set);
  * the row of one entry, `single`, that goes with it (-1: none):
  *
  *   (j, c_j) (rows, Q_jj) (partners, 0) (factor rows, 0) (rows of G, 0)
- *   (single, its coefficient) (i, a_ij)... (k, Q_jk)... (t, R_tj)... (t, G_tj)... */
+ *   (single, its coefficient) (i, a_ij)... (k, Q_jk)... (t, R_tj)... (r, G_tj)...
+ *
+ * r an input coordinate of G (design §6.1). */
 void pf_record_zero_column(PfTape *tape, const PfWorkspace *ws, int32_t j,
                            int32_t single);
 

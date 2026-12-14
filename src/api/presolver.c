@@ -48,7 +48,7 @@ struct PreFOSPresolver
     PfSizes reduced_sizes;
     int32_t *col_of, *row_of; /* reduced index -> workspace index */
     int32_t *row_origin;      /* reduced row -> input row, or -1 */
-    int32_t *affine_of;       /* reduced row of G -> row of G */
+    int32_t *affine_of;       /* reduced coordinate of G -> input coordinate */
     int32_t *direct_of;       /* direct cone of the model -> of the input */
     PfFaceList faces;         /* the proper faces on the tape (design §10) */
     int64_t records[PF_RECORD_KINDS]; /* on the tape, per kind */
@@ -345,9 +345,9 @@ static bool request_valid(const PreFOSPresolver *p, const PreFOSRequest *request
     if (!p || !p->presolved || !request || !in || !out ||
         !(request->tolerance >= 0.0) || !isfinite(request->tolerance))
         return false;
-    /* affine_z: in the reduced problem's rows of G, out in the input's */
+    /* affine_z: in the reduced problem's coordinates of G, out in the input's */
     const bool affine = (in->affine_z || p->g_reduced == 0) &&
-                        (out->affine_z || p->original.G.rows == 0);
+                        (out->affine_z || p->original.g_coords == 0);
     switch (request->kind)
     {
         case PREFOS_PRIMAL:
@@ -369,13 +369,13 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
 {
     if (!request_valid(p, request, in, out)) return PREFOS_INVALID;
     const int32_t n = p->original.n, m = p->original.m;
-    const int32_t g = p->original.G.rows;
+    const int32_t g = p->original.g_coords;
     const bool multipliers =
         request->kind == PREFOS_PRIMAL_DUAL || request->kind == PREFOS_FARKAS;
     double *x = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
     double *y = calloc((size_t) (p->rows > 0 ? p->rows : 1), sizeof(double));
     double *z = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
-    /* affine_z over every row of G, replayed as y is (design §10) */
+    /* affine_z over every coordinate of G, replayed as y is (design §10) */
     double *affine_z =
         multipliers && g > 0 ? calloc((size_t) g, sizeof(double)) : NULL;
     const bool factor = request->kind == PREFOS_PRIMAL_DUAL && p->factor.rows > 0;

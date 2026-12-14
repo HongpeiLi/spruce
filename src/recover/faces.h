@@ -8,13 +8,16 @@
  *
  * A face is read from the record restrict_cone writes, through the part every form
  * shares (restrict_cone.c): the cone before the change, (k, alpha) (form, 0) (type,
- * 0) (order, 0) (dim, 0), then its dim coordinates in slot order, columns of a
- * direct cone or rows of G of an affine one, each (coordinate, mark) with mark 1 for
- * a coordinate in Z, zero on the face, and 0 otherwise. The forms write what else
- * they need after it. Which records are proper faces their capabilities say
- * (PF_CAN_FACE_DUAL, pf_record_capabilities); a coordinate names its input cone and
- * slot whatever restrictions and splits came before, since a column of a direct
- * cone, and a row of G, belongs to one input cone at one slot. */
+ * affine) (order, 0) (dim, 0), then, for a direct cone, its dim columns in slot
+ * order, each (column, mark); for an affine one (base, base_coord) and its index
+ * map, each entry (entry, mark): a slot of its base, or a PSD index of it standing
+ * for its row and column. Mark 1 puts the coordinate, or the index's row and column,
+ * in Z, zero on the face. The forms write what else they need after it. Which
+ * records are proper faces their capabilities say (PF_CAN_FACE_DUAL,
+ * pf_record_capabilities). A column names its input cone and slot whatever
+ * restrictions and splits came before, since a column of a direct cone belongs to
+ * one input cone at one slot; an affine cone names its input cone itself, its base.
+ */
 
 #ifndef PF_RECOVER_FACES_H
 #define PF_RECOVER_FACES_H
@@ -22,15 +25,14 @@
 #include "core/cones.h"
 #include "primitives/primitives.h"
 
-/* Where the workspace's coordinates come from: per cone of the workspace whether it
- * is affine; per column the input direct cone and slot it holds, and per row of G
- * the input affine cone and slot, -1 outside every cone. */
+/* Where the workspace's columns come from: per cone of the workspace whether it is
+ * affine; per column the input direct cone and slot it holds, -1 outside every
+ * cone. */
 typedef struct
 {
-    int32_t cones, cols, rows;
+    int32_t cones, cols;
     bool *affine;
     int32_t *col_cone, *col_slot;
-    int32_t *row_cone, *row_slot;
 } PfFaceMap;
 
 /* The input direct cone of each direct cone of the model, whose copy drops the

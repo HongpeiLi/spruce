@@ -102,14 +102,15 @@ static PfStatus create_factor(PfWorkspace *ws, const PfModel *model)
     return status == PF_OK && !ws->h_R ? PF_NO_MEMORY : status;
 }
 
-/* G row by row, G' its transpose, the offsets h, and the vectors of the rows of G.
- */
+/* The rows of G row by row, G' its transpose, their coordinates (the model's) and
+ * offsets h, and their vectors. */
 static PfStatus create_affine(PfWorkspace *ws, const PfModel *model)
 {
     const PfCsr *G = &model->G;
     PfStatus status =
         pf_matrix_from_csr(&ws->G, G->rows, model->n, G->row_start, G->col, G->val);
     if (status == PF_OK) status = pf_matrix_transpose(&ws->G, &ws->GT);
+    ws->g_coord = model->g_coord;
     ws->h = copy_doubles(model->h, G->rows);
     ws->g_act = zalloc(G->rows, sizeof(PfActivity));
     ws->g_tag = zalloc(G->rows, sizeof(PfAffineTag));
@@ -236,34 +237,49 @@ static PfStatus emit_direct(const PfWorkspace *ws, const int32_t *col_map,
     return PF_OK;
 }
 
-/* The rows of G of the live affine cones in index order, each cone's in slot order,
- * into `rows` unless NULL; returns their number. */
-static int32_t affine_rows(const PfWorkspace *ws, int32_t *rows)
+/* The coordinates of the live affine cones in index order, each cone's in slot
+ * order: their number, and into `coord` unless NULL the input coordinate of each,
+ * from the cone's index map. */
+static int64_t affine_coords(const PfWorkspace *ws, int32_t *coord)
 {
     const PfCones *c = &ws->cones;
-    int32_t count = 0;
+    int64_t count = 0;
     for (int32_t k = 0; k < c->count; ++k)
     {
         const PfConeInfo *cone = &c->cone[k];
         if (!cone->live || !cone->affine) continue;
-        if (rows)
-            memcpy(rows + count, pf_cone_coords(c, k),
-                   (size_t) cone->dim * sizeof(int32_t));
-        count += cone->dim;
+        if (!coord)
+        {
+            count += cone->dim;
+            continue;
+        }
+        const int32_t *index = pf_cone_index(c, k);
+        if (cone->type != PREFOS_PSD)
+            for (int32_t s = 0; s < cone->dim; ++s)
+                coord[count++] = cone->base_coord + index[s];
+        else
+            for (int32_t i = 0; i < cone->order; ++i)
+            {
+                /* row i of the triangle, X_ij at the base's (index[i], index[j]) */
+                const int32_t row =
+                    cone->base_coord + pf_geometry_psd_slot(index[i], 0);
+                for (int32_t j = 0; j <= i; ++j) coord[count++] = row + index[j];
+            }
     }
     return count;
 }
 
 PfStatus pf_ws_affine_map(const PfWorkspace *ws, int32_t **affine_of, int32_t *rows)
 {
-    *rows = affine_rows(ws, NULL);
+    *rows = (int32_t) affine_coords(ws, NULL);
     if (!(*affine_of = zalloc(*rows, sizeof(int32_t)))) return PF_NO_MEMORY;
-    affine_rows(ws, *affine_of);
+    affine_coords(ws, *affine_of);
     return PF_OK;
 }
 
-/* The live affine cones in index order, with G and h: the rows of each cone in slot
- * order, their columns renumbered. */
+/* The live affine cones in index order, with G and h in the public form: a row and
+ * an offset per coordinate, each cone's in slot order, the entries of its rows of G
+ * with their columns renumbered, every other coordinate 0. */
 static PfStatus emit_affine(const PfWorkspace *ws, const int32_t *col_map,
                             PfModel *out)
 {
@@ -272,24 +288,38 @@ static PfStatus emit_affine(const PfWorkspace *ws, const int32_t *col_map,
     out->G.cols = out->n;
     out->n_affine = count_cones(c, true);
     if (!(out->affine = zalloc(out->n_affine, sizeof(PfCone)))) return PF_NO_MEMORY;
-    int32_t at = 0;
+    int32_t at = 0, coords = 0, rows = 0;
     for (int32_t k = 0; k < c->count; ++k)
         if (c->cone[k].live && c->cone[k].affine)
+        {
             out->affine[at++] = cone_out(&c->cone[k]);
-    int32_t rows;
-    int32_t *row_of = NULL;
-    PfStatus status = pf_ws_affine_map(ws, &row_of, &rows);
-    if (status == PF_OK && rows > 0)
-        status =
-            pf_matrix_to_csr(&ws->G, row_of, rows, col_map, out->n, false, &out->G);
-    if (status == PF_OK && rows > 0)
+            coords += c->cone[k].dim;
+            rows += c->cone[k].n_rows;
+        }
+    out->g_coords = coords;
+    if (coords == 0) return PF_OK;
+    /* the rows of G, each keyed by its reduced coordinate, and h there */
+    int32_t *row_of = malloc((size_t) (rows > 0 ? rows : 1) * sizeof(int32_t)),
+            *key = malloc((size_t) (rows > 0 ? rows : 1) * sizeof(int32_t));
+    out->h = zalloc(coords, sizeof(double));
+    PfStatus status = row_of && key && out->h ? PF_OK : PF_NO_MEMORY;
+    for (int32_t k = 0, t = 0, first = 0; status == PF_OK && k < c->count; ++k)
     {
-        if ((out->h = zalloc(rows, sizeof(double))))
-            for (int32_t r = 0; r < rows; ++r) out->h[r] = ws->h[row_of[r]];
-        else
-            status = PF_NO_MEMORY;
+        if (!c->cone[k].live || !c->cone[k].affine) continue;
+        const int32_t *in = pf_cone_rows(c, k), n_rows = c->cone[k].n_rows;
+        for (int32_t q = 0; q < n_rows; ++q, ++t)
+        {
+            row_of[t] = in[q];
+            key[t] = first + c->row_slot[in[q]];
+            out->h[key[t]] = ws->h[in[q]];
+        }
+        first += c->cone[k].dim;
     }
+    if (status == PF_OK)
+        status = pf_matrix_to_csr_keyed(&ws->G, row_of, key, rows, coords, col_map,
+                                        out->n, &out->G);
     free(row_of);
+    free(key);
     return status;
 }
 
@@ -462,15 +492,11 @@ static bool affine_valid(const PfWorkspace *ws)
     return live == ws->live_g_rows;
 }
 
-/* Whether coordinate x of live cone k, at slot s, is placed there: a live column
- * tagged PF_COL_IN_CONE with infinite bounds, weighing as its slot does, or a live
- * row of G. */
+/* Whether column x of live direct cone k, at slot s, is placed there: a live column
+ * tagged PF_COL_IN_CONE with infinite bounds, weighing as its slot does. */
 static bool coordinate_valid(const PfWorkspace *ws, int32_t k, int32_t s, int32_t x)
 {
     const PfCones *c = &ws->cones;
-    if (c->cone[k].affine)
-        return x >= 0 && x < ws->G.rows && pf_ws_affine_live(ws, x) &&
-               c->row_cone[x] == k && c->row_slot[x] == s;
     const PfConeShape shape = {c->cone[k].type, c->cone[k].dim, c->cone[k].order,
                                c->cone[k].alpha};
     return x >= 0 && x < ws->n && pf_ws_col_live(ws, x) &&
@@ -480,13 +506,47 @@ static bool coordinate_valid(const PfWorkspace *ws, int32_t k, int32_t s, int32_
            pf_cone_weighs(c, x) == (pf_geometry_probe(&shape, s) != 0.0);
 }
 
+static bool direct_cone_valid(const PfWorkspace *ws, int32_t k)
+{
+    const int32_t *coords = pf_cone_coords(&ws->cones, k);
+    for (int32_t s = 0; s < ws->cones.cone[k].dim; ++s)
+        if (!coordinate_valid(ws, k, s, coords[s])) return false;
+    return true;
+}
+
+/* An affine cone's index map: increasing entries of its base; and its rows of G:
+ * live, in slot order, each at its slot with the coordinate the map gives it. */
+static bool affine_cone_valid(const PfWorkspace *ws, int32_t k)
+{
+    const PfCones *c = &ws->cones;
+    const PfConeInfo *cone = &c->cone[k];
+    if (cone->base < 0 || cone->base >= ws->input->n_affine) return false;
+    const PfCone *base = &ws->input->affine[cone->base];
+    const int32_t *index = pf_cone_index(c, k);
+    for (int32_t e = 0; e < pf_cone_indices(cone); ++e)
+        if (index[e] < (e > 0 ? index[e - 1] + 1 : 0) ||
+            index[e] >= (cone->type == PREFOS_PSD ? base->order : base->dim))
+            return false;
+    const int32_t *rows = pf_cone_rows(c, k);
+    for (int32_t t = 0; t < cone->n_rows; ++t)
+    {
+        const int32_t r = rows[t], s = c->row_slot[r];
+        if (r < 0 || r >= ws->G.rows || !pf_ws_affine_live(ws, r) ||
+            c->row_cone[r] != k || s < 0 || s >= cone->dim ||
+            (t > 0 && s <= c->row_slot[rows[t - 1]]) ||
+            ws->g_coord[r] != pf_affine_coord(c, k, s))
+            return false;
+    }
+    return true;
+}
+
 /* Invariant 6: every live cone lists its coordinates at their slots, a PSD cone as
  * many as its order makes, and their count is the tables'; every column tagged
  * PF_COL_IN_CONE, and every live row of G, lies in a live cone. */
 static bool cones_valid(const PfWorkspace *ws)
 {
     const PfCones *c = &ws->cones;
-    int32_t live = 0;
+    int32_t live = 0, listed = 0;
     int64_t slots = 0;
     for (int32_t k = 0; k < c->count; ++k)
     {
@@ -494,13 +554,13 @@ static bool cones_valid(const PfWorkspace *ws)
         if (!cone->live) continue;
         ++live;
         slots += cone->dim;
+        listed += cone->affine ? cone->n_rows : 0;
         if (cone->dim < 1 ||
             (cone->type == PREFOS_PSD &&
              (int64_t) cone->dim != (int64_t) cone->order * (cone->order + 1) / 2))
             return false;
-        const int32_t *coords = pf_cone_coords(c, k);
-        for (int32_t s = 0; s < cone->dim; ++s)
-            if (!coordinate_valid(ws, k, s, coords[s])) return false;
+        if (cone->affine ? !affine_cone_valid(ws, k) : !direct_cone_valid(ws, k))
+            return false;
     }
     for (int32_t j = 0; j < ws->n; ++j)
     {
@@ -514,7 +574,7 @@ static bool cones_valid(const PfWorkspace *ws)
         const int32_t k = pf_cone_of_row(c, r);
         if (pf_ws_affine_live(ws, r) != (k >= 0 && c->cone[k].live)) return false;
     }
-    return live == c->live && slots == c->coords;
+    return live == c->live && slots == c->coords && listed == ws->live_g_rows;
 }
 
 /* A removed column has left Q and R, and a live one is tagged as in Q or R when it

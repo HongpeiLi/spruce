@@ -309,7 +309,7 @@ static int cache_epochs(void)
     CHECK(pf_support_stats(ws).fills == 3);
     /* The SOC restricted to itself: its rows' slices count as changed. */
     const int32_t keep[] = {0, 1, 2};
-    pf_ws_cone_restrict(ws, 1, 0, 3, keep);
+    pf_ws_cone_restrict(ws, 1, 3, keep);
     CHECK(pf_support_slices(ws, false, 0, false, &s) == 1 && tests_of(&f) == 4);
     /* A question is settled by the first slice that answers it: X10 is supported
      * neither way, and the SOC's slice waits. */

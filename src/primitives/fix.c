@@ -6,12 +6,13 @@
 /* fix(j, v): x_j := v.
  *
  * Record: (j, v) (rows of column j, c_j) (i, a_ij)... (quadratic partners, Q_jj) (k,
- * Q_jk)... (t, R_tj)... (-1 - t, G_tj)... to the end: the rows of R and then those
- * of G, numbered from -1 down, so that a column outside G records no more than
- * before. The column and its objective terms are kept as they were at the time of
- * fixing, so the inverse can evaluate the stationarity of column j. They are
- * copied, not shared through a snapshot (tape.h): the column leaves the problem
- * here, so no later record could need it as it is.
+ * Q_jk)... (t, R_tj)... (-1 - t, G_tj)... to the end: the rows of R and then the
+ * coordinates of G whose rows hold x_j (input coordinates, design §6.1), numbered
+ * from -1 down, so that a column outside G records no more than before. The column
+ * and its objective terms are kept as they were at the time of fixing, so the
+ * inverse can evaluate the stationarity of column j. They are copied, not shared
+ * through a snapshot (tape.h): the column leaves the problem here, so no later
+ * record could need it as it is.
  *
  * Forward, in one pass: a_ij v leaves the sides of each row i, v enters the costs of
  * the quadratic partners and c0, v r the offsets h_R and v g the offsets h of G
@@ -98,7 +99,7 @@ static void record(PfWorkspace *ws, int32_t j, double value)
         pf_tape_push(tape, pf_matrix_cols(&ws->RT, j)[k],
                      pf_matrix_vals(&ws->RT, j)[k]);
     for (int64_t k = 0; k < pf_ws_col_affine_len(ws, j); ++k)
-        pf_tape_push(tape, -1 - pf_matrix_cols(&ws->GT, j)[k],
+        pf_tape_push(tape, -1 - ws->g_coord[pf_matrix_cols(&ws->GT, j)[k]],
                      pf_matrix_vals(&ws->GT, j)[k]);
     pf_tape_end(tape);
 }

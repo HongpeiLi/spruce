@@ -50,7 +50,8 @@
  *   (i, a_ij)...   the other rows of column j
  *   (l, q_l)...    the P entries of q
  *   (t, r_t)...    the T entries of r
- *   (t, g_t)...    the U entries of g
+ *   (r, g_r)...    the U entries of g, each at the input coordinate of its row of G
+ *                  (design §6.1)
  *
  * A record of a column outside the quadratic terms and G has no q, r or g and ends
  * with the rows of column j, so that LP substitutions take no more room on the
@@ -102,6 +103,9 @@
  * a_j. */
 
 #include "substitute.h"
+
+#include <stdlib.h>
+#include <string.h>
 
 enum
 {
@@ -437,13 +441,14 @@ static void record(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
         pf_tape_push(tape, pf_matrix_cols(&ws->RT, j)[p],
                      pf_matrix_vals(&ws->RT, j)[p]);
     for (int64_t p = 0; p < in_g; ++p)
-        pf_tape_push(tape, pf_matrix_cols(&ws->GT, j)[p],
+        pf_tape_push(tape, ws->g_coord[pf_matrix_cols(&ws->GT, j)[p]],
                      pf_matrix_vals(&ws->GT, j)[p]);
     pf_tape_end(tape);
 }
 
 /* The substitution the record holds, its arrays the record's, which stay put while
- * the matrices change. */
+ * the matrices change; but the rows of G of g, which the record names by their
+ * coordinates (apply). */
 static PfSubstitution recorded(const SubRecord *s)
 {
     PfSubstitution u = {0};
@@ -461,7 +466,6 @@ static PfSubstitution recorded(const SubRecord *s)
     u.row_r = s->factor_row;
     u.r = s->r;
     u.ng = s->n_g;
-    u.row_g = s->affine_row;
     u.g = s->g;
     return u;
 }
@@ -507,8 +511,20 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
     }
     if (s->n_g > 0)
     {
-        const PfSubstitution u = recorded(s);
-        pf_ws_update_affine(ws, &u);
+        /* the record names coordinates; the update takes the rows of G, column j of
+         * G' as recorded, copied since the update changes it */
+        PfSubstitution u = recorded(s);
+        int32_t *rows = malloc((size_t) s->n_g * sizeof(int32_t));
+        if (!rows)
+            ws->failed = true;
+        else
+        {
+            memcpy(rows, pf_matrix_cols(&ws->GT, s->j),
+                   (size_t) s->n_g * sizeof(int32_t));
+            u.row_g = rows;
+            pf_ws_update_affine(ws, &u);
+        }
+        free(rows);
     }
     if (s->mode == SUB_KEPT)
     {
