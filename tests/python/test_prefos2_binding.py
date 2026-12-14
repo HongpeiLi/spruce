@@ -69,7 +69,8 @@ class CompiledLayout(unittest.TestCase):
             self.skipTest("LP64 only")
         sizes = {name: ct.sizeof(t) for name, t in prefos2.STRUCTS.items()}
         self.assertEqual(sizes, {"PreFOSSparse": 40, "PreFOSCone": 32, "PreFOSProblem": 264,
-                                 "PreFOSRequest": 16, "PreFOSPoint": 32, "PreFOSPointView": 32,
+                                 "PreFOSFreeReport": 64, "PreFOSRequest": 32,
+                                 "PreFOSPoint": 32, "PreFOSPointView": 32,
                                  "PreFOSResiduals": 64, "PreFOSFace": 24})
 
 

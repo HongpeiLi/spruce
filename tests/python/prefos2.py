@@ -123,11 +123,28 @@ class PreFOSProblem(ct.Structure):
     ]
 
 
+class PreFOSFreeReport(ct.Structure):
+    _fields_ = [
+        ("columns", ct.c_int32),
+        ("rows", ct.c_int32),
+        ("iterations", ct.c_int32),
+        ("applied", ct.c_int32),
+        ("refused", ct.c_int32),
+        ("residual", ct.c_double),
+        ("residual_after", ct.c_double),
+        ("step", ct.c_double),
+        ("move", ct.c_double),
+        ("seconds", ct.c_double),
+    ]
+
+
 class PreFOSRequest(ct.Structure):
     _fields_ = [
         ("kind", ct.c_int),
         ("face_normals", ct.c_int),
         ("tolerance", ct.c_double),
+        ("free_stationarity", ct.c_int),
+        ("free_report", ct.POINTER(PreFOSFreeReport)),
     ]
 
 
@@ -170,6 +187,7 @@ STRUCTS = {
     "PreFOSSparse": PreFOSSparse,
     "PreFOSCone": PreFOSCone,
     "PreFOSProblem": PreFOSProblem,
+    "PreFOSFreeReport": PreFOSFreeReport,
     "PreFOSRequest": PreFOSRequest,
     "PreFOSPoint": PreFOSPoint,
     "PreFOSPointView": PreFOSPointView,
@@ -635,11 +653,13 @@ class Presolver:
             self.library.call("prefos_release_reduced", self.handle)
 
     def recover(self, x=None, y=None, z=None, affine_z=None, kind=Recovery.PRIMAL_DUAL,
-                tolerance=1e-7, face_normals=False):
+                tolerance=1e-7, face_normals=False, free_stationarity=False):
         """prefos_recover of a reduced point; returns the original point as a dict:
         x, y, z, affine_z for PRIMAL_DUAL; y, z, affine_z of a Farkas certificate for
         FARKAS (x unused); the ray x for RAY (only x read). affine_z is returned when
-        the original problem has rows of G.
+        the original problem has rows of G. With ``free_stationarity`` the request
+        asks for the correction of the reduced free columns' stationarity (design
+        §10), and the dict has its PreFOSFreeReport as ``free_report`` (a dict).
 
         Call reduced() first (it records the reduced dimensions)."""
         if self.reduced_sizes is None:
@@ -650,12 +670,19 @@ class Presolver:
                            "affine_z": sizes["g_rows"]},
                           {"x": x, "y": y, "z": z, "affine_z": affine_z})
         original = _Points(PreFOSPoint, point_sizes(self.model, kind))
-        request = PreFOSRequest(int(kind), int(bool(face_normals)), float(tolerance))
+        report = PreFOSFreeReport()
+        request = PreFOSRequest(int(kind), int(bool(face_normals)), float(tolerance),
+                                int(bool(free_stationarity)),
+                                ct.pointer(report) if free_stationarity else None)
         status = self.library.call("prefos_recover", self.handle, ct.byref(request),
                                    ct.byref(reduced.struct), ct.byref(original.struct))
         if status != Status.OK:
             raise RuntimeError(f"prefos_recover: {self.library.status_string(status)}")
-        return original.result()
+        result = original.result()
+        if free_stationarity:
+            result["free_report"] = {name: getattr(report, name)
+                                     for name, _ in PreFOSFreeReport._fields_}
+        return result
 
     def close(self):
         if getattr(self, "handle", None):
