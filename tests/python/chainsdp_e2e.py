@@ -98,6 +98,22 @@ def run_chainsdp(command, log):
     return result.returncode, wall, Path(log).read_text(errors="replace")
 
 
+CHECK = re.compile(r"\[chk\] \|E1\|=(\S+) \|E2\|=(\S+) \|E3\|=(\S+) \|E4\|=(\S+) \|E5\|=(\S+)")
+
+
+def newton_checks(log):
+    """ChainSDP's -v 3 direction checks (src/ipm/ipm_solver.c: E1 the primal equation's
+    residual, E3 the gap equation's, E4 the complementarity equation's, per iteration) as
+    the maxima, the iterations with E3 above 1e-3 and the per-iteration E1 and E3."""
+    rows = [[float(v) for v in match.groups()] for match in CHECK.finditer(log)]
+    if not rows:
+        return {}
+    e = np.array(rows)
+    return dict(chk_count=len(rows), chk_max_e1=float(e[:, 0].max()),
+                chk_max_e3=float(e[:, 2].max()), chk_e3_gt_1e3=int(np.sum(e[:, 2] > 1e-3)),
+                chk_max_e4=float(e[:, 3].max()), chk_e1=e[:, 0].tolist(), chk_e3=e[:, 2].tolist())
+
+
 def point_scalars(path):
     point = bridge.read_chainsdp_point(path)
     return {key: point[key] for key in ("status", "iters", "pobj", "dobj", "rel_primal_res",
@@ -231,12 +247,18 @@ def solve_reduced(args, out, tag, reduced, auditor, recover, sos, presolve_secon
                   prefos_rows=int(reduced.m), prefos_cols=int(reduced.n),
                   prefos_nnz=int(reduced.A.nnz), bs=layout.bs, cs=layout.cs, **extra,
                   **{f"reduced_{k}": v for k, v in layout.meta.items()})
+    permuted = args.permute_rows is not None or args.permute_blocks is not None
+    if permuted:
+        orders = bridge.permute_npz(npz, args.permute_rows, args.permute_blocks)
+        record.update(permute_rows=args.permute_rows, permute_blocks=args.permute_blocks)
     code, wall, log = run_chainsdp([args.chainsdp, "-f", npz, *args.solve, "-o", solution],
                                    out / f"{tag}.log")
     record.update(exit=code, wall_seconds=wall)
     if code != 0 or not solution.exists():
         record["error"] = log[-2000:]
         return record
+    if permuted:
+        bridge.unpermute_solution(solution, *orders)
     scalars = point_scalars(solution)
     record.update(native_status=scalars.get("status"), iterations=scalars.get("iters"),
                   solve_seconds=scalars.get("runtime_sec"),
@@ -259,9 +281,89 @@ def solve_reduced(args, out, tag, reduced, auditor, recover, sos, presolve_secon
     point = out / f"{tag}_point.npz"
     bridge.write_original_point(point, sos, orders, n_free, x, y)
     record.update(auditor(point))
+    if args.exact_free_dual and layout.n_free:
+        # The same point with the reduced free columns' stationarity made exact (fix_*).
+        start = time.perf_counter()
+        y2, z_all = bridge.exact_free_dual(layout, yr)
+        z2 = np.array(zr)
+        bounded = layout.kind >= bridge.LOWER
+        z2[bounded] = z_all[bounded]
+        x2, y2o = recover(xr, y2, z2)
+        record["fix_seconds"] = time.perf_counter() - start
+        record["fix_dy_norm"] = float(np.linalg.norm(y2 - yr))
+        fixed = out / f"{tag}_point_fix.npz"
+        bridge.write_original_point(fixed, sos, orders, n_free, x2, y2o)
+        record.update({f"fix_{key}": value for key, value in auditor(fixed).items()})
+        if not args.keep_files:
+            fixed.unlink(missing_ok=True)
     if not args.keep_files:
         npz.unlink(missing_ok=True)
     return record
+
+
+def cost_shift(reduced, spec):
+    """An equivalent cost for a reduced model: c' = c + A_E' delta with delta on its equality
+    rows E (c'x = c x + delta'b_E on the feasible set), so that y = y' + delta maps the dual
+    of the shifted model back. ``spec``: 'lsq' (delta of least ||c'||_2) or 'point:PATH'
+    (delta = the reduced y of a ChainSDP point of the unshifted model: c' is then its dual
+    slack, the cost a solver sees after the dual shift). Returns (model, delta)."""
+    import copy
+    import tempfile
+    import scipy.sparse.linalg as spla
+    A = reduced.A.tocsr()
+    equality = np.flatnonzero(reduced.row_lower == reduced.row_upper)
+    delta = np.zeros(reduced.m)
+    if spec == "lsq":
+        AE = A[equality]
+        N = (AE @ AE.T).tocsc()
+        delta[equality] = -spla.spsolve(N + 1e-12 * sp_identity(N.shape[0]), AE @ reduced.c)
+    elif spec.startswith("point:"):
+        with tempfile.TemporaryDirectory() as tmp:
+            layout = bridge.write_npz(reduced, Path(tmp) / "unshifted.npz")
+            _, y, _ = bridge.read_solution(layout, spec.split(":", 1)[1])
+        delta[equality] = y[equality]
+    else:
+        raise ValueError(f"cost shift {spec}")
+    shifted = copy.copy(reduced)
+    shifted.c = reduced.c + A.T @ delta
+    shifted.c0 = float(reduced.c0 - delta[equality] @ reduced.row_lower[equality])
+    return shifted, delta
+
+
+def free_split(reduced):
+    """The reduced model with each free column x_j split as x_j = p_j - q_j, p, q >= 0 (q
+    appended as a negated copy): ChainSDP then gets order-one blocks for them, not its free
+    SOC. Returns (model, map back (x, y, z) -> the reduced model's)."""
+    import copy
+    import scipy.sparse as sp
+    free = np.flatnonzero(np.isinf(reduced.col_lower) & np.isinf(reduced.col_upper))
+    in_cone = np.zeros(reduced.n, dtype=bool)
+    for cone in reduced.cones:
+        in_cone[cone.index] = True
+    free = free[~in_cone[free]]
+    n = reduced.n
+    split = copy.copy(reduced)
+    A = reduced.A.tocsc()
+    split.A = sp.hstack([A, -A[:, free]]).tocsr()
+    split.c = np.concatenate([reduced.c, -reduced.c[free]])
+    lower = reduced.col_lower.copy()
+    lower[free] = 0.0
+    split.col_lower = np.concatenate([lower, np.zeros(len(free))])
+    split.col_upper = np.concatenate([reduced.col_upper, np.full(len(free), np.inf)])
+
+    def back(x, y, z):
+        x2 = np.array(x[:n])
+        x2[free] -= x[n:]
+        z2 = np.array(z[:n])
+        z2[free] = 0.0
+        return x2, y, z2
+
+    return split, back
+
+
+def sp_identity(n):
+    import scipy.sparse as sp
+    return sp.identity(n, format="csc")
 
 
 def route_prefos2(args, out, auditor, sos):
@@ -275,15 +377,26 @@ def route_prefos2(args, out, auditor, sos):
             return dict(error=f"prefos_presolve: {library.status_string(code)}",
                         presolve_seconds=seconds)
         reduced = presolver.reduced()
+        delta = np.zeros(reduced.m)
+        if args.cost_shift:
+            reduced, delta = cost_shift(reduced, args.cost_shift)
+
+        back = None
+        if args.free_split:
+            reduced, back = free_split(reduced)
 
         def recover(x, y, z):
-            point = presolver.recover(x=x, y=y, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
+            if back is not None:
+                x, y, z = back(x, y, z)
+            point = presolver.recover(x=x, y=y + delta, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
                                       tolerance=args.recover_tolerance)
             return point["x"], point["y"]
 
         stats = {f"prefos2_{key}": presolver.stat(key)
                  for key in ("faces", "records", "rounds", "seconds")}
         stats["prefos2_options"] = args.prefos2_options
+        stats["cost_shift"] = args.cost_shift
+        stats["cost_shift_norm"] = float(np.linalg.norm(delta))
         return solve_reduced(args, out, "prefos2", reduced, auditor, recover, sos, seconds,
                              {"prefos2_lib_sha256": sha256(library.path), **stats})
 
@@ -292,15 +405,24 @@ def route_v1_bridge(args, out, auditor, sos):
     import oracles
     oracle = oracles.PreFOSv1Oracle("chainsdp", args.v1_lib)
     run = oracle.presolve(sos)
+    reduced, delta = run.reduced, np.zeros(run.reduced.m)
+    if args.cost_shift:
+        reduced, delta = cost_shift(reduced, args.cost_shift)
+    back = None
+    if args.free_split:
+        reduced, back = free_split(reduced)
     try:
         def recover(x, y, z):
-            code, x, y, z = run.presolver.postsolve(x, y, z, 1e-6)
+            if back is not None:
+                x, y, z = back(x, y, z)
+            code, x, y, z = run.presolver.postsolve(x, y + delta, z, 1e-6)
             if code != 0:
                 raise RuntimeError(f"prefos_postsolve_primal_dual: {code}")
             return x, y
 
-        return solve_reduced(args, out, "v1-bridge", run.reduced, auditor, recover, sos,
-                             run.seconds, {})
+        return solve_reduced(args, out, "v1-bridge", reduced, auditor, recover, sos,
+                             run.seconds, dict(cost_shift=args.cost_shift,
+                                               cost_shift_norm=float(np.linalg.norm(delta))))
     finally:
         run.close()
 
@@ -389,6 +511,22 @@ def main():
     parser.add_argument("--keep-files", action="store_true")
     parser.add_argument("--tag", default="")
     parser.add_argument("--gpu", action="store_true", help="ChainSDP's CUDA backend (-g)")
+    parser.add_argument("--permute-rows", type=int, metavar="SEED",
+                        help="prefos2 and v1-bridge: hand ChainSDP the rows in a random order")
+    parser.add_argument("--permute-blocks", type=int, metavar="SEED",
+                        help="prefos2 and v1-bridge: hand ChainSDP the blocks in a random order")
+    parser.add_argument("--cost-shift", metavar="lsq|point:PATH",
+                        help="prefos2 and v1-bridge: hand ChainSDP the equivalent cost c + A_E'delta "
+                             "(cost_shift)")
+    parser.add_argument("--exact-free-dual", action="store_true",
+                        help="prefos2 and v1-bridge: also audit the point whose reduced free "
+                             "columns' stationarity is made exact (chainsdp_bridge.exact_free_dual)")
+    parser.add_argument("--free-split", action="store_true",
+                        help="prefos2 and v1-bridge: hand ChainSDP each free column as a pair of "
+                             "nonnegative ones (free_split), not as its free SOC")
+    parser.add_argument("--checks", action="store_true",
+                        help="run ChainSDP at -v 3 and record its Newton direction checks "
+                             "(chk_*); times are then not comparable with -v 1")
     args = parser.parse_args()
     if args.summarize:
         print(summarize(args.summarize))
@@ -396,7 +534,8 @@ def main():
     if not (args.model and args.chainsdp and args.gipm_tools and args.out):
         parser.error("--model, --chainsdp, --gipm-tools and --out are required")
     args.model = str(data_path(args.model))
-    args.solve = ["-e", args.eps, "-i", args.iters, "-t", args.time_limit, "-v", "1"]
+    args.solve = ["-e", args.eps, "-i", args.iters, "-t", args.time_limit, "-v",
+                  "3" if args.checks else "1"]
     if args.gpu:
         args.solve.append("-g")
     if args.tag:
@@ -436,6 +575,10 @@ def main():
             import traceback
             record = dict(error=f"{type(error).__name__}: {error}",
                           traceback=traceback.format_exc()[-3000:])
+        if args.checks:
+            log = args.out / f"{route}.log"
+            if log.exists():
+                record.update(newton_checks(log.read_text(errors="replace")))
         record = dict(common, route=route, route_seconds=time.perf_counter() - start, **record)
         line = json.dumps(record, default=float)
         print(line, flush=True)
