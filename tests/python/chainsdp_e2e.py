@@ -286,6 +286,40 @@ def solve_reduced(args, out, tag, reduced, auditor, recover, sos, presolve_secon
     return record
 
 
+def cost_shift(reduced, spec):
+    """An equivalent cost for a reduced model: c' = c + A_E' delta with delta on its equality
+    rows E (c'x = c x + delta'b_E on the feasible set), so that y = y' + delta maps the dual
+    of the shifted model back. ``spec``: 'lsq' (delta of least ||c'||_2) or 'point:PATH'
+    (delta = the reduced y of a ChainSDP point of the unshifted model: c' is then its dual
+    slack, the cost a solver sees after the dual shift). Returns (model, delta)."""
+    import copy
+    import tempfile
+    import scipy.sparse.linalg as spla
+    A = reduced.A.tocsr()
+    equality = np.flatnonzero(reduced.row_lower == reduced.row_upper)
+    delta = np.zeros(reduced.m)
+    if spec == "lsq":
+        AE = A[equality]
+        N = (AE @ AE.T).tocsc()
+        delta[equality] = -spla.spsolve(N + 1e-12 * sp_identity(N.shape[0]), AE @ reduced.c)
+    elif spec.startswith("point:"):
+        with tempfile.TemporaryDirectory() as tmp:
+            layout = bridge.write_npz(reduced, Path(tmp) / "unshifted.npz")
+            _, y, _ = bridge.read_solution(layout, spec.split(":", 1)[1])
+        delta[equality] = y[equality]
+    else:
+        raise ValueError(f"cost shift {spec}")
+    shifted = copy.copy(reduced)
+    shifted.c = reduced.c + A.T @ delta
+    shifted.c0 = float(reduced.c0 - delta[equality] @ reduced.row_lower[equality])
+    return shifted, delta
+
+
+def sp_identity(n):
+    import scipy.sparse as sp
+    return sp.identity(n, format="csc")
+
+
 def route_prefos2(args, out, auditor, sos):
     library = prefos2.Library(args.prefos2_lib)
     options = dict((key, float(value)) for key, value in
@@ -297,15 +331,20 @@ def route_prefos2(args, out, auditor, sos):
             return dict(error=f"prefos_presolve: {library.status_string(code)}",
                         presolve_seconds=seconds)
         reduced = presolver.reduced()
+        delta = np.zeros(reduced.m)
+        if args.cost_shift:
+            reduced, delta = cost_shift(reduced, args.cost_shift)
 
         def recover(x, y, z):
-            point = presolver.recover(x=x, y=y, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
+            point = presolver.recover(x=x, y=y + delta, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
                                       tolerance=args.recover_tolerance)
             return point["x"], point["y"]
 
         stats = {f"prefos2_{key}": presolver.stat(key)
                  for key in ("faces", "records", "rounds", "seconds")}
         stats["prefos2_options"] = args.prefos2_options
+        stats["cost_shift"] = args.cost_shift
+        stats["cost_shift_norm"] = float(np.linalg.norm(delta))
         return solve_reduced(args, out, "prefos2", reduced, auditor, recover, sos, seconds,
                              {"prefos2_lib_sha256": sha256(library.path), **stats})
 
@@ -314,15 +353,19 @@ def route_v1_bridge(args, out, auditor, sos):
     import oracles
     oracle = oracles.PreFOSv1Oracle("chainsdp", args.v1_lib)
     run = oracle.presolve(sos)
+    reduced, delta = run.reduced, np.zeros(run.reduced.m)
+    if args.cost_shift:
+        reduced, delta = cost_shift(reduced, args.cost_shift)
     try:
         def recover(x, y, z):
-            code, x, y, z = run.presolver.postsolve(x, y, z, 1e-6)
+            code, x, y, z = run.presolver.postsolve(x, y + delta, z, 1e-6)
             if code != 0:
                 raise RuntimeError(f"prefos_postsolve_primal_dual: {code}")
             return x, y
 
-        return solve_reduced(args, out, "v1-bridge", run.reduced, auditor, recover, sos,
-                             run.seconds, {})
+        return solve_reduced(args, out, "v1-bridge", reduced, auditor, recover, sos,
+                             run.seconds, dict(cost_shift=args.cost_shift,
+                                               cost_shift_norm=float(np.linalg.norm(delta))))
     finally:
         run.close()
 
@@ -415,6 +458,9 @@ def main():
                         help="prefos2 and v1-bridge: hand ChainSDP the rows in a random order")
     parser.add_argument("--permute-blocks", type=int, metavar="SEED",
                         help="prefos2 and v1-bridge: hand ChainSDP the blocks in a random order")
+    parser.add_argument("--cost-shift", metavar="lsq|point:PATH",
+                        help="prefos2 and v1-bridge: hand ChainSDP the equivalent cost c + A_E'delta "
+                             "(cost_shift)")
     parser.add_argument("--checks", action="store_true",
                         help="run ChainSDP at -v 3 and record its Newton direction checks "
                              "(chk_*); times are then not comparable with -v 1")
