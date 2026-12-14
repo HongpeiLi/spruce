@@ -360,12 +360,12 @@ PfStatus pf_prove_infeasible_affine(const PfWorkspace *ws, int32_t r);
 
 /* The point being recovered, in the workspace's index space: x and z over the
  * columns, y over the rows including generated ones, affine_z (the multipliers ẑ)
- * over every row of G (design §10). w = D(Rx + h_R) over the rows of R, which fixing
- * and substitution keep the same at every stage (design §7): the part of the
- * gradient that the factor term gives a column r of R is r'w. w is NULL without R,
- * and affine_z without G or for a request that does not use it. An inverse that
- * cannot meet the request at the caller's tolerance, a repair that finds no
- * multiplier (design §10), sets `failed`. */
+ * over every input coordinate of G, a row of G or not (design §6.1, §10). w = D(Rx +
+ * h_R) over the rows of R, which fixing and substitution keep the same at every
+ * stage (design §7): the part of the gradient that the factor term gives a column r
+ * of R is r'w. w is NULL without R, and affine_z without G or for a request that
+ * does not use it. An inverse that cannot meet the request at the caller's
+ * tolerance, a repair that finds no multiplier (design §10), sets `failed`. */
 typedef struct
 {
     PreFOSRecovery kind;

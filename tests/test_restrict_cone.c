@@ -367,12 +367,13 @@ static int face_affine(const FaceCase *c, PreFOSRecovery kind)
     int32_t rows[C_MAX];
     const int32_t zero = face_affine_model(&f.t, c, kind, &planted, rows);
     CHECK(fixture_open(&f) == 0);
+    /* the zero coordinates, named by their slots, have no row of G (design §6.1) */
+    CHECK(f.ws->G.rows == c->dim - zero);
+    for (int32_t t = 0; t < zero; ++t)
+        CHECK(pf_cone_row_at(&f.ws->cones, 0, rows[t], NULL) < 0);
     const PfConeProof proof = {PF_RESTRICT_STRUCTURAL, -1, PF_LOWER, zero, rows};
     CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
     CHECK(declares(&f, c->face));
-    for (int32_t t = 0; t < zero; ++t)
-        CHECK(!pf_ws_affine_live(f.ws, rows[t]) &&
-              !(f.ws->g_tag[rows[t]] & PF_AFF_MOVED));
     CHECK(round_trip(&f, kind, &planted, -1, false) == 0);
     CHECK(!f.failed);
     fixture_close(&f);

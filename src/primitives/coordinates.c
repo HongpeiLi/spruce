@@ -171,27 +171,23 @@ static int32_t root(int32_t *parent, int32_t i)
     return i;
 }
 
-int32_t pf_psd_blocks(const PfWorkspace *ws, int32_t k, int32_t *block)
+/* The components of a direct cone: row i of the lower triangle, slots i (i + 1) / 2
+ * + j in order; the indices after i are alone, so that once i and those before it
+ * are one component, order - i components in all, the rest of the row joins
+ * nothing. Most columns are not structurally zero, and their roots come first. */
+static int32_t direct_blocks(const PfWorkspace *ws, int32_t k, int32_t *block)
 {
-    const PfConeInfo *cone = &ws->cones.cone[k];
-    const int32_t order = cone->order, *coords = pf_cone_coords(&ws->cones, k);
-    for (int32_t i = 0; i < order; ++i) block[i] = i;
+    const int32_t order = ws->cones.cone[k].order;
+    const int32_t *coords = pf_cone_coords(&ws->cones, k);
     int32_t components = order;
     for (int32_t i = 1; i < order && components > 1; ++i)
     {
-        /* row i of the lower triangle, slots i (i + 1) / 2 + j in order; the indices
-         * after i are alone, so that once i and those before it are one component,
-         * order - i components in all, the rest of the row joins nothing */
         const int32_t *row = coords + (int64_t) i * (i + 1) / 2;
         int32_t a = root(block, i);
         for (int32_t j = 0; j < i && components > order - i; ++j)
         {
-            /* most rows of G of a sparse image are zero: test that first; most
-             * columns are not, and their roots come first */
-            if (cone->affine && pf_affine_zero(ws, row[j])) continue;
             const int32_t b = root(block, j);
-            if (a == b || (!cone->affine && pf_zero_singleton(ws, row[j]) >= 0))
-                continue;
+            if (a == b || pf_zero_singleton(ws, row[j]) >= 0) continue;
             /* the least index is the root */
             if (a < b)
                 block[b] = a;
@@ -200,6 +196,46 @@ int32_t pf_psd_blocks(const PfWorkspace *ws, int32_t k, int32_t *block)
             --components;
         }
     }
+    return components;
+}
+
+/* The components of an affine cone, as those of a direct one, from its off-diagonal
+ * rows of G not identically zero (a coordinate without a row is zero): row i of the
+ * triangle is read from its first row of G, found from the last place read on. */
+static int32_t affine_blocks(const PfWorkspace *ws, int32_t k, int32_t *block)
+{
+    const PfCones *c = &ws->cones;
+    const int32_t *rows = pf_cone_rows(c, k), n_rows = c->cone[k].n_rows;
+    const int32_t order = c->cone[k].order;
+    int32_t components = order;
+    for (int32_t i = 1, t = 0; i < order && components > 1; ++i)
+    {
+        const int32_t from = pf_geometry_psd_slot(i, 0);
+        int32_t a = root(block, i);
+        for (t = pf_cone_row_bound(c, k, t, from);
+             t < n_rows && c->row_slot[rows[t]] < from + i && components > order - i;
+             ++t)
+        {
+            if (pf_affine_zero(ws, rows[t])) continue;
+            const int32_t b = root(block, c->row_slot[rows[t]] - from);
+            if (a == b) continue;
+            if (a < b)
+                block[b] = a;
+            else
+                block[a] = b, a = b;
+            --components;
+        }
+    }
+    return components;
+}
+
+int32_t pf_psd_blocks(const PfWorkspace *ws, int32_t k, int32_t *block)
+{
+    const PfConeInfo *cone = &ws->cones.cone[k];
+    const int32_t order = cone->order;
+    for (int32_t i = 0; i < order; ++i) block[i] = i;
+    const int32_t components =
+        cone->affine ? affine_blocks(ws, k, block) : direct_blocks(ws, k, block);
     if (components <= 1) return 1;
     for (int32_t i = 0; i < order; ++i) block[i] = root(block, i);
     /* number the roots in increasing order: each is its block's least index, so it
@@ -377,7 +413,7 @@ void pf_record_zero_column(PfTape *tape, const PfWorkspace *ws, int32_t j,
         pf_tape_push(tape, pf_matrix_cols(&ws->RT, j)[k],
                      pf_matrix_vals(&ws->RT, j)[k]);
     for (int64_t k = 0; k < affine; ++k)
-        pf_tape_push(tape, pf_matrix_cols(&ws->GT, j)[k],
+        pf_tape_push(tape, ws->g_coord[pf_matrix_cols(&ws->GT, j)[k]],
                      pf_matrix_vals(&ws->GT, j)[k]);
 }
 

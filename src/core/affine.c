@@ -183,8 +183,9 @@ void pf_ws_fold_affine(PfWorkspace *ws, int32_t j, double value)
 
 /* ---- Rows that leave G -------------------------------------------------- */
 
-/* Row r leaves G, its entries leaving their columns, and its cone, whose slot it
- * leaves empty; it keeps its index, inactive and tagged `why`. */
+/* Row r leaves G, its entries leaving their columns, and its cone, whose list keeps
+ * it until the restriction that follows; it keeps its index, inactive and tagged
+ * `why`. */
 static void leave(PfWorkspace *ws, int32_t r, PfAffineTag why)
 {
     const PfSpan span = ws->G.span[r];
@@ -199,22 +200,17 @@ static void leave(PfWorkspace *ws, int32_t r, PfAffineTag why)
     memset(&ws->g_act[r], 0, sizeof(PfActivity));
     if (ws->g_cone_entries) ws->g_cone_entries[r] = (PfConeEntries){0, 0};
     --ws->live_g_rows;
-    PfCones *cones = &ws->cones;
-    const int32_t k = pf_cone_of_row(cones, r);
-    if (k >= 0)
-    {
-        cones->slot[cones->cone[k].first + cones->row_slot[r]] = -1;
-        cones->row_cone[r] = cones->row_slot[r] = -1;
-    }
+    ws->cones.row_cone[r] = ws->cones.row_slot[r] = -1;
     pf_changes_emit(&ws->changes, PF_AFFINE_REMOVED, r);
 }
 
 int32_t pf_ws_move_affine(PfWorkspace *ws, int32_t r, PfAffineMove kind)
 {
-    /* -h_r, without the sign of a zero */
-    const double side = ws->h[r] == 0.0 ? 0.0 : -ws->h[r];
+    /* -h_r, without the sign of a zero; 0 for a coordinate without a row of G */
+    const double side = r < 0 || ws->h[r] == 0.0 ? 0.0 : -ws->h[r];
     const double lo = kind == PF_AFFINE_AT_MOST ? -PF_INF : side;
     const double hi = kind == PF_AFFINE_AT_LEAST ? PF_INF : side;
+    if (r < 0) return pf_ws_add_row(ws, lo, hi, 0, NULL, NULL);
     /* G's storage stays put while A grows. */
     const int32_t i =
         pf_ws_add_row(ws, lo, hi, pf_matrix_len(&ws->G, r),

@@ -7,30 +7,35 @@
  *
  * P is the set of components of the graph on the cone's matrix indices whose edges
  * are its off-diagonal coordinates that are not structurally zero
- * (pf_psd_blocks): a row of G identically zero, or a column held at 0 by a row of
- * one entry with sides exactly 0. The primitive computes P itself, so no other
- * partition can be proposed, and rejects one block. A matrix whose cross entries
- * are zero is PSD exactly when each diagonal block is.
+ * (pf_psd_blocks): a coordinate of G without a row of G or with one identically
+ * zero, or a column held at 0 by a row of one entry with sides exactly 0. The
+ * primitive computes P itself, so no other partition can be proposed, and rejects
+ * one block. A matrix whose cross entries are zero is PSD exactly when each diagonal
+ * block is.
  *
  * Forward. Each block of order two or more becomes a PSD cone appended after the
- * others, its slots in the svec order of its indices (pf_ws_cone_split); a block of
- * order one is an orthant coordinate: a box column with the lower bound 0, or a row
- * g_r'x >= -h_r of A; the cross coordinates leave, a row of G removed, a column at
- * value 0 with the row of one entry that held it; cone k goes.
+ * others, on its indices in increasing order (pf_ws_cone_split); a block of order
+ * one is an orthant coordinate: a box column with the lower bound 0, or a row
+ * g_r'x >= -h_r of A (0 >= 0 without a row of G); the cross coordinates leave, a
+ * row of G removed, a column at value 0 with the row of one entry that held it;
+ * cone k goes.
  *
  * Record:
  *
  *   (k, alpha) (order, blocks of order two or more) (dim, affine) (m, out)
  *   (x, b)...        the coordinates that leave, in slot order: b = -1 for a cross
- *                    coordinate, -2 for a block of order one; of an affine cone,
- *                    the latter rows of G became the rows m, m + 1, ... of A, in
- *                    slot order, and the cross rows were removed. The coordinates
- *                    that stay keep their columns and rows of G, and need nothing.
+ *                    coordinate, -2 for a block of order one; x a column, or an
+ *                    input coordinate of G. Of an affine cone, the latter became
+ *                    the rows m, m + 1, ... of A, in slot order, and the cross ones
+ *                    with a row of G had it removed; a cross one without a row of G
+ *                    is not listed (its ẑ is 0). The coordinates that stay keep
+ *                    their columns and rows of G, and need nothing.
  *   (Z, 0) Z columns the direct cross coordinates, each with its row of one entry
  *                    (pf_record_zero_column)
  *
- * The work is one pass over the slots, which pf_ws_cone_split needs anyway, and
- * the rest in the coordinates that leave.
+ * The work is one pass over the slots of a direct cone, which pf_ws_cone_split
+ * needs anyway, or over the rows of G and indices of an affine one (design §6.7),
+ * and the rest in the coordinates that leave.
  *
  * Inverses, all exact. PRIMAL and RAY: cross coordinates 0. DUAL: ẑ = 0 on the
  * cross rows of G and ẑ_r = y of its row for a moved one; a direct cross
@@ -52,11 +57,12 @@ enum
     SCALAR = -2 /* the diagonal of a block of order one */
 };
 
-/* A coordinate that leaves: its slot's coordinate, its fate, and for a direct
- * cross one the row of one entry that holds it. */
+/* A coordinate that leaves: its slot, its fate, its column or row of G (-1: an
+ * affine coordinate without one), and for a direct cross one the row of one entry
+ * that holds it. */
 typedef struct
 {
-    int32_t x, fate, single;
+    int32_t slot, fate, x, single;
 } Out;
 
 typedef struct
@@ -65,8 +71,8 @@ typedef struct
     int32_t *block;                  /* per index */
     int32_t *size;                   /* per block: its order */
     int32_t *number;                 /* per block: its cone among the big ones */
-    int32_t *cone_order, *start;     /* per big block: order, first place in keep */
-    int32_t *keep;                   /* the slots kept, block by block */
+    int32_t *start;                  /* per big block: its first place in keep */
+    int32_t *keep;                   /* the indices kept, block by block */
     Out *out;                        /* the coordinates that leave, in slot order */
     int64_t n_out;
 } Split;
@@ -76,15 +82,54 @@ static void release(Split *p)
     free(p->block);
     free(p->size);
     free(p->number);
-    free(p->cone_order);
     free(p->start);
     free(p->keep);
     free(p->out);
 }
 
-/* The blocks of cone k, the slots each big one keeps (in slot order, which is the
- * svec order of its indices) and the coordinates that leave; PF_REJECTED for one
- * block. */
+/* The coordinates of a direct cone that leave: a pass over its slots. */
+static void direct_out(const PfWorkspace *ws, int32_t k, Split *p)
+{
+    const int32_t *coords = pf_cone_coords(&ws->cones, k);
+    for (int32_t i = 0, s = 0; i < p->order; ++i)
+    {
+        const int32_t b = p->block[i];
+        for (int32_t j = 0; j <= i; ++j, ++s)
+            if (b != p->block[j])
+                p->out[p->n_out++] =
+                    (Out){s, CROSS, coords[s], pf_zero_singleton(ws, coords[s])};
+            else if (p->number[b] < 0)
+                p->out[p->n_out++] = (Out){s, SCALAR, coords[s], -1};
+    }
+}
+
+/* The coordinates of an affine cone that leave, by rows of the triangle as for a
+ * direct cone: the rows of G of row i that do, then its diagonal if it leaves
+ * without a row. */
+static void affine_out(const PfWorkspace *ws, int32_t k, Split *p)
+{
+    const PfCones *c = &ws->cones;
+    const int32_t *rows = pf_cone_rows(c, k), n_rows = c->cone[k].n_rows;
+    for (int32_t i = 0, t = 0; i < p->order; ++i)
+    {
+        const int32_t from = pf_geometry_psd_slot(i, 0), b = p->block[i];
+        bool held = false; /* the diagonal has a row of G */
+        for (; t < n_rows && c->row_slot[rows[t]] <= from + i; ++t)
+        {
+            const int32_t s = c->row_slot[rows[t]];
+            held = s == from + i;
+            if (b != p->block[s - from])
+                p->out[p->n_out++] = (Out){s, CROSS, rows[t], -1};
+            else if (p->number[b] < 0)
+                p->out[p->n_out++] = (Out){s, SCALAR, rows[t], -1};
+        }
+        if (!held && p->number[b] < 0)
+            p->out[p->n_out++] = (Out){from + i, SCALAR, -1, -1};
+    }
+}
+
+/* The blocks of cone k, the indices each big one keeps (increasing) and the
+ * coordinates that leave; PF_REJECTED for one block. */
 static PfStatus partition(const PfWorkspace *ws, int32_t k, Split *p)
 {
     memset(p, 0, sizeof(*p));
@@ -100,47 +145,39 @@ static PfStatus partition(const PfWorkspace *ws, int32_t k, Split *p)
     p->blocks = pf_psd_blocks(ws, k, p->block);
     if (p->blocks < 2) return PF_REJECTED;
     for (int32_t i = 0; i < p->order; ++i) ++p->size[p->block[i]];
+    int32_t scalars = 0;
     for (int32_t b = 0; b < p->blocks; ++b)
+    {
         p->number[b] = p->size[b] >= 2 ? p->big++ : -1;
-    /* the kept slots, as pf_ws_cone_split takes them */
-    const size_t big = (size_t) p->big + 1;
-    p->cone_order = malloc(big * sizeof(int32_t));
-    p->start = calloc(big, sizeof(int32_t));
-    int32_t *fill = malloc(big * sizeof(int32_t));
+        scalars += p->size[b] < 2;
+    }
+    /* the coordinates that leave: of a direct cone those of no big block, of an
+     * affine one its rows of G at most and the scalar diagonals */
     int64_t kept = 0;
     for (int32_t b = 0; b < p->blocks; ++b)
         if (p->number[b] >= 0) kept += (int64_t) p->size[b] * (p->size[b] + 1) / 2;
-    p->keep = malloc((size_t) (kept > 0 ? kept : 1) * sizeof(int32_t));
-    p->out = malloc((size_t) (p->dim - kept > 0 ? p->dim - kept : 1) * sizeof(Out));
-    if (!p->cone_order || !p->start || !fill || !p->keep || !p->out)
-    {
-        free(fill);
-        return PF_NO_MEMORY;
-    }
+    const int64_t most =
+        cone->affine ? (int64_t) cone->n_rows + scalars : p->dim - kept;
+    const size_t big = (size_t) p->big + 1;
+    p->start = calloc(big, sizeof(int32_t));
+    p->keep = malloc(order * sizeof(int32_t));
+    p->out = malloc((size_t) (most > 0 ? most : 1) * sizeof(Out));
+    if (!p->start || !p->keep || !p->out) return PF_NO_MEMORY;
+    /* the kept indices, as pf_ws_cone_split takes them */
     for (int32_t b = 0; b < p->blocks; ++b)
-        if (p->number[b] >= 0)
-        {
-            p->cone_order[p->number[b]] = p->size[b];
-            p->start[p->number[b] + 1] = p->size[b] * (p->size[b] + 1) / 2;
-        }
+        if (p->number[b] >= 0) p->start[p->number[b] + 1] = p->size[b];
     for (int32_t c = 0; c < p->big; ++c) p->start[c + 1] += p->start[c];
-    memcpy(fill, p->start, big * sizeof(int32_t));
-    const int32_t *coords = pf_cone_coords(&ws->cones, k);
-    for (int32_t i = 0, s = 0; i < p->order; ++i)
+    for (int32_t i = 0; i < p->order; ++i)
     {
-        const int32_t b = p->block[i], n = p->number[b];
-        for (int32_t j = 0; j <= i; ++j, ++s)
-            if (b != p->block[j])
-                p->out[p->n_out++] = (Out){coords[s], CROSS, -1};
-            else if (n < 0)
-                p->out[p->n_out++] = (Out){coords[s], SCALAR, -1};
-            else
-                p->keep[fill[n]++] = s;
+        const int32_t n = p->number[p->block[i]];
+        if (n >= 0) p->keep[p->start[n]++] = i;
     }
-    free(fill);
-    for (int64_t t = 0; !cone->affine && t < p->n_out; ++t)
-        if (p->out[t].fate == CROSS)
-            p->out[t].single = pf_zero_singleton(ws, p->out[t].x);
+    for (int32_t c = p->big; c > 0; --c) p->start[c] = p->start[c - 1];
+    p->start[0] = 0;
+    if (cone->affine)
+        affine_out(ws, k, p);
+    else
+        direct_out(ws, k, p);
     return PF_OK;
 }
 
@@ -157,7 +194,9 @@ static void record(PfWorkspace *ws, int32_t k, const Split *p)
     int32_t cross = 0;
     for (int64_t t = 0; t < p->n_out; ++t)
     {
-        pf_tape_push(tape, p->out[t].x, (double) p->out[t].fate);
+        const int32_t x =
+            affine ? pf_affine_coord(&ws->cones, k, p->out[t].slot) : p->out[t].x;
+        pf_tape_push(tape, x, (double) p->out[t].fate);
         cross += p->out[t].fate == CROSS;
     }
     pf_tape_push(tape, affine ? 0 : cross, 0.0);
@@ -190,9 +229,9 @@ PfStatus pf_split_cone(PfWorkspace *ws, int32_t k)
     {
         /* the blocks of order two or more; none, and the cone goes */
         if (p.big > 0)
-            pf_ws_cone_split(ws, k, p.big, p.cone_order, p.start, p.keep);
+            pf_ws_cone_split(ws, k, p.big, p.start, p.keep);
         else
-            pf_ws_cone_restrict(ws, k, 0, 0, NULL);
+            pf_ws_cone_restrict(ws, k, 0, NULL);
     }
     for (int64_t t = 0; status == PF_OK && !ws->failed && !affine && t < p.n_out;
          ++t)

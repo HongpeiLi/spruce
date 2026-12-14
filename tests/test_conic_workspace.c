@@ -6,10 +6,15 @@
 /* Cones and G in the workspace (design §6.5 to §6.7): the cone tables, G and G' with
  * h, activities and tags, the coefficient epochs, the change kinds of cones and rows
  * of G, the membership functions, the moves of rows of G to A, the affine orthants
- * at the build (restrict_cone, ORTHANT), the emission and the size statistics. */
+ * at the build (restrict_cone, ORTHANT), the emission and the size statistics; the
+ * rows of G kept only where a coordinate can vary, through a substitution, a split
+ * and a restriction. */
 
 #include "core/maintain.h"
+#include "primitives/coordinates.h"
 #include "primitives/primitives.h"
+#include "recover/faces.h"
+#include "recover/recover.h"
 #include "support.h"
 #include "test.h"
 
@@ -167,6 +172,19 @@ static bool coords_are(const PfWorkspace *ws, int32_t k, const int32_t *want,
                   (size_t) dim * sizeof(int32_t)) == 0;
 }
 
+/* The rows of G of affine cone k, in slot order, and their slots. */
+static bool rows_are(const PfWorkspace *ws, int32_t k, const int32_t *want,
+                     int32_t dim)
+{
+    const PfConeInfo *c = &ws->cones.cone[k];
+    if (!c->live || c->dim != dim || c->n_rows != dim) return false;
+    for (int32_t s = 0; s < dim; ++s)
+        if (pf_cone_rows(&ws->cones, k)[s] != want[s] ||
+            ws->cones.row_slot[want[s]] != s)
+            return false;
+    return true;
+}
+
 /* The cone tables, G and its tags and activities as the build leaves them. */
 static int build(void)
 {
@@ -183,9 +201,11 @@ static int build(void)
     CHECK(coords_are(ws, 0, soc, 3) && !ws->cones.cone[0].affine);
     CHECK(coords_are(ws, 1, psd, 3) && ws->cones.cone[1].order == 2);
     const int32_t a0[] = {0, 1, 2}, a1[] = {3, 4}, a2[] = {5, 6}, a3[] = {7, 8, 9};
-    CHECK(coords_are(ws, 2, a0, 3) && ws->cones.cone[2].affine);
-    CHECK(coords_are(ws, 3, a1, 2) && coords_are(ws, 4, a2, 2));
-    CHECK(coords_are(ws, 5, a3, 3) && ws->cones.cone[5].type == PREFOS_PSD);
+    CHECK(rows_are(ws, 2, a0, 3) && ws->cones.cone[2].affine);
+    CHECK(rows_are(ws, 3, a1, 2) && rows_are(ws, 4, a2, 2));
+    CHECK(rows_are(ws, 5, a3, 3) && ws->cones.cone[5].type == PREFOS_PSD);
+    CHECK(ws->cones.cone[3].base == 1 && ws->cones.cone[3].base_coord == 3);
+    CHECK(pf_affine_coord(&ws->cones, 5, 2) == 9 && ws->g_coord[9] == 9);
     CHECK(pf_cone_of_row(&ws->cones, 8) == 5 && ws->cones.row_slot[8] == 1);
     CHECK(pf_cone_of_col(&ws->cones, 5) == 1 && ws->cones.col_slot[5] == 1);
     for (int32_t j = 0; j < 10; ++j)
@@ -295,7 +315,7 @@ static int epochs(void)
     CHECK(ws->epoch[2] == 1 && ws->epoch[0] == 0);
     /* SOC (x0, x1, x2) loses its tail x2: the rows holding x0 or x1, in A and G. */
     const int32_t keep[] = {0, 1};
-    pf_ws_cone_restrict(ws, 0, 0, 2, keep);
+    pf_ws_cone_restrict(ws, 0, 2, keep);
     CHECK(ws->epoch[0] == 1 && ws->epoch[1] == 2 && ws->epoch[2] == 2);
     CHECK(ws->g_epoch[1] == 1 && ws->g_epoch[0] == 0);
     close_fixture(&f);
@@ -322,12 +342,12 @@ static int restrict_direct(void)
         pf_changes_subscribe(&ws->changes, PF_CHANGE(PF_CONE_COORDS));
     const int32_t locks =
         pf_changes_subscribe(&ws->changes, PF_CHANGE(PF_COL_LOCKS));
-    const int32_t keep[] = {1, 0}; /* reordered: x1 first */
-    pf_ws_cone_restrict(ws, 0, 0, 2, keep);
+    const int32_t keep[] = {0, 1};
+    pf_ws_cone_restrict(ws, 0, 2, keep);
     CHECK(!(ws->col_tag[2] & PF_COL_IN_CONE) && pf_cone_of_col(&ws->cones, 2) < 0);
-    const int32_t now[] = {1, 0};
-    CHECK(coords_are(ws, 0, now, 2) && ws->cones.col_slot[1] == 0 &&
-          ws->cones.col_slot[0] == 1);
+    const int32_t now[] = {0, 1};
+    CHECK(coords_are(ws, 0, now, 2) && ws->cones.col_slot[1] == 1 &&
+          ws->cones.col_slot[0] == 0);
     pf_ws_set_bounds(ws, 2, 0.0, 0.0);
     CHECK(pf_ws_check(ws));
     PfIntVec rows = {0}, cols = {0}, cones = {0}, affine = {0};
@@ -337,7 +357,7 @@ static int restrict_direct(void)
     pf_changes_take(&ws->changes, locks, &rows, &cols);
     CHECK(listed(&cols, &two, 1));
     /* Restricted to nothing, the cone goes; its coordinates take bounds after. */
-    pf_ws_cone_restrict(ws, 0, 0, 0, NULL);
+    pf_ws_cone_restrict(ws, 0, 0, NULL);
     CHECK(!ws->cones.cone[0].live && ws->cones.live == 5);
     pf_ws_set_bounds(ws, 0, 0.0, 0.0);
     pf_ws_set_bounds(ws, 1, 0.0, 0.0);
@@ -366,8 +386,8 @@ static int split_direct(void)
     CHECK(open_fixture(&f) == 0);
     PfWorkspace *ws = f.ws;
     /* slots: X00 0, X10 1, X11 2, X20 3, X21 4, X22 5, X30 6, X31 7, X32 8, X33 9 */
-    const int32_t order[] = {2, 2}, start[] = {0, 3, 6}, keep[] = {0, 1, 2, 5, 8, 9};
-    const int32_t first = pf_ws_cone_split(ws, 1, 2, order, start, keep);
+    const int32_t start[] = {0, 2, 4}, keep[] = {0, 1, 2, 3}; /* indices */
+    const int32_t first = pf_ws_cone_split(ws, 1, 2, start, keep);
     CHECK(first == 2 && ws->cones.count == 4 && ws->cones.live == 3);
     CHECK(!ws->cones.cone[1].live && ws->cones.cone[2].order == 2);
     const int32_t b0[] = {0, 1, 2}, b1[] = {5, 8, 9};
@@ -405,26 +425,29 @@ static int affine_moves(void)
     const int32_t i = pf_ws_move_affine(ws, 2, PF_AFFINE_EQUAL);
     CHECK(i == 3 && ws->row_lo[3] == 0.0 && ws->row_hi[3] == 0.0 &&
           !signbit(ws->row_lo[3]) && (ws->row_tag[3] & PF_ROW_EQ));
-    CHECK(ws->cones.slot[ws->cones.cone[2].first + 2] == -1);
+    /* the row leaves its cone, whose list keeps it until the restriction */
+    CHECK(pf_cone_of_row(&ws->cones, 2) < 0 && ws->cones.cone[2].n_rows == 3);
     const int32_t keep[] = {0, 1};
-    pf_ws_cone_restrict(ws, 2, 0, 2, keep);
-    CHECK(ws->cones.cone[2].dim == 2 && pf_ws_check(ws));
+    pf_ws_cone_restrict(ws, 2, 2, keep);
+    CHECK(ws->cones.cone[2].dim == 2 && ws->cones.cone[2].n_rows == 2 &&
+          pf_ws_check(ws));
     CHECK(pf_ws_move_affine(ws, 6, PF_AFFINE_AT_MOST) == 4 &&
           ws->row_hi[4] == -3.0 && isinf(ws->row_lo[4]) && ws->row_lo[4] < 0);
     CHECK(pf_ws_move_affine(ws, 5, PF_AFFINE_AT_LEAST) == 5);
-    pf_ws_cone_restrict(ws, 4, 0, 0, NULL);
+    pf_ws_cone_restrict(ws, 4, 0, NULL);
     CHECK(!ws->cones.cone[4].live && pf_ws_check(ws));
     /* g7 = x7 empties once x7 is fixed, and leaves by itself; with g8 moved, the
-     * PSD cone keeps X11. */
+     * PSD cone keeps X11, its index 1. */
     pf_ws_set_bounds(ws, 7, 1.0, 1.0);
     CHECK(pf_fix(ws, 7, 1.0, PF_FIX_BOUNDS) == PF_OK &&
           pf_ws_affine_len(ws, 7) == 0);
     pf_ws_remove_affine(ws, 7);
     CHECK(!pf_ws_affine_live(ws, 7) && !(ws->g_tag[7] & PF_AFF_MOVED));
     CHECK(pf_ws_move_affine(ws, 8, PF_AFFINE_EQUAL) == 6);
-    const int32_t keep7[] = {2};
-    pf_ws_cone_restrict(ws, 5, 1, 1, keep7);
+    const int32_t keep7[] = {1};
+    pf_ws_cone_restrict(ws, 5, 1, keep7);
     CHECK(ws->cones.cone[5].order == 1 && ws->cones.row_slot[9] == 0);
+    CHECK(pf_affine_coord(&ws->cones, 5, 0) == 9);
     CHECK(ws->live_g_rows == 5 && pf_ws_check(ws));
     PfIntVec rows = {0}, cols = {0}, cones = {0}, affine = {0};
     pf_changes_take_conic(&ws->changes, removed, &cones, &affine);
@@ -500,6 +523,207 @@ static int invariant_six(void)
     return 0;
 }
 
+/* ---- Rows of G only where a coordinate can vary (design §6.1, §6.7) ------ */
+
+/* Three columns, x0 + x1 + x2 = 1, and two affine cones over nine coordinates:
+ *   SOC (3)    g0 = x0 + 1,  g1 = 0,  g2 = -0.0
+ *   PSD (3)    X00 = x1 + 1,  X10 = 0,  X11 = 2,  X20 = 0,  X21 = x2,  X22 = 1
+ * The zeros (+0, no entry) are identically zero and have no row of G; -0.0 keeps
+ * one, so that the output gives it back. */
+static void sparse_model(Conic *t)
+{
+    const double A[3] = {1, 1, 1}, rl[] = {1}, ru[] = {1};
+    double cl[3], cu[3], c[3] = {0};
+    for (int32_t j = 0; j < 3; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
+    conic_linear(t, 1, 3, A, rl, ru, cl, cu, c);
+    double G[9 * 3] = {0};
+    G[0 * 3 + 0] = 1;
+    G[3 * 3 + 1] = 1;
+    G[7 * 3 + 2] = 1;
+    const double h[] = {1, 0, -0.0, 1, 0, 2, 0, 0, 1};
+    const PreFOSCone affine[] = {cone(PREFOS_SOC, 3, 0), cone(PREFOS_PSD, 6, 3)};
+    conic_affine(t, 9, G, h, 2, affine);
+}
+
+/* The model and the workspace keep the six coordinates that can vary; each cone
+ * lists its rows of G in slot order; the emission gives every coordinate back. */
+static int empty_coordinates(void)
+{
+    Fixture f;
+    sparse_model(&f.t);
+    CHECK(open_fixture(&f) == 0);
+    const PfWorkspace *ws = f.ws;
+    const PfCones *c = &ws->cones;
+    const int32_t kept[] = {0, 2, 3, 5, 7, 8};
+    CHECK(f.model.G.rows == 6 && f.model.g_coords == 9 && f.model.G.nnz == 3);
+    CHECK(memcmp(f.model.g_coord, kept, sizeof(kept)) == 0);
+    CHECK(ws->G.rows == 6 && ws->live_g_rows == 6 && signbit(ws->h[1]));
+    CHECK(c->cone[0].n_rows == 2 && c->row_slot[1] == 2 &&
+          pf_cone_row_at(c, 0, 1, NULL) == -1 && pf_cone_row_at(c, 0, 2, NULL) == 1);
+    const int32_t psd[] = {2, 3, 4, 5};
+    CHECK(c->cone[1].n_rows == 4 && c->cone[1].base_coord == 3);
+    for (int32_t t = 0; t < 4; ++t)
+        CHECK(pf_cone_rows(c, 1)[t] == psd[t] &&
+              pf_affine_coord(c, 1, c->row_slot[psd[t]]) == kept[2 + t]);
+    CHECK(pf_cone_row_at(c, 1, 3, NULL) == -1 && pf_affine_coord(c, 1, 3) == 6);
+    CHECK(pf_ws_check(ws));
+    PfModel out;
+    int32_t *col_of, *row_of, *affine_of, g;
+    CHECK(pf_ws_emit(ws, &out, &col_of, &row_of) == PF_OK);
+    CHECK(pf_ws_affine_map(ws, &affine_of, &g) == PF_OK && g == 9);
+    for (int32_t r = 0; r < 9; ++r) CHECK(affine_of[r] == r);
+    CHECK(out.g_coord == NULL && out.G.rows == 9 && out.g_coords == 9);
+    for (int32_t r = 0; r < 9; ++r)
+    {
+        CHECK(out.h[r] == f.t.h[r] && signbit(out.h[r]) == signbit(f.t.h[r]));
+        const int64_t len = out.G.row_start[r + 1] - out.G.row_start[r];
+        CHECK(len == (r == 0 || r == 3 || r == 7));
+    }
+    pf_model_free(&out);
+    free(col_of);
+    free(row_of);
+    free(affine_of);
+    close_fixture(&f);
+    return 0;
+}
+
+/* A row of G gains entries by a substitution: x2 = 1 - x0 - x1 turns X21 = x2 into
+ * 1 - x0 - x1, which the emission writes at its coordinate among the empty ones;
+ * the record names the coordinate, and the recovery reads ẑ there. */
+static int gains_entry(void)
+{
+    Fixture f;
+    sparse_model(&f.t);
+    CHECK(open_fixture(&f) == 0);
+    PfWorkspace *ws = f.ws;
+    CHECK(pf_substitute(ws, 2, 0, 100) == PF_OK && pf_ws_check(ws));
+    CHECK(pf_ws_affine_len(ws, 4) == 2 && ws->h[4] == 1.0 && ws->G.nnz == 4);
+    PfModel out;
+    int32_t *col_of, *row_of;
+    CHECK(pf_ws_emit(ws, &out, &col_of, &row_of) == PF_OK);
+    CHECK(out.G.rows == 9 && out.G.nnz == 4 && out.h[7] == 1.0);
+    const int64_t at = out.G.row_start[7];
+    CHECK(out.G.row_start[8] - at == 2 && out.G.col[at] == 0 &&
+          out.G.col[at + 1] == 1 && out.G.val[at] == -1.0 &&
+          out.G.val[at + 1] == -1.0);
+    /* x2 at stationarity: c_2 + a_02 y_0 + g_72 ẑ_7 = 0 gives y_0 = -ẑ_7 */
+    double x[3] = {0}, y[1] = {0}, z[3] = {0}, az[9] = {0};
+    az[7] = 0.25;
+    PfRecoverState s = {
+        .kind = PREFOS_FARKAS, .x = x, .y = y, .z = z, .affine_z = az};
+    CHECK(pf_replay(&f.tape, &s, false) == PF_OK && !s.failed && y[0] == -0.25);
+    pf_model_free(&out);
+    free(col_of);
+    free(row_of);
+    close_fixture(&f);
+    return 0;
+}
+
+/* An affine PSD cone of order 4 with the blocks {0, 1}, {2} and {3}: X33 has no row
+ * of G and leaves as the row 0 >= 0, X22 as x2 + 1 >= 0; the cross X31 = x3 is
+ * identically zero once x3 is fixed at 0, and its row goes; the cross coordinates
+ * without a row leave nothing. The recovery puts each multiplier at its coordinate.
+ */
+static int split_affine(void)
+{
+    Fixture f;
+    const double A[4] = {1, 1, 1, 0}, rl[] = {1}, ru[] = {1};
+    double cl[4], cu[4], c[4] = {0};
+    for (int32_t j = 0; j < 4; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
+    cl[3] = cu[3] = 0.0;
+    conic_linear(&f.t, 1, 4, A, rl, ru, cl, cu, c);
+    /* slots: X00 0, X10 1, X11 2, X20 3, X21 4, X22 5, X30 6, X31 7, X32 8, X33 9 */
+    double G[10 * 4] = {0};
+    G[0 * 4 + 0] = 1, G[1 * 4 + 0] = 1, G[2 * 4 + 1] = 1, G[5 * 4 + 2] = 1;
+    G[7 * 4 + 3] = 1;
+    const double h[10] = {1, 0, 1, 0, 0, 1, 0, 0, 0, 0};
+    const PreFOSCone psd = cone(PREFOS_PSD, 10, 4);
+    conic_affine(&f.t, 10, G, h, 1, &psd);
+    CHECK(open_fixture(&f) == 0);
+    PfWorkspace *ws = f.ws;
+    CHECK(ws->G.rows == 5 && ws->cones.cone[0].n_rows == 5);
+    CHECK(pf_fix(ws, 3, 0.0, PF_FIX_BOUNDS) == PF_OK && pf_affine_zero(ws, 4));
+    int32_t block[4];
+    CHECK(pf_psd_blocks(ws, 0, block) == 3 && block[1] == 0 && block[3] == 2);
+    const int32_t m = ws->m;
+    CHECK(pf_split_cone(ws, 0) == PF_OK && pf_ws_check(ws));
+    const PfCones *k = &ws->cones;
+    CHECK(!k->cone[0].live && k->live == 1 && k->cone[1].order == 2 &&
+          k->cone[1].n_rows == 3);
+    for (int32_t s = 0; s < 3; ++s) CHECK(pf_affine_coord(k, 1, s) == s);
+    CHECK(ws->m == m + 2 && pf_ws_row_len(ws, m) == 1 && ws->row_lo[m] == -1.0 &&
+          pf_ws_row_len(ws, m + 1) == 0 && ws->row_lo[m + 1] == 0.0 &&
+          isinf(ws->row_hi[m + 1]));
+    CHECK(!pf_ws_affine_live(ws, 3) && !pf_ws_affine_live(ws, 4));
+    PfModel out;
+    int32_t *col_of, *row_of, *affine_of, g;
+    CHECK(pf_ws_emit(ws, &out, &col_of, &row_of) == PF_OK);
+    CHECK(pf_ws_affine_map(ws, &affine_of, &g) == PF_OK && g == 3);
+    CHECK(out.G.rows == 3 && out.n_affine == 1 && out.affine[0].order == 2 &&
+          affine_of[2] == 2);
+    double x[4] = {0}, y[3] = {0, 0.5, 0.75}, z[4] = {0}, az[10];
+    for (int32_t r = 0; r < 10; ++r) az[r] = 9.0; /* overwritten where it left */
+    az[6] = 0.0;                                  /* X30: never a row, stays */
+    PfRecoverState s = {
+        .kind = PREFOS_FARKAS, .x = x, .y = y, .z = z, .affine_z = az};
+    CHECK(pf_replay(&f.tape, &s, false) == PF_OK && !s.failed);
+    CHECK(az[5] == 0.5 && az[9] == 0.75 && az[7] == 0.0 && az[6] == 0.0);
+    pf_model_free(&out);
+    free(col_of);
+    free(row_of);
+    free(affine_of);
+    close_fixture(&f);
+    return 0;
+}
+
+/* An affine PSD cone of order 3 whose X00 is identically zero (no row of G): the
+ * STRUCTURAL face on index 0 keeps indices {1, 2}, X10 = x0 moves to A as x0 = 0,
+ * X20 leaves nothing. The index map is {1, 2}; the face list reads the input slots
+ * of index 0 from it. */
+static int restrict_affine(void)
+{
+    Fixture f;
+    const double A[3] = {1, 1, 1}, rl[] = {1}, ru[] = {1};
+    double cl[3], cu[3], c[3] = {0};
+    for (int32_t j = 0; j < 3; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
+    conic_linear(&f.t, 1, 3, A, rl, ru, cl, cu, c);
+    /* slots: X00 0, X10 1, X11 2, X20 3, X21 4, X22 5 */
+    double G[6 * 3] = {0};
+    G[1 * 3 + 0] = 1, G[2 * 3 + 1] = 1, G[4 * 3 + 2] = 1, G[5 * 3 + 2] = 1;
+    const double h[6] = {0, 0, 1, 0, 0, 1};
+    const PreFOSCone psd = cone(PREFOS_PSD, 6, 3);
+    conic_affine(&f.t, 6, G, h, 1, &psd);
+    CHECK(open_fixture(&f) == 0);
+    PfWorkspace *ws = f.ws;
+    CHECK(ws->G.rows == 4);
+    const int32_t zero[] = {0};
+    const PfConeProof proof = {PF_RESTRICT_STRUCTURAL, -1, PF_LOWER, 1, zero};
+    const int32_t m = ws->m;
+    CHECK(pf_restrict_cone(ws, 0, &proof) == PF_OK && pf_ws_check(ws));
+    const PfCones *k = &ws->cones;
+    CHECK(k->cone[0].order == 2 && k->cone[0].dim == 3 && k->cone[0].n_rows == 3);
+    CHECK(pf_cone_index(k, 0)[0] == 1 && pf_cone_index(k, 0)[1] == 2);
+    const int32_t coords[] = {2, 4, 5};
+    for (int32_t s = 0; s < 3; ++s)
+        CHECK(pf_affine_coord(k, 0, s) == coords[s] &&
+              ws->g_coord[pf_cone_rows(k, 0)[s]] == coords[s]);
+    CHECK(ws->m == m + 1 && ws->row_lo[m] == 0.0 && ws->row_hi[m] == 0.0 &&
+          pf_ws_coef(ws, m, 0) == 1.0);
+    PfFaceMap map;
+    int32_t direct_of[1];
+    pf_faces_direct_of(&f.t.p, direct_of);
+    CHECK(pf_face_map_create(&map, &f.model, direct_of, &ws->cones) == PF_OK);
+    PfFaceList list;
+    CHECK(pf_faces_collect(&f.tape, &map, &list) == PF_OK && list.count == 1);
+    CHECK(list.faces[0].affine == 1 && list.faces[0].cone == 0 &&
+          list.faces[0].n_zero == 3 && list.faces[0].zero[0] == 0 &&
+          list.faces[0].zero[1] == 1 && list.faces[0].zero[2] == 3);
+    pf_faces_free(&list);
+    pf_face_map_free(&map);
+    close_fixture(&f);
+    return 0;
+}
+
 /* The size statistics through the API, for the input and the reduced problem. */
 static int statistics(void)
 {
@@ -551,5 +775,9 @@ int main(void)
     RUN(reports, failures);
     RUN(invariant_six, failures);
     RUN(statistics, failures);
+    RUN(empty_coordinates, failures);
+    RUN(gains_entry, failures);
+    RUN(split_affine, failures);
+    RUN(restrict_affine, failures);
     return failures != 0;
 }

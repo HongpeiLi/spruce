@@ -567,22 +567,28 @@ static bool enabled(const PfOptions *o)
 }
 
 /* The rows of G of the cones handed whole (a first run) that can have e_r in K_k*,
- * PSD diagonals or every row of another cone, in increasing index, into `rows`. */
+ * PSD diagonals (found in one pass of the cone's rows) or every row of another cone,
+ * in increasing index, into `rows`. */
 static PfStatus rows_of_cones(const PfContext *ctx, PfIntVec *rows)
 {
     const PfCones *cones = &ctx->ws->cones;
     rows->count = 0;
     for (int64_t t = 0; t < ctx->n_cones; ++t)
     {
-        const PfConeInfo *cone = &cones->cone[ctx->cones[t]];
+        const int32_t k = ctx->cones[t];
+        const PfConeInfo *cone = &cones->cone[k];
         if (!cone->live || !cone->affine) continue;
-        const int32_t *coords = pf_cone_coords(cones, ctx->cones[t]);
         const bool psd = cone->type == PREFOS_PSD;
-        const int32_t count = psd ? cone->order : cone->dim;
-        if (pf_int_reserve(rows, rows->count + count) != PF_OK) return PF_NO_MEMORY;
-        for (int32_t q = 0; q < count; ++q)
+        if (pf_int_reserve(rows, rows->count + (psd ? cone->order : cone->n_rows)) !=
+            PF_OK)
+            return PF_NO_MEMORY;
+        const int32_t *list = pf_cone_rows(cones, k);
+        for (int32_t q = 0; !psd && q < cone->n_rows; ++q)
+            rows->data[rows->count++] = list[q];
+        for (int32_t q = 0, from = 0; psd && q < cone->order; ++q)
         {
-            const int32_t r = coords[psd ? pf_geometry_psd_slot(q, q) : q];
+            const int32_t r =
+                pf_cone_row_at(cones, k, pf_geometry_psd_slot(q, q), &from);
             if (r >= 0) rows->data[rows->count++] = r;
         }
     }

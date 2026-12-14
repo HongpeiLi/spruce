@@ -18,7 +18,7 @@ enum
     FACE_TYPE,
     FACE_ORDER,
     FACE_DIM,
-    FACE_HEADER /* the coordinates follow, (coordinate, mark) each */
+    FACE_HEADER /* the columns follow, or (base, base_coord) and the index map */
 };
 
 #define FACE_SLOT_BITS 31
@@ -42,17 +42,14 @@ PfStatus pf_face_map_create(PfFaceMap *map, const PfModel *model,
     memset(map, 0, sizeof(*map));
     map->cones = cones->count;
     map->cols = model->n;
-    map->rows = model->G.rows;
     map->affine = malloc((size_t) (map->cones + 1) * sizeof(bool));
     map->col_cone = malloc((size_t) (2 * map->cols + 1) * sizeof(int32_t));
-    map->row_cone = malloc((size_t) (2 * map->rows + 1) * sizeof(int32_t));
-    if (!map->affine || !map->col_cone || !map->row_cone)
+    if (!map->affine || !map->col_cone)
     {
         pf_face_map_free(map);
         return PF_NO_MEMORY;
     }
     map->col_slot = map->col_cone + map->cols;
-    map->row_slot = map->row_cone + map->rows;
     for (int32_t k = 0; k < map->cones; ++k) map->affine[k] = cones->cone[k].affine;
     for (int32_t j = 0; j < map->cols; ++j) map->col_cone[j] = map->col_slot[j] = -1;
     for (int32_t k = 0; k < model->n_cones; ++k)
@@ -61,12 +58,6 @@ PfStatus pf_face_map_create(PfFaceMap *map, const PfModel *model,
             map->col_cone[model->cones[k].index[s]] = direct_of[k];
             map->col_slot[model->cones[k].index[s]] = s;
         }
-    for (int32_t k = 0, r = 0; k < model->n_affine; ++k)
-        for (int32_t s = 0; s < model->affine[k].dim; ++s, ++r)
-        {
-            map->row_cone[r] = k;
-            map->row_slot[r] = s;
-        }
     return PF_OK;
 }
 
@@ -74,7 +65,6 @@ void pf_face_map_free(PfFaceMap *map)
 {
     free(map->affine);
     free(map->col_cone);
-    free(map->row_cone);
     memset(map, 0, sizeof(*map));
 }
 
@@ -95,28 +85,67 @@ bool pf_tape_has_face(const PfTape *tape)
     return false;
 }
 
+static PfStatus add_key(PfFaceBuilder *builder, bool affine, int32_t cone,
+                        int32_t slot)
+{
+    if (pf_grow((void **) &builder->keys, &builder->capacity, builder->count + 1,
+                sizeof(int64_t)) != PF_OK)
+        return PF_NO_MEMORY;
+    builder->keys[builder->count++] = pack(affine, cone, slot);
+    return PF_OK;
+}
+
+/* The zero slots of an affine cone's face in its base: those of its marked entries,
+ * for PSD every pair of indices of the map that holds a marked one. */
+static PfStatus add_affine(PfFaceBuilder *builder, const PfRecord *record,
+                           PreFOSConeType type, int32_t entries)
+{
+    const int32_t base = record->idx[FACE_HEADER];
+    const int32_t *map = record->idx + FACE_HEADER + 1;
+    const double *mark = record->val + FACE_HEADER + 1;
+    if (base < 0) return PF_INVALID;
+    PfStatus status = PF_OK;
+    for (int32_t e = 0; e < entries && status == PF_OK; ++e)
+    {
+        if (map[e] < 0) return PF_INVALID;
+        if (type != PREFOS_PSD)
+        {
+            if (mark[e] != 0.0) status = add_key(builder, true, base, map[e]);
+            continue;
+        }
+        for (int32_t f = 0; f <= e && status == PF_OK; ++f)
+            if (mark[e] != 0.0 || mark[f] != 0.0)
+                status = add_key(builder, true, base,
+                                 pf_geometry_psd_slot(map[e], map[f]));
+    }
+    return status;
+}
+
 PfStatus pf_faces_add(PfFaceBuilder *builder, const PfRecord *record,
                       const PfFaceMap *map)
 {
     if (record->kind != PF_REC_RESTRICT_CONE || record->len < FACE_HEADER)
         return PF_INVALID;
     const int32_t k = record->idx[FACE_CONE], dim = record->idx[FACE_DIM];
-    if (k < 0 || k >= map->cones || dim < 0 || record->len < FACE_HEADER + dim)
-        return PF_INVALID;
-    const bool affine = map->affine[k];
+    const int32_t order = record->idx[FACE_ORDER];
+    if (k < 0 || k >= map->cones || dim < 0 || order < 0) return PF_INVALID;
+    const PreFOSConeType type = (PreFOSConeType) record->idx[FACE_TYPE];
+    if (map->affine[k])
+    {
+        const int32_t entries = type == PREFOS_PSD ? order : dim;
+        if (record->len < FACE_HEADER + 1 + entries) return PF_INVALID;
+        return add_affine(builder, record, type, entries);
+    }
+    if (record->len < FACE_HEADER + dim) return PF_INVALID;
     for (int32_t s = 0; s < dim; ++s)
     {
         if (record->val[FACE_HEADER + s] == 0.0) continue; /* not zero on the face */
         const int32_t x = record->idx[FACE_HEADER + s];
-        const int32_t lines = affine ? map->rows : map->cols;
-        if (x < 0 || x >= lines) return PF_INVALID;
-        const int32_t cone = affine ? map->row_cone[x] : map->col_cone[x];
-        const int32_t slot = affine ? map->row_slot[x] : map->col_slot[x];
+        if (x < 0 || x >= map->cols) return PF_INVALID;
+        const int32_t cone = map->col_cone[x], slot = map->col_slot[x];
         if (cone < 0 || slot < 0) return PF_INVALID;
-        if (pf_grow((void **) &builder->keys, &builder->capacity, builder->count + 1,
-                    sizeof(int64_t)) != PF_OK)
-            return PF_NO_MEMORY;
-        builder->keys[builder->count++] = pack(affine, cone, slot);
+        const PfStatus status = add_key(builder, false, cone, slot);
+        if (status != PF_OK) return status;
     }
     return PF_OK;
 }

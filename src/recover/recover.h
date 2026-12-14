@@ -25,7 +25,8 @@ void pf_factor_point(const PfCsr *R, const double *D, const double *h,
                      const double *x, double *w);
 
 /* z from stationarity on the original problem: z = -(grad f(x) + A'y + G'affine_z),
- * or for a Farkas certificate z = -(A'y + G'affine_z). */
+ * or for a Farkas certificate z = -(A'y + G'affine_z); affine_z over the coordinates
+ * of G (PfModel.g_coord). */
 void pf_derive_z(const PfModel *model, PreFOSRecovery kind, const double *x,
                  const double *y, const double *affine_z, double *z);
 

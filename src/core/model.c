@@ -30,14 +30,7 @@ static double *copy_doubles(const double *src, int64_t count)
     return dst;
 }
 
-static bool all_finite(const double *x, int64_t count)
-{
-    for (int64_t k = 0; k < count; ++k)
-        if (!isfinite(x[k])) return false;
-    return true;
-}
-
-/* all_finite, which also gives the largest magnitude, from the same pass. */
+/* Whether every value is finite, and the largest magnitude, from the same pass. */
 static bool finite_scale(const double *x, int64_t count, double *largest)
 {
     double scale = 0.0;
@@ -142,15 +135,24 @@ static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p)
         if (!cone_shape_valid(&p->affine[k])) return PF_INVALID;
         rows += p->affine[k].dim;
     }
-    if (rows != p->G.rows || (rows > 0 && (!p->h || !all_finite(p->h, rows))))
-        return PF_INVALID;
-    PfStatus status = copy_sparse(&model->G, &p->G, model->n);
-    if (status != PF_OK) return status;
-    model->G.rows = (int32_t) rows;
-    model->h = copy_doubles(p->h, rows);
+    if (rows != p->G.rows) return PF_INVALID;
+    model->G.cols = model->n;
+    model->g_coords = (int32_t) rows;
+    if (rows > 0)
+    {
+        /* the rows of G that are not identically zero, h validated with them */
+        const PreFOSSparse *G = &p->G;
+        if (!p->h || G->cols != model->n || !G->row_start ||
+            G->nnz != G->row_start[rows])
+            return PF_INVALID;
+        const PfStatus status =
+            pf_csr_copy_keyed(&model->G, &model->g_coord, &model->h, (int32_t) rows,
+                              model->n, G->row_start, G->col, G->val, p->h);
+        if (status != PF_OK) return status;
+    }
     model->affine =
         calloc((size_t) (p->n_affine > 0 ? p->n_affine : 1), sizeof(PfCone));
-    if (!model->h || !model->affine) return PF_NO_MEMORY;
+    if (!model->affine) return PF_NO_MEMORY;
     for (int32_t k = 0; k < p->n_affine; ++k)
         copy_cone(&model->affine[model->n_affine++], &p->affine[k], false);
     return PF_OK;
@@ -227,6 +229,7 @@ void pf_model_free(PfModel *model)
     pf_csr_destroy(&model->Q);
     pf_csr_destroy(&model->R);
     pf_csr_destroy(&model->G);
+    free(model->g_coord);
     free(model->row_lo);
     free(model->row_hi);
     free(model->col_lo);

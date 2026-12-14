@@ -84,12 +84,16 @@ void pf_factor_point(const PfCsr *R, const double *D, const double *h,
     }
 }
 
-/* out += M' u for a CSR matrix M. */
-static void add_transposed(const PfCsr *M, const double *u, double *out)
+/* out += M' u for a CSR matrix M, its row i at u[key[i]] (key NULL: u[i]). */
+static void add_transposed(const PfCsr *M, const int32_t *key, const double *u,
+                           double *out)
 {
     for (int32_t i = 0; i < M->rows; ++i)
+    {
+        const double ui = u[key ? key[i] : i];
         for (int64_t k = M->row_start[i]; k < M->row_start[i + 1]; ++k)
-            out[M->col[k]] += M->val[k] * u[i];
+            out[M->col[k]] += M->val[k] * ui;
+    }
 }
 
 /* out += H x for H = Q + R'DR, with Q given by its upper triangle. */
@@ -123,7 +127,8 @@ void pf_derive_z(const PfModel *model, PreFOSRecovery kind, const double *x,
         for (int32_t j = 0; j < model->n; ++j) z[j] = model->c[j];
         add_hessian(model, x, z);
     }
-    add_transposed(&model->A, y, z);
-    if (affine_z && model->G.rows > 0) add_transposed(&model->G, affine_z, z);
+    add_transposed(&model->A, NULL, y, z);
+    if (affine_z && model->G.rows > 0)
+        add_transposed(&model->G, model->g_coord, affine_z, z);
     for (int32_t j = 0; j < model->n; ++j) z[j] = -z[j];
 }

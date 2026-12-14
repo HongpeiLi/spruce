@@ -24,12 +24,13 @@
  *               zero on any of them zero (each face is K ∩ {x_Z = 0}); σ is the sum
  *               of their slices, whose face must be that one, so that a collapse
  *               proved row by row repairs as one.
- *   STRUCTURAL  rows of G of affine cone k without entries and with h exactly 0:
+ *   STRUCTURAL  coordinates of affine cone k identically zero (no row of G, or one
+ *               without entries and with h exactly 0), named by their slots:
  *               σ = Σ e_r, in K*, exposes the face.
  *   SECTION     SOC or RSOC tail coordinates, or POW z, are zero: held by a row of
- *               one entry with sides exactly 0 (direct), or rows of G identically
- *               zero (affine). K ∩ {x_s = 0} is the cone without them; POW leaves
- *               x, y >= 0.
+ *               one entry with sides exactly 0 (direct), or identically zero
+ *               coordinates named by their slots (affine). K ∩ {x_s = 0} is the
+ *               cone without them; POW leaves x, y >= 0.
  *   EMPTY       coordinates of direct cone k in no row, Q, R or G, of cost exactly
  *               0, forming SOC or RSOC tail coordinates, PSD indices with their
  *               rows and columns, or POW z, project out; or every coordinate is
@@ -37,32 +38,40 @@
  *
  * Each form gives every coordinate a role (pf_geometry_role, PfRole): kept, zero,
  * or an orthant coordinate with a sign; what is left of an orthant shape leaves as
- * orthant coordinates too (pf_settle_roles). Forward: a direct coordinate that is
- * zero leaves the problem as a column at value 0 (its entries leave their rows,
- * nothing folds), with the row of one entry that held it for a SECTION; a signed one
- * leaves the cone and takes the bound 0 on its side. A row of G that is zero is
- * removed when identically zero and otherwise moves to A as g_r'x = -h_r; a signed
- * one moves as the inequality. The kept coordinates form the reduced cone, in slot
- * order (a PSD principal submatrix keeps its indices in increasing order).
+ * orthant coordinates too (pf_settle_roles). A direct cone has a role per slot; an
+ * affine cone one per entry of its index map (design §6.7), a PSD index standing for
+ * its row and column: zero, kept, or the one index left, whose diagonal is an
+ * orthant coordinate. Forward: a direct coordinate that is zero leaves the problem
+ * as a column at value 0 (its entries leave their rows, nothing folds), with the row
+ * of one entry that held it for a SECTION; a signed one leaves the cone and takes
+ * the bound 0 on its side. A row of G that is zero is removed when identically zero
+ * and otherwise moves to A as g_r'x = -h_r; a signed one moves as the inequality; a
+ * signed coordinate without a row of G moves as the row 0 >= 0 (or <= 0), and a zero
+ * one leaves nothing. The kept coordinates form the reduced cone, in slot order (a
+ * PSD principal submatrix keeps its indices in increasing order).
  *
  * Record, the cone as it was, then what the form adds:
  *
  *   (k, alpha) (form, 0) (type, affine) (order, 0) (dim, 0)
- *   (x, mark)...   the dim coordinates in slot order, columns or rows of G, each
- *                  marked 1 when it is in Z of an EXPOSED or STRUCTURAL face and 0
- *                  otherwise: the face list reads the faces from this part alone
+ *   direct:  (x, mark)...  its dim columns in slot order, each marked 1 when it is
+ *                          in Z of an EXPOSED face and 0 otherwise
+ *   affine:  (base, base_coord) (e, mark)...  its base and index map, each entry
+ *                          marked 1 when it is in Z of a STRUCTURAL face (a PSD
+ * index with its row and column) the face list reads the faces from this part alone
  *                  (recover/faces.h)
- *   (M, 0) (m, 0)  the rows of G that moved to A, which became rows m, m + 1, ...
+ *   (M, 0) (m, 0)  the coordinates that moved to A, which became rows m, m + 1, ...
  *   (r, 0)...      each, in the order of their rows of A
  *   ORTHANT ends here. The other forms go on:
- *   (R, 0) (r, 0)...             rows of G removed, identically zero
+ *   (R, 0) (r, 0)...             coordinates whose rows of G were removed,
+ *                                identically zero (one without a row of G leaves
+ *                                nothing: its ẑ is 0)
  *   (P, face)                    EXPOSED: its P proof rows (0 otherwise); the face
  *   (row, side) (snapshot, 0)... EXPOSED: each proof row of A, with its side and
  *                                its snapshot
  *   (n, sign) (slot, value)...   σ = sign * slice, n entries (EXPOSED, STRUCTURAL):
  *                                the row's slice, or the sum of the signed slices
  *   (n, 0) (i, 0)...             the face's index set I (PSD)
- *   (n, 0) (r, 0)...             STRUCTURAL: the rows of G of σ
+ *   (n, 0) (r, 0)...             STRUCTURAL: the coordinates of σ
  *   (Z, 0) Z columns             the direct coordinates that left at 0
  *                                (pf_record_zero_column)
  *
@@ -75,7 +84,7 @@
  * (-ẑ_K) then lies in the dual of the face, not always in K*: the repair (design
  * §10) adds the least λ >= 0 with S + λσ in K* to the proof's multiplier, y_i of
  * each exposing row (its other columns absorbing -λ a_il through its snapshot) or
- * ẑ_r of the rows of G of σ, which no stationarity reads (they are empty). The
+ * ẑ_r of the coordinates of σ, which no stationarity reads (they are empty). The
  * side and bounds of the proof are exactly 0, so λ changes neither objective nor
  * complementarity. A collapse (σ interior) always has one; a proper face only where
  * the geometry finds one at the caller's tolerance, and otherwise the recovery
@@ -94,7 +103,9 @@
 typedef struct
 {
     PfConeShape shape;
-    uint8_t *role;   /* per slot: PfRole */
+    bool affine;
+    int32_t roles;   /* slots of a direct cone, entries of an affine one's map */
+    uint8_t *role;   /* per slot or entry: PfRole */
     int32_t *single; /* per slot: SECTION of a direct cone, its row; else -1 */
     int32_t order;   /* of the PSD cone left */
     int32_t kept;
@@ -122,19 +133,28 @@ static void release(Restriction *r)
     free(r->proof_side);
 }
 
-static PfStatus prepare(const PfWorkspace *ws, int32_t k, Restriction *r)
+/* The arrays of a restriction of cone k: per slot of a direct cone, per entry of an
+ * affine one; σ over the slots of a direct cone, over the proof's `proved` slots of
+ * an affine one. */
+static PfStatus prepare(const PfWorkspace *ws, int32_t k, int32_t proved,
+                        Restriction *r)
 {
     memset(r, 0, sizeof(*r));
     r->shape = pf_cone_shape(ws, k);
-    const size_t dim = (size_t) r->shape.dim, order = (size_t) r->shape.order + 1;
-    r->role = calloc(dim, sizeof(uint8_t));
-    r->single = malloc(dim * sizeof(int32_t));
-    r->sigma_slot = malloc(dim * sizeof(int32_t));
-    r->sigma_val = malloc(dim * sizeof(double));
+    r->affine = ws->cones.cone[k].affine;
+    r->roles = r->affine ? pf_cone_indices(&ws->cones.cone[k]) : r->shape.dim;
+    const int32_t roles = r->roles > 0 ? r->roles : 1;
+    const int32_t sigma = r->affine ? (proved > 0 ? proved : 1) : roles;
+    const size_t order = (size_t) r->shape.order + 1;
+    r->role = calloc((size_t) roles, sizeof(uint8_t));
+    r->single = r->affine ? NULL : malloc((size_t) roles * sizeof(int32_t));
+    r->sigma_slot = malloc((size_t) sigma * sizeof(int32_t));
+    r->sigma_val = malloc((size_t) sigma * sizeof(double));
     r->index = malloc(order * sizeof(int32_t));
-    if (!r->role || !r->single || !r->sigma_slot || !r->sigma_val || !r->index)
+    if (!r->role || (!r->affine && !r->single) || !r->sigma_slot || !r->sigma_val ||
+        !r->index)
         return PF_NO_MEMORY;
-    for (size_t s = 0; s < dim; ++s) r->single[s] = -1;
+    for (int32_t s = 0; !r->affine && s < r->roles; ++s) r->single[s] = -1;
     r->sign = 1.0;
     return PF_OK;
 }
@@ -322,7 +342,7 @@ PfFaceKind pf_exposed_face(const PfWorkspace *ws, int32_t k,
         proof->form != PF_RESTRICT_EXPOSED)
         return PF_FACE_NONE;
     Restriction r;
-    PfStatus status = prepare(ws, k, &r);
+    PfStatus status = prepare(ws, k, 0, &r);
     if (status == PF_OK) status = exposed(ws, k, proof, &r);
     const PfFaceKind kind = status == PF_OK ? r.face.kind : PF_FACE_NONE;
     release(&r);
@@ -336,53 +356,92 @@ static int32_t proof_rows(const PfConeProof *proof, const int32_t **rows)
     return proof->count > 0 ? proof->count : 1;
 }
 
-/* Rows of G of affine cone k, live, identically zero, at distinct slots: each
- * slot's role becomes ZERO; false otherwise. */
-static bool zero_rows(const PfWorkspace *ws, int32_t k, const PfConeProof *proof,
-                      Restriction *r)
+static int compare_ints(const void *a, const void *b)
 {
-    const int32_t *rows;
-    const int32_t count = proof_rows(proof, &rows);
+    const int32_t x = *(const int32_t *) a, y = *(const int32_t *) b;
+    return (x > y) - (x < y);
+}
+
+/* The proof's slots of affine cone k, distinct, each an identically zero coordinate
+ * (without a row of G, or with one that has no entry and h exactly 0), into σ in
+ * increasing order, each with the value 1; false otherwise. */
+static bool zero_slots(const PfWorkspace *ws, int32_t k, const PfConeProof *proof,
+                       Restriction *r)
+{
+    const int32_t *slots;
+    const int32_t count = proof_rows(proof, &slots);
     for (int32_t t = 0; t < count; ++t)
     {
-        const int32_t g = rows[t];
-        if (g < 0 || g >= ws->G.rows || !pf_ws_affine_live(ws, g) ||
-            pf_cone_of_row(&ws->cones, g) != k || !pf_affine_zero(ws, g))
-            return false;
-        const int32_t s = ws->cones.row_slot[g];
-        if (r->role[s] == PF_ROLE_ZERO) return false;
-        r->role[s] = PF_ROLE_ZERO;
+        const int32_t s = slots[t];
+        if (s < 0 || s >= r->shape.dim) return false;
+        const int32_t g = pf_cone_row_at(&ws->cones, k, s, NULL);
+        if (g >= 0 && !pf_affine_zero(ws, g)) return false;
+        r->sigma_slot[t] = s;
+        r->sigma_val[t] = 1.0;
     }
+    if (count > 1)
+        qsort(r->sigma_slot, (size_t) count, sizeof(int32_t), compare_ints);
+    for (int32_t t = 1; t < count; ++t)
+        if (r->sigma_slot[t] == r->sigma_slot[t - 1]) return false;
+    r->n_sigma = count;
     return true;
 }
 
-/* STRUCTURAL: σ = Σ e_r over the proof's rows of G. */
+/* The roles of an affine cone on the face σ exposes, per entry of its map: for PSD
+ * an index of I is zero, and the one index left, if one is, an orthant coordinate
+ * (pf_geometry_role, which the slots of an index pair follow); another type's
+ * slots as the geometry gives them, settled. */
+static void affine_roles(Restriction *r)
+{
+    if (r->shape.type != PREFOS_PSD)
+    {
+        for (int32_t s = 0; s < r->shape.dim; ++s)
+            r->role[s] =
+                (uint8_t) pf_geometry_role(&r->shape, &r->face, r->index, s);
+        r->kept = pf_settle_roles(&r->shape, r->role, &r->order);
+        return;
+    }
+    const bool collapse = r->face.kind != PF_FACE_PSD;
+    const int32_t left = collapse ? 0 : r->shape.order - r->face.n_index;
+    for (int32_t i = 0; i < r->shape.order; ++i)
+        r->role[i] = collapse    ? PF_ROLE_ZERO
+                     : left == 1 ? PF_ROLE_NONNEGATIVE
+                                 : PF_ROLE_KEPT;
+    for (int32_t t = 0; !collapse && t < r->face.n_index; ++t)
+        r->role[r->index[t]] = PF_ROLE_ZERO;
+    r->order = left > 1 ? left : 0;
+    r->kept = (int32_t) ((int64_t) r->order * (r->order + 1) / 2);
+}
+
+/* STRUCTURAL: σ = Σ e_r over the proof's coordinates. */
 static PfStatus structural(const PfWorkspace *ws, int32_t k,
                            const PfConeProof *proof, Restriction *r)
 {
-    if (!ws->cones.cone[k].affine || !zero_rows(ws, k, proof, r)) return PF_REJECTED;
-    r->n_sigma = 0;
-    for (int32_t s = 0; s < r->shape.dim; ++s)
-        if (r->role[s] == PF_ROLE_ZERO)
-        {
-            r->sigma_slot[r->n_sigma] = s;
-            r->sigma_val[r->n_sigma++] = 1.0;
-        }
+    if (!r->affine || !zero_slots(ws, k, proof, r)) return PF_REJECTED;
     PfRowSlices scratch = {0};
     const PfGeometryWork work = pf_row_slices_work(&scratch, &r->shape, r->n_sigma);
-    const bool found = work.ints && face_roles(r, work);
+    const PfSlice sigma = {r->n_sigma, r->sigma_slot, r->sigma_val};
+    if (work.ints)
+        r->face = pf_geometry_face(&r->shape, sigma, r->sign, r->index, work);
     pf_row_slices_free(&scratch);
-    return !work.ints ? PF_NO_MEMORY : found ? PF_OK : PF_REJECTED;
+    if (!work.ints) return PF_NO_MEMORY;
+    if (r->face.kind == PF_FACE_NONE) return PF_REJECTED;
+    affine_roles(r);
+    return PF_OK;
 }
 
 /* SECTION: rows of one entry with sides exactly 0 (direct) or identically zero
- * rows of G (affine), at tail coordinates or POW z. */
+ * coordinates (affine), at tail coordinates or POW z. */
 static PfStatus section(const PfWorkspace *ws, int32_t k, const PfConeProof *proof,
                         Restriction *r)
 {
-    if (ws->cones.cone[k].affine)
+    if (r->affine)
     {
-        if (!zero_rows(ws, k, proof, r)) return PF_REJECTED;
+        if (r->shape.type == PREFOS_PSD || !zero_slots(ws, k, proof, r))
+            return PF_REJECTED;
+        for (int32_t t = 0; t < r->n_sigma; ++t)
+            r->role[r->sigma_slot[t]] = PF_ROLE_ZERO;
+        r->n_sigma = 0;
     }
     else
     {
@@ -418,7 +477,8 @@ static PfStatus empty(const PfWorkspace *ws, int32_t k, Restriction *r)
 
 /* ---- Forward ------------------------------------------------------------ */
 
-/* How a row of G leaves for its role: -1 stays, -2 removed (identically zero),
+/* How a coordinate of an affine cone leaves for its role: -1 stays (or, without a
+ * row of G, g = -1, leaves nothing), -2 its row of G removed (identically zero),
  * otherwise moved as that PfAffineMove. */
 static int32_t affine_fate(const PfWorkspace *ws, int32_t g, PfRole role)
 {
@@ -427,7 +487,9 @@ static int32_t affine_fate(const PfWorkspace *ws, int32_t g, PfRole role)
         case PF_ROLE_KEPT:
             return -1;
         case PF_ROLE_ZERO:
-            return pf_affine_zero(ws, g) ? -2 : (int32_t) PF_AFFINE_EQUAL;
+            return g < 0                   ? -1
+                   : pf_affine_zero(ws, g) ? -2
+                                           : (int32_t) PF_AFFINE_EQUAL;
         case PF_ROLE_NONNEGATIVE:
             return (int32_t) PF_AFFINE_AT_LEAST;
         case PF_ROLE_NONPOSITIVE:
@@ -436,53 +498,123 @@ static int32_t affine_fate(const PfWorkspace *ws, int32_t g, PfRole role)
     return -1;
 }
 
-/* The cone before the change, each coordinate with its mark: 1 for a coordinate a
- * face makes zero (`role` given), 0 otherwise. */
-static void record_cone(PfTape *tape, const PfConeInfo *cone, const int32_t *coords,
-                        int32_t k, PfRestrictForm form, const uint8_t *role)
+/* The role of the slot of X_ij of an affine PSD cone: zero when either index is, an
+ * orthant coordinate on the one index left. */
+static PfRole pair_role(const Restriction *r, int32_t i, int32_t j)
 {
+    if (r->role[i] == PF_ROLE_ZERO || r->role[j] == PF_ROLE_ZERO)
+        return PF_ROLE_ZERO;
+    return (PfRole) r->role[i];
+}
+
+/* A coordinate of an affine cone that leaves: its slot, its row of G (-1: none) and
+ * its fate (affine_fate). */
+typedef struct
+{
+    int32_t slot, row, fate;
+} Leaving;
+
+/* Adds slot s of an affine cone, with its role and its row of G g (-1: none), to
+ * the coordinates that leave when the role makes it. */
+static void add_leaving(const PfWorkspace *ws, int32_t s, PfRole role, int32_t g,
+                        Leaving *list, int64_t *count)
+{
+    const int32_t fate = affine_fate(ws, g, role);
+    if (fate != -1) list[(*count)++] = (Leaving){s, g, fate};
+}
+
+/* The coordinates of affine cone k that leave under the roles, in slot order: its
+ * rows of G that do not stay, and the coordinates without one that move. Those are
+ * signed slots of a vector cone, or the diagonal of the one PSD index left; so a PSD
+ * cone is read by rows of the triangle, its rows of G and that diagonal, another
+ * type by its slots. Returns their number, or -1 when memory runs out. */
+static int64_t leaving(const PfWorkspace *ws, int32_t k, const Restriction *r,
+                       Leaving **out)
+{
+    const PfCones *c = &ws->cones;
+    const int32_t *rows = pf_cone_rows(c, k), n_rows = c->cone[k].n_rows;
+    const bool psd = r->shape.type == PREFOS_PSD;
+    Leaving *list =
+        malloc((size_t) (n_rows + (psd ? r->shape.order : r->shape.dim) + 1) *
+               sizeof(Leaving));
+    if (!list) return -1;
+    int64_t count = 0;
+    if (!psd)
+    {
+        for (int32_t s = 0, t = 0; s < r->shape.dim; ++s)
+            add_leaving(ws, s, (PfRole) r->role[s],
+                        t < n_rows && c->row_slot[rows[t]] == s ? rows[t++] : -1,
+                        list, &count);
+        *out = list;
+        return count;
+    }
+    for (int32_t i = 0, t = 0; i < r->shape.order; ++i)
+    {
+        /* row i of the triangle, slots from .. from + i holding X_ij */
+        const int32_t from = pf_geometry_psd_slot(i, 0);
+        bool held = false; /* the diagonal has a row of G */
+        for (; t < n_rows && c->row_slot[rows[t]] <= from + i; ++t)
+        {
+            const int32_t s = c->row_slot[rows[t]];
+            held = s == from + i;
+            add_leaving(ws, s, pair_role(r, i, s - from), rows[t], list, &count);
+        }
+        if (!held && r->role[i] == PF_ROLE_NONNEGATIVE)
+            add_leaving(ws, from + i, PF_ROLE_NONNEGATIVE, -1, list, &count);
+    }
+    *out = list;
+    return count;
+}
+
+/* The cone before the change. A direct cone's columns, each with its mark: 1 for a
+ * coordinate a face makes zero (`role` given), 0 otherwise; an affine cone's base
+ * and index map, each entry so marked. */
+static void record_cone(PfTape *tape, const PfCones *c, int32_t k,
+                        PfRestrictForm form, const uint8_t *role)
+{
+    const PfConeInfo *cone = &c->cone[k];
     pf_tape_begin(tape, PF_REC_RESTRICT_CONE);
     pf_tape_push(tape, k, cone->alpha);
     pf_tape_push(tape, (int32_t) form, 0.0);
     pf_tape_push(tape, (int32_t) cone->type, cone->affine ? 1.0 : 0.0);
     pf_tape_push(tape, cone->order, 0.0);
     pf_tape_push(tape, cone->dim, 0.0);
-    for (int32_t s = 0; s < cone->dim; ++s)
-        pf_tape_push(tape, coords[s], role && role[s] == PF_ROLE_ZERO ? 1.0 : 0.0);
+    const int32_t *map = cone->affine ? pf_cone_index(c, k) : pf_cone_coords(c, k);
+    const int32_t entries = cone->affine ? pf_cone_indices(cone) : cone->dim;
+    if (cone->affine) pf_tape_push(tape, cone->base, (double) cone->base_coord);
+    for (int32_t e = 0; e < entries; ++e)
+        pf_tape_push(tape, map[e], role && role[e] == PF_ROLE_ZERO ? 1.0 : 0.0);
 }
 
-/* The rows of G of an affine cone that leave, moved then removed. */
-static void record_rows(PfWorkspace *ws, const int32_t *coords, const Restriction *r,
-                        bool affine)
+/* The coordinates of an affine cone that leave, moved then removed. */
+static void record_rows(PfWorkspace *ws, int32_t k, const Leaving *out, int64_t n)
 {
     int32_t moved = 0, removed = 0;
-    for (int32_t s = 0; affine && s < r->shape.dim; ++s)
+    for (int64_t t = 0; t < n; ++t)
     {
-        const int32_t fate = affine_fate(ws, coords[s], (PfRole) r->role[s]);
-        moved += fate >= 0;
-        removed += fate == -2;
+        moved += out[t].fate >= 0;
+        removed += out[t].fate == -2;
     }
     pf_tape_push(ws->tape, moved, 0.0);
     pf_tape_push(ws->tape, ws->m, 0.0);
-    for (int32_t s = 0; affine && s < r->shape.dim; ++s)
-        if (affine_fate(ws, coords[s], (PfRole) r->role[s]) >= 0)
-            pf_tape_push(ws->tape, coords[s], 0.0);
+    for (int64_t t = 0; t < n; ++t)
+        if (out[t].fate >= 0)
+            pf_tape_push(ws->tape, pf_affine_coord(&ws->cones, k, out[t].slot), 0.0);
     pf_tape_push(ws->tape, removed, 0.0);
-    for (int32_t s = 0; affine && s < r->shape.dim; ++s)
-        if (affine_fate(ws, coords[s], (PfRole) r->role[s]) == -2)
-            pf_tape_push(ws->tape, coords[s], 0.0);
+    for (int64_t t = 0; t < n; ++t)
+        if (out[t].fate == -2) pf_tape_push(ws->tape, ws->g_coord[out[t].row], 0.0);
 }
 
 static void record(PfWorkspace *ws, int32_t k, const PfConeProof *proof,
-                   const Restriction *r, const int32_t *snapshot)
+                   const Restriction *r, const int32_t *snapshot, const Leaving *out,
+                   int64_t n_out)
 {
     PfTape *tape = ws->tape;
     const PfConeInfo *cone = &ws->cones.cone[k];
-    const int32_t *coords = pf_cone_coords(&ws->cones, k);
     const bool face =
         proof->form == PF_RESTRICT_EXPOSED || proof->form == PF_RESTRICT_STRUCTURAL;
-    record_cone(tape, cone, coords, k, proof->form, face ? r->role : NULL);
-    record_rows(ws, coords, r, cone->affine);
+    record_cone(tape, &ws->cones, k, proof->form, face ? r->role : NULL);
+    record_rows(ws, k, out, n_out);
     const int32_t n_proof = proof->form == PF_RESTRICT_EXPOSED ? r->n_proof : 0;
     pf_tape_push(tape, n_proof, face ? (double) r->face.kind : 0.0);
     for (int32_t t = 0; t < n_proof; ++t)
@@ -500,8 +632,9 @@ static void record(PfWorkspace *ws, int32_t k, const PfConeProof *proof,
     const bool structural = proof->form == PF_RESTRICT_STRUCTURAL;
     pf_tape_push(tape, structural ? r->n_sigma : 0, 0.0);
     for (int32_t t = 0; structural && t < r->n_sigma; ++t)
-        pf_tape_push(tape, coords[r->sigma_slot[t]], 0.0);
+        pf_tape_push(tape, pf_affine_coord(&ws->cones, k, r->sigma_slot[t]), 0.0);
     int32_t zero = 0;
+    const int32_t *coords = pf_cone_coords(&ws->cones, k);
     for (int32_t s = 0; !cone->affine && s < r->shape.dim; ++s)
         zero += r->role[s] == PF_ROLE_ZERO;
     pf_tape_push(tape, zero, 0.0);
@@ -511,35 +644,49 @@ static void record(PfWorkspace *ws, int32_t k, const PfConeProof *proof,
     pf_tape_end(tape);
 }
 
-/* Applies the roles: the rows of G leave first (the membership function requires
- * it), then the cone keeps its kept slots, then the direct coordinates that left
- * it take their bounds or leave the problem. */
-static PfStatus apply(PfWorkspace *ws, int32_t k, const Restriction *r)
+/* The entries cone k keeps, for pf_ws_cone_restrict: those whose role is KEPT, for
+ * a direct PSD cone the indices whose diagonal is kept (its kept slots are the pairs
+ * of kept indices). Returns their number. */
+static int32_t kept_entries(const Restriction *r, int32_t *keep)
 {
-    const bool affine = ws->cones.cone[k].affine;
+    int32_t kept = 0;
+    if (!r->affine && r->shape.type == PREFOS_PSD)
+    {
+        for (int32_t i = 0; i < r->shape.order; ++i)
+            if (r->role[pf_geometry_psd_slot(i, i)] == PF_ROLE_KEPT)
+                keep[kept++] = i;
+        return kept;
+    }
+    for (int32_t e = 0; e < r->roles; ++e)
+        if (r->role[e] == PF_ROLE_KEPT) keep[kept++] = e;
+    return kept;
+}
+
+/* Applies the roles: the coordinates of an affine cone leave first (the membership
+ * function requires it), then the cone keeps its kept entries, then the direct
+ * coordinates that left it take their bounds or leave the problem. */
+static PfStatus apply(PfWorkspace *ws, int32_t k, const Restriction *r,
+                      const Leaving *out, int64_t n_out)
+{
     const int32_t dim = r->shape.dim;
-    int32_t *old = malloc((size_t) dim * sizeof(int32_t));
-    int32_t *keep = malloc((size_t) dim * sizeof(int32_t));
-    if (!old || !keep)
+    int32_t *old = r->affine ? NULL : malloc((size_t) dim * sizeof(int32_t));
+    int32_t *keep = malloc((size_t) (r->roles > 0 ? r->roles : 1) * sizeof(int32_t));
+    if ((!r->affine && !old) || !keep)
     {
         free(old);
         free(keep);
         return PF_NO_MEMORY;
     }
-    memcpy(old, pf_cone_coords(&ws->cones, k), (size_t) dim * sizeof(int32_t));
-    int32_t kept = 0;
-    for (int32_t s = 0; s < dim; ++s)
-        if (r->role[s] == PF_ROLE_KEPT) keep[kept++] = s;
-    for (int32_t s = 0; affine && s < dim && !ws->failed; ++s)
-    {
-        const int32_t fate = affine_fate(ws, old[s], (PfRole) r->role[s]);
-        if (fate == -2)
-            pf_ws_remove_affine(ws, old[s]);
-        else if (fate >= 0)
-            pf_ws_move_affine(ws, old[s], (PfAffineMove) fate);
-    }
-    if (!ws->failed) pf_ws_cone_restrict(ws, k, r->order, kept, keep);
-    for (int32_t s = 0; !affine && s < dim && !ws->failed; ++s)
+    if (old)
+        memcpy(old, pf_cone_coords(&ws->cones, k), (size_t) dim * sizeof(int32_t));
+    const int32_t kept = kept_entries(r, keep);
+    for (int64_t t = 0; t < n_out && !ws->failed; ++t)
+        if (out[t].fate == -2)
+            pf_ws_remove_affine(ws, out[t].row);
+        else
+            pf_ws_move_affine(ws, out[t].row, (PfAffineMove) out[t].fate);
+    if (!ws->failed) pf_ws_cone_restrict(ws, k, kept, keep);
+    for (int32_t s = 0; !r->affine && s < dim && !ws->failed; ++s)
     {
         const int32_t j = old[s];
         switch ((PfRole) r->role[s])
@@ -563,27 +710,37 @@ static PfStatus apply(PfWorkspace *ws, int32_t k, const Restriction *r)
     return ws->failed ? PF_NO_MEMORY : PF_OK;
 }
 
-/* ORTHANT: every row of affine cone k moves to A as g_r'x >= -h_r, in slot order;
- * the rows of A are the next ones, ws->m on. */
+/* ORTHANT: every coordinate of affine cone k moves to A as g_r'x >= -h_r (0 >= 0
+ * without a row of G), in slot order; the rows of A are the next ones, ws->m on. */
 static PfStatus orthant(PfWorkspace *ws, int32_t k)
 {
     const PfConeInfo *cone = &ws->cones.cone[k];
     if (!cone->affine || !pf_cone_is_orthant(&ws->cones, k)) return PF_REJECTED;
     if (ws->tape->failed) return PF_NO_MEMORY;
     const int32_t dim = cone->dim, first = ws->m;
-    const int32_t *coords = pf_cone_coords(&ws->cones, k);
-    record_cone(ws->tape, cone, coords, k, PF_RESTRICT_ORTHANT, NULL);
+    record_cone(ws->tape, &ws->cones, k, PF_RESTRICT_ORTHANT, NULL);
     pf_tape_push(ws->tape, dim, 0.0);
     pf_tape_push(ws->tape, first, 0.0);
-    for (int32_t s = 0; s < dim; ++s) pf_tape_push(ws->tape, coords[s], 0.0);
+    for (int32_t s = 0; s < dim; ++s)
+        pf_tape_push(ws->tape, pf_affine_coord(&ws->cones, k, s), 0.0);
     pf_tape_end(ws->tape);
     if (ws->tape->failed) return PF_NO_MEMORY;
-    for (int32_t s = 0; s < dim; ++s)
-        if (pf_ws_move_affine(ws, pf_cone_coords(&ws->cones, k)[s],
-                              PF_AFFINE_AT_LEAST) != first + s)
-            return PF_NO_MEMORY;
-    pf_ws_cone_restrict(ws, k, 0, 0, NULL);
-    return ws->failed ? PF_NO_MEMORY : PF_OK;
+    /* the rows of G in slot order, read before they leave */
+    const int32_t n_rows = cone->n_rows;
+    int32_t *rows = malloc((size_t) (n_rows > 0 ? n_rows : 1) * sizeof(int32_t));
+    if (!rows) return PF_NO_MEMORY;
+    memcpy(rows, pf_cone_rows(&ws->cones, k), (size_t) n_rows * sizeof(int32_t));
+    PfStatus status = PF_OK;
+    for (int32_t s = 0, t = 0; s < dim && status == PF_OK; ++s)
+    {
+        const int32_t g =
+            t < n_rows && ws->cones.row_slot[rows[t]] == s ? rows[t++] : -1;
+        if (pf_ws_move_affine(ws, g, PF_AFFINE_AT_LEAST) != first + s)
+            status = PF_NO_MEMORY;
+    }
+    free(rows);
+    if (status == PF_OK) pf_ws_cone_restrict(ws, k, 0, NULL);
+    return status == PF_OK && !ws->failed ? PF_OK : PF_NO_MEMORY;
 }
 
 PfStatus pf_restrict_cone(PfWorkspace *ws, int32_t k, const PfConeProof *proof)
@@ -593,7 +750,8 @@ PfStatus pf_restrict_cone(PfWorkspace *ws, int32_t k, const PfConeProof *proof)
     if (proof->form == PF_RESTRICT_ORTHANT) return orthant(ws, k);
     if (ws->tape->failed) return PF_NO_MEMORY;
     Restriction r;
-    PfStatus status = prepare(ws, k, &r);
+    const int32_t *listed;
+    PfStatus status = prepare(ws, k, proof_rows(proof, &listed), &r);
     if (status == PF_OK)
     {
         switch (proof->form)
@@ -623,11 +781,16 @@ PfStatus pf_restrict_cone(PfWorkspace *ws, int32_t k, const PfConeProof *proof)
         for (int32_t t = 0; snapshot && t < r.n_proof; ++t)
             snapshot[t] = pf_snapshot_row(ws, r.proof_row[t]);
     }
+    Leaving *out = NULL;
+    int64_t n_out = 0;
+    if (status == PF_OK && r.affine && (n_out = leaving(ws, k, &r, &out)) < 0)
+        status = PF_NO_MEMORY;
     if (status == PF_OK)
     {
-        record(ws, k, proof, &r, snapshot);
-        status = ws->tape->failed ? PF_NO_MEMORY : apply(ws, k, &r);
+        record(ws, k, proof, &r, snapshot, out, n_out);
+        status = ws->tape->failed ? PF_NO_MEMORY : apply(ws, k, &r, out, n_out);
     }
+    free(out);
     free(snapshot);
     release(&r);
     return status;
@@ -655,7 +818,9 @@ typedef struct
     PfRestrictForm form;
     PfConeShape shape;
     bool affine;
-    const int32_t *coord, *moved_row, *removed_row;
+    int32_t base_coord; /* affine: its base's first coordinate */
+    const int32_t *map; /* columns of a direct cone, index map of an affine one */
+    const int32_t *moved_row, *removed_row;
     /* the forms but ORTHANT */
     int32_t n_proof, n_sigma, n_rows, zero;
     PfFace face;
@@ -676,8 +841,10 @@ static RestrictRecord decode(const PfRecord *r)
     d.shape.order = r->idx[3];
     d.shape.dim = d.dim = r->idx[4];
     d.shape.alpha = r->val[0];
-    d.coord = r->idx + RESTRICT_HEADER;
-    int64_t at = RESTRICT_HEADER + d.dim;
+    int64_t at = RESTRICT_HEADER;
+    if (d.affine) d.base_coord = (int32_t) r->val[at++];
+    d.map = r->idx + at;
+    at += d.affine && d.shape.type == PREFOS_PSD ? d.shape.order : d.dim;
     d.moved = r->idx[at];
     d.first_row = r->idx[at + 1];
     d.moved_row = r->idx + at + 2;
@@ -707,7 +874,18 @@ static RestrictRecord decode(const PfRecord *r)
     return d;
 }
 
-/* affine_z_r = y_i for every row of G moved to row i of A, 0 for one removed. */
+/* The coordinate of slot s of the recorded cone: a column of a direct cone, an input
+ * coordinate of G of an affine one (its base's slot through the index map). */
+static int32_t recorded_coord(const RestrictRecord *d, int32_t s)
+{
+    if (!d->affine) return d->map[s];
+    if (d->shape.type != PREFOS_PSD) return d->base_coord + d->map[s];
+    int32_t i, j;
+    pf_geometry_psd_pair(s, &i, &j);
+    return d->base_coord + pf_geometry_psd_slot(d->map[i], d->map[j]);
+}
+
+/* ẑ_r = y_i for every coordinate moved to row i of A, 0 for one removed. */
 static void undo_moves(const RestrictRecord *d, PfRecoverState *s)
 {
     if (!s->affine_z) return;
@@ -770,7 +948,7 @@ static void repair(const PfRecord *record, const RestrictRecord *d,
         return;
     }
     for (int32_t t = 0; t < d->dim; ++t)
-        S[t] = d->affine ? -s->affine_z[d->coord[t]] : -s->z[d->coord[t]];
+        S[t] = d->affine ? -s->affine_z[recorded_coord(d, t)] : -s->z[d->map[t]];
     const PfSlice sigma = {d->n_sigma, d->sigma_slot, d->sigma_val};
     const PfGeometryWork work = {ints, S + d->dim};
     double lambda = 0.0;

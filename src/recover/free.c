@@ -69,7 +69,10 @@ static void csr_put(PfCsr *M, int64_t *at, int32_t row, int32_t col, double val)
     M->val[at[row]++] = val;
 }
 
-/* pos[j]: the place of column j in F, or -1. Returns |F|. */
+/* pos[j]: the place of column j in F, or -1. Returns |F|. A column of G is one with
+ * an entry in a stored row of G: the rows the model keeps hold every entry, whatever
+ * coordinates they stand for (PfModel.g_coord), so the pattern is all that is read.
+ */
 static int32_t mark_free(const PfModel *m, int32_t *pos)
 {
     for (int32_t j = 0; j < m->n; ++j)
