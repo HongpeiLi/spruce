@@ -330,6 +330,37 @@ def cost_shift(reduced, spec):
     return shifted, delta
 
 
+def free_split(reduced):
+    """The reduced model with each free column x_j split as x_j = p_j - q_j, p, q >= 0 (q
+    appended as a negated copy): ChainSDP then gets order-one blocks for them, not its free
+    SOC. Returns (model, map back (x, y, z) -> the reduced model's)."""
+    import copy
+    import scipy.sparse as sp
+    free = np.flatnonzero(np.isinf(reduced.col_lower) & np.isinf(reduced.col_upper))
+    in_cone = np.zeros(reduced.n, dtype=bool)
+    for cone in reduced.cones:
+        in_cone[cone.index] = True
+    free = free[~in_cone[free]]
+    n = reduced.n
+    split = copy.copy(reduced)
+    A = reduced.A.tocsc()
+    split.A = sp.hstack([A, -A[:, free]]).tocsr()
+    split.c = np.concatenate([reduced.c, -reduced.c[free]])
+    lower = reduced.col_lower.copy()
+    lower[free] = 0.0
+    split.col_lower = np.concatenate([lower, np.zeros(len(free))])
+    split.col_upper = np.concatenate([reduced.col_upper, np.full(len(free), np.inf)])
+
+    def back(x, y, z):
+        x2 = np.array(x[:n])
+        x2[free] -= x[n:]
+        z2 = np.array(z[:n])
+        z2[free] = 0.0
+        return x2, y, z2
+
+    return split, back
+
+
 def sp_identity(n):
     import scipy.sparse as sp
     return sp.identity(n, format="csc")
@@ -350,7 +381,13 @@ def route_prefos2(args, out, auditor, sos):
         if args.cost_shift:
             reduced, delta = cost_shift(reduced, args.cost_shift)
 
+        back = None
+        if args.free_split:
+            reduced, back = free_split(reduced)
+
         def recover(x, y, z):
+            if back is not None:
+                x, y, z = back(x, y, z)
             point = presolver.recover(x=x, y=y + delta, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
                                       tolerance=args.recover_tolerance)
             return point["x"], point["y"]
@@ -371,8 +408,13 @@ def route_v1_bridge(args, out, auditor, sos):
     reduced, delta = run.reduced, np.zeros(run.reduced.m)
     if args.cost_shift:
         reduced, delta = cost_shift(reduced, args.cost_shift)
+    back = None
+    if args.free_split:
+        reduced, back = free_split(reduced)
     try:
         def recover(x, y, z):
+            if back is not None:
+                x, y, z = back(x, y, z)
             code, x, y, z = run.presolver.postsolve(x, y + delta, z, 1e-6)
             if code != 0:
                 raise RuntimeError(f"prefos_postsolve_primal_dual: {code}")
@@ -479,6 +521,9 @@ def main():
     parser.add_argument("--exact-free-dual", action="store_true",
                         help="prefos2 and v1-bridge: also audit the point whose reduced free "
                              "columns' stationarity is made exact (chainsdp_bridge.exact_free_dual)")
+    parser.add_argument("--free-split", action="store_true",
+                        help="prefos2 and v1-bridge: hand ChainSDP each free column as a pair of "
+                             "nonnegative ones (free_split), not as its free SOC")
     parser.add_argument("--checks", action="store_true",
                         help="run ChainSDP at -v 3 and record its Newton direction checks "
                              "(chk_*); times are then not comparable with -v 1")
