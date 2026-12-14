@@ -47,8 +47,16 @@ typedef struct
     double *D;
     int32_t n_cones;
     PfCone *cones; /* no orthants (pf_cone_orthant): they become bounds */
-    PfCsr G;       /* 0 x n when absent */
+    /* G and h over the coordinates of the affine cones, the rows of G of the public
+     * form, g_coords of them (design §6.1): G holds the rows of G of the coordinates
+     * that are not identically zero, in coordinate order, g_coord[t] the coordinate
+     * of row t and h[t] its offset; every other coordinate is 0. The reduced
+     * problem holds every coordinate, as the public form does: g_coord NULL and
+     * G.rows = g_coords. G is 0 x n without affine cones. */
+    PfCsr G;
+    int32_t *g_coord;
     double *h;
+    int32_t g_coords;
     int32_t n_affine;
     PfCone *affine;
 } PfModel;
@@ -59,9 +67,9 @@ PfStatus pf_model_copy(PfModel *model, const PreFOSProblem *problem);
 
 void pf_model_free(PfModel *model);
 
-/* A public view of the model's arrays, valid while the model lives. The view's cones
- * point into `cones`, which must hold room for the model's cones and affine cones.
- */
+/* A public view of the model's arrays, valid while the model lives: a model that
+ * holds every coordinate (the reduced problem). The view's cones point into
+ * `cones`, which must hold room for the model's cones and affine cones. */
 void pf_model_view(const PfModel *model, PreFOSProblem *view, PreFOSCone *cones);
 
 #endif

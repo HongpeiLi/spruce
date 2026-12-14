@@ -13,8 +13,9 @@
  * box columns and the supports of its slices on direct cones.
  *
  * Record: (j, v) (side, previous bound) (proof, its coefficient of x_j) [(snapshot
- * of the proof row, 0) when tightening], the proof as pf_bound takes it (a row of A,
- * or pf_affine_proof(r)) and the snapshot one of a row of A or of G. In a solution
+ * of the proof row, 0) when tightening], the proof a row of A, or pf_affine_proof of
+ * the input coordinate of its row of G (design §6.1), and the snapshot one of a row
+ * of A or of G. In a solution
  * of the reduced problem, the normal of a tightened bound belongs to the proof: the
  * inverse moves it there, y_i += delta for a row of A and affine_z_r += delta for a
  * row of G, and the other columns of the row, read from the snapshot, absorb the
@@ -118,7 +119,7 @@ PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
     pf_tape_begin(tape, PF_REC_BOUND);
     pf_tape_push(tape, j, value);
     pf_tape_push(tape, (int32_t) side, current);
-    pf_tape_push(tape, proof, p.a);
+    pf_tape_push(tape, p.affine ? pf_affine_proof(ws->g_coord[p.row]) : proof, p.a);
     if (tighter) pf_tape_push(tape, snapshot, 0.0);
     pf_tape_end(tape);
     pf_ws_set_bound(ws, j, side, value);

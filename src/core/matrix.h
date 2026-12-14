@@ -72,6 +72,18 @@ PfStatus pf_csr_copy(PfCsr *out, int32_t rows, int32_t cols,
                      const int64_t *row_start, const int32_t *col,
                      const double *val);
 
+/* The rows of a CSR matrix with an offset each that are not identically zero: those
+ * that hold an entry, explicit zeros apart, or whose offset is not +0 (design §6.1,
+ * rows of G; a -0 is kept, for the output to give it back). They are copied as
+ * pf_csr_copy copies rows, in order, `out` holding them alone; key[t] is the input
+ * row of output row t and offset_out[t] its offset. Every row and offset is
+ * validated as pf_csr_copy validates them, the offsets finite; one pass over the row
+ * starts and offsets, and the rest in the rows kept. */
+PfStatus pf_csr_copy_keyed(PfCsr *out, int32_t **key, double **offset_out,
+                           int32_t rows, int32_t cols, const int64_t *row_start,
+                           const int32_t *col, const double *val,
+                           const double *offset);
+
 /* T = A' with the same room policy; A and T become each other's twin matrices.
  * The rows of A are in increasing column order, as pf_matrix_from_csr leaves them.
  */
@@ -179,6 +191,14 @@ bool pf_matrix_multiple(const PfMatrix *A, int32_t i, int32_t p, double ratio,
 PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_of, int32_t rows,
                           const int32_t *col_map, int32_t cols, bool upper,
                           PfCsr *out);
+
+/* The same for `rows` output rows of which only `count` hold a row of A: output
+ * row key[t] is row row_of[t] of A, the keys increasing, and every other output
+ * row is empty (design §6.6: the coordinates of the affine cones, of which only
+ * those with a row of G have entries). */
+PfStatus pf_matrix_to_csr_keyed(const PfMatrix *A, const int32_t *row_of,
+                                const int32_t *key, int32_t count, int32_t rows,
+                                const int32_t *col_map, int32_t cols, PfCsr *out);
 
 void pf_csr_destroy(PfCsr *csr);
 

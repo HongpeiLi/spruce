@@ -499,22 +499,33 @@ static void face_model(Model *t)
 }
 
 /* A record of restrict_cone with the part every form shares (faces.h): cone k of
- * the workspace before the change, its coordinates, those in Z marked 1. The forms'
- * own entries follow; one stands for them here. */
-static void face_record(PfTape *tape, int32_t k, PfRestrictForm form,
+ * the workspace before the change, the columns of a direct cone, or the base
+ * (`base` >= 0) and index map of an affine one, those in Z marked 1. The forms' own
+ * entries follow; one stands for them here. */
+static void cone_record(PfTape *tape, int32_t k, PfRestrictForm form,
                         PreFOSConeType type, int32_t order, int32_t dim,
-                        const int32_t *coords, const char *zero)
+                        int32_t base, int32_t base_coord, const int32_t *map,
+                        const char *zero)
 {
     pf_tape_begin(tape, PF_REC_RESTRICT_CONE);
     pf_tape_push(tape, k, 0.0);
     pf_tape_push(tape, (int32_t) form, 0.0);
-    pf_tape_push(tape, (int32_t) type, 0.0);
+    pf_tape_push(tape, (int32_t) type, base >= 0 ? 1.0 : 0.0);
     pf_tape_push(tape, order, 0.0);
     pf_tape_push(tape, dim, 0.0);
-    for (int32_t s = 0; s < dim; ++s)
-        pf_tape_push(tape, coords[s], zero[s] == 'Z' ? 1.0 : 0.0);
+    if (base >= 0) pf_tape_push(tape, base, (double) base_coord);
+    const int32_t entries = base >= 0 && type == PREFOS_PSD ? order : dim;
+    for (int32_t e = 0; e < entries; ++e)
+        pf_tape_push(tape, map[e], zero[e] == 'Z' ? 1.0 : 0.0);
     pf_tape_push(tape, 7, 0.0);
     pf_tape_end(tape);
+}
+
+static void face_record(PfTape *tape, int32_t k, PfRestrictForm form,
+                        PreFOSConeType type, int32_t order, int32_t dim,
+                        const int32_t *coords, const char *zero)
+{
+    cone_record(tape, k, form, type, order, dim, -1, 0, coords, zero);
 }
 
 /* The faces of the model, read from hand records: PSD index 0, then index 2 of what
@@ -535,13 +546,14 @@ static int face_list(const Model *t, PfFaceList *list)
     CHECK(map.cones == 4 && !map.affine[0] && !map.affine[1] && map.affine[2]);
     PfTape records = {0};
     const int32_t psd[] = {1, 2, 3, 4, 5, 6}, rest[] = {3, 5, 6}, rsoc[] = {7, 8, 9};
-    const int32_t exp_rows[] = {0, 1, 2}, pow_rows[] = {3, 4, 5};
+    const int32_t slots[] = {0, 1, 2}; /* each affine cone's index map */
     face_record(&records, 0, PF_RESTRICT_EXPOSED, PREFOS_PSD, 3, 6, psd, "ZZ-Z--");
     face_record(&records, 0, PF_RESTRICT_EXPOSED, PREFOS_PSD, 2, 3, rest, "-ZZ");
     face_record(&records, 1, PF_RESTRICT_EXPOSED, PREFOS_RSOC, 0, 3, rsoc, "Z-Z");
-    face_record(&records, 2, PF_RESTRICT_STRUCTURAL, PREFOS_EXP, 0, 3, exp_rows,
+    cone_record(&records, 2, PF_RESTRICT_STRUCTURAL, PREFOS_EXP, 0, 3, 0, 0, slots,
                 "-Z-");
-    face_record(&records, 3, PF_RESTRICT_EXPOSED, PREFOS_POW, 0, 3, pow_rows, "Z-Z");
+    cone_record(&records, 3, PF_RESTRICT_EXPOSED, PREFOS_POW, 0, 3, 1, 3, slots,
+                "Z-Z");
     CHECK(!records.failed);
     PfFaceBuilder builder = {0};
     for (int64_t r = records.count - 1; r >= 0; --r) /* any order */

@@ -172,8 +172,9 @@ static inline void fixture_close(Fixture *f)
     pf_model_free(&f->model);
 }
 
-/* The row of G of the input that generated row i of the workspace came from: the
- * one with the same entries and the side -h_r, which has left G. */
+/* The coordinate of G of the input that generated row i of the workspace came
+ * from: the one whose row of G has the same entries and the side -h_r, and has left
+ * G; -1 for none (a coordinate without a row of G, moved as 0 >= 0). */
 static inline int32_t origin_of(const Fixture *f, int32_t i)
 {
     const PfWorkspace *ws = f->ws;
@@ -182,9 +183,10 @@ static inline int32_t origin_of(const Fixture *f, int32_t i)
     for (int64_t p = 0; p < pf_ws_row_len(ws, i); ++p)
         dense[pf_matrix_cols(&ws->A, i)[p]] = pf_matrix_vals(&ws->A, i)[p];
     const double side = pf_finite(ws->row_lo[i]) ? ws->row_lo[i] : ws->row_hi[i];
-    for (int32_t r = 0; r < f->t.p.G.rows; ++r)
+    for (int32_t t = 0; t < ws->G.rows; ++t)
     {
-        if (pf_ws_affine_live(ws, r) || !(ws->g_tag[r] & PF_AFF_MOVED) ||
+        const int32_t r = ws->g_coord[t];
+        if (pf_ws_affine_live(ws, t) || !(ws->g_tag[t] & PF_AFF_MOVED) ||
             side != (f->t.h[r] == 0.0 ? 0.0 : -f->t.h[r]))
             continue;
         bool same = true;

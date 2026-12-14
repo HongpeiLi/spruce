@@ -89,11 +89,14 @@ typedef struct PfWorkspace
     PfMatrix R, RT;
     double *h_R;
 
-    /* The rows of the affine cones (design §6.7): G and G', stored as A and A', 0 x
-     * 0 without affine cones, with per row of G its offset h, its activity over the
-     * bounds (of g_r'x, h apart) and its tags. A row that leaves G keeps its index,
-     * inactive. */
+    /* The rows of G (design §6.1, §6.7): those of the coordinates of the affine
+     * cones that are not identically zero, numbered in coordinate order; every other
+     * coordinate is 0 and holds nothing. G and G', stored as A and A', 0 x 0 without
+     * rows of G, with per row of G its coordinate (the model's), its offset h, its
+     * activity over the bounds (of g_r'x, h apart) and its tags. A row that leaves G
+     * keeps its index, inactive. */
     PfMatrix G, GT;
+    const int32_t *g_coord;
     double *h;
     PfActivity *g_act;
     PfAffineTag *g_tag;
@@ -143,9 +146,10 @@ void pf_ws_destroy(PfWorkspace *ws);
 PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *reduced, int32_t **col_of,
                     int32_t **row_of);
 
-/* The rows of G of the reduced problem, in the order pf_ws_emit gives them: the
- * live affine cones in index order, each with its rows in slot order. `affine_of[r]`
- * is the row of G of reduced row r of G; `*rows` their number. */
+/* The coordinates of the reduced problem, its rows of G in the public form, in the
+ * order pf_ws_emit gives them: the live affine cones in index order, each with its
+ * coordinates in slot order. `affine_of[r]` is the input coordinate of reduced
+ * coordinate r; `*rows` their number. */
 PfStatus pf_ws_affine_map(const PfWorkspace *ws, int32_t **affine_of, int32_t *rows);
 
 /* Verifies the invariants of design §6.4; used by tests and debug builds. */
@@ -384,13 +388,14 @@ typedef enum
 } PfAffineMove;
 
 /* Row r of G becomes a generated row of A (pf_ws_add_row) with the sides `kind`
- * gives, and leaves G and its cone, tagged PF_AFF_MOVED; its slot is left empty for
- * the restriction of the cone that follows (pf_ws_cone_restrict). Returns the row
- * of A, or -1 when memory runs out (ws->failed). */
+ * gives, and leaves G and its cone, tagged PF_AFF_MOVED, for the restriction of the
+ * cone that follows (pf_ws_cone_restrict). r = -1 stands for a coordinate without a
+ * row of G, identically zero, which becomes the row 0 >= 0, = 0 or <= 0 of A.
+ * Returns the row of A, or -1 when memory runs out (ws->failed). */
 int32_t pf_ws_move_affine(PfWorkspace *ws, int32_t r, PfAffineMove kind);
 
-/* Row r of G, which has no entry, leaves G and its cone; its slot is left empty as
- * pf_ws_move_affine leaves it. */
+/* Row r of G, which has no entry, leaves G and its cone, as pf_ws_move_affine
+ * leaves it. */
 void pf_ws_remove_affine(PfWorkspace *ws, int32_t r);
 
 /* Recomputes the activity of row r of G exactly. */
@@ -398,26 +403,27 @@ void pf_ws_refresh_affine_activity(PfWorkspace *ws, int32_t r);
 
 /* ---- Cone membership (cones.c) ---- */
 
-/* Cone k keeps the coordinates of its slots keep[0 .. count), in that order, as a
- * cone of the same type of `count` slots and, for PSD, of order `order` (design
- * §6.5). A direct coordinate it does not keep leaves the cone: its tag loses
- * PF_COL_IN_CONE, before any bound is set, and its bounds stay as they are. A row of
- * G it does not keep must have left already (pf_ws_move_affine,
- * pf_ws_remove_affine). With count = 0 the cone goes (PF_CONE_REMOVED); otherwise
- * it is reported (PF_CONE_COORDS). Every row of A and of G holding a coordinate of
- * the cone, and every row of G of an affine cone, is reported as changed in its
- * coefficients, its epoch advanced: its slices or its cone changed. */
-void pf_ws_cone_restrict(PfWorkspace *ws, int32_t k, int32_t order, int32_t count,
+/* Cone k keeps the entries keep[0 .. count), increasing, of its index map (design
+ * §6.5, §6.7): matrix indices of a PSD cone, which keeps every coordinate between
+ * two kept indices and has order `count`, slots of another. A direct coordinate it
+ * does not keep leaves the cone: its tag loses PF_COL_IN_CONE, before any bound is
+ * set, and its bounds stay as they are. A row of G it does not keep must have left
+ * already (pf_ws_move_affine, pf_ws_remove_affine); its other coordinates are 0 and
+ * go with nothing. With count = 0 the cone goes (PF_CONE_REMOVED); otherwise it is
+ * reported (PF_CONE_COORDS). Every row of A and of G holding a coordinate of a
+ * direct cone is reported as changed in its coefficients, its epoch advanced: its
+ * slices changed. An affine cone's rows of G keep their entries, and the cone alone
+ * is reported. */
+void pf_ws_cone_restrict(PfWorkspace *ws, int32_t k, int32_t count,
                          const int32_t *keep);
 
 /* Cone k, PSD, becomes `blocks` cones appended after the others, and goes: block b
- * holds the coordinates of the slots keep[start[b] .. start[b + 1]) of cone k, in
- * that order, as a PSD cone of order order[b]. Coordinates in no block leave as for
- * pf_ws_cone_restrict, and the same rows are reported. Returns the index of the
- * first block, or -1 when memory runs out (ws->failed). */
+ * is the principal submatrix on the indices keep[start[b] .. start[b + 1]) of cone
+ * k, increasing. Coordinates in no block leave as for pf_ws_cone_restrict, and the
+ * same rows are reported. Returns the index of the first block, or -1 when memory
+ * runs out (ws->failed). */
 int32_t pf_ws_cone_split(PfWorkspace *ws, int32_t k, int32_t blocks,
-                         const int32_t *order, const int32_t *start,
-                         const int32_t *keep);
+                         const int32_t *start, const int32_t *keep);
 
 /* The cone entries of row i of A, or of G when `affine`, counted from its entries;
  * none without direct cones. */
