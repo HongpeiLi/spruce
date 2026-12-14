@@ -224,8 +224,10 @@ extern "C"
      */
     typedef struct
     {
-        int32_t columns; /* |F| */
-        int32_t rows;    /* equality rows of A with an entry in F: where y moves */
+        int32_t columns;    /* |F| */
+        int32_t rows;       /* rows of A with an entry in F where y moves: equality
+                               rows and inequality rows active at x within the
+                               tolerance */
         int32_t iterations; /* of the least-squares solve (CGLS) */
         int32_t applied;    /* nonzero: the reduced point was corrected */
         int32_t refused;    /* nonzero: the change would move another normal by more
@@ -255,12 +257,13 @@ extern "C"
          * multiplier after a face exists (design §10) */
         double tolerance;
         /* Nonzero, for PRIMAL_DUAL: before the replay, change the reduced y on the
-         * equality rows by the least-norm amount that makes the stationarity of the
-         * reduced problem's free columns exact, grad f_j + (A'y)_j = 0, and move the
-         * other normals of those rows' columns with it (design §10). Refused, and
-         * the point recovered as it is, when another normal would move by more than
-         * `tolerance` at its scale. Ignored by the other kinds; 0 leaves recovery as
-         * it was. */
+         * equality rows, and the inequality rows x meets within `tolerance`, by the
+         * least-norm amount that makes the stationarity of the reduced problem's
+         * free columns exact, grad f_j + (A'y)_j = 0, and move the other normals of
+         * those rows' columns with it (design §10). Refused, and the point recovered
+         * as it is, when another normal, or the y of an inequality row, would move
+         * by more than `tolerance` at its scale. Ignored by the other kinds; 0
+         * leaves recovery as it was. */
         int free_stationarity;
         /* Optional: written with what that correction did whenever
          * free_stationarity is set (zero for the other kinds). */

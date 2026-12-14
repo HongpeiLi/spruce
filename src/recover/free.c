@@ -5,8 +5,10 @@
 
 /* Exact free stationarity (design §10).
  *
- * dy is the least-norm least-squares solution of A_EF' dy = -r_F, A_EF the equality
- * rows E that hold an entry of F on the columns F: dy = -(A_EF')^+ r_F. CGLS from
+ * dy is the least-norm least-squares solution of A_EF' dy = -r_F, A_EF the rows E
+ * that hold an entry of F, on the columns F: dy = -(A_EF')^+ r_F. E is the equality
+ * rows and the inequality rows the solver's x meets, within the request's tolerance:
+ * an inactive row's y is complementary to its slack and stays. CGLS from
  * dy = 0 finds it: its iterates stay in the range of A_EF, so it converges to the
  * least-norm solution without a shift, also when A_EF is rank-deficient or r_F lies
  * outside the range of A_EF'. It takes products with A_EF and its transpose only,
@@ -162,8 +164,12 @@ static PfStatus gather_rows(PfFreeSystem *s, const PfModel *m, const int32_t *po
                 ++s->n_rows;
                 s->n_equal += equal;
             }
-    s->row = malloc((size_t) (s->n_rows > 0 ? s->n_rows : 1) * sizeof(int32_t));
-    if (!s->row || csr_begin(&s->part, s->n_rows, s->n_free) != PF_OK)
+    const size_t rows = (size_t) (s->n_rows > 0 ? s->n_rows : 1);
+    s->row = malloc(rows * sizeof(int32_t));
+    s->lower = malloc(rows * sizeof(double));
+    s->upper = malloc(rows * sizeof(double));
+    if (!s->row || !s->lower || !s->upper ||
+        csr_begin(&s->part, s->n_rows, s->n_free) != PF_OK)
     {
         free(kind);
         return PF_NO_MEMORY;
@@ -172,6 +178,11 @@ static PfStatus gather_rows(PfFreeSystem *s, const PfModel *m, const int32_t *po
     for (int32_t i = 0; i < m->m; ++i)
         if (kind[i]) s->row[kind[i] == 1 ? equal++ : other++] = i;
     free(kind);
+    for (int32_t l = 0; l < s->n_rows; ++l)
+    {
+        s->lower[l] = m->row_lo[s->row[l]];
+        s->upper[l] = m->row_hi[s->row[l]];
+    }
     PfCsr *P = &s->part;
     for (int32_t l = 0; l < s->n_rows; ++l)
         for (int64_t k = A->row_start[s->row[l]]; k < A->row_start[s->row[l] + 1];
@@ -190,13 +201,13 @@ static PfStatus gather_rows(PfFreeSystem *s, const PfModel *m, const int32_t *po
     return PF_OK;
 }
 
-/* A on the equality rows and the columns outside F, numbered by `map`. */
+/* A on the rows of F and the columns outside F, numbered by `map`. */
 static PfStatus gather_rest(PfFreeSystem *s, const PfModel *m, const int32_t *pos,
                             int32_t *map)
 {
     const PfCsr *A = &m->A;
     for (int32_t j = 0; j < m->n; ++j) map[j] = -1;
-    for (int32_t l = 0; l < s->n_equal; ++l)
+    for (int32_t l = 0; l < s->n_rows; ++l)
         for (int64_t k = A->row_start[s->row[l]]; k < A->row_start[s->row[l] + 1];
              ++k)
             if (pos[A->col[k]] < 0) map[A->col[k]] = 0;
@@ -204,18 +215,18 @@ static PfStatus gather_rest(PfFreeSystem *s, const PfModel *m, const int32_t *po
         if (map[j] >= 0) map[j] = s->n_touched++;
     s->touched =
         malloc((size_t) (s->n_touched > 0 ? s->n_touched : 1) * sizeof(int32_t));
-    if (!s->touched || csr_begin(&s->rest, s->n_equal, s->n_touched) != PF_OK)
+    if (!s->touched || csr_begin(&s->rest, s->n_rows, s->n_touched) != PF_OK)
         return PF_NO_MEMORY;
     for (int32_t j = 0; j < m->n; ++j)
         if (map[j] >= 0) s->touched[map[j]] = j;
     PfCsr *T = &s->rest;
-    for (int32_t l = 0; l < s->n_equal; ++l)
+    for (int32_t l = 0; l < s->n_rows; ++l)
         for (int64_t k = A->row_start[s->row[l]]; k < A->row_start[s->row[l] + 1];
              ++k)
             T->row_start[l + 1] += pos[A->col[k]] < 0;
     if (csr_shape(T) != PF_OK) return PF_NO_MEMORY;
     int64_t e = 0;
-    for (int32_t l = 0; l < s->n_equal; ++l)
+    for (int32_t l = 0; l < s->n_rows; ++l)
         for (int64_t k = A->row_start[s->row[l]]; k < A->row_start[s->row[l] + 1];
              ++k)
             if (pos[A->col[k]] < 0)
@@ -301,6 +312,8 @@ void pf_free_destroy(PfFreeSystem *s)
     pf_csr_destroy(&s->hessian);
     pf_csr_destroy(&s->factor);
     free(s->row);
+    free(s->lower);
+    free(s->upper);
     pf_csr_destroy(&s->part);
     pf_csr_destroy(&s->rest);
     free(s->touched);
@@ -352,59 +365,93 @@ static void gradient(const PfFreeSystem *s, const double *x, const double *u,
     }
 }
 
-/* r = g + (A'(y + dy))_F over every row with an entry in F (dy on the equality rows,
- * or none), adding the magnitudes of the terms to `size` when it is given. */
+/* r = g + (A'y)_F over every row with an entry in F, plus (A_EF'dy) when dy is given
+ * (on the rows `use`, |use| = ne), adding the magnitudes of the terms of y to `size`
+ * when it is given. */
 static void residual(const PfFreeSystem *s, const double *g, const double *y,
-                     const double *dy, double *r, double *size)
+                     const double *dy, const int32_t *use, int32_t ne, double *r,
+                     double *size)
 {
     const PfCsr *P = &s->part;
     memcpy(r, g, (size_t) s->n_free * sizeof(double));
     for (int32_t l = 0; l < s->n_rows; ++l)
-    {
-        const double yl = y[s->row[l]] + (dy && l < s->n_equal ? dy[l] : 0.0);
         for (int64_t k = P->row_start[l]; k < P->row_start[l + 1]; ++k)
         {
-            const double term = P->val[k] * yl;
+            const double term = P->val[k] * y[s->row[l]];
             r[P->col[k]] += term;
             if (size) size[P->col[k]] += fabs(term);
         }
+    for (int32_t i = 0; dy && i < ne; ++i)
+        for (int64_t k = P->row_start[use[i]]; k < P->row_start[use[i] + 1]; ++k)
+            r[P->col[k]] += P->val[k] * dy[i];
+}
+
+/* The rows of E: the equality rows of F, and its inequality rows whose activity at x
+ * is within `tolerance` of a side at the side's scale, or beyond it. Returns |E|. */
+static int32_t active_rows(const PfFreeSystem *s, const double *x, double tolerance,
+                           int32_t *use)
+{
+    const PfCsr *P = &s->part, *T = &s->rest;
+    int32_t ne = 0;
+    for (int32_t l = 0; l < s->n_rows; ++l)
+    {
+        if (l < s->n_equal)
+        {
+            use[ne++] = l;
+            continue;
+        }
+        double ax = 0.0;
+        for (int64_t k = P->row_start[l]; k < P->row_start[l + 1]; ++k)
+            ax += P->val[k] * x[s->column[P->col[k]]];
+        for (int64_t k = T->row_start[l]; k < T->row_start[l + 1]; ++k)
+            ax += T->val[k] * x[s->touched[T->col[k]]];
+        const double lo = s->lower[l], hi = s->upper[l];
+        if ((pf_finite(lo) && ax <= lo + tolerance * pf_max(1.0, fabs(lo))) ||
+            (pf_finite(hi) && ax >= hi - tolerance * pf_max(1.0, fabs(hi))))
+            use[ne++] = l;
     }
+    return ne;
 }
 
 /* out = A_EF' v (|F|) and back = A_EF w (|E|). */
-static void forward(const PfFreeSystem *s, const double *v, double *out)
+static void forward(const PfFreeSystem *s, const int32_t *use, int32_t ne,
+                    const double *v, double *out)
 {
     const PfCsr *P = &s->part;
     memset(out, 0, (size_t) s->n_free * sizeof(double));
-    for (int32_t l = 0; l < s->n_equal; ++l)
-        for (int64_t k = P->row_start[l]; k < P->row_start[l + 1]; ++k)
-            out[P->col[k]] += P->val[k] * v[l];
+    for (int32_t i = 0; i < ne; ++i)
+        for (int64_t k = P->row_start[use[i]]; k < P->row_start[use[i] + 1]; ++k)
+            out[P->col[k]] += P->val[k] * v[i];
 }
 
-static void backward(const PfFreeSystem *s, const double *w, double *out)
+static void backward(const PfFreeSystem *s, const int32_t *use, int32_t ne,
+                     const double *w, double *out)
 {
     const PfCsr *P = &s->part;
-    for (int32_t l = 0; l < s->n_equal; ++l)
+    for (int32_t i = 0; i < ne; ++i)
     {
         double sum = 0.0;
-        for (int64_t k = P->row_start[l]; k < P->row_start[l + 1]; ++k)
+        for (int64_t k = P->row_start[use[i]]; k < P->row_start[use[i] + 1]; ++k)
             sum += P->val[k] * w[P->col[k]];
-        out[l] = sum;
+        out[i] = sum;
     }
 }
 
 /* CGLS for min ||A_EF' dy + r|| from dy = 0, with work vectors e, q (|F|) and t,
  * p (|E|). Returns its iterations. */
-static int32_t cgls(const PfFreeSystem *s, const double *r, double scale, double *dy,
-                    double *e, double *q, double *t, double *p)
+static int32_t cgls(const PfFreeSystem *s, const int32_t *use, int32_t ne,
+                    const double *r, double scale, double *dy, double *e, double *q,
+                    double *t, double *p)
 {
-    const int32_t nf = s->n_free, ne = s->n_equal;
+    const int32_t nf = s->n_free;
     double frobenius = 0.0;
-    for (int64_t k = 0; k < s->part.row_start[ne]; ++k)
-        frobenius += s->part.val[k] * s->part.val[k];
+    for (int32_t i = 0; i < ne; ++i)
+        for (int64_t k = s->part.row_start[use[i]];
+             k < s->part.row_start[use[i] + 1]; ++k)
+            frobenius += s->part.val[k] * s->part.val[k];
     for (int32_t f = 0; f < nf; ++f) e[f] = -r[f];
     memset(dy, 0, (size_t) ne * sizeof(double));
-    backward(s, e, t);
+    backward(s, use, ne, e, t);
     memcpy(p, t, (size_t) ne * sizeof(double));
     double gamma = dot(t, t, ne);
     const int64_t bound = 2 * (int64_t) (nf < ne ? nf : ne) + FREE_SLACK;
@@ -415,34 +462,42 @@ static int32_t cgls(const PfFreeSystem *s, const double *r, double scale, double
         if (max_abs(e, nf) <= FREE_ETA * scale ||
             sqrt(gamma) <= FREE_ETA * sqrt(frobenius * dot(e, e, nf)))
             break;
-        forward(s, p, q);
+        forward(s, use, ne, p, q);
         const double qq = dot(q, q, nf);
         if (!(qq > 0.0)) break;
         const double alpha = gamma / qq;
-        for (int32_t l = 0; l < ne; ++l) dy[l] += alpha * p[l];
+        for (int32_t i = 0; i < ne; ++i) dy[i] += alpha * p[i];
         for (int32_t f = 0; f < nf; ++f) e[f] -= alpha * q[f];
-        backward(s, e, t);
+        backward(s, use, ne, e, t);
         const double next = dot(t, t, ne);
         const double beta = next / gamma;
         gamma = next;
-        for (int32_t l = 0; l < ne; ++l) p[l] = t[l] + beta * p[l];
+        for (int32_t i = 0; i < ne; ++i) p[i] = t[i] + beta * p[i];
     }
     return k;
 }
 
-/* dz = -A'dy on the touched columns, and the largest move relative to its scale:
+/* dz = -A_E'dy on the touched columns, and the largest move relative to its scale:
  * |dz_j| / max(1, |z_j|) for a column outside the direct cones, ||dz_K||_2 /
- * max(1, max |z_K|) for a cone (sums: |n_cones| work entries). */
-static double moves(const PfFreeSystem *s, const double *dy, const double *z,
-                    double *dz, double *sums)
+ * max(1, max |z_K|) for a cone (sums: |n_cones| work entries), and |dy_i| /
+ * max(1, |y_i|) for an inequality row, whose y has a sign as a bounded column's z.
+ */
+static double moves(const PfFreeSystem *s, const int32_t *use, int32_t ne,
+                    const double *dy, const double *y, const double *z, double *dz,
+                    double *sums)
 {
     const PfCsr *T = &s->rest;
     memset(dz, 0, (size_t) s->n_touched * sizeof(double));
     memset(sums, 0, (size_t) s->n_cones * sizeof(double));
-    for (int32_t l = 0; l < s->n_equal; ++l)
-        for (int64_t k = T->row_start[l]; k < T->row_start[l + 1]; ++k)
-            dz[T->col[k]] -= T->val[k] * dy[l];
     double worst = 0.0;
+    for (int32_t i = 0; i < ne; ++i)
+    {
+        for (int64_t k = T->row_start[use[i]]; k < T->row_start[use[i] + 1]; ++k)
+            dz[T->col[k]] -= T->val[k] * dy[i];
+        if (use[i] >= s->n_equal)
+            worst =
+                pf_max(worst, fabs(dy[i]) / pf_max(1.0, fabs(y[s->row[use[i]]])));
+    }
     for (int32_t t = 0; t < s->n_touched; ++t)
     {
         if (s->group[t] >= 0)
@@ -473,26 +528,27 @@ static void factor_point(const PfCsr *R, const double *D, const double *x, doubl
 }
 
 /* The solve and its verdict on a point whose residual r (magnitudes `size`) is
- * known; applies dy and dz when they pass. `w` holds the work vectors. */
-static void correct(const PfFreeSystem *s, const double *g, double *r,
-                    const double *size, double tolerance, double *y, double *z,
-                    double *w, PreFOSFreeReport *report)
+ * known, on the rows `use` (|use| = ne); applies dy and dz when they pass. `w` holds
+ * the work vectors. */
+static void correct(const PfFreeSystem *s, const int32_t *use, int32_t ne,
+                    const double *g, double *r, const double *size, double tolerance,
+                    double *y, double *z, double *w, PreFOSFreeReport *report)
 {
-    const int32_t nf = s->n_free, ne = s->n_equal;
+    const int32_t nf = s->n_free;
     double *dy = w, *e = dy + ne, *q = e + nf, *t = q + nf, *p = t + ne;
     double *dz = p + ne, *sums = dz + s->n_touched;
-    report->iterations = cgls(s, r, max_abs(size, nf), dy, e, q, t, p);
-    residual(s, g, y, dy, r, NULL);
+    report->iterations = cgls(s, use, ne, r, max_abs(size, nf), dy, e, q, t, p);
+    residual(s, g, y, dy, use, ne, r, NULL);
     report->residual_after = max_abs(r, nf);
     report->step = max_abs(dy, ne);
     if (!(report->residual_after < report->residual)) return; /* nothing gained */
-    report->move = moves(s, dy, z, dz, sums);
+    report->move = moves(s, use, ne, dy, y, z, dz, sums);
     if (!(report->move <= tolerance))
     {
         report->refused = 1;
         return;
     }
-    for (int32_t l = 0; l < ne; ++l) y[s->row[l]] += dy[l];
+    for (int32_t i = 0; i < ne; ++i) y[s->row[use[i]]] += dy[i];
     for (int32_t k = 0; k < s->n_touched; ++k) z[s->touched[k]] += dz[k];
     for (int32_t f = 0; f < nf; ++f) z[s->column[f]] = 0.0;
     report->applied = 1;
@@ -505,27 +561,36 @@ PfStatus pf_free_correct(const PfFreeSystem *s, const PfCsr *R, const double *D,
     const double start = pf_seconds();
     PreFOSFreeReport report = {0};
     report.columns = s->n_free;
-    report.rows = s->n_equal;
-    const int32_t nf = s->n_free, ne = s->n_equal;
+    const int32_t nf = s->n_free, nr = s->n_rows;
     /* g, size, r, u, then the solve's dy, e, q, t, p, dz and sums */
-    const int64_t room = 5 * (int64_t) nf + 3 * (int64_t) ne + s->n_touched +
+    const int64_t room = 5 * (int64_t) nf + 3 * (int64_t) nr + s->n_touched +
                          s->n_cones + (s->factor.nnz > 0 ? R->rows : 0);
     double *work = nf > 0 ? malloc((size_t) room * sizeof(double)) : NULL;
-    if (nf > 0 && !work) return PF_NO_MEMORY;
+    int32_t *use =
+        nf > 0 ? malloc((size_t) (nr > 0 ? nr : 1) * sizeof(int32_t)) : NULL;
+    if (nf > 0 && (!work || !use))
+    {
+        free(work);
+        free(use);
+        return PF_NO_MEMORY;
+    }
     if (nf > 0)
     {
+        const int32_t ne = active_rows(s, x, tolerance, use);
+        report.rows = ne;
         double *g = work, *size = g + nf, *r = size + nf;
         double *u = s->factor.nnz > 0 ? r + nf : NULL;
         if (u) factor_point(R, D, x, u);
         gradient(s, x, u, g, size);
-        residual(s, g, y, NULL, r, size);
+        residual(s, g, y, NULL, use, 0, r, size);
         report.residual = report.residual_after = max_abs(r, nf);
         /* the solve's vectors follow u */
         double *rest = r + nf + (u ? R->rows : 0);
         if (ne > 0 && report.residual > 0.0)
-            correct(s, g, r, size, tolerance, y, z, rest, &report);
+            correct(s, use, ne, g, r, size, tolerance, y, z, rest, &report);
     }
     free(work);
+    free(use);
     report.seconds = pf_seconds() - start;
     if (out) *out = report;
     return PF_OK;

@@ -4,9 +4,9 @@
  */
 
 /* Exact free stationarity (design §10): the least-norm change of the reduced y on
- * the equality rows that makes the stationarity of the reduced problem's free
- * columns exact, applied to the reduced point before the replay when a PRIMAL_DUAL
- * request asks for it (PreFOSRequest.free_stationarity). */
+ * the rows of F that can take one that makes the stationarity of the reduced
+ * problem's free columns exact, applied to the reduced point before the replay when
+ * a PRIMAL_DUAL request asks for it (PreFOSRequest.free_stationarity). */
 
 #ifndef PF_RECOVER_FREE_H
 #define PF_RECOVER_FREE_H
@@ -28,8 +28,10 @@ typedef struct
     int32_t n_rows;  /* rows of A with an entry in F */
     int32_t n_equal; /* of which the first n_equal are equality rows */
     int32_t *row;    /* [n_rows] their reduced rows */
-    PfCsr part;      /* n_rows x n_free: A on those rows and F */
-    PfCsr rest;      /* n_equal x n_touched: A on the equality rows, other columns */
+    double *lower;   /* [n_rows] their sides */
+    double *upper;
+    PfCsr part; /* n_rows x n_free: A on those rows and F */
+    PfCsr rest; /* n_rows x n_touched: A on those rows and the other columns */
     int32_t n_touched;
     int32_t *touched;    /* [n_touched] the reduced column of each column of rest */
     int32_t *group;      /* [n_touched] its direct cone among those below, or -1 */
@@ -43,14 +45,15 @@ PfStatus pf_free_build(PfFreeSystem *system, const PfModel *reduced);
 
 void pf_free_destroy(PfFreeSystem *system);
 
-/* Corrects the reduced point (x, y, z) in place for PRIMAL_DUAL: y on the equality
- * rows by the least-norm dy with A_F'dy = -r_F, r_F = c_F + (Qx)_F + (R'D Rx)_F +
- * (A'y)_F (in the least-squares sense when A_F is rank-deficient), the normals of
- * the other columns of those rows by -A'dy, and z_F to 0; unless another normal
- * would move by more than `tolerance` at its scale, or nothing improves (design
- * §10). R is the reduced R (rows x n, 0 rows without one) and D its weights, read
- * only as factors. `report` may be NULL. Fails only for memory, with the point
- * unchanged. */
+/* Corrects the reduced point (x, y, z) in place for PRIMAL_DUAL: y on E, the
+ * equality rows of F and its inequality rows that x meets within `tolerance` (or
+ * violates), by the least-norm dy with A_EF'dy = -r_F, r_F = c_F + (Qx)_F + (R'D
+ * Rx)_F + (A'y)_F (in the least-squares sense when A_EF is rank-deficient), the
+ * normals of the other columns of those rows by -A'dy, and z_F to 0; unless another
+ * normal, or the y of an inequality row, would move by more than `tolerance` at its
+ * scale, or nothing improves (design §10). R is the reduced R (rows x n, 0 rows
+ * without one) and D its weights, read only as factors. `report` may be NULL. Fails
+ * only for memory, with the point unchanged. */
 PfStatus pf_free_correct(const PfFreeSystem *system, const PfCsr *R, const double *D,
                          const double *x, double tolerance, double *y, double *z,
                          PreFOSFreeReport *report);

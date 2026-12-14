@@ -194,9 +194,12 @@ static int no_free_columns(void)
     return 0;
 }
 
-/* A free column in an inequality row only: y of that row carries complementarity
- * and keeps its value, so there is no row to move. */
-static int inequality_rows_only(void)
+/* A free column in an inequality row only, x0 + x1 >= 1, with r_F = 1 - 0.5. Where
+ * x leaves the row a slack of 0.5, y of the row is complementary to it and stays:
+ * there is no row to move. Where x meets the row, y moves like a bounded column's
+ * normal: dy = -0.5, and y_0 = -1 keeps its sign; the move is 0.5 / max(1, 0.5) of
+ * y_0 and 0.5 / max(1, 0.6) of z_1. */
+static int inequality_rows(void)
 {
     TestProblem t;
     const double A[] = {1, 1, 0, 1};
@@ -205,12 +208,19 @@ static int inequality_rows_only(void)
     test_problem(&t, 2, 2, A, rl, ru, cl, cu, c);
     PreFOSPresolver *p = bare(&t.p, 0);
     CHECK(p);
-    const double x[] = {-1, 2}, y[] = {-0.5, 0.1}, z[] = {0, -0.6};
-    const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 10.0, x, y, z);
-    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, x, y, z);
+    const double slack[] = {-0.5, 2}, y[] = {-0.5, 0.1}, z[] = {0, -0.6};
+    const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 0.1, slack, y, z);
+    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.1, slack, y, z);
     CHECK(on.status == PREFOS_OK && same(&off, &on, 2, 2));
     CHECK(on.report.columns == 1 && on.report.rows == 0 && !on.report.applied);
     CHECK(on.report.residual == 0.5 && on.report.residual_after == 0.5);
+    const double met[] = {-1, 2 + 1e-9};
+    const Recovered at = recover(p, PREFOS_PRIMAL_DUAL, 1, 1e-8, met, y, z);
+    CHECK(at.status == PREFOS_OK && at.report.rows == 1 && at.report.refused);
+    const Recovered moved = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.5, met, y, z);
+    CHECK(moved.status == PREFOS_OK && moved.report.applied);
+    CHECK(moved.y[0] == -1.0 && moved.report.move == 0.5);
+    CHECK(moved.report.residual_after == 0.0 && moved.z[0] == 0.0);
     prefos_free(p);
     return 0;
 }
@@ -265,14 +275,14 @@ static int qp_exact(void)
     CHECK(prefos_reduced(p)->c[0] == 1.0 - 3.0); /* c + R'D h_R, h_R = (2, 0) */
     const double x[] = {0.3, 0.9, 0.2, 0.4}, y[] = {0.7, -1.1, 0.25};
     const double z[] = {0, 0, -0.3, -0.1};
-    const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 100.0, x, y, z);
-    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 100.0, x, y, z);
+    const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 0.5, x, y, z);
+    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.5, x, y, z);
     CHECK(off.status == PREFOS_OK && on.status == PREFOS_OK && on.report.applied);
     CHECK(on.report.columns == 2 && on.report.rows == 2);
     CHECK(fabs(off.z[0]) > 0.1 || fabs(off.z[1]) > 0.1);
     CHECK(fabs(on.z[0]) <= 1e-14 && fabs(on.z[1]) <= 1e-14);
     CHECK(on.report.residual_after <= 1e-14);
-    CHECK(on.y[2] == off.y[2]); /* the inequality row keeps its multiplier */
+    CHECK(on.y[2] == off.y[2]); /* x leaves the inequality row slack: y stays */
     for (int j = 0; j < 5; ++j) CHECK(on.x[j] == off.x[j]);
     prefos_free(p);
     return 0;
@@ -314,7 +324,7 @@ int main(void)
     RUN(lp_released, failures);
     RUN(lp_refused_and_farkas, failures);
     RUN(no_free_columns, failures);
-    RUN(inequality_rows_only, failures);
+    RUN(inequality_rows, failures);
     RUN(rank_deficient, failures);
     RUN(qp_exact, failures);
     RUN(cone_move, failures);
