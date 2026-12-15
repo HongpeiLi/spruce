@@ -262,6 +262,7 @@ typedef struct
     Meet *meet;           /* per row: its meeting with that pair's row */
     Reach *row_reach, *col_reach; /* per line, for by_columns */
     int32_t *map;         /* per column, -1: the position map of the count of Q */
+    int64_t map_capacity; /* made when a count first walks Q (quad_fill) */
     int32_t *list;        /* the candidate columns */
     uint32_t *generation; /* per column: how often it was screened */
     Waiting *waiting;     /* the bound rows that wait, from run to run */
@@ -332,9 +333,16 @@ static void release(PfRuleState *state)
 }
 
 /* Widens an array of `count` elements of `size` bytes to `wider`, the new bytes set
- * to `fill`, or left as they come with a negative `fill`. */
+ * to `fill`, or left as they come with a negative `fill`. A new array of zeros
+ * comes from calloc, whose pages the system zeroes when they are first touched:
+ * the scratch that a run does not touch costs nothing. */
 static bool widen(void **array, int64_t count, int64_t wider, size_t size, int fill)
 {
+    if (!*array && fill == 0)
+    {
+        *array = calloc((size_t) wider, size);
+        return *array != NULL;
+    }
     char *p = realloc(*array, (size_t) wider * size);
     if (!p) return false;
     if (fill >= 0)
@@ -370,7 +378,6 @@ static bool fit(Scan *s, const PfWorkspace *ws)
             !widen((void **) &s->col_level, cols, n, sizeof(int32_t), 0) ||
             !widen((void **) &s->mark, cols, n, sizeof(int32_t), 0) ||
             !widen((void **) &s->value, cols, n, sizeof(double), -1) ||
-            !widen((void **) &s->map, cols, n, sizeof(int32_t), 0xff) || /* -1 */
             !widen((void **) &s->list, cols, n, sizeof(int32_t), -1) ||
             !widen((void **) &s->generation, cols, n, sizeof(uint32_t), 0) ||
             !widen((void **) &s->tried_run, cols, n, sizeof(uint32_t), 0) ||
@@ -1338,13 +1345,21 @@ static int64_t fill_of(Scan *s, int32_t i, int32_t j, Thresholds *t, double *wor
 /* The fill of the update of Q when x_j goes through row i, which the mark holds
  * unless `marked` is false, counted by the primitive's own walk (pf_quad_fill)
  * until it is sure to exceed `budget`; the pairs it may walk go to *work. False
- * when memory runs out. */
+ * when memory runs out. The walk's position map is made, all -1, when a count first
+ * walks Q, and widened with the columns. */
 static bool quad_fill(Scan *s, int32_t i, int32_t j, bool marked, int64_t budget,
                       double *work, int64_t *fill)
 {
     const PfWorkspace *ws = s->ws;
     *fill = 0;
     if (ws->Q.rows == 0 || pf_matrix_len(&ws->Q, j) == 0) return true;
+    if (s->map_capacity < s->col_capacity)
+    {
+        if (!widen((void **) &s->map, s->map_capacity, s->col_capacity,
+                   sizeof(int32_t), 0xff)) /* -1 */
+            return false;
+        s->map_capacity = s->col_capacity;
+    }
     PfSubstitution u = {0};
     u.j = j;
     u.pivot = marked ? s->value[j] : pf_ws_coef(ws, i, j);
