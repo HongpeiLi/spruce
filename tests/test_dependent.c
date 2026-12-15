@@ -177,6 +177,41 @@ static int two_components(void)
     return 0;
 }
 
+/* Peeling in a cascade, the rows that peel between those that remain:
+ *   row 0:  x4 + x5             = 1     (x5 is its own)
+ *   row 1:  x0 + x1             = 1
+ *   row 2:  x3 + x4             = 1     (x4 is its own once row 0 is peeled)
+ *   row 3:  x1 + x2             = 1
+ *   row 4:  x2 + x3             = 1     (x3 is its own once row 2 is peeled)
+ *   row 5:  x0 + 2x1 + x2       = 2     (row 1 + row 3),   x in [0, 10].
+ * Rows 1, 3 and 5 remain, and row 5 goes with the proof (3, 1). Without row 5 the
+ * rows form a path, every row peels, and the rule plans nothing. */
+static int peeling_cascade(void)
+{
+    const double A[] = {0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0,
+                        0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0};
+    const double side[] = {1, 1, 1, 1, 1, 2};
+    const double cl[] = {0, 0, 0, 0, 0, 0}, cu[] = {10, 10, 10, 10, 10, 10};
+    const double c[] = {1, 1, 1, 1, 1, 1};
+    for (int32_t m = 6; m >= 5; --m)
+    {
+        Fixture f;
+        test_problem(&f.t, m, 6, A, side, side, cl, cu, c);
+        CHECK(open_fixture(&f) == 0);
+        PfPlans plans = {0};
+        propose(&f, &plans);
+        CHECK(!plans.failed && plans.n_plans == (m == 6));
+        if (m == 6)
+        {
+            CHECK(drops(&plans, 0, 5, 2, (int32_t[]){3, 1}, (double[]){1, 1}));
+            CHECK(commit(&f, &plans, PF_OK) == 0);
+        }
+        pf_plans_free(&plans);
+        close_fixture(&f);
+    }
+    return 0;
+}
+
 /*   row 0:  x0 + x1             = 1
  *   row 1:  x0 + 1.0001 x1      = 1.00005
  *   row 2:       x1             = 0.5
@@ -450,9 +485,10 @@ static double uniform(uint64_t *state, double lo, double hi)
 /* Rows in model order: every fourth row from the fourth on is s * sum_k w_k row k
  * over two or three earlier independent rows, w_k in {1, -1, 2, -0.5} and s a
  * scale in [0.01, 100]; the others have R_PER_ROW random entries, scaled by a
- * factor in [0.001, 1000]. Sides are A x for a point x inside the bounds; with
- * `perturb`, every other dependent row's side moves by 1e-3 relative. */
-static void random_system(Random *r, uint64_t seed, bool perturb)
+ * factor in [0.001, 1000]: with `level`, all of the factor's magnitude. Sides are
+ * A x for a point x inside the bounds; with `perturb`, every other dependent row's
+ * side moves by 1e-3 relative. */
+static void random_system(Random *r, uint64_t seed, bool perturb, bool level)
 {
     memset(r, 0, sizeof(*r));
     uint64_t s = seed;
@@ -484,8 +520,13 @@ static void random_system(Random *r, uint64_t seed, bool perturb)
         {
             const double scale = pow(10.0, uniform(&s, -3, 3));
             for (int32_t t = 0; t < R_PER_ROW; ++t)
+            {
+                /* Drawn in the order clang evaluated the expression they were. */
+                const double u = uniform(&s, 1, 2);
+                const double sign = next_random(&s) % 2 ? 1 : -1;
                 r->dense[i][next_random(&s) % R_COLS] =
-                    scale * uniform(&s, 1, 2) * (next_random(&s) % 2 ? 1 : -1);
+                    scale * (level ? 1.0 : u) * sign;
+            }
             independent[n_independent++] = i;
         }
         double side = 0.0;
@@ -545,7 +586,7 @@ static PreFOSOptions *dependent_alone(void)
 static int random_case(uint64_t seed, bool perturb)
 {
     static Random r;
-    random_system(&r, seed, perturb);
+    random_system(&r, seed, perturb, false);
     PreFOSOptions *o = dependent_alone();
     PreFOSPresolver *p = NULL;
     CHECK(o && prefos_create(&r.p, o, &p) == PREFOS_OK);
@@ -598,6 +639,127 @@ static int random_systems(void)
         CHECK(random_case(seed, false) == 0);
         CHECK(random_case(seed, true) == 0);
     }
+    return 0;
+}
+
+/* ---- Entry order and numbering ------------------------------------------- */
+
+/* Reverses the entries of every row of A in place; twice restores them. */
+static void reverse_rows(PfMatrix *A)
+{
+    for (int32_t i = 0; i < A->rows; ++i)
+        for (int64_t p = A->span[i].start, q = A->span[i].end - 1; p < q; ++p, --q)
+        {
+            const int32_t col = A->col[p], twin = A->twin[p];
+            const double val = A->val[p];
+            A->col[p] = A->col[q], A->twin[p] = A->twin[q], A->val[p] = A->val[q];
+            A->col[q] = col, A->twin[q] = twin, A->val[q] = val;
+        }
+}
+
+/* The rule's plans on problem p, every row a candidate, in a workspace of its own
+ * whose rows hold their entries in increasing column order or, `reversed`, in
+ * decreasing order. */
+static int plans_of(const PreFOSProblem *p, bool reversed, PfPlans *plans)
+{
+    const PfNumerics nm = pf_numerics_default();
+    PfModel model;
+    PfTape tape = {0};
+    PfWorkspace *ws = NULL;
+    CHECK(pf_model_copy(&model, p) == PF_OK);
+    CHECK(pf_ws_create(&ws, &model, &nm, &tape) == PF_OK);
+    int32_t *rows = malloc((size_t) ws->m * sizeof(int32_t));
+    CHECK(rows);
+    for (int32_t i = 0; i < ws->m; ++i) rows[i] = i;
+    PfOptions options;
+    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    const PfContext ctx = {ws, &options, rows, NULL, ws->m, 0, plans};
+    if (reversed) reverse_rows(&ws->A);
+    pf_rule_dependent_rows.find(&ctx);
+    if (reversed) reverse_rows(&ws->A);
+    CHECK(!plans->failed && pf_ws_check(ws));
+    free(rows);
+    pf_ws_destroy(ws);
+    pf_tape_free(&tape);
+    pf_model_free(&model);
+    return 0;
+}
+
+/* Whether two runs planned the same steps with the same proofs, bit for bit. */
+static bool same_plans(const PfPlans *a, const PfPlans *b)
+{
+    if (a->n_plans != b->n_plans || a->n_steps != b->n_steps ||
+        a->payload_idx.count != b->payload_idx.count)
+        return false;
+    for (int64_t s = 0; s < a->n_steps; ++s)
+    {
+        const PfStep *p = &a->steps[s], *q = &b->steps[s];
+        if (p->kind != q->kind || p->a != q->a || p->b != q->b || p->c != q->c ||
+            p->data != q->data)
+            return false;
+    }
+    for (int64_t k = 0; k < a->payload_idx.count; ++k)
+        if (a->payload_idx.data[k] != b->payload_idx.data[k] ||
+            memcmp(&a->payload_val.data[k], &b->payload_val.data[k],
+                   sizeof(double)) != 0)
+            return false;
+    return true;
+}
+
+/* The plans depend on the problem, not on the order of the entries in its rows:
+ * random systems, and systems whose independent rows hold entries of one magnitude,
+ * where pivots tie often, give the same plans forwards and backwards, weights bit
+ * for bit. A copy that numbered its columns as the rows first hold them, pivots
+ * tying on that number, fails here. */
+static int entry_order(void)
+{
+    static Random r;
+    for (uint64_t seed = 1; seed <= 8; ++seed)
+        for (int level = 0; level < 2; ++level)
+        {
+            random_system(&r, seed, false, level);
+            PfPlans forwards = {0}, backwards = {0};
+            CHECK(plans_of(&r.p, false, &forwards) == 0);
+            CHECK(plans_of(&r.p, true, &backwards) == 0);
+            CHECK(forwards.n_plans == R_ROWS / 4);
+            CHECK(same_plans(&forwards, &backwards));
+            pf_plans_free(&forwards);
+            pf_plans_free(&backwards);
+        }
+    return 0;
+}
+
+/* The rows of two_components on columns a million apart, the first rows holding the
+ * last columns, and a row that peels holding column 0: the rule reads only the
+ * columns the rows hold, numbers them in the copy in the workspace's order, which is
+ * not the order the rows first hold them in, and plans as on the small problem. */
+static int distant_columns(void)
+{
+    enum
+    {
+        N = 1 << 20
+    };
+    const int32_t x0 = N - 1, x1 = N / 2, x2 = 7, x3 = 3;
+    int64_t start[] = {0, 2, 4, 6, 8, 10, 12};
+    int32_t col[] = {x1, x0, x3, x2, x1, x0, x3, x2, x3, x2, 0, x2};
+    double val[] = {1, 1, -1, 1, 2, 2, 1, 1, -1, 3, 1, 1};
+    double side[] = {2, 1, 4, 3, 5, 1};
+    double *lo = malloc(N * sizeof(double)), *hi = malloc(N * sizeof(double));
+    double *c = calloc(N, sizeof(double));
+    CHECK(lo && hi && c);
+    for (int32_t j = 0; j < N; ++j) lo[j] = 0.0, hi[j] = 10.0;
+    PreFOSProblem p = {0};
+    p.n = N;
+    p.A = (PreFOSSparse){6, N, 12, start, col, val};
+    p.row_lower = p.row_upper = side;
+    p.col_lower = lo, p.col_upper = hi, p.c = c;
+    PfPlans plans = {0};
+    CHECK(plans_of(&p, false, &plans) == 0);
+    CHECK(plans.n_plans == 2);
+    CHECK(drops(&plans, 0, 2, 1, (int32_t[]){0}, (double[]){2.0}));
+    CHECK(drops(&plans, 1, 4, 2, (int32_t[]){3, 1}, (double[]){1.0, 2.0}));
+    pf_plans_free(&plans);
+    free(lo), free(hi), free(c);
     return 0;
 }
 
@@ -663,6 +825,7 @@ int main(void)
     RUN(sum_of_rows, failures);
     RUN(chain, failures);
     RUN(two_components, failures);
+    RUN(peeling_cascade, failures);
     RUN(large_weights, failures);
     RUN(threshold_pivoting, failures);
     RUN(inconsistent, failures);
@@ -672,6 +835,8 @@ int main(void)
     RUN(ray_round_trip, failures);
     RUN(payload, failures);
     RUN(random_systems, failures);
+    RUN(entry_order, failures);
+    RUN(distant_columns, failures);
     RUN(budget, failures);
     return failures != 0;
 }

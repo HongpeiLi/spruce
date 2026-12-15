@@ -13,15 +13,25 @@
  * Peeling. A row holding a column that no other equality row holds has weight zero
  * in every combination of the rows that vanishes: it is neither dependent nor part
  * of a proof. Such rows are peeled, which may give other rows a private column,
- * until none is left, in O(nonzeros). The rows it leaves are found dependent
- * exactly as they would be with the peeled rows present. Of the 50 smoke and
- * regression models with equality rows at the end of the presolve, 37 keep none,
- * and 16% of the rows remain overall.
+ * until none is left. Each column keeps the number of remaining rows that hold it
+ * and the exclusive or of their indices, so that when its count falls to 1 the
+ * exclusive or is the row left: peeling reads the entries of the equality rows and
+ * nothing else. The two arrays are allocated zeroed and never swept, so a model pays
+ * for the columns its equality rows hold, not for all its columns (maxG60: 7,000
+ * entries among 24.5M columns). The rows peeling leaves are found dependent exactly
+ * as they would be with the peeled rows present. Of the 50 smoke and regression
+ * models with equality rows at the end of the presolve, 37 keep none, and the rule
+ * stops there; 16% of the rows remain overall.
+ *
+ * What remains. The rows peeling leaves are copied, in model order and with their
+ * entries in the workspace's order, into a matrix of their own, whose columns keep
+ * the workspace's order (a radix sort of the columns they hold). Everything the
+ * elimination keeps per row or per column is sized by that matrix.
  *
  * Components. Rows that share no column, directly or through other rows, cannot
  * depend on each other: the remaining rows split into components, by a union-find
- * over the columns, and each component is reduced on its own, with budgets of its
- * own (one thread each in M4, design §12.6).
+ * over the columns of the copy, and each component is reduced on its own, in the
+ * order of its first row, with budgets of its own.
  *
  * Elimination. The rows of a component are reduced in model order against the rows
  * kept so far, a basis in echelon form: basis row b has coefficient 1 in its pivot
@@ -78,10 +88,10 @@ enum
     QUEUED = 2   /* the column's basis row is in the heap */
 };
 
-/* What the rule keeps per column, together because one term of a reduction reads
- * and writes all of it: the row being reduced there and the magnitude of its
- * terms, the basis row whose pivot the column is (-1: none), the rows of the
- * components in the column, and the state. */
+/* What the rule keeps per column of the copy, together because one term of a
+ * reduction reads and writes all of it: the row being reduced there and the
+ * magnitude of its terms, the basis row whose pivot the column is (-1: none), the
+ * remaining rows that hold the column, and the state. */
 typedef struct
 {
     double value, magnitude;
@@ -89,11 +99,24 @@ typedef struct
     uint8_t state;
 } Column;
 
+/* The equality rows that peeling leaves, copied: row r is row row[r] of the
+ * workspace, the rows in model order, and has its entries at [start[r],
+ * start[r + 1]) of col and val, in the workspace's order; column c is column
+ * column[c] of the workspace, the columns in the workspace's order. */
+typedef struct
+{
+    int32_t m, n;
+    int32_t *row, *column;
+    int64_t *start;
+    int32_t *col;
+    double *val;
+} Remaining;
+
 /* The basis of a component: basis row b comes from row source[b], has coefficient
  * 1 in column pivot[b] and its other entries at [entry[b], entry[b + 1]) of col and
  * val, and is (row source[b] - sum_q factor[q] basis by[q]) * scale[b] over q in
  * [step[b], step[b + 1]). The eliminations of the row being reduced follow those of
- * the last basis row. */
+ * the last basis row. Rows and columns are those of the copy. */
 typedef struct
 {
     int32_t count;
@@ -107,6 +130,7 @@ typedef struct
 typedef struct
 {
     const PfWorkspace *ws;
+    const Remaining *s;
     PfPlans *plans;
     Column *column;
     int32_t *touched; /* the columns TOUCHED */
@@ -148,14 +172,12 @@ static int32_t heap_pop(Elimination *e)
     return top;
 }
 
-/* ---- Components ---------------------------------------------------------- */
-
-/* The state of a row in parent[] that is not in a component. */
-enum
+static void *zeros(int64_t count, size_t size)
 {
-    OUT = -1,    /* not an equality, or peeled */
-    PEELING = -2 /* to be peeled */
-};
+    return calloc((size_t) (count > 0 ? count : 1), size);
+}
+
+/* ---- What remains -------------------------------------------------------- */
 
 static bool equality(const PfWorkspace *ws, int32_t i)
 {
@@ -163,105 +185,203 @@ static bool equality(const PfWorkspace *ws, int32_t i)
            pf_finite(ws->row_lo[i]) && pf_ws_row_len(ws, i) > 0;
 }
 
-static int32_t root_of(int32_t *parent, int32_t i)
-{
-    while (parent[i] != i)
-    {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    return i;
-}
-
 /* Whether row i holds a column that no other remaining equality row holds. */
-static bool private_column(const PfWorkspace *ws, const Column *column, int32_t i)
+static bool private_column(const PfWorkspace *ws, const int32_t *count, int32_t i)
 {
     const int32_t *cols = pf_matrix_cols(&ws->A, i);
     for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
-        if (column[cols[k]].rows == 1) return true;
+        if (count[cols[k]] == 1) return true;
     return false;
 }
 
-/* Peels the equality rows that hold a column of no other remaining equality row.
- * Such a row has weight zero in every combination of the rows that vanishes, so it
- * is neither dependent nor part of a proof, and peeling it may leave another row
- * with a private column. The rows with parent[i] >= 0 remain, and column[j].rows
- * counts them. A column is searched for its last row once, when its count falls to
- * 1, so peeling costs O(nonzeros). */
-static void peel(const PfWorkspace *ws, int32_t *parent, Column *column,
-                 int32_t *stack)
+/* Peels the equality rows row[0, rows), in model order, that hold a column of no
+ * other remaining equality row. Such a row has weight zero in every combination of
+ * the rows that vanishes, so it is neither dependent nor part of a proof, and
+ * peeling it may leave another row with a private column. count[j] and held[j] are
+ * the number of remaining rows in column j and the exclusive or of their indices:
+ * when a count falls to 1, held is the row left, so peeling costs the entries of the
+ * equality rows. A sweep in model order peels the rows it finds with a private
+ * column; a row that peeling leaves with one waits for the sweep when it lies ahead,
+ * and is peeled at once, from a stack, when the sweep has passed it. What remains
+ * does not depend on the order: it is the largest set of the rows in which no row
+ * holds a column alone. Returns the number of rows that remain, listed in model
+ * order at the front of row. */
+static int32_t peel(const PfWorkspace *ws, int32_t *row, int32_t rows,
+                    int32_t *count, int32_t *held, uint8_t *peeled, int32_t *stack)
 {
-    int32_t top = 0;
-    for (int32_t i = 0; i < ws->m; ++i)
-        if (parent[i] >= 0 && private_column(ws, column, i))
-        {
-            parent[i] = PEELING;
-            stack[top++] = i;
-        }
-    while (top > 0)
+    for (int32_t q = 0; q < rows; ++q)
     {
-        const int32_t i = stack[--top];
-        const int32_t *cols = pf_matrix_cols(&ws->A, i);
-        parent[i] = OUT;
-        for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
+        const int32_t i = row[q];
+        if (peeled[i] || !private_column(ws, count, i)) continue;
+        peeled[i] = 1;
+        int32_t top = 0;
+        stack[top++] = i;
+        while (top > 0)
         {
-            const int32_t j = cols[k];
-            if (--column[j].rows != 1) continue;
-            const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-            int64_t q = 0;
-            while (q < pf_ws_col_len(ws, j) && parent[rows[q]] == OUT) ++q;
-            if (q < pf_ws_col_len(ws, j) && parent[rows[q]] >= 0)
+            const int32_t r = stack[--top];
+            const int32_t *cols = pf_matrix_cols(&ws->A, r);
+            for (int64_t k = 0; k < pf_ws_row_len(ws, r); ++k)
             {
-                parent[rows[q]] = PEELING;
-                stack[top++] = rows[q];
+                const int32_t j = cols[k];
+                held[j] ^= r;
+                if (--count[j] != 1) continue;
+                const int32_t h = held[j];
+                if (h > i || peeled[h]) continue; /* the sweep comes to h */
+                peeled[h] = 1;
+                stack[top++] = h;
             }
         }
     }
+    int32_t kept = 0;
+    for (int32_t q = 0; q < rows; ++q)
+        if (!peeled[row[q]]) row[kept++] = row[q];
+    return kept;
 }
 
-/* Splits the equality rows that peeling leaves into components. The root of a
- * component is its first row, the only one with parent[i] = i, from which next[]
- * links its other rows in model order; parent[i] < 0 for the rows in no component.
- * column[j].rows counts the rows of the components in column j; pivot_of, -1 on
- * entry, maps the columns to their first row meanwhile and is -1 again on return.
- * Returns the number of rows in components. */
-static int32_t split(const PfWorkspace *ws, int32_t *parent, int32_t *next,
-                     Column *column)
+/* Sorts the columns a[0, count), with scratch of the same size: three passes of 11
+ * bits, in O(count). */
+static void sort_columns(int32_t *a, int32_t *scratch, int32_t count)
 {
-    for (int32_t i = 0; i < ws->m; ++i)
+    int32_t *from = a, *to = scratch;
+    for (int shift = 0; shift < 33; shift += 11)
     {
-        parent[i] = equality(ws, i) ? i : OUT;
-        for (int64_t k = 0; parent[i] >= 0 && k < pf_ws_row_len(ws, i); ++k)
-            ++column[pf_matrix_cols(&ws->A, i)[k]].rows;
+        int64_t bucket[2049] = {0};
+        for (int32_t k = 0; k < count; ++k) ++bucket[(from[k] >> shift & 2047) + 1];
+        for (int b = 0; b < 2048; ++b) bucket[b + 1] += bucket[b];
+        for (int32_t k = 0; k < count; ++k)
+            to[bucket[from[k] >> shift & 2047]++] = from[k];
+        int32_t *swap = from;
+        from = to;
+        to = swap;
     }
-    peel(ws, parent, column, next);
-    int32_t count = 0;
-    for (int32_t i = 0; i < ws->m; ++i)
+    for (int32_t k = 0; k < count; ++k) a[k] = from[k];
+}
+
+/* Copies the rows row[0, rows) into s, their columns numbered in the workspace's
+ * order; *column gets the state of each, with its count of rows. Numbered as the
+ * rows first hold them instead, the columns of db-plate-yield-line's elimination lie
+ * farther apart in memory, and it takes 11% longer. */
+static bool copy(const PfWorkspace *ws, const int32_t *row, int32_t rows,
+                 const int32_t *count, int32_t *held, Remaining *s, Column **column)
+{
+    int64_t entries = 0;
+    for (int32_t r = 0; r < rows; ++r) entries += pf_ws_row_len(ws, row[r]);
+    s->m = rows;
+    s->start = malloc(sizeof(int64_t) * (size_t) (rows + 1));
+    s->col = malloc(sizeof(int32_t) * (size_t) entries);
+    s->val = malloc(sizeof(double) * (size_t) entries);
+    s->column = malloc(sizeof(int32_t) * (size_t) entries);
+    if (!s->start || !s->col || !s->val || !s->column) return false;
+    /* The columns the rows hold, once each: held[j] < s->n and s->column[held[j]] =
+     * j tell a column listed, held[j] being then its place in the list. */
+    for (int32_t r = 0; r < rows; ++r)
     {
-        next[i] = -1;
-        if (parent[i] < 0) continue;
-        ++count;
+        const int32_t *cols = pf_matrix_cols(&ws->A, row[r]);
+        for (int64_t k = 0; k < pf_ws_row_len(ws, row[r]); ++k)
+        {
+            const int32_t j = cols[k];
+            if (held[j] < s->n && s->column[held[j]] == j) continue;
+            s->column[s->n] = j;
+            held[j] = s->n++;
+        }
+    }
+    sort_columns(s->column, s->col, s->n);
+    *column = zeros(s->n, sizeof(Column));
+    if (!*column) return false;
+    for (int32_t c = 0; c < s->n; ++c)
+    {
+        held[s->column[c]] = c;
+        (*column)[c].rows = count[s->column[c]];
+        (*column)[c].pivot_of = -1;
+    }
+    int64_t q = 0;
+    s->start[0] = 0;
+    for (int32_t r = 0; r < rows; ++r)
+    {
+        const int32_t *cols = pf_matrix_cols(&ws->A, row[r]);
+        const double *vals = pf_matrix_vals(&ws->A, row[r]);
+        for (int64_t k = 0; k < pf_ws_row_len(ws, row[r]); ++k)
+        {
+            s->col[q] = held[cols[k]];
+            s->val[q++] = vals[k];
+        }
+        s->start[r + 1] = q;
+    }
+    return true;
+}
+
+/* Peels the equality rows and copies those that remain into s, with the state of
+ * their columns in *column; s->m = 0 when none remains. Returns false when out of
+ * memory. */
+static bool remaining(const PfWorkspace *ws, Remaining *s, Column **column)
+{
+    /* Zeroed and never swept: only the pages of the columns the rows hold are
+     * touched. */
+    int32_t *count = zeros(ws->n, sizeof(int32_t));
+    int32_t *held = zeros(ws->n, sizeof(int32_t));
+    uint8_t *peeled = zeros(ws->m, sizeof(uint8_t));
+    s->row = malloc(sizeof(int32_t) * (size_t) (ws->m > 0 ? ws->m : 1));
+    bool ok = count && held && peeled && s->row;
+    int32_t rows = 0;
+    for (int32_t i = 0; ok && i < ws->m; ++i)
+    {
+        if (!equality(ws, i)) continue;
+        s->row[rows++] = i;
         const int32_t *cols = pf_matrix_cols(&ws->A, i);
         for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
         {
-            int32_t *first = &column[cols[k]].pivot_of;
-            if (*first < 0) *first = i;
-            const int32_t a = root_of(parent, *first), b = root_of(parent, i);
+            ++count[cols[k]];
+            held[cols[k]] ^= i;
+        }
+    }
+    int32_t *stack = ok ? zeros(rows, sizeof(int32_t)) : NULL;
+    ok = ok && stack;
+    if (ok) rows = peel(ws, s->row, rows, count, held, peeled, stack);
+    if (ok && rows > 0) ok = copy(ws, s->row, rows, count, held, s, column);
+    free(count);
+    free(held);
+    free(peeled);
+    free(stack);
+    return ok;
+}
+
+static int32_t root_of(int32_t *parent, int32_t r)
+{
+    while (parent[r] != r)
+    {
+        parent[r] = parent[parent[r]];
+        r = parent[r];
+    }
+    return r;
+}
+
+/* Splits the rows of s into components. The root of a component is its first row,
+ * the only one with parent[r] = r, from which next[] links its other rows in model
+ * order. column[c].pivot_of, -1 on entry, maps the columns to their first row
+ * meanwhile and is -1 again on return. */
+static void split(const Remaining *s, int32_t *parent, int32_t *next, Column *column)
+{
+    for (int32_t r = 0; r < s->m; ++r)
+    {
+        parent[r] = r;
+        next[r] = -1;
+        for (int64_t q = s->start[r]; q < s->start[r + 1]; ++q)
+        {
+            int32_t *first = &column[s->col[q]].pivot_of;
+            if (*first < 0) *first = r;
+            const int32_t a = root_of(parent, *first), b = root_of(parent, r);
             if (a < b) parent[b] = a;
             if (b < a) parent[a] = b;
         }
     }
-    for (int32_t i = ws->m - 1; i >= 0; --i)
+    for (int32_t c = 0; c < s->n; ++c) column[c].pivot_of = -1;
+    for (int32_t r = s->m - 1; r >= 0; --r)
     {
-        if (parent[i] < 0) continue;
-        for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
-            column[pf_matrix_cols(&ws->A, i)[k]].pivot_of = -1;
-        const int32_t root = root_of(parent, i);
-        if (root == i) continue;
-        next[i] = next[root];
-        next[root] = i;
+        const int32_t root = root_of(parent, r);
+        if (root == r) continue;
+        next[r] = next[root];
+        next[root] = r;
     }
-    return count;
 }
 
 /* ---- Elimination --------------------------------------------------------- */
@@ -290,18 +410,16 @@ static void add(Elimination *e, int32_t j, double term)
  * coefficient of the row. */
 static double reduce(Elimination *e, int32_t r, double *largest)
 {
-    const PfWorkspace *ws = e->ws;
-    const double cancellation = ws->nm.cancellation;
+    const Remaining *s = e->s;
+    const double cancellation = e->ws->nm.cancellation;
     Basis *b = &e->basis;
-    const int32_t *cols = pf_matrix_cols(&ws->A, r);
-    const double *vals = pf_matrix_vals(&ws->A, r);
     *largest = 0.0;
-    for (int64_t k = 0; k < pf_ws_row_len(ws, r); ++k)
+    for (int64_t q = s->start[r]; q < s->start[r + 1]; ++q)
     {
-        add(e, cols[k], vals[k]);
-        *largest = pf_max(*largest, fabs(vals[k]));
+        add(e, s->col[q], s->val[q]);
+        *largest = pf_max(*largest, fabs(s->val[q]));
     }
-    e->work += pf_ws_row_len(ws, r);
+    e->work += s->start[r + 1] - s->start[r];
     while (e->n_heap > 0 && !e->failed)
     {
         const int32_t t = heap_pop(e);
@@ -342,7 +460,7 @@ static void seed(Elimination *e, int32_t t, double v)
  * the basis rows before it, last row first, and proposes the drop. */
 static void propose(Elimination *e, int32_t r)
 {
-    const PfWorkspace *ws = e->ws;
+    const Remaining *s = e->s;
     const Basis *b = &e->basis;
     for (int64_t q = b->step[b->count]; q < b->by.count; ++q)
         seed(e, b->by.data[q], b->factor.data[q]);
@@ -353,19 +471,21 @@ static void propose(Elimination *e, int32_t r)
         const double g = e->g[t], magnitude = e->g_magnitude[t];
         e->g[t] = e->g_magnitude[t] = 0.0;
         e->in_solve[t] = 0;
-        if (fabs(g) <= ws->nm.cancellation * magnitude) continue;
+        if (fabs(g) <= e->ws->nm.cancellation * magnitude) continue;
         const double w = g * b->scale[t];
-        if (pf_int_push(&e->proof_row, b->source[t]) != PF_OK ||
+        const int32_t source = b->source[t];
+        if (pf_int_push(&e->proof_row, s->row[source]) != PF_OK ||
             pf_dbl_push(&e->proof_weight, w) != PF_OK)
             e->failed = true;
         for (int64_t q = b->step[t]; q < b->step[t + 1]; ++q)
             seed(e, b->by.data[q], -w * b->factor.data[q]);
-        e->work += b->step[t + 1] - b->step[t] + pf_ws_row_len(ws, b->source[t]);
+        e->work +=
+            b->step[t + 1] - b->step[t] + s->start[source + 1] - s->start[source];
     }
     if (e->failed) return;
     const PfCombination proof = {(int32_t) e->proof_row.count, e->proof_row.data,
                                  e->proof_weight.data};
-    pf_plan_drop_row(e->plans, r, PF_DROP_DEPENDENT, &proof);
+    pf_plan_drop_row(e->plans, s->row[r], PF_DROP_DEPENDENT, &proof);
 }
 
 /* Whether column j makes a better pivot than column p (-1: none). */
@@ -437,10 +557,11 @@ static void clear(Elimination *e)
 /* Reduces the component whose rows are first, next[first], ... */
 static void component(Elimination *e, int32_t first, const int32_t *next)
 {
-    const PfWorkspace *ws = e->ws;
+    const Remaining *s = e->s;
     Basis *b = &e->basis;
     int64_t nonzeros = 0;
-    for (int32_t r = first; r >= 0; r = next[r]) nonzeros += pf_ws_row_len(ws, r);
+    for (int32_t r = first; r >= 0; r = next[r])
+        nonzeros += s->start[r + 1] - s->start[r];
     e->work = 0;
     e->work_limit = WORK_PER_NONZERO * nonzeros;
     e->fill_limit = FILL_PER_NONZERO * nonzeros;
@@ -452,7 +573,7 @@ static void component(Elimination *e, int32_t first, const int32_t *next)
         double largest;
         const double remainder = reduce(e, r, &largest);
         bool more = !e->failed;
-        if (more && remainder <= ws->nm.dependency * largest)
+        if (more && remainder <= e->ws->nm.dependency * largest)
             propose(e, r);
         else if (more)
             more = keep(e, r, remainder);
@@ -469,37 +590,41 @@ static bool enabled(const PfOptions *o)
     return o->remove_dependent_rows != 0.0;
 }
 
-static void *zeros(int64_t count, size_t size)
-{
-    return calloc((size_t) (count > 0 ? count : 1), size);
-}
-
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
-    int32_t *parent = zeros(ws->m, sizeof(int32_t));
-    int32_t *next = zeros(ws->m, sizeof(int32_t));
-    Elimination e = {.ws = ws, .plans = ctx->plans};
-    e.column = zeros(ws->n, sizeof(Column));
-    e.touched = zeros(ws->n, sizeof(int32_t));
-    const bool failed = !parent || !next || !e.column || !e.touched;
-    for (int32_t j = 0; !failed && j < ws->n; ++j) e.column[j].pivot_of = -1;
-    const int32_t rows = failed ? 0 : split(ws, parent, next, e.column);
+    Remaining s = {0};
+    Elimination e = {.ws = ws, .s = &s, .plans = ctx->plans};
     Basis *b = &e.basis;
-    b->source = zeros(rows, sizeof(int32_t));
-    b->pivot = zeros(rows, sizeof(int32_t));
-    b->scale = zeros(rows, sizeof(double));
-    b->entry = zeros(rows + 1, sizeof(int64_t));
-    b->step = zeros(rows + 1, sizeof(int64_t));
-    e.g = zeros(rows, sizeof(double));
-    e.g_magnitude = zeros(rows, sizeof(double));
-    e.in_solve = zeros(rows, sizeof(uint8_t));
-    e.heap = zeros(rows, sizeof(int32_t));
-    e.failed = failed || !b->source || !b->pivot || !b->scale || !b->entry ||
-               !b->step || !e.g || !e.g_magnitude || !e.in_solve || !e.heap;
-    for (int32_t i = 0; !e.failed && i < ws->m; ++i)
-        if (parent[i] == i && next[i] >= 0) component(&e, i, next);
+    int32_t *parent = NULL, *next = NULL;
+    e.failed = !remaining(ws, &s, &e.column);
+    if (!e.failed && s.m > 0)
+    {
+        parent = zeros(s.m, sizeof(int32_t));
+        next = zeros(s.m, sizeof(int32_t));
+        e.touched = zeros(s.n, sizeof(int32_t));
+        b->source = zeros(s.m, sizeof(int32_t));
+        b->pivot = zeros(s.m, sizeof(int32_t));
+        b->scale = zeros(s.m, sizeof(double));
+        b->entry = zeros(s.m + 1, sizeof(int64_t));
+        b->step = zeros(s.m + 1, sizeof(int64_t));
+        e.g = zeros(s.m, sizeof(double));
+        e.g_magnitude = zeros(s.m, sizeof(double));
+        e.in_solve = zeros(s.m, sizeof(uint8_t));
+        e.heap = zeros(s.m, sizeof(int32_t));
+        e.failed = !parent || !next || !e.touched || !b->source || !b->pivot ||
+                   !b->scale || !b->entry || !b->step || !e.g || !e.g_magnitude ||
+                   !e.in_solve || !e.heap;
+        if (!e.failed) split(&s, parent, next, e.column);
+        for (int32_t r = 0; !e.failed && r < s.m; ++r)
+            if (parent[r] == r && next[r] >= 0) component(&e, r, next);
+    }
     if (e.failed) ctx->plans->failed = true;
+    free(s.row);
+    free(s.column);
+    free(s.start);
+    free(s.col);
+    free(s.val);
     free(parent);
     free(next);
     free(e.column);
