@@ -257,7 +257,7 @@ static void slices_changed(PfWorkspace *ws, int32_t k)
 
 /* The columns of `old`, direct cone k's before the change, that no cone holds now
  * leave: a column loses PF_COL_IN_CONE and is reported as a change of its terms (its
- * locks, design §6.3). */
+ * locks, design §6.3) and as released, for the schedule's first runs (design §9). */
 static void release(PfWorkspace *ws, const int32_t *old, int32_t dim)
 {
     PfCones *c = &ws->cones;
@@ -268,6 +268,7 @@ static void release(PfWorkspace *ws, const int32_t *old, int32_t dim)
         c->col_cone[x] = -1;
         ws->col_tag[x] &= (PfColTag) ~PF_COL_IN_CONE;
         pf_changes_emit(&ws->changes, PF_COL_LOCKS, x);
+        pf_changes_emit(&ws->changes, PF_COL_RELEASED, x);
     }
 }
 
