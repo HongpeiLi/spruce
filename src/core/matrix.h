@@ -86,8 +86,18 @@ PfStatus pf_csr_copy_keyed(PfCsr *out, int32_t **key, double **offset_out,
 
 /* T = A' with the same room policy; A and T become each other's twin matrices.
  * The rows of A are in increasing column order, as pf_matrix_from_csr leaves them.
- */
+ * One pass counts the entries of each column, one places every entry's twin, and a
+ * sequential pass over T links the twins of T: its lines list their rows in
+ * increasing order. */
 PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T);
+
+/* A from a CSR matrix as pf_csr_copy leaves it (validated, each row in increasing
+ * column order, no duplicates, finite nonzero values), and T = A': one count pass
+ * over the columns, one pass over the rows that copies each into its room and
+ * places its twins, and the sequential pass over T of pf_matrix_transpose; the
+ * matrices pf_matrix_from_csr and pf_matrix_transpose make. Nothing is validated
+ * again. */
+PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr);
 
 /* The full symmetric pattern of an n x n matrix from its upper triangle (CSR,
  * validated), its own twin matrix. */
@@ -183,12 +193,15 @@ bool pf_matrix_multiple(const PfMatrix *A, int32_t i, int32_t p, double ratio,
 
 /* ---- Output ------------------------------------------------------------- */
 
-/* Packs rows of A into CSR in one pass: output row r is row row_of[r] of A (the
- * rows distinct), column j becomes col_map[j], -1 dropping it, and each output row
- * is sorted by its new columns. With `upper`, output row r keeps only the columns
- * from r on: the upper triangle of a symmetric matrix whose rows are renumbered as
- * its columns. */
-PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_of, int32_t rows,
+/* Packs rows of A into CSR: output row r is row row_of[r] of A (the rows
+ * distinct), column j becomes col_map[j], -1 dropping it (one to one on the columns
+ * kept), and each output row is sorted by its new columns. With `upper`, output row
+ * r keeps only the columns from r on: the upper triangle of a symmetric matrix
+ * whose rows are renumbered as its columns. T is the twin matrix of A. One pass
+ * copies the rows; those it leaves unsorted are sorted, or written again in one
+ * sweep over the lines of T, whichever takes less work: the output is the same. */
+PfStatus pf_matrix_to_csr(const PfMatrix *A, const PfMatrix *T,
+                          const int32_t *row_of, int32_t rows,
                           const int32_t *col_map, int32_t cols, bool upper,
                           PfCsr *out);
 
@@ -196,9 +209,10 @@ PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_of, int32_t rows
  * row key[t] is row row_of[t] of A, the keys increasing, and every other output
  * row is empty (design §6.6: the coordinates of the affine cones, of which only
  * those with a row of G have entries). */
-PfStatus pf_matrix_to_csr_keyed(const PfMatrix *A, const int32_t *row_of,
-                                const int32_t *key, int32_t count, int32_t rows,
-                                const int32_t *col_map, int32_t cols, PfCsr *out);
+PfStatus pf_matrix_to_csr_keyed(const PfMatrix *A, const PfMatrix *T,
+                                const int32_t *row_of, const int32_t *key,
+                                int32_t count, int32_t rows, const int32_t *col_map,
+                                int32_t cols, PfCsr *out);
 
 void pf_csr_destroy(PfCsr *csr);
 

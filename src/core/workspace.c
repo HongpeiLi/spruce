@@ -94,11 +94,8 @@ static void derive_rows(PfWorkspace *ws)
 /* R row by row, R' its transpose, and zero offsets. */
 static PfStatus create_factor(PfWorkspace *ws, const PfModel *model)
 {
-    const PfCsr *R = &model->R;
-    PfStatus status =
-        pf_matrix_from_csr(&ws->R, R->rows, model->n, R->row_start, R->col, R->val);
-    if (status == PF_OK) status = pf_matrix_transpose(&ws->R, &ws->RT);
-    ws->h_R = zalloc(R->rows, sizeof(double));
+    const PfStatus status = pf_matrix_build(&ws->R, &ws->RT, &model->R);
+    ws->h_R = zalloc(model->R.rows, sizeof(double));
     return status == PF_OK && !ws->h_R ? PF_NO_MEMORY : status;
 }
 
@@ -107,9 +104,7 @@ static PfStatus create_factor(PfWorkspace *ws, const PfModel *model)
 static PfStatus create_affine(PfWorkspace *ws, const PfModel *model)
 {
     const PfCsr *G = &model->G;
-    PfStatus status =
-        pf_matrix_from_csr(&ws->G, G->rows, model->n, G->row_start, G->col, G->val);
-    if (status == PF_OK) status = pf_matrix_transpose(&ws->G, &ws->GT);
+    const PfStatus status = pf_matrix_build(&ws->G, &ws->GT, G);
     ws->g_coord = model->g_coord;
     ws->h = copy_doubles(model->h, G->rows);
     ws->g_act = zalloc(G->rows, sizeof(PfActivity));
@@ -121,12 +116,13 @@ static PfStatus create_affine(PfWorkspace *ws, const PfModel *model)
                : status;
 }
 
-/* The model holds the input validated and sorted, so creation copies A (and G) row
- * by row into its room, sorting nothing, transposes it once into A', which links
- * the twins, fills the cone tables, and derives the tags, activities and locks in
- * one pass over the columns and one over the rows. The affine orthant coordinates
- * move to A afterwards, through the primitive that records it (restrict_cone,
- * ORTHANT). */
+/* The model holds the input validated and sorted, so creation builds A and A' (R
+ * and R', G and G') from it with pf_matrix_build, validating and sorting nothing:
+ * a count pass over the columns, a pass over the rows that copies each into its
+ * room and places its twins, and a sequential pass over A' that links them. It
+ * fills the cone tables, and derives the tags, activities and locks in one pass
+ * over the columns and one over the rows. The affine orthant coordinates move to A
+ * afterwards, through the primitive that records it (restrict_cone, ORTHANT). */
 PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics *nm,
                       struct PfTape *tape)
 {
@@ -141,10 +137,7 @@ PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics 
     ws->input = model;
     ws->tape = tape;
     PfStatus status = allocate_vectors(ws, model);
-    if (status == PF_OK)
-        status = pf_matrix_from_csr(&ws->A, model->m, model->n, model->A.row_start,
-                                    model->A.col, model->A.val);
-    if (status == PF_OK) status = pf_matrix_transpose(&ws->A, &ws->AT);
+    if (status == PF_OK) status = pf_matrix_build(&ws->A, &ws->AT, &model->A);
     if (status == PF_OK)
         status =
             pf_matrix_from_upper(&ws->Q, model->Q.rows > 0 ? model->n : 0,
@@ -316,8 +309,8 @@ static PfStatus emit_affine(const PfWorkspace *ws, const int32_t *col_map,
         first += c->cone[k].dim;
     }
     if (status == PF_OK)
-        status = pf_matrix_to_csr_keyed(&ws->G, row_of, key, rows, coords, col_map,
-                                        out->n, &out->G);
+        status = pf_matrix_to_csr_keyed(&ws->G, &ws->GT, row_of, key, rows, coords,
+                                        col_map, out->n, &out->G);
     free(row_of);
     free(key);
     return status;
@@ -333,8 +326,8 @@ static PfStatus emit_factor(const PfWorkspace *ws, const int32_t *col_map,
     int32_t *row_of = malloc((size_t) rows * sizeof(int32_t));
     if (!row_of) return PF_NO_MEMORY;
     for (int32_t t = 0; t < rows; ++t) row_of[t] = t;
-    PfStatus status =
-        pf_matrix_to_csr(&ws->R, row_of, rows, col_map, out->n, false, &out->R);
+    PfStatus status = pf_matrix_to_csr(&ws->R, &ws->RT, row_of, rows, col_map,
+                                       out->n, false, &out->R);
     free(row_of);
     if (status != PF_OK) return status;
     const double *D = ws->input->D;
@@ -403,9 +396,10 @@ PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *out, int32_t **col_of,
     out->c0 = ws->c0;
     /* Live rows hold only live columns, so A's entries are the reduced ones, and
      * removed columns have left Q: the upper triangle of the live rows of Q. */
-    status = pf_matrix_to_csr(&ws->A, rows, m, col_map, n, false, &out->A);
+    status = pf_matrix_to_csr(&ws->A, &ws->AT, rows, m, col_map, n, false, &out->A);
     if (status == PF_OK && ws->Q.rows > 0)
-        status = pf_matrix_to_csr(&ws->Q, cols, n, col_map, n, true, &out->Q);
+        status =
+            pf_matrix_to_csr(&ws->Q, &ws->Q, cols, n, col_map, n, true, &out->Q);
     if (status == PF_OK) status = emit_terms(ws, col_map, out);
 done:
     free(col_map);

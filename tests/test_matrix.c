@@ -235,7 +235,7 @@ static int output(void)
     CHECK(pf_matrix_insert(&A, &T, 0, 1, -1.0) == PF_OK); /* row 0: 0, 2, 1 */
     /* Drop row 1 and column 2; keep the order of the rest. */
     const int32_t row_of[] = {0, 2}, col_map[] = {0, 1, -1, 2};
-    CHECK(pf_matrix_to_csr(&A, row_of, 2, col_map, 3, false, &csr) == PF_OK);
+    CHECK(pf_matrix_to_csr(&A, &T, row_of, 2, col_map, 3, false, &csr) == PF_OK);
     CHECK(csr.nnz == 4 && csr.row_start[1] == 2 && csr.row_start[2] == 4);
     CHECK(csr.col[0] == 0 && csr.val[0] == 1.0 && csr.col[1] == 1 &&
           csr.val[1] == -1.0);
@@ -244,7 +244,7 @@ static int output(void)
     pf_csr_destroy(&csr);
     pf_matrix_destroy(&A);
     pf_matrix_destroy(&T);
-    /* A long row filled in decreasing order goes through the merge sort. */
+    /* A long row filled in decreasing order comes out sorted. */
     CHECK(empty_pair(&A, &T, 1, LONG) == PF_OK);
     int32_t all[LONG];
     for (int32_t k = 0; k < LONG; ++k)
@@ -253,7 +253,7 @@ static int output(void)
         CHECK(pf_matrix_insert(&A, &T, 0, LONG - 1 - k, 1.0 + k) == PF_OK);
     }
     const int32_t only[] = {0};
-    CHECK(pf_matrix_to_csr(&A, only, 1, all, LONG, false, &csr) == PF_OK);
+    CHECK(pf_matrix_to_csr(&A, &T, only, 1, all, LONG, false, &csr) == PF_OK);
     for (int32_t k = 0; k < LONG; ++k)
         CHECK(csr.col[k] == k && csr.val[k] == (double) (LONG - k));
     pf_csr_destroy(&csr);
@@ -265,7 +265,7 @@ static int output(void)
     PfMatrix Q;
     CHECK(small_symmetric(&Q) == PF_OK);
     const int32_t reverse[] = {2, 1, 0};
-    CHECK(pf_matrix_to_csr(&Q, reverse, 3, reverse, 3, true, &csr) == PF_OK);
+    CHECK(pf_matrix_to_csr(&Q, &Q, reverse, 3, reverse, 3, true, &csr) == PF_OK);
     CHECK(csr.nnz == 4 && csr.row_start[1] == 2 && csr.row_start[2] == 3);
     CHECK(csr.col[0] == 0 && csr.val[0] == 5.0 && csr.col[1] == 1 &&
           csr.val[1] == 3.0);
@@ -511,6 +511,192 @@ static int multiples(void)
     return 0;
 }
 
+enum
+{
+    RT_ROWS = 60,
+    RT_COLS = 50
+};
+
+/* The same storage, bit for bit: spans, entries and twins. */
+static bool same_storage(const PfMatrix *A, const PfMatrix *B)
+{
+    if (A->rows != B->rows || A->cols != B->cols || A->nnz != B->nnz ||
+        A->used != B->used || A->capacity != B->capacity)
+        return false;
+    for (int32_t i = 0; i < A->rows; ++i)
+    {
+        const PfSpan a = A->span[i], b = B->span[i];
+        if (a.start != b.start || a.end != b.end || a.limit != b.limit) return false;
+        for (int64_t p = a.start; p < a.end; ++p)
+            if (A->col[p] != B->col[p] || A->val[p] != B->val[p] ||
+                A->twin[p] != B->twin[p])
+                return false;
+    }
+    return true;
+}
+
+static void shuffle(uint64_t *state, int32_t *x, int32_t count)
+{
+    for (int32_t k = count - 1; k > 0; --k)
+    {
+        const int32_t r = random_below(state, k + 1), t = x[k];
+        x[k] = x[r];
+        x[r] = t;
+    }
+}
+
+/* A random CSR matrix given unsorted, with explicit zeros, without duplicates;
+ * every fifth row and every seventh column empty. */
+static void random_csr(uint64_t *state, int density, int64_t *start, int32_t *col,
+                       double *val)
+{
+    int64_t at = start[0] = 0;
+    for (int32_t i = 0; i < RT_ROWS; ++i)
+    {
+        int32_t order[RT_COLS];
+        for (int32_t c = 0; c < RT_COLS; ++c) order[c] = c;
+        shuffle(state, order, RT_COLS);
+        for (int32_t k = 0; k < RT_COLS && i % 5 != 4; ++k)
+        {
+            if (order[k] % 7 == 6 || random_below(state, 100) >= density) continue;
+            col[at] = order[k];
+            val[at++] = random_below(state, 10) == 0 ? 0.0 : random_value(state);
+        }
+        start[i + 1] = at;
+    }
+}
+
+/* pf_matrix_build from a validated copy makes the storage, twins included, that
+ * pf_matrix_from_csr and pf_matrix_transpose make from it, and emitting every row
+ * and column gives the copy back; also with no rows and with no entries. */
+static int build_round_trip(void)
+{
+    static int64_t start[RT_ROWS + 1];
+    static int32_t col[RT_ROWS * RT_COLS];
+    static double val[RT_ROWS * RT_COLS];
+    int32_t rows[RT_ROWS], cols[RT_COLS];
+    for (int32_t i = 0; i < RT_ROWS; ++i) rows[i] = i;
+    for (int32_t c = 0; c < RT_COLS; ++c) cols[c] = c;
+    uint64_t state = 0x9e3779b97f4a7c15ull;
+    const int densities[] = {0, 5, 50, 95};
+    for (int d = 0; d < 4; ++d)
+        for (int32_t m = 0; m <= RT_ROWS; m += RT_ROWS)
+        {
+            random_csr(&state, densities[d], start, col, val);
+            PfCsr csr, out;
+            PfMatrix A, T, B, U;
+            CHECK(pf_csr_copy(&csr, m, RT_COLS, start, col, val) == PF_OK);
+            CHECK(pf_matrix_build(&A, &T, &csr) == PF_OK);
+            CHECK(pf_matrix_from_csr(&B, m, RT_COLS, csr.row_start, csr.col,
+                                     csr.val) == PF_OK);
+            CHECK(pf_matrix_transpose(&B, &U) == PF_OK);
+            CHECK(pair_valid(&A, &T) && same_storage(&A, &B) &&
+                  same_storage(&T, &U) && same_rows(&A, &csr));
+            CHECK(pf_matrix_to_csr(&A, &T, rows, m, cols, RT_COLS, false, &out) ==
+                  PF_OK);
+            CHECK(same_rows(&A, &out));
+            pf_csr_destroy(&out);
+            pf_csr_destroy(&csr);
+            pf_matrix_destroy(&A);
+            pf_matrix_destroy(&T);
+            pf_matrix_destroy(&B);
+            pf_matrix_destroy(&U);
+        }
+    return 0;
+}
+
+/* Output row r of `out` holds exactly the entries (col_map[j], dense[i][j]) of
+ * row i = row_of[r] with col_map[j] >= least(r), in increasing column order. */
+static bool emitted(const PfCsr *out, int32_t r, int32_t i, const double *dense,
+                    int32_t cols, const int32_t *col_map, int32_t least)
+{
+    int64_t expected = 0;
+    for (int32_t j = 0; j < cols; ++j)
+        expected += dense[(int64_t) i * cols + j] != 0.0 && col_map[j] >= least;
+    const int64_t first = out->row_start[r], last = out->row_start[r + 1];
+    if (last - first != expected) return false;
+    for (int64_t k = first; k < last; ++k)
+    {
+        int32_t j = 0;
+        while (j < cols && col_map[j] != out->col[k]) ++j;
+        if (j == cols || out->col[k] < least ||
+            (k > first && out->col[k - 1] >= out->col[k]) ||
+            out->val[k] != dense[(int64_t) i * cols + j])
+            return false;
+    }
+    return true;
+}
+
+/* Rows that insertions leave out of column order come out sorted: few short ones
+ * (sorted one by one), and many long ones (written again in a sweep over the twin
+ * matrix), for some rows in any order, the columns renumbered in any order or
+ * dropped; keyed, with empty rows between; and the upper triangle of a symmetric
+ * matrix. */
+static int emit_orders(void)
+{
+    static double dense[RT_ROWS * RT_COLS], sym[RT_COLS * RT_COLS];
+    uint64_t state = 0x2545f4914f6cdd1dull;
+    const int densities[] = {2, 70};
+    for (int d = 0; d < 2; ++d)
+    {
+        PfMatrix A, T, Q;
+        CHECK(empty_pair(&A, &T, RT_ROWS, RT_COLS) == PF_OK);
+        const int64_t none[RT_COLS + 1] = {0};
+        CHECK(pf_matrix_from_upper(&Q, RT_COLS, none, NULL, NULL) == PF_OK);
+        memset(dense, 0, sizeof(dense));
+        memset(sym, 0, sizeof(sym));
+        int32_t cell[RT_ROWS * RT_COLS];
+        for (int32_t k = 0; k < RT_ROWS * RT_COLS; ++k) cell[k] = k;
+        shuffle(&state, cell, RT_ROWS * RT_COLS);
+        for (int32_t k = 0; k < RT_ROWS * RT_COLS; ++k)
+        {
+            if (random_below(&state, 100) >= densities[d]) continue;
+            const int32_t i = cell[k] / RT_COLS, j = cell[k] % RT_COLS;
+            dense[cell[k]] = random_value(&state);
+            CHECK(pf_matrix_insert(&A, &T, i, j, dense[cell[k]]) == PF_OK);
+            if (i >= RT_COLS || sym[i * RT_COLS + j] != 0.0) continue;
+            sym[i * RT_COLS + j] = sym[j * RT_COLS + i] = dense[cell[k]];
+            CHECK(pf_matrix_insert(&Q, &Q, i, j, dense[cell[k]]) == PF_OK);
+        }
+        CHECK(pair_valid(&A, &T) && pf_matrix_twins(&Q, &Q));
+        /* Ten rows and eight columns dropped, the rest in random orders. */
+        int32_t row_of[RT_ROWS], col_map[RT_COLS], key[RT_ROWS];
+        for (int32_t i = 0; i < RT_ROWS; ++i) row_of[i] = i;
+        for (int32_t j = 0; j < RT_COLS; ++j) col_map[j] = j < RT_COLS - 8 ? j : -1;
+        shuffle(&state, row_of, RT_ROWS);
+        shuffle(&state, col_map, RT_COLS);
+        const int32_t rows = RT_ROWS - 10, cols = RT_COLS - 8;
+        PfCsr out;
+        CHECK(pf_matrix_to_csr(&A, &T, row_of, rows, col_map, cols, false, &out) ==
+              PF_OK);
+        for (int32_t r = 0; r < rows; ++r)
+            CHECK(emitted(&out, r, row_of[r], dense, RT_COLS, col_map, 0));
+        pf_csr_destroy(&out);
+        for (int32_t t = 0; t < rows; ++t) key[t] = 2 * t + 1;
+        CHECK(pf_matrix_to_csr_keyed(&A, &T, row_of, key, rows, 2 * rows + 1,
+                                     col_map, cols, &out) == PF_OK);
+        for (int32_t t = 0; t < rows; ++t)
+            CHECK(emitted(&out, key[t], row_of[t], dense, RT_COLS, col_map, 0) &&
+                  out.row_start[key[t]] == out.row_start[key[t] - 1]);
+        CHECK(out.row_start[2 * rows + 1] == out.row_start[2 * rows]);
+        pf_csr_destroy(&out);
+        /* Q's rows renumbered as its columns: output row r is row perm[r]. */
+        int32_t perm[RT_COLS], map[RT_COLS];
+        for (int32_t j = 0; j < RT_COLS; ++j) perm[j] = j;
+        shuffle(&state, perm, RT_COLS);
+        for (int32_t r = 0; r < RT_COLS; ++r) map[perm[r]] = r;
+        CHECK(pf_matrix_to_csr(&Q, &Q, perm, RT_COLS, map, RT_COLS, true, &out) ==
+              PF_OK);
+        for (int32_t r = 0; r < RT_COLS; ++r)
+            CHECK(emitted(&out, r, perm[r], sym, RT_COLS, map, r));
+        pf_csr_destroy(&out);
+        pf_matrix_destroy(&A);
+        pf_matrix_destroy(&T);
+        pf_matrix_destroy(&Q);
+    }
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -520,6 +706,8 @@ int main(void)
     RUN(symmetric, failures);
     RUN(editing, failures);
     RUN(output, failures);
+    RUN(build_round_trip, failures);
+    RUN(emit_orders, failures);
     RUN(random_pair, failures);
     RUN(random_symmetric, failures);
     RUN(multiples, failures);
