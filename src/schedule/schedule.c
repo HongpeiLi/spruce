@@ -281,7 +281,8 @@ static PfStatus run_levels(PfRun *run)
     PfLevel level = PF_FAST;
     int64_t cycle_start = -1; /* nonzeros when the current cycle's MEDIUM began */
     int64_t cycle_coords = 0; /* and cone coordinates */
-    bool unseen = false;      /* EXHAUSTIVE committed since MEDIUM last ran */
+    bool unseen = false; /* EXHAUSTIVE or STALLED committed since MEDIUM last ran */
+    bool linked = false; /* STALLED's last round committed: a chain goes on */
     while (level != PF_FINAL && pf_seconds() < run->deadline)
     {
         PfStatus status = run_trivial(run);
@@ -299,9 +300,14 @@ static PfStatus run_levels(PfRun *run)
         }
         else if (level == PF_EXHAUSTIVE || level == PF_STALLED)
         {
+            /* While STALLED commits, a stalled EXHAUSTIVE hands over to it: MEDIUM
+             * sees the chain's changes once it ends, at 5% or when STALLED stalls
+             * (design §9) */
+            if (level == PF_STALLED) linked = committed > 0;
             const PfLevel stalled = level == PF_EXHAUSTIVE ? PF_STALLED : PF_FINAL;
-            level = committed > 0 ? PF_FAST : unseen ? PF_MEDIUM : stalled;
-            unseen = committed > 0;
+            const bool medium = unseen && !(level == PF_EXHAUSTIVE && linked);
+            level = committed > 0 ? PF_FAST : medium ? PF_MEDIUM : stalled;
+            unseen = committed > 0 || (unseen && !medium);
             if (level == PF_MEDIUM)
             {
                 cycle_start = nonzeros(run);

@@ -1295,6 +1295,64 @@ static int fill_through_schedule(void)
     return 0;
 }
 
+/* A chain at STALLED, the other rules off but redundant rows (MEDIUM), at rate 1/2:
+ *   row 0:     x0 + x2 + x3 + x4 = 1           x0's pivot: +2, the allowance
+ *   row 1:     x1 + 2 x2 + 3 x3 + 4 x4 = 2     x1's pivot
+ *   rows 2, 3: x0 + k x1 + x5 <= 3 (k = 2, 3)  rows of both
+ *   row 4:     x0 + x5 <= 3
+ *   rows 5..8: x1 + w x5 <= 3 (w = 1, -1, 2, -2)
+ *   row 9:     1000 (x2 + x3 + x4) <= 2000     no pivot for x2, x3, x4 in rows 0, 1
+ * x0, x1 free, the others in [0, 1]. Eliminating x1 grows the problem by 8 at first,
+ * beyond its allowance (2); once x0 is gone, rows 2 and 3 hold x2, x3, x4 already
+ * and x1's elimination grows it by 2: the run with fill commits twice, one link of
+ * the chain enabling the next. MEDIUM runs once for the chain, after it, as for a
+ * chain of EXHAUSTIVE links (design §9); before it ran after each link. */
+static int fill_chain(void)
+{
+    static const char *const off[] = {
+        "rule_singleton_columns",   "rule_singleton_inequalities",
+        "rule_doubleton_equations", "rule_dual_fixing",
+        "rule_propagation",         "rule_parallel_rows",
+        "rule_parallel_columns",    "rule_block_elimination",
+        "rule_projection",          "relax_bounds",
+        "remove_dependent_rows"};
+    double A[10 * 6] = {0};
+    A[0 * 6 + 0] = A[0 * 6 + 2] = A[0 * 6 + 3] = A[0 * 6 + 4] = 1;
+    A[1 * 6 + 1] = 1, A[1 * 6 + 2] = 2, A[1 * 6 + 3] = 3, A[1 * 6 + 4] = 4;
+    for (int32_t r = 2; r < 4; ++r)
+        A[r * 6 + 0] = 1, A[r * 6 + 1] = r, A[r * 6 + 5] = 1;
+    A[4 * 6 + 0] = A[4 * 6 + 5] = 1;
+    const double w[] = {1, -1, 2, -2};
+    for (int32_t r = 5; r < 9; ++r) A[r * 6 + 1] = 1, A[r * 6 + 5] = w[r - 5];
+    A[9 * 6 + 2] = A[9 * 6 + 3] = A[9 * 6 + 4] = 1000;
+    double rl[10], ru[10], cl[6], cu[6], c[6] = {0};
+    rl[0] = ru[0] = 1, rl[1] = ru[1] = 2;
+    for (int32_t r = 2; r < 9; ++r) rl[r] = -INFINITY, ru[r] = 3;
+    rl[9] = -INFINITY, ru[9] = 2000;
+    for (int32_t q = 0; q < 6; ++q)
+        cl[q] = q < 2 ? -INFINITY : 0, cu[q] = q < 2 ? INFINITY : 1;
+    TestProblem t;
+    test_problem(&t, 10, 6, A, rl, ru, cl, cu, c);
+    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
+    CHECK(o != NULL);
+    for (size_t k = 0; k < sizeof(off) / sizeof(off[0]); ++k)
+        CHECK(prefos_options_set(o, off[k], 0.0) == PREFOS_OK);
+    CHECK(prefos_options_set(o, "elimination_fill", 0.5) == PREFOS_OK);
+    PreFOSPresolver *p = NULL;
+    CHECK(prefos_create(&t.p, o, &p) == PREFOS_OK);
+    CHECK(prefos_presolve(p) == PREFOS_OK);
+    /* MEDIUM: the first cycle's, then once after the chain (it was 3) */
+    double plain = -1.0, fill = -1.0, calls = -1.0, medium = -1.0;
+    CHECK(prefos_stat(p, "elimination.steps", &plain) == PREFOS_OK);
+    CHECK(prefos_stat(p, "elimination_with_fill.steps", &fill) == PREFOS_OK);
+    CHECK(prefos_stat(p, "elimination_with_fill.calls", &calls) == PREFOS_OK);
+    CHECK(prefos_stat(p, "redundant_rows.calls", &medium) == PREFOS_OK);
+    CHECK(plain == 0 && fill == 2 && calls == 2 && medium == 2);
+    prefos_free(p);
+    prefos_options_free(o);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -1321,5 +1379,6 @@ int main(void)
     RUN(planted, failures);
     RUN(through_api, failures);
     RUN(fill_through_schedule, failures);
+    RUN(fill_chain, failures);
     return failures != 0;
 }
