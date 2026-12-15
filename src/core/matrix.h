@@ -283,10 +283,13 @@ typedef struct
 
 /* The combinations of one source into rows of one matrix: the planned targets, in
  * order, their edits, and the lines of T that gain entries (`cross`), each with the
- * number it gains (`more`). While the plan is open (pf_combination_begin to
- * pf_combination_end), `map`, a position map over the columns, holds the place of
- * each column of the source among its entries. The arrays grow as needed and are
- * kept for the next plan. */
+ * number it gains (`more`). The source is read when the first target is planned,
+ * into a copy of its own (writes between targets may move the source's row), and
+ * from the first pass over a target to pf_combination_end, `map`, a position map
+ * over the columns, holds the place of each of its columns among its entries: a
+ * plan without targets reads nothing of the source, and one that finds its entries
+ * through the shorter lines writes nothing to the map. The arrays grow as needed
+ * and are kept for the next plan. */
 typedef struct
 {
     PfPlannedRow *rows;
@@ -294,38 +297,51 @@ typedef struct
     PfEdit *edits;
     int64_t n_edits, edits_capacity;
     PfSource source;
-    int32_t *map;  /* while open: the source scattered, map[col] = its place */
-    int64_t reach; /* sum of the lengths of the source's lines of T */
-    /* per entry of the source: its line in `cross` (-1: none yet), and its entry's
-     * offset in the target being planned (-1: none) */
-    int32_t *slot, *found;
-    int64_t slot_capacity, found_capacity;
+    int32_t *map; /* map[col] = the column's place in the source, while scattered */
+    /* whether the copy and the scratch below hold the source (measured), and
+     * whether `map` holds it (scattered) */
+    bool measured, scattered;
+    int64_t reach; /* sum of the lengths of the source's lines of T, once measured */
+    /* per entry of the source: its column and value (the copy), its line in `cross`
+     * (-1: none yet), its entry's offset in the target being planned (-1: none),
+     * and the length of its line of T */
+    int32_t *cols;
+    double *vals;
+    int32_t *slot, *found, *line_len;
+    int64_t cols_capacity, vals_capacity, slot_capacity, found_capacity,
+        line_len_capacity;
     PfIntVec cross, more;
     PfIntVec tails; /* scratch of the write: lines that moved within the target */
 } PfCombinationPlan;
 
-/* Opens a plan of the combinations of `source` into rows of a matrix whose twin
- * matrix is T, forgetting the last plan: scatters the source into `map`, a position
- * map over the columns that is all -1, until pf_combination_end. */
-PfStatus pf_combination_begin(PfCombinationPlan *plan, const PfMatrix *T,
-                              const PfSource *source, int32_t *map);
+/* Opens a plan of the combinations of `source` into rows of a matrix, forgetting
+ * the last plan. `map`, a position map over the columns that is all -1, holds the
+ * source from the first pass over a target until pf_combination_end. */
+void pf_combination_begin(PfCombinationPlan *plan, const PfSource *source,
+                          int32_t *map);
 
 /* Plans one combination into row `target` of M, T its twin matrix, the plan open:
  * appends the target and its edits, and sets *fill to the change of the target's
  * length. The target's entries in the source's columns are found in one pass over
  * the target through the map, or through the shorter of the target and each column
- * (pf_matrix_find): `way` > 0 the pass, 0 the shorter lines, < 0 whichever costs
- * less (the pass reads the target once; finding scans at most the source's lines of
- * T, `reach`). With `written`, also the magnitudes the combination leaves, from the
- * pass or from one more over the target. M is only read; nothing changes M or T
- * between the plan and the writes but the writes. */
+ * (pf_matrix_find): `way` > 0 the pass, 0 the shorter lines, < 0 the pass when the
+ * finds would scan more than twice the target (a read through the map costs more
+ * than one of a scan, which also stops at the entry it finds). With `written`, also
+ * the magnitudes the combination leaves, from the pass or from one more over the
+ * target. M is only read; nothing changes M or T between the plan and the writes
+ * but the writes. */
 PfStatus pf_combination_plan(PfCombinationPlan *plan, const PfMatrix *M,
                              const PfMatrix *T, int32_t target, double scale,
                              int way, const PfNumerics *nm, PfWritten *written,
                              int64_t *fill);
 
-/* Closes the plan: gathers the source out of the map, all -1 again. */
+/* Gathers the source out of the map, all -1 again. More targets may be planned
+ * after it, the map taking the source again for a pass. */
 void pf_combination_end(PfCombinationPlan *plan);
+
+/* Forgets the targets planned and their edits, the source kept, so that each
+ * target may be written as soon as it is planned (pf_ws_combine_next). */
+void pf_combination_clear(PfCombinationPlan *plan);
 
 /* Reserves, once, the room the planned targets' new entries take in the lines of
  * T (pf_matrix_reserve_lines). */

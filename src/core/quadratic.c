@@ -420,7 +420,8 @@ void pf_ws_update_factor(PfWorkspace *ws, const PfSubstitution *u)
     /* Row t of R += -(r_t / pivot) * the row of the substitution, x_j left out. */
     PfCombinationPlan *plan = &ws->factor_plan;
     const PfSource source = {u->col_e, u->a, u->ne, u->j, -1};
-    bool ok = pf_combination_begin(plan, &ws->RT, &source, ws->scatter) == PF_OK;
+    pf_combination_begin(plan, &source, ws->scatter);
+    bool ok = true;
     for (int64_t p = 0; p < u->nr && ok; ++p)
     {
         int64_t fill;

@@ -237,11 +237,9 @@ static bool open_plan(PfWorkspace *ws, int32_t source, int32_t eliminate)
     const PfSource s = {pf_matrix_cols(&ws->A, source),
                         pf_matrix_vals(&ws->A, source), pf_ws_row_len(ws, source),
                         -1, eliminate};
-    if (!ws->failed &&
-        pf_combination_begin(&ws->rows_plan, &ws->AT, &s, ws->scatter) == PF_OK)
-        return true;
-    ws->failed = PF_NO_MEMORY;
-    return false;
+    if (ws->failed) return false;
+    pf_combination_begin(&ws->rows_plan, &s, ws->scatter);
+    return true;
 }
 
 int64_t pf_ws_plan_rows(PfWorkspace *ws, int32_t source, int32_t eliminate,
@@ -295,16 +293,21 @@ void pf_ws_write_combination(PfWorkspace *ws, int64_t k)
     activity_changed(ws, row.row, row.count);
 }
 
-/* target += scale * source, planned with the target's entries found as `way` says
- * (pf_combination_plan), then written. */
-static void combine(PfWorkspace *ws, int32_t target, double scale, int32_t source,
-                    int32_t eliminate, int way)
+void pf_ws_open_rows(PfWorkspace *ws, int32_t source, int32_t eliminate)
 {
-    if (!open_plan(ws, source, eliminate)) return;
+    open_plan(ws, source, eliminate);
+}
+
+/* target += scale * the source of the open plan, planned with the target's entries
+ * found as `way` says (pf_combination_plan), then written, and forgotten. */
+static void combine_next(PfWorkspace *ws, int32_t target, double scale, int way)
+{
+    PfCombinationPlan *plan = &ws->rows_plan;
+    if (ws->failed) return;
     int64_t fill;
-    const PfStatus status = pf_combination_plan(
-        &ws->rows_plan, &ws->A, &ws->AT, target, scale, way, &ws->nm, NULL, &fill);
-    pf_combination_end(&ws->rows_plan);
+    const PfStatus status = pf_combination_plan(plan, &ws->A, &ws->AT, target, scale,
+                                                way, &ws->nm, NULL, &fill);
+    pf_combination_end(plan);
     if (status != PF_OK)
     {
         ws->failed = PF_NO_MEMORY;
@@ -312,18 +315,25 @@ static void combine(PfWorkspace *ws, int32_t target, double scale, int32_t sourc
     }
     pf_ws_reserve_rows(ws);
     pf_ws_write_combination(ws, 0);
+    pf_combination_clear(plan);
+}
+
+void pf_ws_combine_next(PfWorkspace *ws, int32_t target, double scale)
+{
+    combine_next(ws, target, scale, -1);
 }
 
 void pf_ws_combine_with(PfWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate, bool by_map)
 {
-    combine(ws, target, scale, source, eliminate, by_map ? 1 : 0);
+    if (open_plan(ws, source, eliminate))
+        combine_next(ws, target, scale, by_map ? 1 : 0);
 }
 
 void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate)
 {
-    combine(ws, target, scale, source, eliminate, -1);
+    if (open_plan(ws, source, eliminate)) combine_next(ws, target, scale, -1);
 }
 
 /* ---- Removal ------------------------------------------------------------ */

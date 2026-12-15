@@ -300,6 +300,15 @@ int64_t pf_ws_plan_rows(PfWorkspace *ws, int32_t source, int32_t eliminate,
 void pf_ws_reserve_rows(PfWorkspace *ws);
 void pf_ws_write_combination(PfWorkspace *ws, int64_t k);
 
+/* Combinations of row `source` into rows of A one at a time, x_j = `eliminate`
+ * leaving each (-1: none), when no plan of them all was made first:
+ * pf_ws_open_rows opens ws->rows_plan on the source, and each pf_ws_combine_next
+ * plans one target, reserves the room of its new entries and writes it, as
+ * pf_ws_combine_rows does, the source read once for all of them. Only these writes
+ * and changes of sides may come between. */
+void pf_ws_open_rows(PfWorkspace *ws, int32_t source, int32_t eliminate);
+void pf_ws_combine_next(PfWorkspace *ws, int32_t target, double scale);
+
 /* A substitution x_j = e_0 + e'x in the quadratic terms and in G (design §7): e_0 =
  * rhs / pivot and e_k = -a_k / pivot over the `ne` entries (col_e, a) of its row; q
  * the `nq` entries (col_q, q) of row j of Q, qjj = Q_jj; r the `nr` entries (row_r,

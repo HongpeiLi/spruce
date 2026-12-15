@@ -511,23 +511,30 @@ static void rewrite_objective(PfWorkspace *ws, const SubRecord *s, bool counted)
  * x_j give; [lower, upper] the bounds of x_k for SUB_MOVED. The combinations take
  * x_j out of the other rows, so that it is left in the row alone: a row that goes
  * takes x_j's entry with it, before x_k takes its new bounds in one pass over the
- * rows that remain. They are written from their plans, made in the order of the
- * record's rows (change_within, or here), the room of the columns their new entries
- * join reserved once. */
+ * rows that remain. Combinations the precondition planned, in the order of the
+ * record's rows, are written from their plans, the room of the columns their new
+ * entries join reserved once; the others are planned and written row by row
+ * (pf_ws_combine_next), each row's writes following its reads while they are at
+ * hand. */
 static void apply(PfWorkspace *ws, const SubRecord *s, const Planned *planned,
                   double lo, double hi, double lower, double upper)
 {
     rewrite_objective(ws, s, planned->quad);
-    if (!planned->rows)
-        pf_ws_plan_rows(ws, s->row, s->j, s->pivot, s->n_rows, s->in_row,
-                        s->a_in_row, -1, 0.0);
-    pf_ws_reserve_rows(ws);
+    if (planned->rows)
+        pf_ws_reserve_rows(ws);
+    else
+        pf_ws_open_rows(ws, s->row, s->j);
     for (int64_t p = 0; p < s->n_rows && !ws->failed; ++p)
     {
         const int32_t i = s->in_row[p];
         const double scale = -s->a_in_row[p] / s->pivot;
-        assert(ws->rows_plan.rows[p].row == i);
-        pf_ws_write_combination(ws, p);
+        if (planned->rows)
+        {
+            assert(ws->rows_plan.rows[p].row == i);
+            pf_ws_write_combination(ws, p);
+        }
+        else
+            pf_ws_combine_next(ws, i, scale);
         if (s->rhs != 0.0) pf_ws_shift_sides(ws, i, scale * s->rhs);
     }
     if (s->n_g > 0)

@@ -54,11 +54,7 @@ static int64_t plan_rows(PfWorkspace *ws, const PfSubstitution *u, double tiny)
 {
     PfCombinationPlan *plan = &ws->affine_plan;
     const PfSource source = {u->col_e, u->a, u->ne, u->j, u->j};
-    if (pf_combination_begin(plan, &ws->GT, &source, ws->scatter) != PF_OK)
-    {
-        ws->failed = PF_NO_MEMORY;
-        return INT64_MAX;
-    }
+    pf_combination_begin(plan, &source, ws->scatter);
     int64_t fill = 0;
     for (int64_t p = 0; p < u->ng && fill != INT64_MAX; ++p)
     {

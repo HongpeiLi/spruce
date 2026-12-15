@@ -743,50 +743,92 @@ bool pf_matrix_multiple(const PfMatrix *A, int32_t i, int32_t p, double ratio,
 
 /* ---- Planned combinations ----------------------------------------------- */
 
-PfStatus pf_combination_begin(PfCombinationPlan *plan, const PfMatrix *T,
-                              const PfSource *source, int32_t *map)
+void pf_combination_begin(PfCombinationPlan *plan, const PfSource *source,
+                          int32_t *map)
 {
     plan->n_rows = plan->n_edits = 0;
     plan->cross.count = plan->more.count = 0;
     plan->source = *source;
-    plan->map = NULL;
+    plan->map = map;
+    plan->measured = plan->scattered = false;
     plan->reach = 0;
+}
+
+/* Before the first target is planned: the source copied, room for the scratch of
+ * its entries, and the lengths of its lines of T. */
+static PfStatus measure_source(PfCombinationPlan *plan, const PfMatrix *T)
+{
+    PfSource *source = &plan->source;
     const int64_t len = source->len;
     /* At most one edit per entry of the source, and one for `zero` after them. */
-    if (pf_grow((void **) &plan->slot, &plan->slot_capacity, len, sizeof(int32_t)) !=
+    if (pf_grow((void **) &plan->cols, &plan->cols_capacity, len, sizeof(int32_t)) !=
+            PF_OK ||
+        pf_grow((void **) &plan->vals, &plan->vals_capacity, len, sizeof(double)) !=
+            PF_OK ||
+        pf_grow((void **) &plan->slot, &plan->slot_capacity, len, sizeof(int32_t)) !=
             PF_OK ||
         pf_grow((void **) &plan->found, &plan->found_capacity, len,
+                sizeof(int32_t)) != PF_OK ||
+        pf_grow((void **) &plan->line_len, &plan->line_len_capacity, len,
                 sizeof(int32_t)) != PF_OK ||
         pf_int_reserve(&plan->tails, len + 1) != PF_OK ||
         pf_int_reserve(&plan->cross, len) != PF_OK ||
         pf_int_reserve(&plan->more, len) != PF_OK)
         return PF_NO_MEMORY;
+    if (len > 0)
+    {
+        memcpy(plan->cols, source->cols, (size_t) len * sizeof(int32_t));
+        memcpy(plan->vals, source->vals, (size_t) len * sizeof(double));
+    }
+    source->cols = plan->cols;
+    source->vals = plan->vals;
     for (int64_t q = 0; q < len; ++q)
     {
         const int32_t col = source->cols[q];
         plan->slot[q] = plan->found[q] = -1;
-        if (col == source->skip) continue;
-        map[col] = (int32_t) q;
-        plan->reach += pf_matrix_len(T, col);
+        plan->line_len[q] =
+            col == source->skip ? 0 : (int32_t) pf_matrix_len(T, col);
+        plan->reach += plan->line_len[q];
     }
-    plan->map = map;
+    plan->measured = true;
     return PF_OK;
+}
+
+/* Before the first pass over a target: the source into the map. */
+static void scatter_source(PfCombinationPlan *plan)
+{
+    const PfSource *source = &plan->source;
+    for (int64_t q = 0; q < source->len; ++q)
+        if (source->cols[q] != source->skip)
+            plan->map[source->cols[q]] = (int32_t) q;
+    plan->scattered = true;
 }
 
 void pf_combination_end(PfCombinationPlan *plan)
 {
-    if (!plan->map) return;
+    if (!plan->scattered) return;
     const PfSource *source = &plan->source;
     for (int64_t q = 0; q < source->len; ++q) plan->map[source->cols[q]] = -1;
-    plan->map = NULL;
+    plan->scattered = false;
+}
+
+void pf_combination_clear(PfCombinationPlan *plan)
+{
+    plan->n_rows = plan->n_edits = 0;
+    if (plan->cross.count == 0) return;
+    for (int64_t q = 0; q < plan->source.len; ++q) plan->slot[q] = -1;
+    plan->cross.count = plan->more.count = 0;
 }
 
 void pf_combination_free(PfCombinationPlan *plan)
 {
     free(plan->rows);
     free(plan->edits);
+    free(plan->cols);
+    free(plan->vals);
     free(plan->slot);
     free(plan->found);
+    free(plan->line_len);
     pf_int_free(&plan->cross);
     pf_int_free(&plan->more);
     pf_int_free(&plan->tails);
@@ -817,6 +859,20 @@ static int64_t scan_target(PfCombinationPlan *plan, const PfMatrix *M,
     return zero_at;
 }
 
+/* Whether one pass over a target of `length` entries reads less than finding its
+ * entries in the source's columns, each through the shorter of the target and the
+ * column: when the finds would scan more than twice the target, as for a position
+ * map over the target (pf_ws_combine_with), whose reads cost more than a scan's. */
+static bool pass_reads_less(const PfCombinationPlan *plan, int64_t length)
+{
+    const int64_t budget = 2 * length;
+    if (plan->reach <= budget) return false;
+    int64_t scans = 0;
+    for (int64_t q = 0; q < plan->source.len && scans <= budget; ++q)
+        scans += plan->line_len[q] < length ? plan->line_len[q] : length;
+    return scans > budget;
+}
+
 /* The offset of column `col` in the target, -1 when absent, through the shorter of
  * the target and the column. */
 static inline int64_t find_in(const PfMatrix *M, const PfMatrix *T, int32_t target,
@@ -834,14 +890,14 @@ PfStatus pf_combination_plan(PfCombinationPlan *plan, const PfMatrix *M,
     *fill = 0;
     const PfSource *source = &plan->source;
     const int64_t length = pf_matrix_len(M, target);
-    if (pf_grow((void **) &plan->rows, &plan->rows_capacity, plan->n_rows + 1,
+    if ((!plan->measured && measure_source(plan, T) != PF_OK) ||
+        pf_grow((void **) &plan->rows, &plan->rows_capacity, plan->n_rows + 1,
                 sizeof(PfPlannedRow)) != PF_OK ||
         pf_grow((void **) &plan->edits, &plan->edits_capacity,
                 plan->n_edits + source->len + 1, sizeof(PfEdit)) != PF_OK)
         return PF_NO_MEMORY;
-    /* The pass reads the target once; finding scans the shorter of the target and
-     * each line, at most `reach` entries in all. */
-    const bool pass = way > 0 || (way < 0 && plan->reach >= length);
+    const bool pass = way > 0 || (way < 0 && pass_reads_less(plan, length));
+    if (pass && !plan->scattered) scatter_source(plan);
     const int64_t zero_at = pass ? scan_target(plan, M, target, written) : -2;
     const double *vals = M->val + M->span[target].start;
     PfPlannedRow *row = &plan->rows[plan->n_rows++];

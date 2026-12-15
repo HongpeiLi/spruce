@@ -150,7 +150,7 @@ static int64_t entry_by_entry(PfMatrix *M, PfMatrix *T, int32_t target, double s
 
 typedef struct
 {
-    int64_t gains, removals, cancellations, crowded, moved, grown;
+    int64_t gains, removals, cancellations, crowded, moved, grown, finds;
 } Seen;
 
 /* One random plan of combinations of a source row into up to PC_TARGETS other
@@ -208,16 +208,29 @@ static int one_plan(uint64_t *state, PfMatrix *M, PfMatrix *T, PfMatrix *M2,
             scales[n++] = random_value(state);
         }
     }
-    if (n == 0) return 0;
-    /* Planned: every target from the matrices as they are, then written. */
-    CHECK(pf_combination_begin(plan, T, &s, map) == PF_OK);
+    /* Planned: every target from the matrices as they are, then written. The
+     * source goes into the map for the first pass over a target: a plan without
+     * targets, or whose targets are all found through the shorter lines, writes
+     * nothing to the map. */
+    pf_combination_begin(plan, &s, map);
+    if (n == 0)
+    {
+        pf_combination_end(plan);
+        CHECK(plan->n_rows == 0 && plan->n_edits == 0 && plan->cross.count == 0);
+        CHECK(pf_combination_reserve(T, plan) == PF_OK);
+        return 0;
+    }
     int64_t fills[PC_TARGETS];
+    bool passes = false;
     for (int32_t k = 0; k < n; ++k)
     {
         const int way = random_below(state, 3) - 1;
+        passes = passes || way != 0;
         CHECK(pf_combination_plan(plan, M, T, targets[k], scales[k], way, &nm, NULL,
                                   &fills[k]) == PF_OK);
+        CHECK(passes || all_unset(map, PC_ROWS > PC_COLS ? PC_ROWS : PC_COLS));
     }
+    seen->finds += !passes;
     pf_combination_end(plan);
     CHECK(all_unset(map, PC_ROWS > PC_COLS ? PC_ROWS : PC_COLS));
     for (int64_t k = 0; k < plan->cross.count; ++k)
@@ -270,6 +283,16 @@ static int planned_combinations(void)
         map[k] = -1;
     PfCombinationPlan plan = {0};
     Seen seen = {0};
+    /* A plan without targets (the substitution of a singleton column) reads nothing
+     * of its source and leaves nothing to write. */
+    const PfSource none = {pf_matrix_cols(&M, 0), pf_matrix_vals(&M, 0),
+                           pf_matrix_len(&M, 0), -1, -1};
+    pf_combination_begin(&plan, &none, map);
+    pf_combination_end(&plan);
+    CHECK(!plan.measured && !plan.scattered && plan.n_rows == 0 &&
+          plan.cross.count == 0);
+    CHECK(all_unset(map, PC_ROWS > PC_COLS ? PC_ROWS : PC_COLS));
+    CHECK(pf_combination_reserve(&T, &plan) == PF_OK);
     for (int step = 0; step < PC_STEPS; ++step)
     {
         CHECK(one_plan(&state, &M, &T, &M2, &T2, &plan, map, &seen) == 0);
@@ -289,12 +312,12 @@ static int planned_combinations(void)
     if (getenv("PF_TEST_VERBOSE"))
         printf(
             "  gains %lld removals %lld cancellations %lld crowded %lld moved %lld "
-            "grown %lld\n",
+            "grown %lld finds only %lld\n",
             (long long) seen.gains, (long long) seen.removals,
             (long long) seen.cancellations, (long long) seen.crowded,
-            (long long) seen.moved, (long long) seen.grown);
+            (long long) seen.moved, (long long) seen.grown, (long long) seen.finds);
     CHECK(seen.gains > 0 && seen.removals > 0 && seen.cancellations > 0 &&
-          seen.crowded > 0 && seen.moved > 0 && seen.grown > 0);
+          seen.crowded > 0 && seen.moved > 0 && seen.grown > 0 && seen.finds > 0);
     pf_combination_free(&plan);
     pf_matrix_destroy(&M);
     pf_matrix_destroy(&T);
