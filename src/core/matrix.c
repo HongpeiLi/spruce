@@ -160,6 +160,17 @@ static PfStatus grow_storage(PfMatrix *A, int64_t capacity)
     return PF_OK;
 }
 
+/* make_room (below) when the storage lacks the room. */
+static PfStatus make_room_at_end(PfMatrix *A, int64_t extra, int64_t relaid)
+{
+    int64_t held = 0;
+    for (int32_t i = 0; i < A->rows; ++i)
+        held += A->span[i].limit - A->span[i].start;
+    if (A->used - held > held) return repack(A, relaid);
+    const int64_t capacity = A->capacity + A->capacity / 2 + 16;
+    return grow_storage(A, capacity > A->used + extra ? capacity : A->used + extra);
+}
+
 /* Room for `extra` more entries at the end of the storage. A line that moves
  * leaves its room behind; once the room left behind exceeds the room the lines
  * hold, the storage is laid out again (repack), with `relaid` entries free at its
@@ -167,15 +178,10 @@ static PfStatus grow_storage(PfMatrix *A, int64_t capacity)
  * Moving entries and growing lines thus cost amortized constant time per entry, as
  * in the pool of slices (support.c), and the storage stays within a constant
  * factor of the room its lines hold. */
-static PfStatus make_room(PfMatrix *A, int64_t extra, int64_t relaid)
+static inline PfStatus make_room(PfMatrix *A, int64_t extra, int64_t relaid)
 {
-    if (A->used + extra <= A->capacity) return PF_OK;
-    int64_t held = 0;
-    for (int32_t i = 0; i < A->rows; ++i)
-        held += A->span[i].limit - A->span[i].start;
-    if (A->used - held > held) return repack(A, relaid);
-    const int64_t capacity = A->capacity + A->capacity / 2 + 16;
-    return grow_storage(A, capacity > A->used + extra ? capacity : A->used + extra);
+    return A->used + extra <= A->capacity ? PF_OK
+                                          : make_room_at_end(A, extra, relaid);
 }
 
 PfStatus pf_matrix_reserve(PfMatrix *A, int32_t row, int64_t length)
