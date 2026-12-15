@@ -1206,42 +1206,47 @@ static bool by_columns(Scan *s, int32_t i, int32_t j)
     return 2 * through_cols < through_rows;
 }
 
-/* Whether row r of M (A or G, with its transpose T), taking m->scale times row i
- * and losing x_j, writes an entry below `tiny` times its largest entry afterwards.
- * The entries row r gains, |scale a_ik|, lie within |scale| [low, high], the
- * extremes of row i; they are looked at one by one (gained_extremes, once, into
- * `gained`, whose low end is negative until then) only when those bounds do not
- * settle the test. */
-static inline bool writes_below(const Scan *s, const PfMatrix *M, const PfMatrix *T,
-                                int32_t r, int32_t i, int32_t j, const Meet *m,
-                                int64_t added, double low, double high, double tiny,
-                                double gained[2])
-{
-    const double smallest = m->smallest, largest = m->largest;
-    if (smallest < tiny * largest) return true;
-    if (added == 0) return false;
-    const double a = fabs(m->scale);
-    if (pf_min(smallest, a * low) >= tiny * pf_max(largest, a * high)) return false;
-    if (gained[0] < 0.0)
-        gained_extremes(s, M, T, r, i, j, m->scale, &gained[0], &gained[1]);
-    return pf_min(smallest, gained[0]) < tiny * pf_max(largest, gained[1]);
-}
-
 /* The thresholds of a count: the smallest entry a combination may write, relative
  * to the largest of its row, and, for a pair counted for the run with fill as
- * well, the larger one of the allowance, whose test the count carries on past. */
+ * well, the larger one of the allowance, whose test the count carries on past.
+ * `bar` is the threshold in force: fill_tiny, when larger, until a combination
+ * writes an entry below it, then tiny. */
 typedef struct
 {
-    double tiny, fill_tiny;
-    bool fill_fails; /* a combination writes an entry below fill_tiny */
+    double tiny, fill_tiny, bar;
 } Thresholds;
+
+/* combination's test of row r, once the bounds on its entries afterwards, least
+ * and most, leave it open at t->bar: the entries the row keeps settle a failure,
+ * and those it gains are looked at one by one (gained_extremes), once, only when
+ * they do not. */
+static bool settle(const Scan *s, const PfMatrix *M, const PfMatrix *T, int32_t r,
+                   int32_t i, int32_t j, const Meet *m, double least, double most,
+                   Thresholds *t)
+{
+    const double smallest = m->smallest, largest = m->largest;
+    if (smallest < t->tiny * largest) return false;
+    if (t->bar > t->tiny && smallest < t->bar * largest)
+    {
+        t->bar = t->tiny;
+        if (least >= t->tiny * most) return true;
+    }
+    double low, high;
+    gained_extremes(s, M, T, r, i, j, m->scale, &low, &high);
+    least = pf_min(smallest, low);
+    most = pf_max(largest, high);
+    if (t->bar > t->tiny && least < t->bar * most) t->bar = t->tiny;
+    return least >= t->tiny * most;
+}
 
 /* The change of nnz(A), or of nnz(G), that row r of M (A or G, with its transpose
  * T) undergoes when it takes m->scale times row i and loses x_j, counted from their
  * meeting as pf_ws_combine_fill and pf_ws_affine_fill count it, entry by entry
  * through pf_combine; false, with the count, when it would write an entry below
  * t->tiny times the largest entry of row r afterwards, which pf_eliminate refuses,
- * and t->fill_fails set when one below t->fill_tiny times it (writes_below). */
+ * and t->bar lowered to t->tiny when one below t->fill_tiny times it. The entries
+ * row r gains, |scale a_ik|, lie within |scale| [low, high], the extremes of row
+ * i; these bounds settle most tests, and settle the others. */
 static inline bool combination(const Scan *s, const PfMatrix *M, const PfMatrix *T,
                                int32_t r, int32_t i, int32_t j, const Meet *m,
                                double low, double high, Thresholds *t, int64_t *fill)
@@ -1249,15 +1254,14 @@ static inline bool combination(const Scan *s, const PfMatrix *M, const PfMatrix 
     const int64_t added = pf_ws_row_len(s->ws, i) - 1 - m->shared;
     *fill += added - 1 - m->zeros; /* the entries row r lacks join it, those that
                                       cancel and x_j leave */
-    double gained[2] = {-1.0, 0.0};
-    if (t->fill_tiny > t->tiny && !t->fill_fails)
+    double least = m->smallest, most = m->largest; /* bounds on row r afterwards */
+    if (added > 0)
     {
-        if (!writes_below(s, M, T, r, i, j, m, added, low, high, t->fill_tiny,
-                          gained))
-            return true;
-        t->fill_fails = true;
+        const double a = fabs(m->scale);
+        least = pf_min(least, a * low);
+        most = pf_max(most, a * high);
     }
-    return !writes_below(s, M, T, r, i, j, m, added, low, high, t->tiny, gained);
+    return least >= t->bar * most || settle(s, M, T, r, i, j, m, least, most, t);
 }
 
 /* The fill in A and G of eliminating x_j through row i: the change of nnz(A) +
@@ -1450,12 +1454,13 @@ static int64_t counted_fill(Scan *s, int32_t i, int32_t j, bool free, bool *mark
     Filling *f = free ? filling(s, i, j) : NULL;
     *marked = !(s->allow && f && f->counted != UNCOUNTED);
     if (!*marked) return f->counted == COUNTED_TINY ? INT64_MAX : f->fill;
-    Thresholds t = {s->allow ? s->fill_tiny : s->ws->nm.tiny,
-                    f && !s->allow ? s->fill_tiny : 0.0, false};
+    const double tiny = s->allow ? s->fill_tiny : s->ws->nm.tiny;
+    const double fill_tiny = f && !s->allow ? s->fill_tiny : 0.0;
+    Thresholds t = {tiny, fill_tiny, pf_max(tiny, fill_tiny)};
     const int64_t fill = fill_of(s, i, j, &t, work);
     if (f)
     {
-        f->counted = fill == INT64_MAX || t.fill_fails ? COUNTED_TINY : COUNTED;
+        f->counted = fill == INT64_MAX || t.bar < fill_tiny ? COUNTED_TINY : COUNTED;
         f->fill = fill;
     }
     return fill;
