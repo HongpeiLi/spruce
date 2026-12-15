@@ -436,8 +436,13 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
         multipliers && g > 0 ? calloc((size_t) g, sizeof(double)) : NULL;
     const bool factor = request->kind == PREFOS_PRIMAL_DUAL && p->factor.rows > 0;
     double *w = factor ? malloc((size_t) p->factor.rows * sizeof(double)) : NULL;
+    /* pf_return_z's: the derived z and the magnitudes of its terms */
+    const bool returned = request->kind == PREFOS_PRIMAL_DUAL;
+    double *work =
+        returned ? malloc((size_t) (n > 0 ? 2 * n : 1) * sizeof(double)) : NULL;
     PreFOSStatus status = PREFOS_NO_MEMORY;
-    if (!x || !y || !z || (multipliers && g > 0 && !affine_z) || (factor && !w))
+    if (!x || !y || !z || (multipliers && g > 0 && !affine_z) || (factor && !w) ||
+        (returned && !work))
         goto done;
     if (factor) pf_factor_point(&p->factor, p->original.D, p->offset, in->x, w);
     if (correct && (status = corrected_point(p, system, request, in, &in_y,
@@ -472,7 +477,8 @@ PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *reque
     if (state.failed || replayed != PF_OK) goto done;
     if (multipliers)
     {
-        pf_derive_z(&p->original, request->kind, x, y, affine_z, z);
+        pf_return_z(&p->original, request->kind, request->tolerance, x, y, affine_z,
+                    z, work);
         memcpy(out->y, y, (size_t) m * sizeof(double));
         memcpy(out->z, z, (size_t) n * sizeof(double));
         if (g > 0) memcpy(out->affine_z, affine_z, (size_t) g * sizeof(double));
@@ -486,6 +492,7 @@ done:
     free(z);
     free(affine_z);
     free(w);
+    free(work);
     free(in_y);
     free(in_z);
     pf_free_destroy(&built);
