@@ -262,6 +262,7 @@ typedef struct
     Meet *meet;           /* per row: its meeting with that pair's row */
     Reach *row_reach, *col_reach; /* per line, for by_columns */
     int32_t *map;         /* per column, -1: the position map of the count of Q */
+    int64_t map_capacity; /* made when a count first walks Q (quad_fill) */
     int32_t *list;        /* the candidate columns */
     uint32_t *generation; /* per column: how often it was screened */
     Waiting *waiting;     /* the bound rows that wait, from run to run */
@@ -286,6 +287,8 @@ typedef struct
     int64_t fill_at_capacity;
     Pair *pairs; /* the pairs of a pass, in order */
     int64_t n_pairs, pair_capacity;
+    Pair *sorted; /* the other array of their sort (sort_pairs_by) */
+    int64_t sorted_capacity;
     Pair *next; /* a heap of the further pairs of columns whose pairs were refused */
     int64_t n_next, next_capacity;
     Choice *choices;
@@ -323,15 +326,23 @@ static void release(PfRuleState *state)
     free(s->fill_at);
     pf_quad_scratch_free(&s->quad);
     free(s->pairs);
+    free(s->sorted);
     free(s->next);
     free(s->choices);
     free(s);
 }
 
 /* Widens an array of `count` elements of `size` bytes to `wider`, the new bytes set
- * to `fill`, or left as they come with a negative `fill`. */
+ * to `fill`, or left as they come with a negative `fill`. A new array of zeros
+ * comes from calloc, whose pages the system zeroes when they are first touched:
+ * the scratch that a run does not touch costs nothing. */
 static bool widen(void **array, int64_t count, int64_t wider, size_t size, int fill)
 {
+    if (!*array && fill == 0)
+    {
+        *array = calloc((size_t) wider, size);
+        return *array != NULL;
+    }
     char *p = realloc(*array, (size_t) wider * size);
     if (!p) return false;
     if (fill >= 0)
@@ -367,7 +378,6 @@ static bool fit(Scan *s, const PfWorkspace *ws)
             !widen((void **) &s->col_level, cols, n, sizeof(int32_t), 0) ||
             !widen((void **) &s->mark, cols, n, sizeof(int32_t), 0) ||
             !widen((void **) &s->value, cols, n, sizeof(double), -1) ||
-            !widen((void **) &s->map, cols, n, sizeof(int32_t), 0xff) || /* -1 */
             !widen((void **) &s->list, cols, n, sizeof(int32_t), -1) ||
             !widen((void **) &s->generation, cols, n, sizeof(uint32_t), 0) ||
             !widen((void **) &s->tried_run, cols, n, sizeof(uint32_t), 0) ||
@@ -623,6 +633,24 @@ static bool before(const Pair *x, const Pair *y)
     return x->key < y->key || (x->key == y->key && x->row < y->row);
 }
 
+/* Puts `pair` among the `*kept` best pairs of a column so far, in order of key, of
+ * which it keeps PF_ELIMINATION_TRIES. A tie of keys goes by the row of the pair
+ * put in, also for a kept pair it moves down: that one passes a pair of its key
+ * whose row is higher than the new pair's, whatever its own row. Ranked by their
+ * own rows, CONT-101, 201 and 300 end 30, 64 and 97 nonzeros larger. */
+static void keep_best(Pair *best, int *kept, Pair pair)
+{
+    const int32_t row = pair.row;
+    for (int t = 0; t < *kept; ++t)
+        if (pair.key < best[t].key || (pair.key == best[t].key && row < best[t].row))
+        {
+            const Pair next = best[t];
+            best[t] = pair;
+            pair = next;
+        }
+    if (*kept < PF_ELIMINATION_TRIES) best[(*kept)++] = pair;
+}
+
 /* The pairs of column j: the rows that pass the pivot test and, when x_j is not
  * implied free and bound rows must be peeled, that the dependent-row rule peels
  * (*unpeeled tells that a row was passed over so); *free, -1 when not looked at yet,
@@ -632,7 +660,10 @@ static bool before(const Pair *x, const Pair *y)
  * that are not loose, or, without such a pair, the best loose ones, into `best`,
  * their number as the result; with `after`, the best loose pair after it. Each gets
  * the number of pairs the column may enter in a run: the first ones, and the loose
- * ones after them, which come one by one as those are refused (follow). */
+ * ones after them, which come one by one as those are refused (follow). One pass
+ * over the rows ranks both kinds: the loose pairs are kept while no other is found,
+ * and only counted once one is, as a pass over the others and then over the loose
+ * ones would. */
 static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *best,
                       bool *unpeeled)
 {
@@ -646,69 +677,60 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
     /* the lines that receive row i: the other rows of x_j, in A and in G, and Q_j */
     const int64_t receiving = len - 1 + pf_ws_col_affine_len(ws, j) + in_q;
     const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
-    int kept = 0;
-    int64_t tight = 0, loose = 0;
-    for (int pass = 0; pass < 2; ++pass) /* the tight pairs, then the loose ones */
+    Pair ranked[2][PF_ELIMINATION_TRIES]; /* the best tight pairs, and loose ones */
+    int kept[2] = {0, 0};
+    int64_t found[2] = {0, 0}; /* the pairs found, tight and loose */
+    for (int64_t p = 0; p < len; ++p)
     {
-        for (int64_t p = 0; p < len; ++p)
+        const int32_t i = rows[p];
+        if (!acceptable(s, i, j, a[p], largest, len == 1)) continue;
+        if (*free < 0) *free = pf_implied_free(ws, j);
+        if (!*free && s->peel && !peelable(s, i))
         {
-            const int32_t i = rows[p];
-            if (!acceptable(s, i, j, a[p], largest, len == 1)) continue;
-            if (*free < 0) *free = pf_implied_free(ws, j);
-            if (!*free && s->peel && !peelable(s, i))
-            {
-                *unpeeled = true;
-                continue;
-            }
-            const double spread = 1.0 + s->largest[i] / fabs(a[p]);
-            const bool is_loose = quadratic && spread * spread > ws->nm.growth;
-            if (is_loose != (pass == 1)) continue;
-            ++*(is_loose ? &loose : &tight);
-            if (!after && is_loose && tight > 0) continue; /* counted only */
-            const int64_t others = pf_ws_row_len(ws, i) - 1;
-            /* a column of one entry saves its entry and no more, the least any
-             * pair saves, and takes the row's equality: it comes last */
-            Pair pair = {len == 1 ? UINT32_MAX
-                                  : order_key(others * receiving, quadratic,
-                                              fabs(a[p]) / s->largest[i]),
-                         i,
-                         j,
-                         (uint8_t) *free,
-                         0,
-                         is_loose,
-                         0};
-            if (after)
-            {
-                if (is_loose && before(after, &pair) &&
-                    (kept == 0 || before(&pair, &best[0])))
-                {
-                    best[0] = pair;
-                    kept = 1;
-                }
-                continue;
-            }
-            for (int t = 0; t < kept;
-                 ++t) /* into the best, in order of key and row */
-                if (pair.key < best[t].key ||
-                    (pair.key == best[t].key && i < best[t].row))
-                {
-                    const Pair next = best[t];
-                    best[t] = pair;
-                    pair = next;
-                }
-            if (kept < PF_ELIMINATION_TRIES) best[kept++] = pair;
+            *unpeeled = true;
+            continue;
+        }
+        const double pivot = fabs(a[p]);
+        int loose = 0;
+        if (quadratic)
+        {
+            const double spread = 1.0 + s->largest[i] / pivot;
+            loose = spread * spread > ws->nm.growth;
+        }
+        ++found[loose];
+        if (after ? !loose : (loose && found[0] > 0)) continue; /* counted only */
+        const int64_t others = pf_ws_row_len(ws, i) - 1;
+        /* a column of one entry saves its entry and no more, the least any pair
+         * saves, and takes the row's equality: it comes last */
+        const Pair pair = {len == 1 ? UINT32_MAX
+                                    : order_key(others * receiving, quadratic,
+                                                pivot / s->largest[i]),
+                           i,
+                           j,
+                           (uint8_t) *free,
+                           0,
+                           (uint8_t) loose,
+                           0};
+        if (!after)
+            keep_best(ranked[loose], &kept[loose], pair);
+        else if (before(after, &pair) &&
+                 (kept[1] == 0 || before(&pair, &ranked[1][0])))
+        {
+            ranked[1][0] = pair;
+            kept[1] = 1;
         }
     }
+    const int loose = after || found[0] == 0; /* which pairs the column enters */
     const int64_t first =
-        tight > 0 ? (tight < PF_ELIMINATION_TRIES ? tight : PF_ELIMINATION_TRIES)
-                  : 0;
-    const int64_t total = first + loose;
-    for (int t = 0; t < kept; ++t)
+        found[0] < PF_ELIMINATION_TRIES ? found[0] : PF_ELIMINATION_TRIES;
+    const int64_t total = first + found[1];
+    for (int t = 0; t < kept[loose]; ++t)
     {
+        best[t] = ranked[loose][t];
         best[t].pairs = (uint8_t) (total < 255 ? total : 255);
-        best[t].follows = loose > 0;
+        best[t].follows = found[1] > 0;
     }
-    return kept;
+    return kept[loose];
 }
 
 /* Notes that the pairs of column j up to `pair` are entered in this run. */
@@ -851,28 +873,37 @@ static inline uint32_t sort_value(const Pair *pair, bool by_column)
 }
 
 /* Stable sort of the pairs by key, or by column: an LSD radix sort over digits of 8
- * bits, or of 16 for many pairs, that skips the digits every value shares. */
+ * bits, or of 16 for many pairs, between the pairs and a second array kept from run
+ * to run, which trade places when the sorted pairs end in the second. The first
+ * pass over the values also finds the bits in which they differ, and a digit that
+ * every value shares costs no pass. */
 static bool sort_pairs_by(Scan *s, bool by_column)
 {
     const int64_t n = s->n_pairs;
     if (n < 2) return true;
     const int bits = n > (1 << 16) ? 16 : 8;
     const uint32_t mask = (1u << bits) - 1u;
-    Pair *from = s->pairs, *to = malloc((size_t) n * sizeof(Pair));
     int64_t *count = malloc(((size_t) mask + 1) * sizeof(int64_t));
-    if (!to || !count)
+    if (!count ||
+        pf_grow((void **) &s->sorted, &s->sorted_capacity, n, sizeof(Pair)) != PF_OK)
     {
-        free(to);
         free(count);
         return false;
     }
-    Pair *const scratch = to;
+    const uint32_t first = sort_value(&s->pairs[0], by_column);
+    uint32_t differ = 0; /* the bits in which the values differ from the first */
+    Pair *from = s->pairs, *to = s->sorted;
     for (int shift = 0; shift < 32; shift += bits)
     {
+        if (shift > 0 && ((differ >> shift) & mask) == 0) continue;
         memset(count, 0, ((size_t) mask + 1) * sizeof(int64_t));
         for (int64_t k = 0; k < n; ++k)
-            ++count[(sort_value(&from[k], by_column) >> shift) & mask];
-        if (count[(sort_value(&from[0], by_column) >> shift) & mask] == n) continue;
+        {
+            const uint32_t value = sort_value(&from[k], by_column);
+            ++count[(value >> shift) & mask];
+            differ |= value ^ first;
+        }
+        if (((differ >> shift) & mask) == 0) continue;
         int64_t sum = 0;
         for (uint32_t d = 0; d <= mask; ++d)
         {
@@ -886,9 +917,15 @@ static bool sort_pairs_by(Scan *s, bool by_column)
         from = to;
         to = swap;
     }
-    if (from != s->pairs) memcpy(s->pairs, from, (size_t) n * sizeof(Pair));
-    free(scratch);
     free(count);
+    if (from != s->pairs)
+    {
+        const int64_t capacity = s->pair_capacity;
+        s->sorted = s->pairs;
+        s->pairs = from;
+        s->pair_capacity = s->sorted_capacity;
+        s->sorted_capacity = capacity;
+    }
     return true;
 }
 
@@ -1308,13 +1345,21 @@ static int64_t fill_of(Scan *s, int32_t i, int32_t j, Thresholds *t, double *wor
 /* The fill of the update of Q when x_j goes through row i, which the mark holds
  * unless `marked` is false, counted by the primitive's own walk (pf_quad_fill)
  * until it is sure to exceed `budget`; the pairs it may walk go to *work. False
- * when memory runs out. */
+ * when memory runs out. The walk's position map is made, all -1, when a count first
+ * walks Q, and widened with the columns. */
 static bool quad_fill(Scan *s, int32_t i, int32_t j, bool marked, int64_t budget,
                       double *work, int64_t *fill)
 {
     const PfWorkspace *ws = s->ws;
     *fill = 0;
     if (ws->Q.rows == 0 || pf_matrix_len(&ws->Q, j) == 0) return true;
+    if (s->map_capacity < s->col_capacity)
+    {
+        if (!widen((void **) &s->map, s->map_capacity, s->col_capacity,
+                   sizeof(int32_t), 0xff)) /* -1 */
+            return false;
+        s->map_capacity = s->col_capacity;
+    }
     PfSubstitution u = {0};
     u.j = j;
     u.pivot = marked ? s->value[j] : pf_ws_coef(ws, i, j);

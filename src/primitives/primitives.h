@@ -166,13 +166,11 @@ static inline double pf_implied_bound(const PfWorkspace *ws, int32_t i, int32_t 
  * that coefficient, allows. */
 void pf_implied_sides(const PfWorkspace *ws, int32_t j, bool *lower, bool *upper);
 
-/* Whether both bounds of x_j are implied (pf_implied_sides): x_j is implied free. */
-static inline bool pf_implied_free(const PfWorkspace *ws, int32_t j)
-{
-    bool lower, upper;
-    pf_implied_sides(ws, j, &lower, &upper);
-    return lower && upper;
-}
+/* Whether both bounds of x_j are implied (pf_implied_sides): x_j is implied free.
+ * The rows are read for the lower bound, and for the upper one only when the lower
+ * one is implied: a column whose lower bound no row implies, as most bounded columns
+ * of a screen, costs one test per row rather than two. */
+bool pf_implied_free(const PfWorkspace *ws, int32_t j);
 
 /* A singleton column outside the quadratic terms and G: no other row, nor Q, R or
  * G, receives its row. The substitution writes nothing but the bounds of x_j into

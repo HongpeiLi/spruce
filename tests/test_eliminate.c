@@ -117,6 +117,48 @@ static int bound_rows(void)
     return 0;
 }
 
+/* The bounds that the rows imply, side by side:
+ *   row 0: x0 - x1 = 0        x0 in [0, 4], x1 in [1, 3]: x0 in [1, 3], both
+ *   row 1: x2 + x3 <= 2       x2 in [0, 2], x3 in [0, 1]: x2 <= 2 by row 1, x2 >= 0
+ *   row 2: x2 - x3 >= 0       by row 2; x3 neither
+ *   row 3: x4 + x5 <= 1       x4, x5 in [0, 1]: x4 <= 1 and x5 <= 1, not >= 0
+ *   row 4: -2 x6 + x7 >= -10  x6 <= 5, x7 in [-1, 0]: x6 <= 5, and no lower bound
+ * The others' bounds are not implied. pf_implied_free, which reads the upper side
+ * only once the lower one is implied, says what both sides say. Once x3 lies in
+ * [-1, 1], rows 1 and 2 imply neither bound of x2. */
+static int implied_sides(void)
+{
+    Fixture f;
+    double A[5 * 8] = {0};
+    A[0 * 8 + 0] = 1, A[0 * 8 + 1] = -1;
+    A[1 * 8 + 2] = A[1 * 8 + 3] = 1;
+    A[2 * 8 + 2] = 1, A[2 * 8 + 3] = -1;
+    A[3 * 8 + 4] = A[3 * 8 + 5] = 1;
+    A[4 * 8 + 6] = -2, A[4 * 8 + 7] = 1;
+    const double rl[] = {0, -INFINITY, 0, -INFINITY, -10};
+    const double ru[] = {0, 2, INFINITY, 1, INFINITY};
+    const double cl[] = {0, 1, 0, 0, 0, 0, -INFINITY, -1};
+    const double cu[] = {4, 3, 2, 1, 1, 1, 5, 0};
+    double c[8] = {0};
+    test_problem(&f.t, 5, 8, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    const bool lowers[] = {true, false, true, false, false, false, true, false};
+    const bool uppers[] = {true, false, true, false, true, true, true, false};
+    for (int32_t j = 0; j < 8; ++j)
+    {
+        bool lower, upper;
+        pf_implied_sides(f.ws, j, &lower, &upper);
+        CHECK(lower == lowers[j] && upper == uppers[j]);
+        CHECK(pf_implied_free(f.ws, j) == (lower && upper));
+    }
+    pf_ws_set_bounds(f.ws, 3, -1, 1);
+    bool lower, upper;
+    pf_implied_sides(f.ws, 2, &lower, &upper);
+    CHECK(!lower && !upper && !pf_implied_free(f.ws, 2));
+    close_fixture(&f);
+    return 0;
+}
+
 /* The kept row in the count. x0 in [0, 1.5], rows 1 and 2 imply nothing of it:
  *   row 0: x0 - x1 - x2 = 0,  row 1: x0 + x3 <= 3,  row 2: x0 - x3 >= -3.
  * Rows 1 and 2 each gain x1, x2 and lose x0, +2, against x0's entry in row 0,
@@ -574,32 +616,110 @@ static int rule_memo(void)
  * (x0, 0) cancels rows 3 to 6 and adds x1, x2, x3 to rows 1 and 2: -1, taken.
  * x1, x2, x3 lie in [0, 1], not implied free: their pairs wait. With
  * hessian_growth 400 the loose pairs come after (x0, 0), which goes; ranked with it
- * by count, they took both of x0's places and x0 stayed. */
+ * by count, they took both of x0's places and x0 stayed. The same with row 0 last,
+ * the loose rows found before it. */
 static int rule_loose(void)
 {
+    for (int last = 0; last < 2; ++last)
+    {
+        const int32_t tight = last ? 2 : 0, one = last ? 0 : 1, two = last ? 1 : 2;
+        Fixture f;
+        double A[7 * 8] = {0};
+        for (int32_t k = 0; k < 4; ++k) A[tight * 8 + k] = 1;
+        A[one * 8 + 0] = 1, A[one * 8 + 4] = 9, A[one * 8 + 5] = 1;
+        A[two * 8 + 0] = 1, A[two * 8 + 6] = 9, A[two * 8 + 7] = 1;
+        for (int32_t i = 3; i < 7; ++i)
+            for (int32_t k = 0; k < 4; ++k) A[i * 8 + k] = 1;
+        double rl[7], ru[7], cl[8], cu[8], c[8] = {0};
+        for (int32_t i = 0; i < 7; ++i) rl[i] = -INFINITY, ru[i] = 5;
+        rl[tight] = ru[tight] = 0;
+        rl[one] = ru[one] = rl[two] = ru[two] = 1;
+        for (int32_t j = 0; j < 8; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
+        for (int32_t j = 1; j <= 3; ++j)
+            cl[j] = 0, cu[j] = 1; /* their bound rows wait */
+        test_problem(&f.t, 7, 8, A, rl, ru, cl, cu, c);
+        double Q[64] = {0};
+        Q[0] = 1;
+        test_quadratic(&f.t, Q);
+        CHECK(open_fixture(&f) == 0);
+        int32_t cols[T_MAX], rows[T_MAX];
+        f.ws->nm.hessian_growth = 64.0; /* the loose pivots are not admitted */
+        CHECK(proposed(&f, cols, rows) == 1 && cols[0] == 0 && rows[0] == tight);
+        f.ws->nm.hessian_growth = 400.0;
+        CHECK(proposed(&f, cols, rows) == 1 && cols[0] == 0 && rows[0] == tight);
+        close_fixture(&f);
+    }
+    return 0;
+}
+
+/* A loose pivot after a refused one. x0 is free and in Q, x1 to x5 lie in [0, 1]
+ * and their pairs wait:
+ *   row 0: x0 + x1 + x2 + x3 = 0      (x0, 0): rows 1 to 5 gain x1, x2, x3, +10,
+ *                                     row 0 goes, -4, Q_0 becomes 3 by 3, +5
+ *   row 1: x0 + 9 x4 + x5 = 1         (x0, 1), loose: row 0 gains x4, x5, +1, rows
+ *   rows 2 to 5: x0 + x4 + x5 <= 5    2 to 5 lose x0 and x5, -8, row 1 goes, -3, Q_0
+ *                                     becomes Q over x4, x5, +2
+ * (x0, 0), first, is refused, and the loose (x0, 1) follows it in the same run. The
+ * same with row 1 first, found before row 0. Without loose pivots, none of x0. */
+static int rule_loose_follows(void)
+{
+    for (int first = 0; first < 2; ++first)
+    {
+        const int32_t tight = first ? 1 : 0, loose = first ? 0 : 1;
+        Fixture f;
+        double A[6 * 6] = {0};
+        for (int32_t k = 0; k < 4; ++k) A[tight * 6 + k] = 1;
+        A[loose * 6 + 0] = 1, A[loose * 6 + 4] = 9, A[loose * 6 + 5] = 1;
+        for (int32_t i = 2; i < 6; ++i)
+            A[i * 6 + 0] = A[i * 6 + 4] = A[i * 6 + 5] = 1;
+        double rl[6], ru[6], cl[6], cu[6], c[6] = {0};
+        for (int32_t i = 0; i < 6; ++i) rl[i] = -INFINITY, ru[i] = 5;
+        rl[tight] = ru[tight] = 0;
+        rl[loose] = ru[loose] = 1;
+        for (int32_t j = 0; j < 6; ++j) cl[j] = 0, cu[j] = 1;
+        cl[0] = -INFINITY, cu[0] = INFINITY;
+        test_problem(&f.t, 6, 6, A, rl, ru, cl, cu, c);
+        double Q[36] = {0};
+        Q[0] = 1;
+        test_quadratic(&f.t, Q);
+        CHECK(open_fixture(&f) == 0);
+        int32_t cols[T_MAX], rows[T_MAX];
+        f.ws->nm.hessian_growth = 400.0;
+        CHECK(proposed(&f, cols, rows) == 1 && cols[0] == 0 && rows[0] == loose);
+        f.ws->nm.hessian_growth = 64.0;
+        const int64_t count = proposed(&f, cols, rows);
+        for (int64_t k = 0; k < count; ++k) CHECK(cols[k] != 0);
+        close_fixture(&f);
+    }
+    return 0;
+}
+
+/* Ties within a column. x0 is free, x1 to x8 lie in [0, 1] and their pairs wait:
+ *   row 0: x0 + x1 + x2 + x3 = 0      (x0, 0): Markowitz 3 * 4 = 12
+ *   row 1: x0 + x4 + x5 + x6 = 0      (x0, 1): 12, tied with (x0, 0)
+ *   row 2: x0 + x7 + x8 = 0           (x0, 2): 2 * 4 = 8, first
+ *   rows 3, 4: x0 + x1 + ... + x6 <= 5
+ * (x0, 2) adds x7, x8 to the four other rows, +4, and row 2 goes, -3: refused.
+ * (x0, 0) and (x0, 1) cancel three columns of rows 3 and 4 and go: either does.
+ * x0 keeps two pairs: (x0, 2), and of the tied ones the one that the tie with the
+ * row of (x0, 2) left in place, (x0, 1) (keep_best), which follows the refusal. */
+static int rule_ties(void)
+{
     Fixture f;
-    double A[7 * 8] = {0};
-    for (int32_t k = 0; k < 4; ++k) A[0 * 8 + k] = 1;
-    A[1 * 8 + 0] = 1, A[1 * 8 + 4] = 9, A[1 * 8 + 5] = 1;
-    A[2 * 8 + 0] = 1, A[2 * 8 + 6] = 9, A[2 * 8 + 7] = 1;
-    for (int32_t i = 3; i < 7; ++i)
-        for (int32_t k = 0; k < 4; ++k) A[i * 8 + k] = 1;
-    const double rl[] = {0, 1, 1, -INFINITY, -INFINITY, -INFINITY, -INFINITY};
-    const double ru[] = {0, 1, 1, 5, 5, 5, 5};
-    double cl[8], cu[8], c[8] = {0};
-    for (int32_t j = 0; j < 8; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
-    for (int32_t j = 1; j <= 3; ++j)
-        cl[j] = 0, cu[j] = 1; /* their bound rows wait */
-    test_problem(&f.t, 7, 8, A, rl, ru, cl, cu, c);
-    double Q[64] = {0};
-    Q[0] = 1;
-    test_quadratic(&f.t, Q);
+    double A[5 * 9] = {0};
+    A[0 * 9 + 0] = A[0 * 9 + 1] = A[0 * 9 + 2] = A[0 * 9 + 3] = 1;
+    A[1 * 9 + 0] = A[1 * 9 + 4] = A[1 * 9 + 5] = A[1 * 9 + 6] = 1;
+    A[2 * 9 + 0] = A[2 * 9 + 7] = A[2 * 9 + 8] = 1;
+    for (int32_t i = 3; i < 5; ++i)
+        for (int32_t k = 0; k < 7; ++k) A[i * 9 + k] = 1;
+    const double rl[] = {0, 0, 0, -INFINITY, -INFINITY}, ru[] = {0, 0, 0, 5, 5};
+    double cl[9], cu[9], c[9] = {0};
+    for (int32_t j = 0; j < 9; ++j) cl[j] = 0, cu[j] = 1;
+    cl[0] = -INFINITY, cu[0] = INFINITY;
+    test_problem(&f.t, 5, 9, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX], rows[T_MAX];
-    f.ws->nm.hessian_growth = 64.0; /* the loose pivots are not admitted */
-    CHECK(proposed(&f, cols, rows) == 1 && cols[0] == 0 && rows[0] == 0);
-    f.ws->nm.hessian_growth = 400.0;
-    CHECK(proposed(&f, cols, rows) == 1 && cols[0] == 0 && rows[0] == 0);
+    CHECK(proposed(&f, cols, rows) == 1 && cols[0] == 0 && rows[0] == 1);
     close_fixture(&f);
     return 0;
 }
@@ -1357,6 +1477,7 @@ int main(void)
 {
     int failures = 0;
     RUN(bound_rows, failures);
+    RUN(implied_sides, failures);
     RUN(bound_row_fill, failures);
     RUN(refusals, failures);
     RUN(tiny_entries, failures);
@@ -1368,6 +1489,8 @@ int main(void)
     RUN(rule_order, failures);
     RUN(rule_memo, failures);
     RUN(rule_loose, failures);
+    RUN(rule_loose_follows, failures);
+    RUN(rule_ties, failures);
     RUN(fill_accepted, failures);
     RUN(fill_budget, failures);
     RUN(fill_guards, failures);
