@@ -286,6 +286,8 @@ typedef struct
     int64_t fill_at_capacity;
     Pair *pairs; /* the pairs of a pass, in order */
     int64_t n_pairs, pair_capacity;
+    Pair *sorted; /* the other array of their sort (sort_pairs_by) */
+    int64_t sorted_capacity;
     Pair *next; /* a heap of the further pairs of columns whose pairs were refused */
     int64_t n_next, next_capacity;
     Choice *choices;
@@ -323,6 +325,7 @@ static void release(PfRuleState *state)
     free(s->fill_at);
     pf_quad_scratch_free(&s->quad);
     free(s->pairs);
+    free(s->sorted);
     free(s->next);
     free(s->choices);
     free(s);
@@ -863,28 +866,37 @@ static inline uint32_t sort_value(const Pair *pair, bool by_column)
 }
 
 /* Stable sort of the pairs by key, or by column: an LSD radix sort over digits of 8
- * bits, or of 16 for many pairs, that skips the digits every value shares. */
+ * bits, or of 16 for many pairs, between the pairs and a second array kept from run
+ * to run, which trade places when the sorted pairs end in the second. The first
+ * pass over the values also finds the bits in which they differ, and a digit that
+ * every value shares costs no pass. */
 static bool sort_pairs_by(Scan *s, bool by_column)
 {
     const int64_t n = s->n_pairs;
     if (n < 2) return true;
     const int bits = n > (1 << 16) ? 16 : 8;
     const uint32_t mask = (1u << bits) - 1u;
-    Pair *from = s->pairs, *to = malloc((size_t) n * sizeof(Pair));
     int64_t *count = malloc(((size_t) mask + 1) * sizeof(int64_t));
-    if (!to || !count)
+    if (!count ||
+        pf_grow((void **) &s->sorted, &s->sorted_capacity, n, sizeof(Pair)) != PF_OK)
     {
-        free(to);
         free(count);
         return false;
     }
-    Pair *const scratch = to;
+    const uint32_t first = sort_value(&s->pairs[0], by_column);
+    uint32_t differ = 0; /* the bits in which the values differ from the first */
+    Pair *from = s->pairs, *to = s->sorted;
     for (int shift = 0; shift < 32; shift += bits)
     {
+        if (shift > 0 && ((differ >> shift) & mask) == 0) continue;
         memset(count, 0, ((size_t) mask + 1) * sizeof(int64_t));
         for (int64_t k = 0; k < n; ++k)
-            ++count[(sort_value(&from[k], by_column) >> shift) & mask];
-        if (count[(sort_value(&from[0], by_column) >> shift) & mask] == n) continue;
+        {
+            const uint32_t value = sort_value(&from[k], by_column);
+            ++count[(value >> shift) & mask];
+            differ |= value ^ first;
+        }
+        if (((differ >> shift) & mask) == 0) continue;
         int64_t sum = 0;
         for (uint32_t d = 0; d <= mask; ++d)
         {
@@ -898,9 +910,15 @@ static bool sort_pairs_by(Scan *s, bool by_column)
         from = to;
         to = swap;
     }
-    if (from != s->pairs) memcpy(s->pairs, from, (size_t) n * sizeof(Pair));
-    free(scratch);
     free(count);
+    if (from != s->pairs)
+    {
+        const int64_t capacity = s->pair_capacity;
+        s->sorted = s->pairs;
+        s->pairs = from;
+        s->pair_capacity = s->sorted_capacity;
+        s->sorted_capacity = capacity;
+    }
     return true;
 }
 
