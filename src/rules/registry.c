@@ -42,5 +42,5 @@ bool pf_rule_conic(const PfRule *r)
 
 const PfRule *pf_rule_shares(const PfRule *r)
 {
-    return r;
+    return r == &pf_rule_elimination_with_fill ? &pf_rule_elimination : r;
 }
