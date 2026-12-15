@@ -5,6 +5,7 @@
 
 #include "schedule.h"
 #include "core/clock.h"
+#include "first_lines.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -22,10 +23,11 @@ typedef struct
     int32_t n_rules;
     int32_t *subscriber; /* per rule: its subscriber number; -1 before it runs */
     int32_t *altering;   /* per rule with a memo: the subscriber to them, or -1 */
-    uint8_t **memo;      /* per rule with a memo: its memo, one byte per column */
+    uint8_t **memo;      /* per rule with a memo: its memo once the rule made it */
     PfRuleState **state; /* per rule: its state, or NULL */
     PfIntVec rows, cols, altered_rows, altered_cols;
     PfIntVec cones, affine, altered_cones, altered_affine;
+    PfFirstLines first; /* the rows and columns of first runs */
     PfPlans plans;
     PfScheduleStats *stats;
     double deadline;
@@ -52,25 +54,39 @@ static void take(PfRun *run, int32_t subscriber, uint32_t kinds, PfIntVec *rows,
 }
 
 /* Every live cone, for the first run of a rule that watches a kind of cone or of
- * row of G. A live row of G lies in a live cone, and such a rule reads the rows of
- * G of its first run through their cones (design §8): the run costs the cones, not
- * the rows of G, which may be many more (every entry of an LMI's matrix). */
-static PfStatus every_cone(PfRun *run, uint32_t watches)
+ * row of G, or of a conic rule that watches a kind of column. A live row of G lies
+ * in a live cone, and such a rule reads the rows of G of its first run through
+ * their cones (design §8): the run costs the cones, not the rows of G, which may be
+ * many more (every entry of an LMI's matrix). The columns of a first run leave out
+ * the empty coordinates of direct cones (first_lines.h), which a conic rule reads
+ * through their cones in the same way. */
+static PfStatus every_cone(PfRun *run, const PfRule *rule)
 {
     const PfWorkspace *ws = run->ws;
+    const uint32_t watches = pf_rule_watches(rule);
+    if (!(watches & (PF_CONE_CHANGES | PF_AFFINE_CHANGES)) &&
+        !(pf_rule_conic(rule) && (watches & PF_COL_CHANGES)))
+        return PF_OK;
     PfStatus status = PF_OK;
-    if (watches & (PF_CONE_CHANGES | PF_AFFINE_CHANGES))
-        for (int32_t k = 0; k < ws->cones.count && status == PF_OK; ++k)
-            if (ws->cones.cone[k].live) status = pf_int_push(&run->cones, k);
+    for (int32_t k = 0; k < ws->cones.count && status == PF_OK; ++k)
+        if (ws->cones.cone[k].live) status = pf_int_push(&run->cones, k);
     return status;
 }
 
+/* The lines a rule is handed. */
+typedef struct
+{
+    const int32_t *rows, *cols;
+    int64_t n_rows, n_cols;
+    bool first;
+} Lines;
+
 /* The lines rule r should look at: what changed in the ways it watches since it
- * last ran or, on its first run, every live line it could receive (rows if it
- * watches a kind of row change, columns if a kind of column change, cones if a
- * kind of cone or row of G change, the rows of G through them), after which it
- * subscribes. */
-static PfStatus gather(PfRun *run, int32_t r)
+ * last ran or, on its first run, every line that can act of each sort whose kinds
+ * of change it watches (rows, columns, and cones, the rows of G through them), in
+ * increasing order, after which it subscribes. The rows and columns of a first run
+ * are the schedule's own lists, handed, not copied. */
+static PfStatus gather(PfRun *run, int32_t r, Lines *lines)
 {
     PfWorkspace *ws = run->ws;
     const uint32_t watches = pf_rule_watches(run->rules[r]);
@@ -82,26 +98,34 @@ static PfStatus gather(PfRun *run, int32_t r)
         if (run->altering[r] >= 0)
             take(run, run->altering[r], alters, &run->altered_rows,
                  &run->altered_cols, &run->altered_cones, &run->altered_affine);
+        *lines = (Lines){run->rows.data, run->cols.data, run->rows.count,
+                         run->cols.count, false};
         return PF_OK;
     }
     run->rows.count = run->cols.count = 0;
     run->altered_rows.count = run->altered_cols.count = 0;
     run->cones.count = run->affine.count = 0;
     run->altered_cones.count = run->altered_affine.count = 0;
+    *lines = (Lines){NULL, NULL, 0, 0, true};
     if (alters)
     {
-        run->memo[r] = calloc((size_t) (ws->n > 0 ? ws->n : 1), 1);
         run->altering[r] = pf_changes_subscribe(&ws->changes, alters);
-        if (!run->memo[r] || run->altering[r] < 0) return PF_NO_MEMORY;
+        if (run->altering[r] < 0) return PF_NO_MEMORY;
     }
     PfStatus status = PF_OK;
     if (watches & PF_ROW_CHANGES)
-        for (int32_t i = 0; i < ws->m && status == PF_OK; ++i)
-            if (pf_ws_row_live(ws, i)) status = pf_int_push(&run->rows, i);
-    if (watches & PF_COL_CHANGES)
-        for (int32_t j = 0; j < ws->n && status == PF_OK; ++j)
-            if (pf_ws_col_live(ws, j)) status = pf_int_push(&run->cols, j);
-    if (status == PF_OK) status = every_cone(run, watches);
+    {
+        status = pf_first_rows(&run->first, ws);
+        lines->rows = run->first.rows.data;
+        lines->n_rows = run->first.rows.count;
+    }
+    if (status == PF_OK && (watches & PF_COL_CHANGES))
+    {
+        status = pf_first_cols(&run->first, ws);
+        lines->cols = run->first.cols.data;
+        lines->n_cols = run->first.cols.count;
+    }
+    if (status == PF_OK) status = every_cone(run, run->rules[r]);
     run->subscriber[r] = pf_changes_subscribe(&ws->changes, watches);
     return run->subscriber[r] < 0 ? PF_NO_MEMORY : status;
 }
@@ -136,8 +160,9 @@ static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
     if (!rule->enabled(run->options) ||
         (run->ws->cones.live == 0 && pf_rule_conic(rule)))
         return PF_OK;
-    PfStatus status = gather(run, r);
-    if (status != PF_OK || (run->rows.count == 0 && run->cols.count == 0 &&
+    Lines lines;
+    PfStatus status = gather(run, r, &lines);
+    if (status != PF_OK || (lines.n_rows == 0 && lines.n_cols == 0 &&
                             run->cones.count == 0 && run->affine.count == 0))
         return status;
     PfRuleStats *stats = &run->stats->rules[r];
@@ -145,23 +170,24 @@ static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
     pf_plans_clear(&run->plans);
     const PfContext ctx = {run->ws,
                            run->options,
-                           run->rows.data,
-                           run->cols.data,
-                           run->rows.count,
-                           run->cols.count,
+                           lines.rows,
+                           lines.cols,
+                           lines.n_rows,
+                           lines.n_cols,
                            &run->plans,
                            run->altered_rows.data,
                            run->altered_cols.data,
                            run->altered_rows.count,
                            run->altered_cols.count,
-                           run->memo[r],
+                           pf_rule_alters(rule) ? &run->memo[r] : NULL,
                            &run->state[r],
                            run->cones.data,
                            run->affine.data,
                            run->altered_affine.data,
                            run->cones.count,
                            run->affine.count,
-                           run->altered_affine.count};
+                           run->altered_affine.count,
+                           lines.first};
     rule->find(&ctx);
     ++stats->calls;
     stats->plans += run->plans.n_plans;
@@ -306,6 +332,7 @@ static void free_run(PfRun *run)
     pf_int_free(&run->affine);
     pf_int_free(&run->altered_cones);
     pf_int_free(&run->altered_affine);
+    pf_first_lines_free(&run->first);
     pf_plans_free(&run->plans);
 }
 
@@ -400,6 +427,14 @@ PfStatus pf_sort_ids(PfIntVec *ids, int32_t bound)
     if (pf_int_reserve(ids, 2 * ids->count) != PF_OK) return PF_NO_MEMORY;
     ids->count = sort_ids(ids->data, ids->count, bound, ids->data + ids->count);
     return PF_OK;
+}
+
+uint8_t *pf_rule_memo(const PfContext *ctx)
+{
+    if (!ctx->memo) return NULL;
+    if (!*ctx->memo)
+        *ctx->memo = calloc((size_t) (ctx->ws->n > 0 ? ctx->ws->n : 1), 1);
+    return *ctx->memo;
 }
 
 PfStatus pf_rows_of_singletons(const PfContext *ctx, PfIntVec *rows)

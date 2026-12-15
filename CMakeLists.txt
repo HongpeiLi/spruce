@@ -63,6 +63,7 @@ set(PREFOS_SOURCES
   src/rules/qp/elimination.c
   src/rules/qp/projection.c
   src/rules/registry.c
+  src/schedule/first_lines.c
   src/schedule/plan.c
   src/schedule/schedule.c
   src/verify/check.c

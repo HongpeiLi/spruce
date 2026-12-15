@@ -185,40 +185,45 @@ static bool seen(uint8_t *mark, int32_t j)
     return before;
 }
 
+/* Screens column j unless `mark` (when given) has it marked already. */
 static void consider(const PfWorkspace *ws, int32_t j, double rows_per_row,
                      uint8_t *mark, Candidate *list, int64_t *count)
 {
-    if (!seen(mark, j) && screen(ws, j, rows_per_row, &list[*count])) ++*count;
+    if (!(mark && seen(mark, j)) && screen(ws, j, rows_per_row, &list[*count]))
+        ++*count;
 }
 
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
     const double rows_per_row = ctx->options->projection_rows;
+    /* The columns of the changed rows, unless every live column that can act is a
+     * candidate already: on the first run (design §9), or when every live column
+     * changed. The lists hold no line twice: the marks are needed only with the
+     * rows' columns. */
+    int64_t live = 0;
+    for (int64_t k = 0; k < ctx->n_cols && !ctx->first; ++k)
+        live += pf_ws_col_live(ws, ctx->cols[k]);
+    const bool rows = !ctx->first && live < ws->live_cols;
     int64_t entries = ctx->n_cols;
-    for (int64_t k = 0; k < ctx->n_rows; ++k)
+    for (int64_t k = 0; k < ctx->n_rows && rows; ++k)
         if (pf_ws_row_live(ws, ctx->rows[k]))
             entries += pf_ws_row_len(ws, ctx->rows[k]);
     if (entries > ws->n) entries = ws->n;
-    uint8_t *mark = calloc((size_t) ws->n / 8 + 1, 1);
+    uint8_t *mark = rows ? calloc((size_t) ws->n / 8 + 1, 1) : NULL;
     Candidate *list =
         malloc((size_t) (entries > 0 ? entries : 1) * sizeof(Candidate));
-    if (!mark || !list)
+    if ((rows && !mark) || !list)
     {
         ctx->plans->failed = true;
         free(mark);
         free(list);
         return;
     }
-    int64_t count = 0, live = 0;
+    int64_t count = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
-    {
-        live += pf_ws_col_live(ws, ctx->cols[k]);
         consider(ws, ctx->cols[k], rows_per_row, mark, list, &count);
-    }
-    /* The columns of the changed rows, unless every live column is a candidate
-     * already, as on the first run (the lists hold no line twice). */
-    for (int64_t k = 0; k < ctx->n_rows && live < ws->live_cols; ++k)
+    for (int64_t k = 0; k < ctx->n_rows && rows; ++k)
     {
         const int32_t i = ctx->rows[k];
         if (!pf_ws_row_live(ws, i)) continue;

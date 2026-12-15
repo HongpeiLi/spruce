@@ -683,14 +683,51 @@ static void clean(Propagation *p)
     p->queued->count = 0;
 }
 
+/* The first of the n rows of `rows` that is promising, of A or (`affine`) of G; n
+ * if none is. */
+static int64_t first_promising(const PfWorkspace *ws, bool affine,
+                               const int32_t *rows, int64_t n)
+{
+    int64_t k = 0;
+    if (affine)
+        while (k < n && !affine_promising(ws, rows[k])) ++k;
+    else
+        while (k < n && !(pf_ws_row_live(ws, rows[k]) && promising(ws, rows[k])))
+            ++k;
+    return k;
+}
+
+/* A call queues the promising candidates, the rows of G of the cones handed whole
+ * after those of the candidates; without one it proposes nothing and takes no
+ * scratch, which a call leaves zero. */
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
+    const bool affine = ws->G.rows > 0 && ws->live_g_rows > 0;
+    PfIntVec whole = {0};
+    if (affine && ctx->n_cones > 0 && rows_of_cones(ctx, &whole) != PF_OK)
+    {
+        pf_int_free(&whole);
+        ctx->plans->failed = true;
+        return;
+    }
+    const int64_t n_affine = affine ? ctx->n_affine_rows : 0;
+    const int64_t from_rows = first_promising(ws, false, ctx->rows, ctx->n_rows),
+                  from_affine =
+                      first_promising(ws, true, ctx->affine_rows, n_affine),
+                  from_whole = first_promising(ws, true, whole.data, whole.count);
+    if (from_rows == ctx->n_rows && from_affine == n_affine &&
+        from_whole == whole.count)
+    {
+        pf_int_free(&whole);
+        return;
+    }
     PfRuleState *own = NULL; /* the scratch of this call, when none is kept */
     State *s = state_of(ws, ctx->state ? ctx->state : &own);
     if (!s)
     {
         if (own) own->release(own);
+        pf_int_free(&whole);
         ctx->plans->failed = true;
         return;
     }
@@ -700,21 +737,18 @@ static void find(const PfContext *ctx)
     p.plans = ctx->plans;
     p.expose = ctx->options->expose_new_bounds != 0.0;
     p.conic = ws->support != NULL;
-    p.affine = ws->G.rows > 0 && ws->live_g_rows > 0;
+    p.affine = affine;
     p.slot = s->slot;
     p.flags = s->flags;
     p.g_flags = s->g_flags;
     p.queued = &s->queued;
-    for (int64_t k = 0; k < ctx->n_rows && !p.failed; ++k)
+    for (int64_t k = from_rows; k < ctx->n_rows && !p.failed; ++k)
         if (pf_ws_row_live(ws, ctx->rows[k]) && promising(ws, ctx->rows[k]))
             queue(&p, ctx->rows[k]);
-    for (int64_t k = 0; p.affine && k < ctx->n_affine_rows && !p.failed; ++k)
+    for (int64_t k = from_affine; k < n_affine && !p.failed; ++k)
         if (affine_promising(ws, ctx->affine_rows[k]))
             queue(&p, -1 - ctx->affine_rows[k]);
-    PfIntVec whole = {0};
-    if (p.affine && ctx->n_cones > 0 && !p.failed)
-        p.failed = rows_of_cones(ctx, &whole) != PF_OK;
-    for (int64_t k = 0; k < whole.count && !p.failed; ++k)
+    for (int64_t k = from_whole; k < whole.count && !p.failed; ++k)
         if (affine_promising(ws, whole.data[k])) queue(&p, -1 - whole.data[k]);
     pf_int_free(&whole);
     run_waves(&p);

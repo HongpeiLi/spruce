@@ -483,6 +483,15 @@ PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
                           PfRuleState **state, PfParallelGroups *groups)
 {
     memset(groups, 0, sizeof(*groups));
+    /* Without an eligible candidate no group holds one. Without an index, the run
+     * makes none: the next makes it as a first run does, from every eligible line,
+     * and finds what this one's would have, as the index holds what the lines say
+     * at every run (on the first run of a problem whose columns are coordinates of
+     * cones, it would cost a pass over every column). */
+    bool eligible_candidate = state && *state;
+    for (int64_t k = 0; k < count && !eligible_candidate; ++k)
+        eligible_candidate = candidates[k] < M->rows && eligible(ws, candidates[k]);
+    if (!eligible_candidate) return PF_OK;
     Index *x = index_of(state, M);
     if (!x) return PF_NO_MEMORY;
     if (++x->run == 0) /* the stamps wrap: clear them */

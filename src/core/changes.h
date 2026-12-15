@@ -34,6 +34,7 @@ typedef enum
     PF_COL_COST,
     PF_COL_LOCKS,
     PF_COL_REMOVED,
+    PF_COL_RELEASED, /* left its direct cone: a coordinate no cone holds now */
     /* cones, direct and affine (design §6.7) */
     PF_CONE_COORDS,  /* its slots changed */
     PF_CONE_REMOVED, /* restricted to nothing, or split */

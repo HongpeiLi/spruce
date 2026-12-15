@@ -768,6 +768,37 @@ static int index_incremental(void)
     return 0;
 }
 
+/* No index without an eligible candidate: a run handed none finds no group and
+ * makes no state; the next, handed an eligible line, makes the index as a first
+ * run does and finds the groups hashing every line finds. rows_candidates' rows,
+ * 1 and 3 multiples of 0 and 2. */
+static int index_lazy(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 3, 3, 1, -1, -2, 2};
+    const double rl[] = {-INFINITY, -INFINITY, -1, -1};
+    const double ru[] = {4, 6, INFINITY, INFINITY};
+    const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {1, 1};
+    test_problem(&f.t, 4, 2, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    PfRuleState *state = NULL;
+    PfParallelGroups kept, fresh;
+    CHECK(pf_parallel_find(f.ws, &f.ws->A, NULL, NULL, 0, test_row_eligible, &state,
+                           &kept) == PF_OK);
+    CHECK(kept.count == 0 && state == NULL);
+    const int32_t third[] = {2};
+    CHECK(pf_parallel_find(f.ws, &f.ws->A, NULL, third, 1, test_row_eligible, &state,
+                           &kept) == PF_OK);
+    CHECK(pf_parallel_find(f.ws, &f.ws->A, NULL, third, 1, test_row_eligible, NULL,
+                           &fresh) == PF_OK);
+    CHECK(state != NULL && kept.count == 1 && same_groups(&kept, &fresh));
+    pf_parallel_groups_free(&kept);
+    pf_parallel_groups_free(&fresh);
+    state->release(state);
+    close_fixture(&f);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -788,5 +819,6 @@ int main(void)
     RUN(presolve_parallel, failures);
     RUN(presolve_infeasible, failures);
     RUN(index_incremental, failures);
+    RUN(index_lazy, failures);
     return failures != 0;
 }

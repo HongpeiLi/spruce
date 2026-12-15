@@ -323,6 +323,7 @@ static int64_t run_rule_with(const Fixture *f, uint8_t *memo, PfRuleState **stat
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
     PfPlans plans = {0};
+    uint8_t *held = memo;
     const PfContext ctx = {f->ws,
                            &options,
                            all_rows,
@@ -334,7 +335,7 @@ static int64_t run_rule_with(const Fixture *f, uint8_t *memo, PfRuleState **stat
                            NULL,
                            n_altered,
                            0,
-                           memo,
+                           &held,
                            state};
     pf_rule_elimination.find(&ctx);
     int64_t count = 0;
@@ -409,6 +410,81 @@ static int rule_screen(void)
     CHECK(run_rule_with(&f, memo, &state, NULL, 0, true, cols, rows) == 0);
     CHECK(run_rule_with(&f, memo, NULL, NULL, 0, true, cols, rows) == 0);
     state->release(state);
+    close_fixture(&f);
+    return 0;
+}
+
+/* The pairs of one run with the memo and state given, every column a candidate as
+ * on a first run (`first`) or not, or none (`none`). */
+static int64_t run_first(const Fixture *f, uint8_t **memo, PfRuleState **state,
+                         bool first, bool none, int32_t *cols, int32_t *rows)
+{
+    PfOptions options;
+    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    int32_t all_rows[T_MAX], all_cols[T_MAX];
+    for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
+    for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
+    PfPlans plans = {0};
+    const PfContext ctx = {.ws = f->ws,
+                           .options = &options,
+                           .rows = all_rows,
+                           .cols = all_cols,
+                           .n_rows = none ? 0 : f->ws->m,
+                           .n_cols = none ? 0 : f->ws->n,
+                           .plans = &plans,
+                           .memo = memo,
+                           .state = state,
+                           .first = first};
+    pf_rule_elimination.find(&ctx);
+    int64_t count = 0;
+    for (int64_t s = 0; s < plans.n_steps; ++s)
+        if (plans.steps[s].kind == PF_STEP_ELIMINATE)
+        {
+            cols[count] = plans.steps[s].a;
+            rows[count++] = plans.steps[s].b;
+        }
+    pf_plans_free(&plans);
+    return count;
+}
+
+/* rule_screen's problem. A first run, handed the columns in increasing order,
+ * screens them as handed and finds the pairs a run handed every line finds. A run
+ * with no column to screen and no state makes neither its state nor its memo. */
+static int rule_first_run(void)
+{
+    Fixture f;
+    double A[8 * 12] = {0};
+    A[0 * 12 + 0] = A[0 * 12 + 1] = A[0 * 12 + 2] = 1;
+    A[1 * 12 + 0] = A[1 * 12 + 3] = A[1 * 12 + 4] = 1;
+    A[2 * 12 + 3] = A[2 * 12 + 5] = A[2 * 12 + 6] = 1;
+    A[3 * 12 + 5] = A[3 * 12 + 6] = 1;
+    A[4 * 12 + 7] = A[4 * 12 + 2] = A[4 * 12 + 8] = 1;
+    A[5 * 12 + 7] = 1, A[5 * 12 + 8] = -1;
+    A[6 * 12 + 9] = A[6 * 12 + 10] = A[6 * 12 + 11] = 1;
+    A[7 * 12 + 9] = 1, A[7 * 12 + 10] = 200;
+    const double rl[] = {1, -INFINITY, 0, -INFINITY, 0, -INFINITY, 0, -INFINITY};
+    const double ru[] = {1, 5, 0, 2, 0, 1, 0, 1};
+    double cl[12], cu[12], c[12] = {0};
+    for (int32_t j = 0; j < 12; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
+    cl[9] = 0, cu[9] = 1;
+    test_problem(&f.t, 8, 12, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    int32_t cols[T_MAX], rows[T_MAX], first_cols[T_MAX], first_rows[T_MAX];
+    uint8_t *memo = NULL;
+    PfRuleState *state = NULL;
+    CHECK(run_first(&f, &memo, &state, false, true, cols, rows) == 0);
+    CHECK(memo == NULL && state == NULL);
+    CHECK(run_first(&f, &memo, &state, true, false, first_cols, first_rows) == 3);
+    CHECK(memo != NULL && state != NULL);
+    uint8_t *other = NULL;
+    CHECK(run_first(&f, &other, NULL, false, false, cols, rows) == 3);
+    for (int t = 0; t < 3; ++t)
+        CHECK(cols[t] == first_cols[t] && rows[t] == first_rows[t]);
+    CHECK(run_first(&f, &memo, &state, false, true, cols, rows) == 1);
+    CHECK(cols[0] == 9 && rows[0] == 6);
+    state->release(state);
+    free(memo);
+    free(other);
     close_fixture(&f);
     return 0;
 }
@@ -547,9 +623,10 @@ static int64_t run_fill(const Fixture *f, double rate, double budget, uint8_t *m
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
     *plans = (PfPlans){0};
+    uint8_t *held = memo;
     const PfContext ctx = {f->ws,    &options, all_rows, all_cols, f->ws->m,
                            f->ws->n, plans,    NULL,     NULL,     0,
-                           0,        memo,     NULL};
+                           0,        &held,    NULL};
     pf_rule_elimination_with_fill.find(&ctx);
     int64_t count = 0;
     for (int64_t s = 0; s < plans->n_steps; ++s)
@@ -1059,6 +1136,7 @@ int main(void)
     RUN(fill_in_q, failures);
     RUN(stale_plans, failures);
     RUN(rule_screen, failures);
+    RUN(rule_first_run, failures);
     RUN(rule_order, failures);
     RUN(rule_memo, failures);
     RUN(rule_loose, failures);

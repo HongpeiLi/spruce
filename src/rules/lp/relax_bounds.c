@@ -250,46 +250,79 @@ static bool enabled(const PfOptions *o)
     return o->relax_bounds != 0.0;
 }
 
-/* The relaxable candidates, shortest first and in increasing order on ties: a
- * counting sort by length. Returns their number, or -1 without memory. */
-static int64_t shortest_first(const PfContext *ctx, int32_t *order)
+/* The relaxable candidates, shortest first and in increasing order on ties: the
+ * candidates in increasing order (sorted, unless they come so, as on the first
+ * run), then a stable counting sort by length. Returns their number, in *order,
+ * which the caller frees, or -1 without memory. The run so costs its candidates
+ * and the rows, not the columns. */
+static int64_t shortest_first(const PfContext *ctx, int32_t **order)
 {
     const PfWorkspace *ws = ctx->ws;
-    uint8_t *candidate = calloc((size_t) (ws->n > 0 ? ws->n : 1), 1);
-    int64_t *start = calloc((size_t) ws->m + 2, sizeof(int64_t)); /* by length */
-    int64_t count = -1;
-    if (candidate && start)
+    PfIntVec relax = {0};
+    bool increasing = true;
+    *order = NULL;
+    for (int64_t k = 0; k < ctx->n_cols; ++k)
     {
-        for (int64_t k = 0; k < ctx->n_cols; ++k)
-            candidate[ctx->cols[k]] = relaxable(ws, ctx->cols[k]);
-        for (int32_t j = 0; j < ws->n; ++j)
-            if (candidate[j]) ++start[pf_ws_col_len(ws, j) + 1];
-        for (int32_t len = 0; len <= ws->m; ++len) start[len + 1] += start[len];
-        count = start[ws->m + 1];
-        for (int32_t j = 0; j < ws->n; ++j)
-            if (candidate[j]) order[start[pf_ws_col_len(ws, j)]++] = j;
+        const int32_t j = ctx->cols[k];
+        if (!relaxable(ws, j)) continue;
+        increasing =
+            increasing && (relax.count == 0 || relax.data[relax.count - 1] < j);
+        if (pf_int_push(&relax, j) != PF_OK)
+        {
+            pf_int_free(&relax);
+            return -1;
+        }
     }
-    free(candidate);
+    if (!increasing && pf_sort_ids(&relax, ws->n) != PF_OK)
+    {
+        pf_int_free(&relax);
+        return -1;
+    }
+    const int64_t count = relax.count;
+    int64_t *start = count > 0 ? calloc((size_t) ws->m + 2, sizeof(int64_t)) : NULL;
+    *order = count > 0 ? malloc((size_t) count * sizeof(int32_t)) : NULL;
+    if (count > 0 && (!start || !*order))
+    {
+        free(start);
+        free(*order);
+        *order = NULL;
+        pf_int_free(&relax);
+        return -1;
+    }
+    for (int64_t k = 0; k < count; ++k)
+        ++start[pf_ws_col_len(ws, relax.data[k]) + 1];
+    for (int32_t len = 0; count > 0 && len <= ws->m; ++len)
+        start[len + 1] += start[len];
+    for (int64_t k = 0; k < count; ++k)
+    {
+        const int32_t j = relax.data[k];
+        (*order)[start[pf_ws_col_len(ws, j)]++] = j;
+    }
     free(start);
+    pf_int_free(&relax);
     return count;
 }
 
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
+    int32_t *order;
+    const int64_t count = shortest_first(ctx, &order);
+    if (count <= 0)
+    {
+        if (count < 0) ctx->plans->failed = true;
+        return;
+    }
     const size_t m = (size_t) (ws->m > 0 ? ws->m : 1);
     const size_t n = (size_t) (ws->n > 0 ? ws->n : 1);
     Relaxation r = {ws, malloc(m * sizeof(PfActivity)), calloc(n, 1), calloc(n, 1),
                     calloc(2 * m, sizeof(int32_t))};
-    int32_t *order = malloc(n * sizeof(int32_t));
-    const int64_t count = r.act && r.removed && r.needed && r.proved && order
-                              ? shortest_first(ctx, order)
-                              : -1;
-    if (count < 0)
+    const bool made = r.act && r.removed && r.needed && r.proved;
+    if (!made)
         ctx->plans->failed = true;
     else
         memcpy(r.act, ws->act, (size_t) ws->m * sizeof(PfActivity));
-    for (int64_t k = 0; k < count; ++k)
+    for (int64_t k = 0; made && k < count; ++k)
     {
         const int32_t j = order[k];
         Proof proof[2];

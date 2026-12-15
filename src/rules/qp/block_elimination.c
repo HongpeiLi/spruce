@@ -286,12 +286,19 @@ static int by_index(const void *x, const void *y)
 }
 
 /* The columns that changed and those of the rows that changed (none more when
- * every live column changed, as on the first run), each once and in increasing
- * order, screened: the list sorted, or, when it holds more than a sixteenth of
- * the columns, the marks scanned. */
+ * every live column changed), each once and in increasing order, screened: on the
+ * first run the columns as handed, which are every one that can act and so
+ * ordered (design §9); otherwise the list sorted, or, when it holds more than a
+ * sixteenth of the columns, the marks scanned. */
 static bool screen_candidates(Scan *s, const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
+    if (ctx->first)
+    {
+        bool ok = true;
+        for (int64_t k = 0; k < ctx->n_cols && ok; ++k) ok = screen(s, ctx->cols[k]);
+        return ok;
+    }
     int64_t entries = ctx->n_cols, live = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
         live += pf_ws_col_live(ws, ctx->cols[k]);
