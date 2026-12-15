@@ -781,6 +781,25 @@ static PfStatus sweep_rows(const PfMatrix *A, const PfMatrix *T,
     return status;
 }
 
+/* The row starts of keyed output, once the rows are copied: output row key[t] ends
+ * at ends[t], and the rows between are empty. Written apart from the copy, as one
+ * stream of stores: interleaved with it, as when every coordinate of a large cone
+ * has its row, each copied row's reads waited behind the stores (maxG60 in LMI
+ * form: 24.5M row starts for 7,000 rows, 3.8 ms against 1.8 ms apart). */
+static void spread_starts(const int32_t *key, const int64_t *ends, int32_t count,
+                          int32_t rows, int64_t *row_start)
+{
+    int64_t end = 0;
+    int32_t r = 0; /* the output rows written */
+    for (int32_t t = 0; t < count; ++t)
+    {
+        for (; r < key[t]; ++r) row_start[r + 1] = end;
+        end = ends[t];
+        row_start[++r] = end;
+    }
+    for (; r < rows; ++r) row_start[r + 1] = end;
+}
+
 /* Output rows: row key[t] (t itself without keys) of the `rows` is row row_of[t] of
  * A, the others empty. One pass copies the rows as they lie; the rows it leaves out
  * of column order are then sorted one by one, or written again in one sweep over T
@@ -793,29 +812,36 @@ static PfStatus rows_to_csr(const PfMatrix *A, const PfMatrix *T,
     PfStatus status = allocate_csr(out, rows, cols, A->nnz);
     if (status != PF_OK) return status;
     int32_t *unsorted = allocate(count, sizeof(int32_t));
-    if (!unsorted)
+    /* where each row ends: its row start, without keys */
+    int64_t *ends = key ? allocate(count, sizeof(int64_t)) : out->row_start + 1;
+    if (!unsorted || !ends)
     {
+        free(unsorted);
+        if (key) free(ends);
         pf_csr_destroy(out);
         return PF_NO_MEMORY;
     }
     int64_t at = 0, longest = 0, work = 0;
-    int32_t n_unsorted = 0, r = 0; /* the output rows written */
+    int32_t n_unsorted = 0;
     out->row_start[0] = 0;
     for (int32_t t = 0; t < count; ++t)
     {
-        const int32_t to = key ? key[t] : t;
-        for (; r < to; ++r) out->row_start[r + 1] = at;
+        const int32_t to = key ? key[t] : t; /* its output row */
         const int64_t first = at;
         bool sorted;
         at = row_to_csr(A, row_of[t], col_map, upper ? to : 0, out, at, &sorted);
-        out->row_start[++r] = at;
+        ends[t] = at;
         if (sorted) continue;
         unsorted[n_unsorted++] = t;
         longest = at - first > longest ? at - first : longest;
         work += sort_work(at - first);
     }
-    for (; r < rows; ++r) out->row_start[r + 1] = at;
     out->nnz = at;
+    if (key)
+    {
+        spread_starts(key, ends, count, rows, out->row_start);
+        free(ends);
+    }
     const int64_t sweep = T->nnz + T->rows + A->rows + cols;
     if (n_unsorted > 0)
         status = work > sweep ? sweep_rows(A, T, row_of, key, unsorted, n_unsorted,
