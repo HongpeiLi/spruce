@@ -30,4 +30,13 @@ void pf_factor_point(const PfCsr *R, const double *D, const double *h,
 void pf_derive_z(const PfModel *model, PreFOSRecovery kind, const double *x,
                  const double *y, const double *affine_z, double *z);
 
+/* The returned z (design §7, *Where the residual goes*): on entry the normals the
+ * replay carries. Column j keeps its z_j when its stationarity residual r_j = (grad
+ * f(x) + A'y + G'affine_z)_j + z_j is within `tolerance` at the scale of its terms,
+ * max(1, sum of their magnitudes and |z_j|), and takes pf_derive_z's otherwise; a
+ * Farkas certificate takes pf_derive_z's z. `work` holds 2 n doubles. */
+void pf_return_z(const PfModel *model, PreFOSRecovery kind, double tolerance,
+                 const double *x, const double *y, const double *affine_z, double *z,
+                 double *work);
+
 #endif

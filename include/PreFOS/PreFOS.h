@@ -161,7 +161,10 @@ extern "C"
     PREFOS_API const PreFOSProblem *prefos_reduced(const PreFOSPresolver *presolver);
 
     /* Frees the reduced problem after the caller has copied it; recovery stays
-     * available. */
+     * available. What recovery may read of it (the free columns' system, design
+     * §10) is kept first; without memory for that, the reduced problem stays, as if
+     * not released (prefos_reduced still returns it), until prefos_presolve or
+     * prefos_free. */
     PREFOS_API void prefos_release_reduced(PreFOSPresolver *presolver);
 
     /* Where the reduced problem comes from: columns[k] is the input column of
@@ -241,7 +244,7 @@ extern "C"
          * max(1, |z_j|) for a column, ||dz_K||_2 / max(1, max |z_K|) for a cone; the
          * change is refused when it exceeds the request's tolerance */
         double move;
-        double seconds;
+        double seconds; /* the correction's, the build of its system included */
     } PreFOSFreeReport;
 
     typedef struct
@@ -254,7 +257,10 @@ extern "C"
         int face_normals;
         /* feasibility tolerance of the reduced point: the scale at which an inverse
          * judges what the reduced point leaves, such as whether the repair of a
-         * multiplier after a face exists (design §10) */
+         * multiplier after a face exists (design §10), and at which PRIMAL_DUAL
+         * returns a column's z as given, its stationarity residual within the
+         * tolerance at the scale of its terms, rather than derived from
+         * stationarity (design §7) */
         double tolerance;
         /* Nonzero, for PRIMAL_DUAL: before the replay, change the reduced y on the
          * equality rows, and the inequality rows x meets within `tolerance`, by the

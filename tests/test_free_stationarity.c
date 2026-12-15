@@ -119,8 +119,11 @@ static int lp_exact(void)
     CHECK(p && prefos_reduced(p)->n == 4 && prefos_reduced(p)->A.rows == 3);
     const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 10.0, LP_X, LP_Y, LP_Z);
     const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    const Recovered plain = recover(p, PREFOS_PRIMAL_DUAL, 0, 0.1, LP_X, LP_Y, LP_Z);
     CHECK(off.status == PREFOS_OK && on.status == PREFOS_OK);
-    CHECK(near(off.z[0], -1.5, 1e-15) && near(off.z[1], 2.5, 1e-15)); /* r_F */
+    /* r_F stays in stationarity within the tolerance, and goes into z beyond it */
+    CHECK(off.z[0] == 0.0 && off.z[1] == 0.0);
+    CHECK(near(plain.z[0], -1.5, 1e-15) && near(plain.z[1], 2.5, 1e-15));
     const double dy[] = {-11.0 / 6.0, 13.0 / 6.0, 1.0 / 3.0};
     for (int i = 0; i < 3; ++i) CHECK(near(on.y[i], LP_Y[i] + dy[i], 1e-14));
     CHECK(fabs(on.z[0]) <= 1e-15 && fabs(on.z[1]) <= 1e-15);
@@ -137,19 +140,47 @@ static int lp_exact(void)
     return 0;
 }
 
-/* The same with the reduced problem released: the system outlives it. */
+/* Two reports alike but for their time. */
+static bool same_report(const PreFOSFreeReport *a, const PreFOSFreeReport *b)
+{
+    return a->columns == b->columns && a->rows == b->rows &&
+           a->iterations == b->iterations && a->applied == b->applied &&
+           a->refused == b->refused && a->residual == b->residual &&
+           a->residual_after == b->residual_after && a->step == b->step &&
+           a->move == b->move;
+}
+
+/* The same with the reduced problem released, before any recovery or after one,
+ * twice, and presolved again: a request reads the system the release kept, which
+ * the next presolve drops, and recovers what it would from the reduced problem. */
 static int lp_released(void)
 {
     TestProblem t;
     lp(&t, 0);
-    PreFOSPresolver *p = bare(&t.p, 0);
-    CHECK(p);
-    const Recovered before =
-        recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    PreFOSPresolver *held = bare(&t.p, 0), *p = bare(&t.p, 0);
+    CHECK(held && p);
+    const Recovered reference =
+        recover(held, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(reference.status == PREFOS_OK && reference.report.applied);
     prefos_release_reduced(p);
-    const Recovered after =
+    CHECK(prefos_reduced(p) == NULL);
+    const Recovered first =
         recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
-    CHECK(before.report.applied && same(&before, &after, 4, 3));
+    CHECK(same(&reference, &first, 4, 3));
+    CHECK(same_report(&reference.report, &first.report));
+    prefos_release_reduced(p);
+    const Recovered again =
+        recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(same(&reference, &again, 4, 3));
+    CHECK(prefos_presolve(p) == PREFOS_OK && prefos_reduced(p) != NULL);
+    const Recovered presolved =
+        recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(same(&reference, &presolved, 4, 3));
+    prefos_release_reduced(held);
+    const Recovered after =
+        recover(held, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(same(&reference, &after, 4, 3));
+    prefos_free(held);
     prefos_free(p);
     return 0;
 }
@@ -243,7 +274,9 @@ static int rank_deficient(void)
     const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 1.0, x, y, z);
     CHECK(on.status == PREFOS_OK && on.report.applied);
     CHECK(near(on.y[0], -0.4, 1e-14) && near(on.y[1], -0.8, 1e-14));
-    CHECK(near(on.z[0], 1.0, 1e-14) && near(on.z[1], -1.0, 1e-14));
+    /* what A_F cannot reach, (-1, 1), is within the tolerance at its scale (3 and
+     * 5): it stays in stationarity, z_F as the correction set it */
+    CHECK(on.z[0] == 0.0 && on.z[1] == 0.0);
     CHECK(on.report.residual == 3.0 && near(on.report.residual_after, 1.0, 1e-14));
     CHECK(near(on.report.move, 0.4, 1e-14)); /* z_2 moves by -(dy0 - dy1) */
     CHECK(on.report.iterations <= 2);
@@ -277,13 +310,18 @@ static int qp_exact(void)
     const double z[] = {0, 0, -0.3, -0.1};
     const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 0.5, x, y, z);
     const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.5, x, y, z);
+    const Recovered plain = recover(p, PREFOS_PRIMAL_DUAL, 0, 1e-9, x, y, z);
     CHECK(off.status == PREFOS_OK && on.status == PREFOS_OK && on.report.applied);
     CHECK(on.report.columns == 2 && on.report.rows == 2);
-    CHECK(fabs(off.z[0]) > 0.1 || fabs(off.z[1]) > 0.1);
+    CHECK(fabs(plain.z[0]) > 0.1 || fabs(plain.z[1]) > 0.1); /* r_F, beyond 1e-9 */
     CHECK(fabs(on.z[0]) <= 1e-14 && fabs(on.z[1]) <= 1e-14);
     CHECK(on.report.residual_after <= 1e-14);
     CHECK(on.y[2] == off.y[2]); /* x leaves the inequality row slack: y stays */
     for (int j = 0; j < 5; ++j) CHECK(on.x[j] == off.x[j]);
+    /* released before recovering: the kept system holds Q's and R's parts */
+    prefos_release_reduced(p);
+    const Recovered released = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.5, x, y, z);
+    CHECK(same(&on, &released, 5, 3) && same_report(&on.report, &released.report));
     prefos_free(p);
     return 0;
 }
@@ -317,6 +355,35 @@ static int cone_move(void)
     return 0;
 }
 
+/* Where a column's stationarity residual goes (design §7): with an empty tape, the
+ * boxed x0 and x1 inside their bounds miss stationarity by 1e-9 and 1e-4 at y. At
+ * the tolerance 1e-7 x0 keeps the z it was given, 0, and its residual, at the scale
+ * of its terms (|c0| + |y0| + |y2| = 2.4); x1's residual, beyond it, goes into z1
+ * (and so x2's and x3's, 1e-9 and 1e-4 with their bounds active).
+ * At the tolerance 0 every residual goes into z, and a Farkas certificate's z is
+ * derived whatever the tolerance. */
+static int residual_placement(void)
+{
+    TestProblem t;
+    lp(&t, 1);
+    PreFOSPresolver *p = bare(&t.p, 0);
+    CHECK(p);
+    const double y[] = {-1.2 + 1e-9, 1.8 + 1e-4, 0.2}, z[] = {0, 0, -2, -3};
+    const Recovered kept = recover(p, PREFOS_PRIMAL_DUAL, 0, 1e-7, LP_X, y, z);
+    const Recovered derived = recover(p, PREFOS_PRIMAL_DUAL, 0, 0.0, LP_X, y, z);
+    CHECK(kept.status == PREFOS_OK && derived.status == PREFOS_OK);
+    CHECK(kept.z[0] == 0.0 && near(kept.z[1], -1e-4, 1e-9));
+    CHECK(near(derived.z[0], -1e-9, 1e-6) && derived.z[1] == kept.z[1]);
+    CHECK(kept.z[2] == -2.0 && near(kept.z[3], -3.0 - 1e-4, 1e-9)); /* x2 as x0 */
+    for (int i = 0; i < 3; ++i) CHECK(kept.y[i] == y[i] && derived.y[i] == y[i]);
+    const Recovered farkas = recover(p, PREFOS_FARKAS, 0, 1e-7, NULL, y, z);
+    const Recovered farkas0 = recover(p, PREFOS_FARKAS, 0, 0.0, NULL, y, z);
+    CHECK(farkas.status == PREFOS_OK && same(&farkas, &farkas0, 4, 3));
+    CHECK(near(farkas.z[0], 1.0, 1e-8)); /* -(y0 + y2) */
+    prefos_free(p);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -328,5 +395,6 @@ int main(void)
     RUN(rank_deficient, failures);
     RUN(qp_exact, failures);
     RUN(cone_move, failures);
+    RUN(residual_placement, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -13,11 +13,11 @@
 
 #include "core/model.h"
 
-/* What the correction reads of the reduced problem, kept apart from it at the end of
- * the presolve, since the caller may release the reduced problem before recovering:
- * F, the reduced columns with both bounds infinite, in no direct cone and in no row
- * of G; their costs, their rows of Q and their columns of R; and the rows of A that
- * hold an entry of F, split into F and the other columns. Empty when F is. */
+/* What the correction reads of the reduced problem, built by the request that reads
+ * it, or kept apart from the reduced problem when the caller releases it: F, the
+ * reduced columns with both bounds infinite, in no direct cone and in no row of G;
+ * their costs, their rows of Q and their columns of R; and the rows of A that hold
+ * an entry of F, split into F and the other columns. Empty when F is. */
 typedef struct
 {
     int32_t n_free;

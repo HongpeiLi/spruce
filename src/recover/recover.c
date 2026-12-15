@@ -5,6 +5,9 @@
 
 #include "recover.h"
 
+#include "core/numerics.h"
+
+#include <math.h>
 #include <string.h>
 
 static unsigned required(PreFOSRecovery kind)
@@ -131,4 +134,59 @@ void pf_derive_z(const PfModel *model, PreFOSRecovery kind, const double *x,
     if (affine_z && model->G.rows > 0)
         add_transposed(&model->G, model->g_coord, affine_z, z);
     for (int32_t j = 0; j < model->n; ++j) z[j] = -z[j];
+}
+
+/* The magnitudes of the terms of grad f(x) + A'y + G'affine_z per column, each term
+ * as pf_derive_z adds it: D only as a factor. */
+static void term_sizes(const PfModel *model, const double *x, const double *y,
+                       const double *affine_z, double *size)
+{
+    for (int32_t j = 0; j < model->n; ++j) size[j] = fabs(model->c[j]);
+    const PfCsr *Q = &model->Q;
+    for (int32_t i = 0; i < Q->rows; ++i)
+        for (int64_t k = Q->row_start[i]; k < Q->row_start[i + 1]; ++k)
+        {
+            const int32_t j = Q->col[k];
+            size[i] += fabs(Q->val[k] * x[j]);
+            if (j != i) size[j] += fabs(Q->val[k] * x[i]);
+        }
+    const PfCsr *R = &model->R;
+    for (int32_t r = 0; r < R->rows; ++r)
+    {
+        double rx = 0.0;
+        for (int64_t k = R->row_start[r]; k < R->row_start[r + 1]; ++k)
+            rx += R->val[k] * x[R->col[k]];
+        for (int64_t k = R->row_start[r]; k < R->row_start[r + 1]; ++k)
+            size[R->col[k]] += fabs(R->val[k] * model->D[r] * rx);
+    }
+    const PfCsr *A = &model->A;
+    for (int32_t i = 0; i < A->rows; ++i)
+        for (int64_t k = A->row_start[i]; k < A->row_start[i + 1]; ++k)
+            size[A->col[k]] += fabs(A->val[k] * y[i]);
+    const PfCsr *G = &model->G;
+    for (int32_t i = 0; affine_z && i < G->rows; ++i)
+    {
+        const double u = affine_z[model->g_coord ? model->g_coord[i] : i];
+        for (int64_t k = G->row_start[i]; k < G->row_start[i + 1]; ++k)
+            size[G->col[k]] += fabs(G->val[k] * u);
+    }
+}
+
+void pf_return_z(const PfModel *model, PreFOSRecovery kind, double tolerance,
+                 const double *x, const double *y, const double *affine_z, double *z,
+                 double *work)
+{
+    if (kind != PREFOS_PRIMAL_DUAL)
+    {
+        pf_derive_z(model, kind, x, y, affine_z, z);
+        return;
+    }
+    double *derived = work, *size = work + model->n;
+    pf_derive_z(model, kind, x, y, affine_z, derived);
+    term_sizes(model, x, y, affine_z, size);
+    for (int32_t j = 0; j < model->n; ++j)
+    {
+        const double scale = pf_max(1.0, size[j] + fabs(z[j]));
+        if (!(fabs(z[j] - derived[j]) <= tolerance * scale)) z[j] = derived[j];
+    }
 }
