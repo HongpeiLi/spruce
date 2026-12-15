@@ -16,10 +16,13 @@
 
 /* Groups of lines (rows of a matrix) that are multiples of each other. Every group
  * has at least two members, in increasing order; the first is its leader. Groups
- * come in increasing order of their leaders. */
+ * come in increasing order of their leaders. pivot[k] is the pivot of member[k]
+ * (pf_parallel_pivot) as the grouping read it: member k is pivot[k] / pivot[l]
+ * times member l, the ratio the grouping compared them with. */
 typedef struct
 {
     int32_t *member; /* the members of every group, group after group */
+    double *pivot;   /* the pivot of each member */
     int64_t *start;  /* group g is member[start[g]] .. member[start[g + 1] - 1] */
     int64_t count;   /* number of groups */
 } PfParallelGroups;

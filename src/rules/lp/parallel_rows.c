@@ -5,12 +5,13 @@
 
 /* Parallel rows (PSLP's parallel-row explorer). Of a group of rows that are
  * multiples of each other one row r stays, an equality if the group has one. Every
- * other row p, with r = ratio * p, lends r its sides where they are tighter, and
- * goes:
+ * other row p, with r = ratio * p and p = weight * r (the ratios of their pivots,
+ * pivot_r / pivot_p and pivot_p / pivot_r), lends r its sides where they are
+ * tighter, and goes:
  *
  *     side(r, upper, ratio * hi_p, p, ratio)    (ratio * lo_p when ratio < 0)
  *     side(r, lower, ratio * lo_p, p, ratio)    (ratio * hi_p when ratio < 0)
- *     drop_row(p, PARALLEL, r, 1 / ratio)
+ *     drop_row(p, PARALLEL, r, weight)
  *
  * A side that crosses the other side of r proves infeasibility, and so do parallel
  * equalities with different right-hand sides: `side` returns PF_INFEASIBLE.
@@ -21,10 +22,11 @@
  * 20 bits of mantissa, and the hash is the sum of the contributions: multiples of a
  * row hash alike, whatever the order of their entries. Rows are sorted by hash with
  * a radix sort, and rows with equal hashes are compared exactly with
- * pf_proportional, through a position map that holds the leader of their group.
- * Rounding can split a group across hashes only when a scaled coefficient lies
- * within rounding error of a rounding boundary: a missed reduction, never a wrong
- * one.
+ * pf_proportional, through a position map that holds the leader of their group,
+ * as pf_drop_row compares them; the rule compares nothing more, and the primitives
+ * check its plans (propose). Rounding can split a group across hashes only when a
+ * scaled coefficient lies within rounding error of a rounding boundary: a missed
+ * reduction, never a wrong one.
  *
  * Candidates are the rows whose coefficients changed. A group without one was
  * there, unchanged, on an earlier run, so only groups with a candidate are
@@ -169,6 +171,7 @@ static bool multiple_of(const Grouping *g, int32_t q, int32_t leader)
 void pf_parallel_groups_free(PfParallelGroups *groups)
 {
     free(groups->member);
+    free(groups->pivot);
     free(groups->start);
     memset(groups, 0, sizeof(*groups));
 }
@@ -198,12 +201,14 @@ static void group_run(const Grouping *g, const Keyed *run, int64_t size,
         if (taken[t]) continue;
         const int32_t leader = run[t].line;
         const int64_t first = end;
+        out->pivot[end] = g->pivot[leader];
         out->member[end++] = leader;
         pf_matrix_scatter(g->M, leader, g->map);
         for (int64_t u = t + 1; u < size; ++u)
             if (!taken[u] && multiple_of(g, run[u].line, leader))
             {
                 taken[u] = 1;
+                out->pivot[end] = g->pivot[run[u].line];
                 out->member[end++] = run[u].line;
             }
         pf_matrix_gather(g->M, leader, g->map);
@@ -221,8 +226,9 @@ static PfStatus by_leader(const PfParallelGroups *from, Keyed *order, Keyed *scr
 {
     const int64_t count = from->count, members = from->start[count];
     out->member = malloc((size_t) (members > 0 ? members : 1) * sizeof(int32_t));
+    out->pivot = malloc((size_t) (members > 0 ? members : 1) * sizeof(double));
     out->start = malloc((size_t) (count + 1) * sizeof(int64_t));
-    if (!out->member || !out->start) return PF_NO_MEMORY;
+    if (!out->member || !out->pivot || !out->start) return PF_NO_MEMORY;
     for (int64_t g = 0; g < count; ++g)
         order[g] = (Keyed) {(uint32_t) from->member[from->start[g]], (int32_t) g};
     sort_by_key(order, scratch, count);
@@ -233,6 +239,8 @@ static PfStatus by_leader(const PfParallelGroups *from, Keyed *order, Keyed *scr
         const int64_t size = from->start[order[k].line + 1] - first;
         memcpy(out->member + out->start[k], from->member + first,
                (size_t) size * sizeof(int32_t));
+        memcpy(out->pivot + out->start[k], from->pivot + first,
+               (size_t) size * sizeof(double));
         out->start[k + 1] = out->start[k] + size;
     }
     out->count = count;
@@ -259,9 +267,11 @@ PfStatus pf_parallel_groups(const PfMatrix *M, const double *extra,
     Keyed *scratch = malloc((size_t) count * sizeof(Keyed));
     uint8_t *taken = calloc((size_t) count, 1);
     found.member = malloc((size_t) count * sizeof(int32_t));
+    found.pivot = malloc((size_t) count * sizeof(double));
     found.start = malloc((size_t) (count / 2 + 2) * sizeof(int64_t));
     PfStatus status = PF_NO_MEMORY;
-    if (g.pivot && g.map && keyed && scratch && taken && found.member && found.start)
+    if (g.pivot && g.map && keyed && scratch && taken && found.member &&
+        found.pivot && found.start)
     {
         for (int32_t c = 0; c < M->cols; ++c) g.map[c] = -1;
         for (int64_t t = 0; t < count; ++t)
@@ -352,7 +362,8 @@ static bool fit(Index *x, const PfMatrix *M)
     if (lines > x->lines)
     {
         /* sorted and delta: a line once, and the delta an eighth more (rebuilt
-         * beyond); scratch: a run of hashes and the scratch of its sort */
+         * beyond); scratch: a run of hashes and the scratch of its sort, or the
+         * runs of a full pass and the scratch of theirs (group_all) */
         const int64_t had = x->lines, entries = lines + lines / 8 + 16;
         if (!widen((void **) &x->hash, had, lines, sizeof(uint32_t), 0) ||
             !widen((void **) &x->pivot, had, lines, sizeof(double), 0) ||
@@ -461,6 +472,9 @@ static PfStatus group(Index *x, const Grouping *g, Keyed *run, int64_t size,
             realloc(groups->member, (size_t) capacity * sizeof(int32_t));
         if (!member) return PF_NO_MEMORY;
         groups->member = member;
+        double *pivot = realloc(groups->pivot, (size_t) capacity * sizeof(double));
+        if (!pivot) return PF_NO_MEMORY;
+        groups->pivot = pivot;
         *member_capacity = capacity;
     }
     if (groups->count + size / 2 + 2 > *group_capacity)
@@ -474,6 +488,41 @@ static PfStatus group(Index *x, const Grouping *g, Keyed *run, int64_t size,
     memset(x->taken, 0, (size_t) size);
     group_run(g, run, size, x->taken, groups);
     return PF_OK;
+}
+
+/* Groups every run of hashes of the index. The runs are taken in the order of their
+ * first lines, not of their hashes, so that the lines, and the rows they read, come
+ * nearly in order rather than at random. The groups are the same, each found from
+ * its run alone, and they come in the order of their leaders, but for the later
+ * groups of a run that splits, which by_leader then sorts in. The runs, at most half
+ * the lines, are listed in the second half of the scratch and sorted through its
+ * first half, which then holds each run's lines in turn. */
+static PfStatus group_all(Index *x, const PfWorkspace *ws,
+                          bool (*eligible)(const PfWorkspace *ws, int32_t line),
+                          const Grouping *g, PfParallelGroups *groups,
+                          int64_t *member_capacity, int64_t *group_capacity)
+{
+    Keyed *run = x->scratch, *order = x->scratch + x->lines;
+    int64_t runs = 0;
+    for (int64_t b = 0, e; b < x->n_sorted; b = e)
+    {
+        for (e = b + 1; e < x->n_sorted && x->sorted[e].key == x->sorted[b].key;)
+            ++e;
+        if (e - b < 2) continue;
+        order[runs].key = (uint32_t) x->sorted[b].line; /* its first line */
+        order[runs++].line = (int32_t) b;
+    }
+    sort_by_key(order, run, runs);
+    PfStatus status = PF_OK;
+    for (int64_t k = 0; k < runs && status == PF_OK; ++k)
+    {
+        const int64_t b = order[k].line;
+        const int64_t size = collect(x, ws, eligible, x->sorted, x->n_sorted, b,
+                                     x->sorted[b].key, run, 0);
+        status =
+            group(x, g, run, size, true, groups, member_capacity, group_capacity);
+    }
+    return status;
 }
 
 PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
@@ -548,18 +597,8 @@ PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
                         x->run, &ws->nm, x->pivot, x->map};
     Keyed *run = x->scratch; /* a run of hashes, keyed by line */
     if (status == PF_OK && marked > 0 && full)
-    {
-        for (int64_t b = 0, e; b < x->n_sorted && status == PF_OK; b = e)
-        {
-            for (e = b + 1; e < x->n_sorted && x->sorted[e].key == x->sorted[b].key;)
-                ++e;
-            if (e - b < 2) continue;
-            const int64_t size = collect(x, ws, eligible, x->sorted, x->n_sorted, b,
-                                         x->sorted[b].key, run, 0);
-            status = group(x, &g, run, size, true, groups, &member_capacity,
+        status = group_all(x, ws, eligible, &g, groups, &member_capacity,
                            &group_capacity);
-        }
-    }
     else
         for (int64_t k = 0; k < count && status == PF_OK; ++k)
         {
@@ -575,7 +614,12 @@ PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
             status = group(x, &g, run, size, false, groups, &member_capacity,
                            &group_capacity);
         }
-    if (status == PF_OK && groups->count > 1)
+    /* in increasing order of their leaders, as a full pass mostly finds them */
+    bool ordered_already = true;
+    for (int64_t k = 1; status == PF_OK && k < groups->count && ordered_already; ++k)
+        ordered_already =
+            groups->member[groups->start[k - 1]] < groups->member[groups->start[k]];
+    if (status == PF_OK && !ordered_already)
     {
         PfParallelGroups ordered = {0};
         Keyed *order = malloc((size_t) groups->count * sizeof(Keyed));
@@ -642,32 +686,37 @@ static bool tighten(PfPlans *plans, const PfNumerics *nm, int32_t r, int32_t p,
     return !crosses;
 }
 
-/* The row of a group that stays: the first equality, else the first row. */
-static int32_t kept_row(const PfWorkspace *ws, const int32_t *rows, int64_t size)
+/* The row of a group that stays, by its place in the group: the first equality,
+ * else the first row. */
+static int64_t kept_row(const PfWorkspace *ws, const int32_t *rows, int64_t size)
 {
     for (int64_t k = 0; k < size; ++k)
-        if (ws->row_tag[rows[k]] & PF_ROW_EQ) return rows[k];
-    return rows[0];
+        if (ws->row_tag[rows[k]] & PF_ROW_EQ) return k;
+    return 0;
 }
 
-/* `map` is a position map over the columns, all -1. */
-static void propose(const PfContext *ctx, const int32_t *rows, int64_t size,
-                    int32_t *map)
+/* Row r of the group stays and every other row p goes, its sides lent to r where
+ * they are tighter. The plan carries the ratios of the rows' pivots, as the
+ * grouping read them: r = ratio * p for the sides, p = weight * r for the drop. The
+ * grouping compared every member with the leader exactly as pf_drop_row compares p
+ * with r, with this weight, so that the drop's check repeats that comparison when
+ * r leads the group; the primitives check every step themselves, and the rule does
+ * not read the rows again. A step whose check fails (r an equality other than the
+ * leader, or a side whose check, the comparison the other way round, fails at the
+ * boundary of the tolerance) ends its plan, and p stays. */
+static void propose(const PfContext *ctx, const int32_t *rows, const double *pivots,
+                    int64_t size)
 {
     const PfWorkspace *ws = ctx->ws;
-    const int32_t r = kept_row(ws, rows, size);
-    const double pivot = pf_parallel_pivot(&ws->A, r);
+    const int64_t kept = kept_row(ws, rows, size);
+    const int32_t r = rows[kept];
+    const double pivot = pivots[kept];
     Sides sides = {ws->row_lo[r], ws->row_hi[r]};
     for (int64_t k = 0; k < size; ++k)
     {
         const int32_t p = rows[k];
         if (p == r) continue;
-        /* The ratios the primitives receive, checked as they check them. */
-        const double ratio = pivot / pf_parallel_pivot(&ws->A, p);
-        const double back = 1.0 / ratio;
-        if (!pf_matrix_multiple(&ws->A, r, p, ratio, map, &ws->nm) ||
-            !pf_matrix_multiple(&ws->A, p, r, back, map, &ws->nm))
-            continue;
+        const double ratio = pivot / pivots[k], weight = pivots[k] / pivot;
         /* The sides of p in the scale of r, as pf_side computes them. */
         const double hi = ratio * (ratio > 0.0 ? ws->row_hi[p] : ws->row_lo[p]);
         const double lo = ratio * (ratio > 0.0 ? ws->row_lo[p] : ws->row_hi[p]);
@@ -675,8 +724,8 @@ static void propose(const PfContext *ctx, const int32_t *rows, int64_t size,
         const bool feasible =
             tighten(ctx->plans, &ws->nm, r, p, ratio, PF_UPPER, hi, &sides) &&
             tighten(ctx->plans, &ws->nm, r, p, ratio, PF_LOWER, lo, &sides);
-        pf_plan_drop_row(ctx->plans, p, PF_DROP_PARALLEL,
-                         &(PfCombination) {1, &r, &back});
+        const PfCombination proof = {1, &r, &weight};
+        pf_plan_drop_row(ctx->plans, p, PF_DROP_PARALLEL, &proof);
         pf_plan_end(ctx->plans);
         if (!feasible) return; /* the presolve ends at that step */
     }
@@ -692,20 +741,10 @@ static void find(const PfContext *ctx)
         ctx->plans->failed = true;
         return;
     }
-    if (groups.count == 0) return;
-    int32_t *map = malloc((size_t) (ws->n > 0 ? ws->n : 1) * sizeof(int32_t));
-    if (!map)
-    {
-        ctx->plans->failed = true;
-        pf_parallel_groups_free(&groups);
-        return;
-    }
-    for (int32_t j = 0; j < ws->n; ++j) map[j] = -1;
     for (int64_t g = 0; g < groups.count; ++g)
-        propose(ctx, groups.member + groups.start[g],
-                groups.start[g + 1] - groups.start[g], map);
+        propose(ctx, groups.member + groups.start[g], groups.pivot + groups.start[g],
+                groups.start[g + 1] - groups.start[g]);
     pf_parallel_groups_free(&groups);
-    free(map);
 }
 
 const PfRule pf_rule_parallel_rows = {"parallel_rows", PF_MEDIUM,

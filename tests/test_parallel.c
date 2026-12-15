@@ -178,6 +178,35 @@ static int rows_not_parallel(void)
     return 0;
 }
 
+/* The primitives check the plans; the rule does not compare the rows again. Rows
+ * 1 and 2 are each a multiple of row 0, the leader, within the tolerance of
+ * pf_proportional (a relative 64 eps), but not of each other: their coefficients of
+ * x2 differ by a relative 2e-14. The equality, row 1, stays: row 0 goes, and
+ * drop_row refuses row 2, whose comparison with row 1 fails, so that it stays too.
+ *   row 0:  x0 + x1 +           x2 <= 10
+ *   row 1:  x0 + x1 + (1 + 1e-14) x2 = 4
+ *   row 2:  x0 + x1 + (1 - 1e-14) x2 <= 10 */
+static int rows_checked_at_commit(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 1, 1, 1, 1 + 1e-14, 1, 1, 1 - 1e-14};
+    const double rl[] = {-INFINITY, 4, -INFINITY}, ru[] = {10, 4, 10};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
+    test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    const PfNumerics *nm = &f.ws->nm;
+    CHECK(pf_matrix_multiple(&f.ws->A, 1, 0, 1.0, f.ws->scatter, nm) &&
+          pf_matrix_multiple(&f.ws->A, 2, 0, 1.0, f.ws->scatter, nm) &&
+          !pf_matrix_multiple(&f.ws->A, 2, 1, 1.0, f.ws->scatter, nm));
+    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
+    CHECK(out.status == PF_OK && out.plans == 2 && out.steps == 1 &&
+          out.rejected == 1);
+    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 2 && !pf_ws_row_live(f.ws, 0));
+    CHECK(pf_ws_row_live(f.ws, 2) && f.ws->row_hi[2] == 10.0 && f.tape.count == 1);
+    close_fixture(&f);
+    return 0;
+}
+
 /* Candidates: a group is found from any one of its rows, and a group without a
  * candidate is left alone; without a live candidate nothing is found.
  *   row 0:   x0 +  x1 <= 4      row 1:  3x0 + 3x1 <= 6       (row 0 = row 1 / 3)
@@ -378,7 +407,8 @@ static void many_lines(ManyLines *g)
 }
 
 /* The groups of pf_parallel_groups are exactly the classes that comparing every
- * pair of lines finds, in increasing order of their leaders. */
+ * pair of lines finds, in increasing order of their leaders, each member with the
+ * pivot it has. */
 static int groups_many_lines(void)
 {
     static ManyLines g;
@@ -424,6 +454,9 @@ static int groups_many_lines(void)
               (k == 0 || member[0] > groups.member[groups.start[k - 1]]));
         for (int64_t t = 1; t < count; ++t)
             CHECK(cls[member[t]] == cls[member[0]] && member[t] > member[t - 1]);
+        for (int64_t t = 0; t < count; ++t)
+            CHECK(groups.pivot[groups.start[k] + t] ==
+                  pf_parallel_pivot(&M, member[t]));
     }
     /* Perturbed lines found their own classes: line 50 with line 51. */
     CHECK(cls[51] == cls[50] && cls[50] == 50);
@@ -641,13 +674,18 @@ static bool test_column_eligible(const PfWorkspace *ws, int32_t j)
     return pf_ws_col_live(ws, j) && pf_ws_col_len(ws, j) > 0;
 }
 
-static bool same_groups(const PfParallelGroups *a, const PfParallelGroups *b)
+/* The same groups, each member with the pivot it has in M: the index's pivots of
+ * lines it did not hash again are current. */
+static bool same_groups(const PfMatrix *M, const PfParallelGroups *a,
+                        const PfParallelGroups *b)
 {
     if (a->count != b->count) return false;
     for (int64_t g = 0; g <= a->count && a->count > 0; ++g)
         if (a->start[g] != b->start[g]) return false;
     for (int64_t k = 0; a->count > 0 && k < a->start[a->count]; ++k)
-        if (a->member[k] != b->member[k]) return false;
+        if (a->member[k] != b->member[k] || a->pivot[k] != b->pivot[k] ||
+            a->pivot[k] != pf_parallel_pivot(M, a->member[k]))
+            return false;
     return true;
 }
 
@@ -747,7 +785,7 @@ static int index_incremental(void)
                                &rows_state, &kept) == PF_OK);
         CHECK(pf_parallel_find(ws, &ws->A, NULL, row_list, n_rows, test_row_eligible,
                                NULL, &fresh) == PF_OK);
-        CHECK(same_groups(&kept, &fresh));
+        CHECK(same_groups(&ws->A, &kept, &fresh));
         found += kept.count;
         pf_parallel_groups_free(&kept);
         pf_parallel_groups_free(&fresh);
@@ -755,7 +793,7 @@ static int index_incremental(void)
                                test_column_eligible, &cols_state, &kept) == PF_OK);
         CHECK(pf_parallel_find(ws, &ws->AT, ws->c, col_list, n_cols,
                                test_column_eligible, NULL, &fresh) == PF_OK);
-        CHECK(same_groups(&kept, &fresh));
+        CHECK(same_groups(&ws->AT, &kept, &fresh));
         pf_parallel_groups_free(&kept);
         pf_parallel_groups_free(&fresh);
     }
@@ -791,7 +829,7 @@ static int index_lazy(void)
                            &kept) == PF_OK);
     CHECK(pf_parallel_find(f.ws, &f.ws->A, NULL, third, 1, test_row_eligible, NULL,
                            &fresh) == PF_OK);
-    CHECK(state != NULL && kept.count == 1 && same_groups(&kept, &fresh));
+    CHECK(state != NULL && kept.count == 1 && same_groups(&f.ws->A, &kept, &fresh));
     pf_parallel_groups_free(&kept);
     pf_parallel_groups_free(&fresh);
     state->release(state);
@@ -808,6 +846,7 @@ int main(void)
     RUN(rows_both_sides, failures);
     RUN(rows_equalities, failures);
     RUN(rows_not_parallel, failures);
+    RUN(rows_checked_at_commit, failures);
     RUN(rows_candidates, failures);
     RUN(rows_snapping, failures);
     RUN(rows_unsorted, failures);

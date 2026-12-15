@@ -39,17 +39,11 @@ static bool column_eligible(const PfWorkspace *ws, int32_t j)
 
 /* The leader stays. The grouping compared every member with it exactly as pf_merge
  * compares the columns, with this ratio of their pivots, entries and cost alike. */
-static void propose(const PfContext *ctx, const int32_t *cols, int64_t size)
+static void propose(const PfContext *ctx, const int32_t *cols, const double *pivots,
+                    int64_t size)
 {
-    const PfWorkspace *ws = ctx->ws;
-    const int32_t keep = cols[0];
-    const double pivot = pf_parallel_pivot(&ws->AT, keep);
     for (int64_t t = 1; t < size; ++t)
-    {
-        const int32_t drop = cols[t];
-        pf_plan_merge(ctx->plans, keep, drop,
-                      pf_parallel_pivot(&ws->AT, drop) / pivot);
-    }
+        pf_plan_merge(ctx->plans, cols[0], cols[t], pivots[t] / pivots[0]);
 }
 
 static void find(const PfContext *ctx)
@@ -60,7 +54,7 @@ static void find(const PfContext *ctx)
                          ctx->state, &groups) != PF_OK)
         ctx->plans->failed = true;
     for (int64_t g = 0; g < groups.count; ++g)
-        propose(ctx, groups.member + groups.start[g],
+        propose(ctx, groups.member + groups.start[g], groups.pivot + groups.start[g],
                 groups.start[g + 1] - groups.start[g]);
     pf_parallel_groups_free(&groups);
 }

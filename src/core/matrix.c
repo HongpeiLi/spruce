@@ -49,16 +49,23 @@ static PfStatus allocate_storage(PfMatrix *A, int64_t room)
     return PF_OK;
 }
 
-/* Empty rows of the given lengths, each with its room. */
+/* Row i's length: start[i + 1] if `counted`, else start[i + 1] - start[i]. */
+static inline int64_t row_length(const int64_t *start, int32_t i, bool counted)
+{
+    return counted ? start[i + 1] : start[i + 1] - start[i];
+}
+
+/* Empty rows with their room, row i for row_length(start, i, counted) entries. */
 static PfStatus lay_out(PfMatrix *A, int32_t rows, int32_t cols,
-                        const int64_t *length)
+                        const int64_t *start, bool counted)
 {
     memset(A, 0, sizeof(*A));
     A->rows = rows;
     A->cols = cols;
     A->span = allocate(rows, sizeof(PfSpan));
     int64_t room = 0;
-    for (int32_t i = 0; i < rows; ++i) room += room_for(length[i]);
+    for (int32_t i = 0; i < rows; ++i)
+        room += room_for(row_length(start, i, counted));
     if (!A->span || allocate_storage(A, room) != PF_OK)
     {
         pf_matrix_destroy(A);
@@ -66,8 +73,9 @@ static PfStatus lay_out(PfMatrix *A, int32_t rows, int32_t cols,
     }
     for (int32_t i = 0; i < rows; ++i)
     {
-        A->span[i] = (PfSpan) {A->used, A->used, A->used + room_for(length[i])};
-        A->used = A->span[i].limit;
+        A->span[i].start = A->span[i].end = A->used;
+        A->used += room_for(row_length(start, i, counted));
+        A->span[i].limit = A->used;
     }
     return PF_OK;
 }
@@ -485,55 +493,121 @@ done:
     return status;
 }
 
+/* Zero counts for `lines` lines: the entries of line c are counted into
+ * start[c + 1], as lay_out takes them when `counted`. */
+static int64_t *line_starts(int32_t lines)
+{
+    return calloc((size_t) lines + 1, sizeof(int64_t));
+}
+
+/* Appends the twin of every entry of row i of A to its line of T, and tells the
+ * entry where it lies. Rows placed in increasing order leave every line of T in
+ * increasing row order. */
+static inline void place_row(PfMatrix *A, PfMatrix *T, int32_t i)
+{
+    const PfSpan row = A->span[i];
+    for (int64_t p = row.start; p < row.end; ++p)
+    {
+        PfSpan *line = &T->span[A->col[p]];
+        const int64_t q = line->end++;
+        T->col[q] = i;
+        T->val[q] = A->val[p];
+        A->twin[p] = (int32_t) (q - line->start);
+    }
+}
+
+/* The twins of T, once every row of A, each in increasing column order, is placed:
+ * the lines of T in order meet the entries of each row of A in order, the order of
+ * its columns, so that one sequential pass over T counts them out. (Setting them as
+ * the rows are placed adds a third scattered store per entry, which costs more on
+ * wide rows than this pass does.) When T has more lines than entries, as when the
+ * coordinates of a large cone are columns, a pass over the entries of A, each
+ * telling its twin where it lies, costs less than visiting every line. */
+static PfStatus link_twins(const PfMatrix *A, PfMatrix *T)
+{
+    if (T->rows > A->nnz)
+    {
+        for (int32_t i = 0; i < A->rows; ++i)
+            for (int64_t p = A->span[i].start; p < A->span[i].end; ++p)
+                T->twin[T->span[A->col[p]].start + A->twin[p]] =
+                    (int32_t) (p - A->span[i].start);
+        return PF_OK;
+    }
+    int32_t *cursor = calloc((size_t) (A->rows > 0 ? A->rows : 1), sizeof(int32_t));
+    if (!cursor) return PF_NO_MEMORY;
+    for (int32_t c = 0; c < T->rows; ++c)
+        for (int64_t q = T->span[c].start; q < T->span[c].end; ++q)
+            T->twin[q] = cursor[T->col[q]]++;
+    free(cursor);
+    return PF_OK;
+}
+
 PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T)
 {
-    int64_t *count = calloc((size_t) (A->cols > 0 ? A->cols : 1), sizeof(int64_t));
-    if (!count)
+    int64_t *start = line_starts(A->cols);
+    if (!start)
     {
         memset(T, 0, sizeof(*T));
         return PF_NO_MEMORY;
     }
     for (int32_t i = 0; i < A->rows; ++i)
         for (int64_t p = A->span[i].start; p < A->span[i].end; ++p)
-            ++count[A->col[p]];
-    const PfStatus status = lay_out(T, A->cols, A->rows, count);
-    free(count);
+            ++start[A->col[p] + 1];
+    const PfStatus status = lay_out(T, A->cols, A->rows, start, true);
+    free(start);
     if (status != PF_OK) return status;
-    /* Per row of A: its entries whose twins are set. */
-    int32_t *cursor = calloc((size_t) (A->rows > 0 ? A->rows : 1), sizeof(int32_t));
-    if (!cursor)
+    for (int32_t i = 0; i < A->rows; ++i) place_row(A, T, i);
+    T->nnz = A->nnz;
+    if (link_twins(A, T) == PF_OK) return PF_OK;
+    pf_matrix_destroy(T);
+    return PF_NO_MEMORY;
+}
+
+PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr)
+{
+    memset(T, 0, sizeof(*T));
+    int64_t *start = line_starts(csr->cols);
+    if (!start)
     {
-        pf_matrix_destroy(T);
+        memset(A, 0, sizeof(*A));
         return PF_NO_MEMORY;
     }
-    /* Rows of A in increasing order fill the rows of T in increasing order. */
-    for (int32_t i = 0; i < A->rows; ++i)
+    for (int64_t k = 0; k < csr->nnz; ++k) ++start[csr->col[k] + 1];
+    PfStatus status = lay_out(A, csr->rows, csr->cols, csr->row_start, false);
+    if (status == PF_OK) status = lay_out(T, csr->cols, csr->rows, start, true);
+    free(start);
+    if (status != PF_OK)
     {
-        const PfSpan row = A->span[i];
-        for (int64_t p = row.start; p < row.end; ++p)
-        {
-            PfSpan *line = &T->span[A->col[p]];
-            const int64_t q = line->end++;
-            T->col[q] = i;
-            T->val[q] = A->val[p];
-            A->twin[p] = (int32_t) (q - line->start);
-        }
+        pf_matrix_destroy(A);
+        return status;
     }
-    /* The rows of T in order meet the entries of each row of A in order, the
-     * order of its columns: the twins of T come in one sequential pass. */
-    for (int32_t c = 0; c < T->rows; ++c)
-        for (int64_t q = T->span[c].start; q < T->span[c].end; ++q)
-            T->twin[q] = cursor[T->col[q]]++;
-    free(cursor);
-    T->nnz = A->nnz;
-    return PF_OK;
+    /* Row by row: the row into its room, and its entries' twins into their lines;
+     * then the twins of T. */
+    for (int32_t i = 0; i < csr->rows; ++i)
+    {
+        const int64_t from = csr->row_start[i];
+        const int64_t length = csr->row_start[i + 1] - from;
+        PfSpan *row = &A->span[i];
+        row->end = row->start + length;
+        if (length == 0) continue;
+        memcpy(A->col + row->start, csr->col + from,
+               (size_t) length * sizeof(int32_t));
+        memcpy(A->val + row->start, csr->val + from,
+               (size_t) length * sizeof(double));
+        place_row(A, T, i);
+    }
+    A->nnz = T->nnz = csr->nnz;
+    if (link_twins(A, T) == PF_OK) return PF_OK;
+    pf_matrix_destroy(A);
+    pf_matrix_destroy(T);
+    return PF_NO_MEMORY;
 }
 
 PfStatus pf_matrix_from_upper(PfMatrix *Q, int32_t n, const int64_t *row_start,
                               const int32_t *col, const double *val)
 {
-    int64_t *length = calloc((size_t) (n > 0 ? n : 1), sizeof(int64_t));
-    if (!length)
+    int64_t *start = line_starts(n);
+    if (!start)
     {
         memset(Q, 0, sizeof(*Q));
         return PF_NO_MEMORY;
@@ -541,11 +615,11 @@ PfStatus pf_matrix_from_upper(PfMatrix *Q, int32_t n, const int64_t *row_start,
     for (int32_t i = 0; i < n; ++i)
         for (int64_t k = row_start[i]; k < row_start[i + 1]; ++k)
         {
-            ++length[i];
-            length[col[k]] += col[k] != i;
+            ++start[i + 1];
+            start[col[k] + 1] += col[k] != i;
         }
-    const PfStatus status = lay_out(Q, n, n, length);
-    free(length);
+    const PfStatus status = lay_out(Q, n, n, start, true);
+    free(start);
     if (status != PF_OK) return status;
     /* Rows taken in order fill every row in increasing column order. */
     for (int32_t i = 0; i < n; ++i)
@@ -618,90 +692,188 @@ bool pf_matrix_multiple(const PfMatrix *A, int32_t i, int32_t p, double ratio,
 
 /* ---- Output ------------------------------------------------------------- */
 
-/* Room for `rows` output rows holding the rows row_of[0 .. count) of A, whose live
- * entries bound the output so that one pass fills it, and for sorting the longest;
- * NULL buffers when memory runs out. */
-static PfStatus begin_csr(const PfMatrix *A, const int32_t *row_of, int32_t count,
-                          int32_t rows, int32_t cols, PfCsr *out, int32_t **tmp_col,
-                          double **tmp_val)
-{
-    int64_t longest = 0;
-    for (int32_t t = 0; t < count; ++t)
-        if (pf_matrix_len(A, row_of[t]) > longest)
-            longest = pf_matrix_len(A, row_of[t]);
-    *tmp_col = allocate(longest, sizeof(int32_t));
-    *tmp_val = allocate(longest, sizeof(double));
-    if (!*tmp_col || !*tmp_val) return PF_NO_MEMORY;
-    const PfStatus status = allocate_csr(out, rows, cols, A->nnz);
-    if (status == PF_OK) out->row_start[0] = 0;
-    return status;
-}
-
-/* Row i of A into `out` from place `at` on, its columns renumbered, those below
- * `least` dropped, sorted; returns the place after it. */
+/* Row i of A into `out` from place `at` on, its columns renumbered and those below
+ * `least` dropped; returns the place after it, and whether it came out in column
+ * order. */
 static int64_t row_to_csr(const PfMatrix *A, int32_t i, const int32_t *col_map,
-                          int32_t least, PfCsr *out, int64_t at, int32_t *tmp_col,
-                          double *tmp_val)
+                          int32_t least, PfCsr *out, int64_t at, bool *sorted)
 {
     const int64_t first = at;
     const PfSpan span = A->span[i];
-    bool sorted = true;
+    bool in_order = true;
     for (int64_t p = span.start; p < span.end; ++p)
     {
         const int32_t j = col_map[A->col[p]];
         if (j < least) continue;
-        sorted = sorted && (at == first || out->col[at - 1] < j);
+        in_order = in_order && (at == first || out->col[at - 1] < j);
         out->col[at] = j;
         out->val[at++] = A->val[p];
     }
-    if (!sorted)
-        sort_entries(out->col + first, out->val + first, at - first, tmp_col,
-                     tmp_val);
+    *sorted = in_order;
     return at;
 }
 
-PfStatus pf_matrix_to_csr(const PfMatrix *A, const int32_t *row_of, int32_t rows,
-                          const int32_t *col_map, int32_t cols, bool upper,
-                          PfCsr *out)
+/* The comparisons that sorting n entries takes, about: n log2 n. */
+static int64_t sort_work(int64_t n)
 {
-    int32_t *tmp_col;
-    double *tmp_val;
-    PfStatus status =
-        begin_csr(A, row_of, rows, rows, cols, out, &tmp_col, &tmp_val);
-    int64_t at = 0;
-    for (int32_t r = 0; status == PF_OK && r < rows; ++r)
+    int64_t levels = 0;
+    for (int64_t k = 1; k < n; k *= 2) ++levels;
+    return n * levels;
+}
+
+/* The output rows that came out of column order, which `unsorted` lists by their
+ * index t in row_of, each sorted on its own. */
+static PfStatus sort_rows(const int32_t *key, const int32_t *unsorted, int32_t count,
+                          int64_t longest, PfCsr *out)
+{
+    int32_t *tmp_col = allocate(longest, sizeof(int32_t));
+    double *tmp_val = allocate(longest, sizeof(double));
+    const PfStatus status = tmp_col && tmp_val ? PF_OK : PF_NO_MEMORY;
+    for (int32_t u = 0; status == PF_OK && u < count; ++u)
     {
-        at = row_to_csr(A, row_of[r], col_map, upper ? r : 0, out, at, tmp_col,
-                        tmp_val);
-        out->row_start[r + 1] = at;
+        const int32_t r = key ? key[unsorted[u]] : unsorted[u];
+        const int64_t first = out->row_start[r];
+        sort_entries(out->col + first, out->val + first,
+                     out->row_start[r + 1] - first, tmp_col, tmp_val);
     }
-    if (status == PF_OK) out->nnz = at;
     free(tmp_col);
     free(tmp_val);
     return status;
 }
 
-PfStatus pf_matrix_to_csr_keyed(const PfMatrix *A, const int32_t *row_of,
-                                const int32_t *key, int32_t count, int32_t rows,
-                                const int32_t *col_map, int32_t cols, PfCsr *out)
+/* The same rows written again in one sweep over the lines of T, the twin matrix of
+ * A, in the order of their output columns: line j of T holds the entries of column
+ * j, so that each row meets its entries in increasing output column, and every one
+ * of them once. The rows hold the same entries as the copy left them, sorted. */
+static PfStatus sweep_rows(const PfMatrix *A, const PfMatrix *T,
+                           const int32_t *row_of, const int32_t *key,
+                           const int32_t *unsorted, int32_t count,
+                           const int32_t *col_map, int32_t cols, bool upper,
+                           PfCsr *out)
 {
-    int32_t *tmp_col;
-    double *tmp_val;
-    PfStatus status =
-        begin_csr(A, row_of, count, rows, cols, out, &tmp_col, &tmp_val);
-    int64_t at = 0;
-    int32_t r = 0; /* the output rows written */
-    for (int32_t t = 0; status == PF_OK && t < count; ++t)
+    int32_t *slot = allocate(A->rows, sizeof(int32_t)); /* of each row of A, or -1 */
+    int32_t *line = allocate(cols, sizeof(int32_t));    /* of each output column */
+    int64_t *next = allocate(count, sizeof(int64_t));   /* where each slot writes */
+    int32_t *least = allocate(count, sizeof(int32_t));  /* its first column kept */
+    const PfStatus status = slot && line && next && least ? PF_OK : PF_NO_MEMORY;
+    if (status == PF_OK)
     {
-        for (; r < key[t]; ++r) out->row_start[r + 1] = at;
-        at = row_to_csr(A, row_of[t], col_map, 0, out, at, tmp_col, tmp_val);
-        out->row_start[++r] = at;
+        for (int32_t i = 0; i < A->rows; ++i) slot[i] = -1;
+        for (int32_t c = 0; c < cols; ++c) line[c] = -1;
+        for (int32_t j = 0; j < T->rows; ++j)
+            if (col_map[j] >= 0) line[col_map[j]] = j;
+        for (int32_t u = 0; u < count; ++u)
+        {
+            const int32_t r = key ? key[unsorted[u]] : unsorted[u];
+            slot[row_of[unsorted[u]]] = u;
+            next[u] = out->row_start[r];
+            least[u] = upper ? r : 0;
+        }
+        for (int32_t c = 0; c < cols; ++c)
+        {
+            const int32_t j = line[c];
+            if (j < 0) continue;
+            for (int64_t q = T->span[j].start; q < T->span[j].end; ++q)
+            {
+                const int32_t u = slot[T->col[q]];
+                if (u < 0 || c < least[u]) continue;
+                out->col[next[u]] = c;
+                out->val[next[u]++] = T->val[q];
+            }
+        }
     }
-    for (; status == PF_OK && r < rows; ++r) out->row_start[r + 1] = at;
-    if (status == PF_OK) out->nnz = at;
-    free(tmp_col);
-    free(tmp_val);
+    free(slot);
+    free(line);
+    free(next);
+    free(least);
     return status;
+}
+
+/* The row starts of keyed output, once the rows are copied: output row key[t] ends
+ * at ends[t], and the rows between are empty. Written apart from the copy, as one
+ * stream of stores: interleaved with it, as when every coordinate of a large cone
+ * has its row, each copied row's reads waited behind the stores (maxG60 in LMI
+ * form: 24.5M row starts for 7,000 rows, 3.8 ms against 1.8 ms apart). */
+static void spread_starts(const int32_t *key, const int64_t *ends, int32_t count,
+                          int32_t rows, int64_t *row_start)
+{
+    int64_t end = 0;
+    int32_t r = 0; /* the output rows written */
+    for (int32_t t = 0; t < count; ++t)
+    {
+        for (; r < key[t]; ++r) row_start[r + 1] = end;
+        end = ends[t];
+        row_start[++r] = end;
+    }
+    for (; r < rows; ++r) row_start[r + 1] = end;
+}
+
+/* Output rows: row key[t] (t itself without keys) of the `rows` is row row_of[t] of
+ * A, the others empty. One pass copies the rows as they lie; the rows it leaves out
+ * of column order are then sorted one by one, or written again in one sweep over T
+ * when that is less work. */
+static PfStatus rows_to_csr(const PfMatrix *A, const PfMatrix *T,
+                            const int32_t *row_of, const int32_t *key, int32_t count,
+                            int32_t rows, const int32_t *col_map, int32_t cols,
+                            bool upper, PfCsr *out)
+{
+    PfStatus status = allocate_csr(out, rows, cols, A->nnz);
+    if (status != PF_OK) return status;
+    int32_t *unsorted = allocate(count, sizeof(int32_t));
+    /* where each row ends: its row start, without keys */
+    int64_t *ends = key ? allocate(count, sizeof(int64_t)) : out->row_start + 1;
+    if (!unsorted || !ends)
+    {
+        free(unsorted);
+        if (key) free(ends);
+        pf_csr_destroy(out);
+        return PF_NO_MEMORY;
+    }
+    int64_t at = 0, longest = 0, work = 0;
+    int32_t n_unsorted = 0;
+    out->row_start[0] = 0;
+    for (int32_t t = 0; t < count; ++t)
+    {
+        const int32_t to = key ? key[t] : t; /* its output row */
+        const int64_t first = at;
+        bool sorted;
+        at = row_to_csr(A, row_of[t], col_map, upper ? to : 0, out, at, &sorted);
+        ends[t] = at;
+        if (sorted) continue;
+        unsorted[n_unsorted++] = t;
+        longest = at - first > longest ? at - first : longest;
+        work += sort_work(at - first);
+    }
+    out->nnz = at;
+    if (key)
+    {
+        spread_starts(key, ends, count, rows, out->row_start);
+        free(ends);
+    }
+    const int64_t sweep = T->nnz + T->rows + A->rows + cols;
+    if (n_unsorted > 0)
+        status = work > sweep ? sweep_rows(A, T, row_of, key, unsorted, n_unsorted,
+                                           col_map, cols, upper, out)
+                              : sort_rows(key, unsorted, n_unsorted, longest, out);
+    free(unsorted);
+    if (status != PF_OK) pf_csr_destroy(out);
+    return status;
+}
+
+PfStatus pf_matrix_to_csr(const PfMatrix *A, const PfMatrix *T,
+                          const int32_t *row_of, int32_t rows,
+                          const int32_t *col_map, int32_t cols, bool upper,
+                          PfCsr *out)
+{
+    return rows_to_csr(A, T, row_of, NULL, rows, rows, col_map, cols, upper, out);
+}
+
+PfStatus pf_matrix_to_csr_keyed(const PfMatrix *A, const PfMatrix *T,
+                                const int32_t *row_of, const int32_t *key,
+                                int32_t count, int32_t rows, const int32_t *col_map,
+                                int32_t cols, PfCsr *out)
+{
+    return rows_to_csr(A, T, row_of, key, count, rows, col_map, cols, false, out);
 }
 
 void pf_csr_destroy(PfCsr *csr)
