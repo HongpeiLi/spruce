@@ -44,9 +44,10 @@ PfStatus pf_parallel_groups(const PfMatrix *M, const double *extra,
 /* The groups a rule acts on: the groups of all eligible lines of M that hold an
  * eligible candidate. Other groups were there, unchanged, when the rule last ran.
  * The hashes are kept in the rule's state (`state`, or none with NULL): the first
- * run hashes every eligible line, a later one its candidates only, which are all
- * the lines whose entries (or extra coefficient, or eligibility) changed since, and
- * compares only the lines that share a candidate's hash. */
+ * run with an eligible candidate hashes every eligible line, a later one its
+ * candidates only, which are all the lines whose entries (or extra coefficient, or
+ * eligibility) changed since, and compares only the lines that share a candidate's
+ * hash. */
 PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
                           const double *extra, const int32_t *candidates,
                           int64_t count,
