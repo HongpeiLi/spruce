@@ -27,6 +27,7 @@
 
 #include "numerics.h"
 #include "status.h"
+#include "vec.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -140,10 +141,38 @@ int64_t pf_matrix_find(const PfMatrix *M, const PfMatrix *T, int32_t row,
  * `length` (design §6.1). */
 PfStatus pf_matrix_reserve(PfMatrix *M, int32_t row, int64_t length);
 
+/* Ensures that each line lines[k] of M, k < count, can take more[k] entries more
+ * without moving again, as pf_matrix_reserve would one by one, except that the
+ * storage makes room at its end once, before any line moves, for all of them: were
+ * it laid out again for one line (design §6.1), which gives every line the room of
+ * its length, it would take the room of the lines reserved before. The lines are
+ * distinct; a line with more[k] = 0 is left as it is. */
+PfStatus pf_matrix_reserve_lines(PfMatrix *M, int64_t count, const int32_t *lines,
+                                 const int32_t *more);
+
 /* Appends the nonzero entry (row, col), absent from M, to its row, and its twin to
  * line `col` of T. */
 PfStatus pf_matrix_insert(PfMatrix *M, PfMatrix *T, int32_t row, int32_t col,
                           double value);
+
+/* pf_matrix_insert into lines that have the room (pf_matrix_reserve,
+ * pf_matrix_reserve_lines): row `row` of M, and line `col` of T unless the entry
+ * is its own twin (a diagonal entry of Q). */
+static inline void pf_matrix_append(PfMatrix *M, PfMatrix *T, int32_t row,
+                                    int32_t col, double value)
+{
+    const bool own = M == T && row == col;
+    const int64_t p = M->span[row].end++;
+    const int64_t q = own ? p : T->span[col].end++;
+    M->col[p] = col;
+    M->val[p] = value;
+    M->twin[p] = (int32_t) (q - T->span[col].start);
+    T->col[q] = row;
+    T->val[q] = value;
+    T->twin[q] = (int32_t) (p - M->span[row].start);
+    ++M->nnz;
+    T->nnz += !own;
+}
 
 /* Removes the entry at position p of row `row` of M, and its twin. */
 void pf_matrix_remove(PfMatrix *M, PfMatrix *T, int32_t row, int64_t p);
@@ -195,6 +224,123 @@ bool pf_matrix_multiple_of_scattered(const PfMatrix *A, int32_t i, int32_t p,
  * return. */
 bool pf_matrix_multiple(const PfMatrix *A, int32_t i, int32_t p, double ratio,
                         int32_t *map, const PfNumerics *nm);
+
+/* ---- Planned combinations ----------------------------------------------- */
+
+/* A combination, row `target` of M += scale * a source row, is planned before it is
+ * written (design §6.5). The plan reads the target and the source and records what
+ * the combination changes, in the order it changes it; the write then makes those
+ * changes and nothing else, with the room of the target and of the lines of T its
+ * new entries join reserved once. A substitution plans its combinations in its
+ * precondition, which counts their fill from the plan, and writes them when it
+ * commits.
+ *
+ * The order is that of a combination written entry by entry: the source's entries
+ * in their order, each found in the target, which changes in place, loses the entry
+ * when its sum cancels (pf_combine: the row's last entry takes its place, and the
+ * twin leaves its line of T the same way), or gains it at its end and its twin at
+ * the end of its line of T. Every line therefore holds its entries in the order a
+ * combination entry by entry leaves them, and the rules, which read lines in that
+ * order, find what they found before. */
+
+/* The source of a combination: its entries (cols, vals), of which column `skip`,
+ * if it holds it, is left out; and column `zero`, whose entry of the target becomes
+ * 0, at its place among the source's entries if the source holds it, after them
+ * otherwise (the column a substitution eliminates). -1 for neither. */
+typedef struct
+{
+    const int32_t *cols;
+    const double *vals;
+    int64_t len;
+    int32_t skip, zero;
+} PfSource;
+
+/* The magnitudes a combination leaves in its target: the smallest nonzero entry it
+ * writes, and at least the largest entry of the target afterwards (the larger of
+ * the largest it writes and the largest the target held). */
+typedef struct
+{
+    double smallest, largest;
+} PfWritten;
+
+/* One change of an entry of the target: column `col` goes from `old` to `value`
+ * (0: absent); `at` is the entry's offset in the target before the first change of
+ * the target, -1 for an entry it gains. */
+typedef struct
+{
+    int32_t col, at;
+    double old, value;
+} PfEdit;
+
+/* A planned target: its edits, and the most entries it holds while they are
+ * made. */
+typedef struct
+{
+    int32_t row;
+    int64_t first, count;
+    int64_t peak;
+} PfPlannedRow;
+
+/* The combinations of one source into rows of one matrix: the planned targets, in
+ * order, their edits, and the lines of T that gain entries (`cross`), each with the
+ * number it gains (`more`). While the plan is open (pf_combination_begin to
+ * pf_combination_end), `map`, a position map over the columns, holds the place of
+ * each column of the source among its entries. The arrays grow as needed and are
+ * kept for the next plan. */
+typedef struct
+{
+    PfPlannedRow *rows;
+    int64_t n_rows, rows_capacity;
+    PfEdit *edits;
+    int64_t n_edits, edits_capacity;
+    PfSource source;
+    int32_t *map;  /* while open: the source scattered, map[col] = its place */
+    int64_t reach; /* sum of the lengths of the source's lines of T */
+    /* per entry of the source: its line in `cross` (-1: none yet), and its entry's
+     * offset in the target being planned (-1: none) */
+    int32_t *slot, *found;
+    int64_t slot_capacity, found_capacity;
+    PfIntVec cross, more;
+    PfIntVec tails; /* scratch of the write: lines that moved within the target */
+} PfCombinationPlan;
+
+/* Opens a plan of the combinations of `source` into rows of a matrix whose twin
+ * matrix is T, forgetting the last plan: scatters the source into `map`, a position
+ * map over the columns that is all -1, until pf_combination_end. */
+PfStatus pf_combination_begin(PfCombinationPlan *plan, const PfMatrix *T,
+                              const PfSource *source, int32_t *map);
+
+/* Plans one combination into row `target` of M, T its twin matrix, the plan open:
+ * appends the target and its edits, and sets *fill to the change of the target's
+ * length. The target's entries in the source's columns are found in one pass over
+ * the target through the map, or through the shorter of the target and each column
+ * (pf_matrix_find): `way` > 0 the pass, 0 the shorter lines, < 0 whichever costs
+ * less (the pass reads the target once; finding scans at most the source's lines of
+ * T, `reach`). With `written`, also the magnitudes the combination leaves, from the
+ * pass or from one more over the target. M is only read; nothing changes M or T
+ * between the plan and the writes but the writes. */
+PfStatus pf_combination_plan(PfCombinationPlan *plan, const PfMatrix *M,
+                             const PfMatrix *T, int32_t target, double scale,
+                             int way, const PfNumerics *nm, PfWritten *written,
+                             int64_t *fill);
+
+/* Closes the plan: gathers the source out of the map, all -1 again. */
+void pf_combination_end(PfCombinationPlan *plan);
+
+/* Reserves, once, the room the planned targets' new entries take in the lines of
+ * T (pf_matrix_reserve_lines). */
+PfStatus pf_combination_reserve(PfMatrix *T, const PfCombinationPlan *plan);
+
+/* Writes planned target k into M and its twins into T, the room of the lines of T
+ * reserved (pf_combination_reserve): reserves the target's room for its peak, then
+ * makes its edits in order. An edit finds its entry at the offset the plan read,
+ * unless an earlier removal moved the entry, the target's last, into the vacated
+ * place; `moved`, a map over the columns that is all -1, as it is again on return,
+ * holds those offsets meanwhile. Nothing is written when room cannot be had. */
+PfStatus pf_combination_write(PfMatrix *M, PfMatrix *T, PfCombinationPlan *plan,
+                              int64_t k, int32_t *moved);
+
+void pf_combination_free(PfCombinationPlan *plan);
 
 /* ---- Output ------------------------------------------------------------- */
 

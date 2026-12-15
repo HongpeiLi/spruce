@@ -116,17 +116,12 @@ static bool linear_part(PfWorkspace *ws, const Block *b, int64_t *fill)
     {
         const int32_t j = b->col[k], row = b->row[k];
         const double pivot = pf_ws_coef(ws, row, j);
-        const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-        const double *a = pf_matrix_vals(&ws->AT, j);
         *fill -= pf_ws_row_len(ws, row);
-        for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
-        {
-            if (rows[p] == row) continue;
-            PfWritten written = {PF_INF, 0.0};
-            *fill +=
-                pf_ws_combine_fill(ws, rows[p], -a[p] / pivot, row, j, &written);
-            if (written.smallest < ws->nm.tiny * written.largest) return false;
-        }
+        const int64_t combined = pf_ws_plan_rows(
+            ws, row, j, pivot, pf_ws_col_len(ws, j), pf_matrix_cols(&ws->AT, j),
+            pf_matrix_vals(&ws->AT, j), row, ws->nm.tiny);
+        if (combined == INT64_MAX) return false;
+        *fill += combined;
         if (pf_ws_col_affine_len(ws, j) == 0) continue;
         const PfSubstitution u = pf_live_substitution(ws, j, row, pivot);
         const int64_t affine = pf_ws_affine_fill(ws, &u, ws->nm.tiny);

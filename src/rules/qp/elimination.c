@@ -1278,7 +1278,7 @@ static bool settle(const Scan *s, const PfMatrix *M, const PfMatrix *T, int32_t 
 
 /* The change of nnz(A), or of nnz(G), that row r of M (A or G, with its transpose
  * T) undergoes when it takes m->scale times row i and loses x_j, counted from their
- * meeting as pf_ws_combine_fill and pf_ws_affine_fill count it, entry by entry
+ * meeting as pf_ws_plan_rows and pf_ws_affine_fill count it, entry by entry
  * through pf_combine; false, with the count, when it would write an entry below
  * t->tiny times the largest entry of row r afterwards, which pf_eliminate refuses,
  * and t->bar lowered to t->tiny when one below t->fill_tiny times it. The entries

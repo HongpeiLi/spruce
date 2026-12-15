@@ -182,36 +182,12 @@ void pf_ws_add_cost(PfWorkspace *ws, int32_t j, double delta)
 
 /* ---- Coefficients ------------------------------------------------------- */
 
-/* Entry (i, col), at offset k of row i (-1: absent), becomes `value`; either of the
- * two values may be zero. A, A', the activity of row i (unreported) and the locks
- * of the column follow, and the column is reported. `map`, unless NULL, holds row
- * i scattered and follows it: the row's last entry takes the place of a removed
- * one, and an added one comes last. Returns whether the entry changed. */
-static bool set_entry(PfWorkspace *ws, int32_t i, int32_t col, int64_t k,
-                      double value, int32_t *map)
+/* Entry (i, col) changed from `old` to `value`, either of which may be zero: the
+ * activity of row i (unreported) and the locks and cone entries of the column
+ * follow, and the column is reported. */
+static void entry_changed(PfWorkspace *ws, int32_t i, int32_t col, double old,
+                          double value)
 {
-    PfMatrix *A = &ws->A;
-    const int64_t p = A->span[i].start + k;
-    const double old = k >= 0 ? A->val[p] : 0.0;
-    if (old == value) return false;
-    if (value == 0.0)
-    {
-        if (map)
-        {
-            map[A->col[A->span[i].end - 1]] = (int32_t) k;
-            map[col] = -1;
-        }
-        pf_matrix_remove(A, &ws->AT, i, p);
-    }
-    else if (k >= 0)
-        pf_matrix_update(A, &ws->AT, p, value);
-    else if (pf_matrix_insert(A, &ws->AT, i, col, value) != PF_OK)
-    {
-        ws->failed = PF_NO_MEMORY;
-        return false;
-    }
-    else if (map)
-        map[col] = (int32_t) (pf_matrix_len(A, i) - 1);
     const double lo = ws->col_lo[col], hi = ws->col_hi[col];
     const PfColTag tag = ws->col_tag[col];
     if (old != 0.0)
@@ -228,137 +204,126 @@ static bool set_entry(PfWorkspace *ws, int32_t i, int32_t col, int64_t k,
     pf_changes_emit(&ws->changes, PF_COL_LOCKS, col);
     if ((old == 0.0) != (value == 0.0))
         pf_changes_emit(&ws->changes, PF_COL_SIZE, col);
-    return true;
 }
 
 void pf_ws_set_coef(PfWorkspace *ws, int32_t i, int32_t j, double value)
 {
-    const int64_t p = pf_matrix_find(&ws->A, &ws->AT, i, j);
-    const double old = p < 0 ? 0.0 : ws->A.val[p];
-    if (!set_entry(ws, i, j, p < 0 ? -1 : p - ws->A.span[i].start, value, NULL))
+    PfMatrix *A = &ws->A;
+    const int64_t p = pf_matrix_find(A, &ws->AT, i, j);
+    const double old = p < 0 ? 0.0 : A->val[p];
+    if (old == value) return;
+    if (value == 0.0)
+        pf_matrix_remove(A, &ws->AT, i, p);
+    else if (p >= 0)
+        pf_matrix_update(A, &ws->AT, p, value);
+    else if (pf_matrix_insert(A, &ws->AT, i, j, value) != PF_OK)
+    {
+        ws->failed = PF_NO_MEMORY;
         return;
+    }
+    entry_changed(ws, i, j, old, value);
     activity_changed(ws, i, 1);
     pf_coefs_changed(ws, i);
     if ((old == 0.0) != (value == 0.0))
         pf_changes_emit(&ws->changes, PF_ROW_SIZE, i);
 }
 
-/* A combination into row `target`, which finds the target's entries through `map`,
- * the target scattered, or without one through the shorter of the target and each
- * column. */
-typedef struct
-{
-    PfWorkspace *ws;
-    int32_t target;
-    double scale;
-    int32_t *map;
-    int64_t updates; /* entries changed */
-} Combination;
+/* ---- Combinations of rows ------------------------------------------------ */
 
-/* Entry (target, col) += scale * added, or zero for the eliminated column. */
-static void combine_entry(Combination *c, int32_t col, double added, bool eliminated)
+/* Opens ws->rows_plan for combinations with row `source`, `eliminate` leaving the
+ * targets (-1: none). */
+static bool open_plan(PfWorkspace *ws, int32_t source, int32_t eliminate)
 {
-    PfWorkspace *ws = c->ws;
-    int64_t k;
-    if (c->map)
-        k = c->map[col];
-    else
+    const PfSource s = {pf_matrix_cols(&ws->A, source),
+                        pf_matrix_vals(&ws->A, source), pf_ws_row_len(ws, source),
+                        -1, eliminate};
+    if (!ws->failed &&
+        pf_combination_begin(&ws->rows_plan, &ws->AT, &s, ws->scatter) == PF_OK)
+        return true;
+    ws->failed = PF_NO_MEMORY;
+    return false;
+}
+
+int64_t pf_ws_plan_rows(PfWorkspace *ws, int32_t source, int32_t eliminate,
+                        double pivot, int64_t count, const int32_t *rows,
+                        const double *a, int32_t except, double tiny)
+{
+    if (!open_plan(ws, source, eliminate)) return INT64_MAX;
+    int64_t fill = 0;
+    for (int64_t p = 0; p < count && fill != INT64_MAX; ++p)
     {
-        const int64_t p = pf_matrix_find(&ws->A, &ws->AT, c->target, col);
-        k = p < 0 ? -1 : p - ws->A.span[c->target].start;
+        if (rows[p] == except) continue;
+        PfWritten written = {PF_INF, 0.0};
+        int64_t change;
+        if (pf_combination_plan(&ws->rows_plan, &ws->A, &ws->AT, rows[p],
+                                -a[p] / pivot, -1, &ws->nm,
+                                tiny > 0.0 ? &written : NULL, &change) != PF_OK)
+        {
+            ws->failed = PF_NO_MEMORY;
+            fill = INT64_MAX;
+        }
+        else if (written.smallest < tiny * written.largest)
+            fill = INT64_MAX;
+        else
+            fill += change;
     }
-    const double old = k >= 0 ? ws->A.val[ws->A.span[c->target].start + k] : 0.0;
-    const double value =
-        eliminated ? 0.0 : pf_combine(old, c->scale, added, &ws->nm);
-    c->updates += set_entry(ws, c->target, col, k, value, c->map);
+    pf_combination_end(&ws->rows_plan);
+    return fill;
+}
+
+void pf_ws_reserve_rows(PfWorkspace *ws)
+{
+    if (!ws->failed && pf_combination_reserve(&ws->AT, &ws->rows_plan) != PF_OK)
+        ws->failed = PF_NO_MEMORY;
+}
+
+void pf_ws_write_combination(PfWorkspace *ws, int64_t k)
+{
+    PfCombinationPlan *plan = &ws->rows_plan;
+    if (ws->failed) return;
+    if (pf_combination_write(&ws->A, &ws->AT, plan, k, ws->scatter) != PF_OK)
+    {
+        ws->failed = PF_NO_MEMORY;
+        return;
+    }
+    const PfPlannedRow row = plan->rows[k];
+    const PfEdit *edit = plan->edits + row.first;
+    for (int64_t e = 0; e < row.count; ++e)
+        entry_changed(ws, row.row, edit[e].col, edit[e].old, edit[e].value);
+    pf_coefs_changed(ws, row.row);
+    pf_changes_emit(&ws->changes, PF_ROW_SIZE, row.row);
+    activity_changed(ws, row.row, row.count);
+}
+
+/* target += scale * source, planned with the target's entries found as `way` says
+ * (pf_combination_plan), then written. */
+static void combine(PfWorkspace *ws, int32_t target, double scale, int32_t source,
+                    int32_t eliminate, int way)
+{
+    if (!open_plan(ws, source, eliminate)) return;
+    int64_t fill;
+    const PfStatus status = pf_combination_plan(
+        &ws->rows_plan, &ws->A, &ws->AT, target, scale, way, &ws->nm, NULL, &fill);
+    pf_combination_end(&ws->rows_plan);
+    if (status != PF_OK)
+    {
+        ws->failed = PF_NO_MEMORY;
+        return;
+    }
+    pf_ws_reserve_rows(ws);
+    pf_ws_write_combination(ws, 0);
 }
 
 void pf_ws_combine_with(PfWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate, bool by_map)
 {
-    Combination c = {ws, target, scale, by_map ? ws->scatter : NULL, 0};
-    if (c.map) pf_matrix_scatter(&ws->A, target, c.map);
-    bool eliminated = false;
-    for (int64_t q = 0; q < pf_ws_row_len(ws, source); ++q)
-    {
-        /* Through the span: an insertion into the target may repack the storage. */
-        const int64_t at = ws->A.span[source].start + q;
-        const int32_t col = ws->A.col[at];
-        eliminated = eliminated || col == eliminate;
-        combine_entry(&c, col, ws->A.val[at], col == eliminate);
-    }
-    /* The eliminated column goes even when the source lacks it. */
-    if (eliminate >= 0 && !eliminated) combine_entry(&c, eliminate, 0.0, true);
-    if (c.map) pf_matrix_gather(&ws->A, target, c.map);
-    pf_coefs_changed(ws, target);
-    pf_changes_emit(&ws->changes, PF_ROW_SIZE, target);
-    activity_changed(ws, target, c.updates);
-}
-
-/* Whether a position map finds the target's entries more cheaply: scattering the
- * target and gathering it back cost a pass over it each, while finding the entry
- * of a column otherwise scans the shorter of the target and the column. */
-static bool by_map(const PfWorkspace *ws, int32_t target, int32_t source)
-{
-    const int64_t lt = pf_ws_row_len(ws, target), budget = 2 * lt;
-    const int32_t *cols = pf_matrix_cols(&ws->A, source);
-    int64_t scans = 0;
-    for (int64_t k = 0; k < pf_ws_row_len(ws, source) && scans <= budget; ++k)
-    {
-        const int64_t lc = pf_ws_col_len(ws, cols[k]);
-        scans += lc < lt ? lc : lt;
-    }
-    return scans > budget;
+    combine(ws, target, scale, source, eliminate, by_map ? 1 : 0);
 }
 
 void pf_ws_combine_rows(PfWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate)
 {
-    pf_ws_combine_with(ws, target, scale, source, eliminate,
-                       by_map(ws, target, source));
-}
-
-/* The entry of column `col` in the target, as combine_entry finds it. */
-static double target_entry(const Combination *c, int32_t col)
-{
-    const PfWorkspace *ws = c->ws;
-    if (c->map)
-    {
-        const int32_t k = c->map[col];
-        return k >= 0 ? ws->A.val[ws->A.span[c->target].start + k] : 0.0;
-    }
-    return pf_ws_coef(ws, c->target, col);
-}
-
-int64_t pf_ws_combine_fill(PfWorkspace *ws, int32_t target, double scale,
-                           int32_t source, int32_t eliminate, PfWritten *written)
-{
-    Combination c = {ws, target, scale,
-                     by_map(ws, target, source) ? ws->scatter : NULL, 0};
-    if (c.map) pf_matrix_scatter(&ws->A, target, c.map);
-    const int32_t *cols = pf_matrix_cols(&ws->A, source);
-    const double *vals = pf_matrix_vals(&ws->A, source);
-    int64_t fill = 0;
-    bool eliminated = false;
-    for (int64_t q = 0; q < pf_ws_row_len(ws, source); ++q)
-    {
-        const double old = target_entry(&c, cols[q]);
-        const double value =
-            cols[q] == eliminate ? 0.0 : pf_combine(old, scale, vals[q], &ws->nm);
-        eliminated = eliminated || cols[q] == eliminate;
-        fill += (value != 0.0) - (old != 0.0);
-        if (written && value != 0.0 && value != old)
-        {
-            written->smallest = pf_min(written->smallest, fabs(value));
-            written->largest = pf_max(written->largest, fabs(value));
-        }
-    }
-    if (eliminate >= 0 && !eliminated) fill -= target_entry(&c, eliminate) != 0.0;
-    if (c.map) pf_matrix_gather(&ws->A, target, c.map);
-    const double *vals_t = pf_matrix_vals(&ws->A, target);
-    for (int64_t k = 0; written && k < pf_ws_row_len(ws, target); ++k)
-        written->largest = pf_max(written->largest, fabs(vals_t[k]));
-    return fill;
+    combine(ws, target, scale, source, eliminate, -1);
 }
 
 /* ---- Removal ------------------------------------------------------------ */

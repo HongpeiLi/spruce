@@ -182,7 +182,7 @@ static bool admitted(Scan *s, const Pair *p)
 
 /* The change of nnz(A), or nnz(G), that row r of M (A or G) undergoes when it
  * takes `scale` times row i and loses x_j, entry by entry through pf_combine as
- * pf_ws_combine_fill and pf_ws_affine_fill count it; false when it would write an
+ * pf_ws_plan_rows and pf_ws_affine_fill count it; false when it would write an
  * entry below nm.tiny times the largest of row r. */
 static inline bool combination(Scan *s, const PfMatrix *M, int32_t r, int32_t i,
                                int32_t j, double scale, int64_t *fill)

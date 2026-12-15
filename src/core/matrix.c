@@ -205,25 +205,41 @@ PfStatus pf_matrix_reserve(PfMatrix *A, int32_t row, int64_t length)
     return PF_OK;
 }
 
+PfStatus pf_matrix_reserve_lines(PfMatrix *M, int64_t count, const int32_t *lines,
+                                 const int32_t *more)
+{
+    /* The room the lines that lack it take at the end, and the room all of them
+     * would take there: after the storage is laid out again, which gives a line only
+     * the room of its length, any of them may lack it. */
+    int64_t lacking = 0, all = 0;
+    for (int64_t k = 0; k < count; ++k)
+    {
+        if (more[k] <= 0) continue;
+        const PfSpan *span = &M->span[lines[k]];
+        const int64_t length = span->end - span->start + more[k];
+        all += room_for(length);
+        if (span->limit - span->start < length) lacking += room_for(length);
+    }
+    if (lacking == 0) return PF_OK;
+    if (make_room(M, lacking, all) != PF_OK) return PF_NO_MEMORY;
+    /* Each line now grows or moves within the room at the end. */
+    for (int64_t k = 0; k < count; ++k)
+        if (more[k] > 0 &&
+            pf_matrix_reserve(M, lines[k], pf_matrix_len(M, lines[k]) + more[k]) !=
+                PF_OK)
+            return PF_NO_MEMORY;
+    return PF_OK;
+}
+
 PfStatus pf_matrix_insert(PfMatrix *M, PfMatrix *T, int32_t row, int32_t col,
                           double value)
 {
     if (value == 0.0 || !isfinite(value) || col < 0 || col >= M->cols)
         return PF_INVALID;
-    const bool own = own_twin(M, T, row, col); /* one entry */
     if (pf_matrix_reserve(M, row, pf_matrix_len(M, row) + 1) != PF_OK ||
         pf_matrix_reserve(T, col, pf_matrix_len(T, col) + 1) != PF_OK)
         return PF_NO_MEMORY;
-    const int64_t p = M->span[row].end++;
-    const int64_t q = own ? p : T->span[col].end++;
-    M->col[p] = col;
-    M->val[p] = value;
-    M->twin[p] = (int32_t) (q - T->span[col].start);
-    T->col[q] = row;
-    T->val[q] = value;
-    T->twin[q] = (int32_t) (p - M->span[row].start);
-    ++M->nnz;
-    T->nnz += !own;
+    pf_matrix_append(M, T, row, col, value);
     return PF_OK;
 }
 
@@ -723,6 +739,212 @@ bool pf_matrix_multiple(const PfMatrix *A, int32_t i, int32_t p, double ratio,
     const bool multiple = pf_matrix_multiple_of_scattered(A, i, p, ratio, map, nm);
     pf_matrix_gather(A, p, map);
     return multiple;
+}
+
+/* ---- Planned combinations ----------------------------------------------- */
+
+PfStatus pf_combination_begin(PfCombinationPlan *plan, const PfMatrix *T,
+                              const PfSource *source, int32_t *map)
+{
+    plan->n_rows = plan->n_edits = 0;
+    plan->cross.count = plan->more.count = 0;
+    plan->source = *source;
+    plan->map = NULL;
+    plan->reach = 0;
+    const int64_t len = source->len;
+    /* At most one edit per entry of the source, and one for `zero` after them. */
+    if (pf_grow((void **) &plan->slot, &plan->slot_capacity, len, sizeof(int32_t)) !=
+            PF_OK ||
+        pf_grow((void **) &plan->found, &plan->found_capacity, len,
+                sizeof(int32_t)) != PF_OK ||
+        pf_int_reserve(&plan->tails, len + 1) != PF_OK ||
+        pf_int_reserve(&plan->cross, len) != PF_OK ||
+        pf_int_reserve(&plan->more, len) != PF_OK)
+        return PF_NO_MEMORY;
+    for (int64_t q = 0; q < len; ++q)
+    {
+        const int32_t col = source->cols[q];
+        plan->slot[q] = plan->found[q] = -1;
+        if (col == source->skip) continue;
+        map[col] = (int32_t) q;
+        plan->reach += pf_matrix_len(T, col);
+    }
+    plan->map = map;
+    return PF_OK;
+}
+
+void pf_combination_end(PfCombinationPlan *plan)
+{
+    if (!plan->map) return;
+    const PfSource *source = &plan->source;
+    for (int64_t q = 0; q < source->len; ++q) plan->map[source->cols[q]] = -1;
+    plan->map = NULL;
+}
+
+void pf_combination_free(PfCombinationPlan *plan)
+{
+    free(plan->rows);
+    free(plan->edits);
+    free(plan->slot);
+    free(plan->found);
+    pf_int_free(&plan->cross);
+    pf_int_free(&plan->more);
+    pf_int_free(&plan->tails);
+    memset(plan, 0, sizeof(*plan));
+}
+
+/* One pass over the target: the offset of each column of the source in it (found),
+ * and of `zero` when the source lacks it; with `written`, its largest entry.
+ * Returns the offset of `zero`, -1 when absent or in the source. */
+static int64_t scan_target(PfCombinationPlan *plan, const PfMatrix *M,
+                           int32_t target, PfWritten *written)
+{
+    const PfSpan span = M->span[target];
+    const int32_t *cols = M->col + span.start, *map = plan->map;
+    const int32_t zero = plan->source.zero;
+    int64_t zero_at = -1;
+    for (int64_t k = 0; k < span.end - span.start; ++k)
+    {
+        const int32_t q = map[cols[k]];
+        if (q >= 0)
+            plan->found[q] = (int32_t) k;
+        else if (cols[k] == zero)
+            zero_at = k;
+    }
+    if (written)
+        for (int64_t k = span.start; k < span.end; ++k)
+            written->largest = pf_max(written->largest, fabs(M->val[k]));
+    return zero_at;
+}
+
+/* The offset of column `col` in the target, -1 when absent, through the shorter of
+ * the target and the column. */
+static inline int64_t find_in(const PfMatrix *M, const PfMatrix *T, int32_t target,
+                              int32_t col)
+{
+    const int64_t p = pf_matrix_find(M, T, target, col);
+    return p < 0 ? -1 : p - M->span[target].start;
+}
+
+PfStatus pf_combination_plan(PfCombinationPlan *plan, const PfMatrix *M,
+                             const PfMatrix *T, int32_t target, double scale,
+                             int way, const PfNumerics *nm, PfWritten *written,
+                             int64_t *fill)
+{
+    *fill = 0;
+    const PfSource *source = &plan->source;
+    const int64_t length = pf_matrix_len(M, target);
+    if (pf_grow((void **) &plan->rows, &plan->rows_capacity, plan->n_rows + 1,
+                sizeof(PfPlannedRow)) != PF_OK ||
+        pf_grow((void **) &plan->edits, &plan->edits_capacity,
+                plan->n_edits + source->len + 1, sizeof(PfEdit)) != PF_OK)
+        return PF_NO_MEMORY;
+    /* The pass reads the target once; finding scans the shorter of the target and
+     * each line, at most `reach` entries in all. */
+    const bool pass = way > 0 || (way < 0 && plan->reach >= length);
+    const int64_t zero_at = pass ? scan_target(plan, M, target, written) : -2;
+    const double *vals = M->val + M->span[target].start;
+    PfPlannedRow *row = &plan->rows[plan->n_rows++];
+    *row = (PfPlannedRow){target, plan->n_edits, 0, length};
+    PfEdit *edit = plan->edits + plan->n_edits;
+    int64_t count = 0, now = length; /* the target's length as the edits are made */
+    bool zeroed = false;
+    for (int64_t q = 0; q < source->len; ++q)
+    {
+        const int32_t col = source->cols[q];
+        if (col == source->skip) continue;
+        int64_t at;
+        if (pass)
+        {
+            at = plan->found[q];
+            plan->found[q] = -1;
+        }
+        else
+            at = find_in(M, T, target, col);
+        const double old = at >= 0 ? vals[at] : 0.0;
+        const bool zero = col == source->zero;
+        zeroed = zeroed || zero;
+        const double value =
+            zero ? 0.0 : pf_combine(old, scale, source->vals[q], nm);
+        if (written && value != 0.0 && value != old)
+        {
+            written->smallest = pf_min(written->smallest, fabs(value));
+            written->largest = pf_max(written->largest, fabs(value));
+        }
+        if (value == old) continue;
+        edit[count++] = (PfEdit){col, (int32_t) at, old, value};
+        if (old != 0.0 && value != 0.0) continue;
+        if (value == 0.0)
+        {
+            --now;
+            continue;
+        }
+        row->peak = ++now > row->peak ? now : row->peak;
+        /* a new entry: its line of T gains one */
+        if (plan->slot[q] < 0)
+        {
+            plan->slot[q] = (int32_t) plan->cross.count;
+            plan->cross.data[plan->cross.count++] = col;
+            plan->more.data[plan->more.count++] = 0;
+        }
+        ++plan->more.data[plan->slot[q]];
+    }
+    if (source->zero >= 0 && !zeroed)
+    {
+        const int64_t at = pass ? zero_at : find_in(M, T, target, source->zero);
+        if (at >= 0)
+        {
+            edit[count++] = (PfEdit){source->zero, (int32_t) at, vals[at], 0.0};
+            --now;
+        }
+    }
+    for (int64_t k = 0; written && !pass && k < length; ++k)
+        written->largest = pf_max(written->largest, fabs(vals[k]));
+    row->count = count;
+    plan->n_edits += count;
+    *fill = now - length;
+    return PF_OK;
+}
+
+PfStatus pf_combination_reserve(PfMatrix *T, const PfCombinationPlan *plan)
+{
+    return pf_matrix_reserve_lines(T, plan->cross.count, plan->cross.data,
+                                   plan->more.data);
+}
+
+PfStatus pf_combination_write(PfMatrix *M, PfMatrix *T, PfCombinationPlan *plan,
+                              int64_t k, int32_t *moved)
+{
+    const PfPlannedRow row = plan->rows[k];
+    if (pf_matrix_reserve(M, row.row, row.peak) != PF_OK) return PF_NO_MEMORY;
+    const PfEdit *edit = plan->edits + row.first;
+    int32_t *tails = plan->tails.data; /* room for every removal: one per edit */
+    int64_t n_tails = 0;
+    for (int64_t e = 0; e < row.count; ++e)
+    {
+        const int32_t col = edit[e].col;
+        int64_t at = edit[e].at;
+        if (at >= 0 && n_tails > 0 && moved[col] >= 0) at = moved[col];
+        const int64_t start = M->span[row.row].start;
+        if (edit[e].value == 0.0)
+        {
+            /* The last entry takes the vacated place. */
+            const int64_t last = M->span[row.row].end - 1 - start;
+            if (at != last)
+            {
+                const int32_t tail = M->col[start + last];
+                if (moved[tail] < 0) tails[n_tails++] = tail;
+                moved[tail] = (int32_t) at;
+            }
+            pf_matrix_remove(M, T, row.row, start + at);
+        }
+        else if (at >= 0)
+            pf_matrix_update(M, T, start + at, edit[e].value);
+        else
+            pf_matrix_append(M, T, row.row, col, edit[e].value);
+    }
+    for (int64_t t = 0; t < n_tails; ++t) moved[tails[t]] = -1;
+    return PF_OK;
 }
 
 /* ---- Output ------------------------------------------------------------- */

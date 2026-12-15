@@ -104,6 +104,7 @@
 
 #include "substitute.h"
 
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -349,6 +350,17 @@ static PfStatus moved_bounds(const PfWorkspace *ws, int32_t k, double ak, double
 
 /* ---- Fill --------------------------------------------------------------- */
 
+/* What the precondition leaves for the commit to write (design §7): the plans of
+ * the combinations of the row into the other rows of x_j (ws->rows_plan) and into
+ * the rows of G (ws->affine_plan), and the count of the update of Q, with the rows
+ * it adds entries to (ws->quad). Each is made on the workspace as the commit finds
+ * it: nothing the precondition reads changes before the commit writes it. What the
+ * precondition did not make, the commit makes first. */
+typedef struct
+{
+    bool rows, affine, quad;
+} Planned;
+
 /* Whether the change of nnz(A) + nnz(upper triangle of Q) + nnz(G) stays within
  * `limit`. The row goes, or keeps all but x_j; each other row i of x_j, and each
  * row of G that holds it, changes by its combination with the row; Q loses the
@@ -358,11 +370,13 @@ static PfStatus moved_bounds(const PfWorkspace *ws, int32_t k, double ak, double
  * combination is counted, and none may write an entry below `tiny` times the
  * largest entry of its row: a chain of eliminations would otherwise leave rows
  * whose small entries carry less than the tolerance of the row, from which the
- * rules that compare with tolerances draw wrong conclusions. Counting writes only
- * the scratch. */
+ * rules that compare with tolerances draw wrong conclusions. A combination is
+ * counted from its plan, which the commit then writes; counting writes only the
+ * plans and the scratch. */
 static bool change_within(PfWorkspace *ws, int32_t j, int32_t row, int32_t mode,
-                          double pivot, int64_t limit, double tiny)
+                          double pivot, int64_t limit, double tiny, Planned *planned)
 {
+    *planned = (Planned){false, false, false};
     const int64_t len = pf_ws_row_len(ws, row), others = pf_ws_col_len(ws, j) - 1;
     const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
     const int64_t in_g = pf_ws_col_affine_len(ws, j);
@@ -370,23 +384,22 @@ static bool change_within(PfWorkspace *ws, int32_t j, int32_t row, int32_t mode,
     if (!(tiny > 0.0) && in_q == 0 && (others + in_g) * (len - 2) <= budget)
         return true;
     const PfSubstitution u = pf_live_substitution(ws, j, row, pivot);
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    const double *a = pf_matrix_vals(&ws->AT, j);
-    for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
-    {
-        if (rows[p] == row) continue;
-        PfWritten written = {PF_INF, 0.0};
-        budget -= pf_ws_combine_fill(ws, rows[p], -a[p] / pivot, row, j,
-                                     tiny > 0.0 ? &written : NULL);
-        if (written.smallest < tiny * written.largest) return false;
-    }
+    const int64_t fill = pf_ws_plan_rows(ws, row, j, pivot, pf_ws_col_len(ws, j),
+                                         pf_matrix_cols(&ws->AT, j),
+                                         pf_matrix_vals(&ws->AT, j), row, tiny);
+    if (fill == INT64_MAX) return false;
+    budget -= fill;
+    planned->rows = true;
     if (in_g > 0)
     {
         const int64_t affine = pf_ws_affine_fill(ws, &u, tiny);
         if (affine == INT64_MAX) return false;
         budget -= affine;
+        planned->affine = true;
     }
-    return pf_ws_quad_fill(ws, &u, budget) <= budget;
+    /* A count within the budget has walked every pair. */
+    planned->quad = pf_ws_quad_fill(ws, &u, budget) <= budget;
+    return planned->quad;
 }
 
 /* ---- Record, then apply ------------------------------------------------- */
@@ -473,7 +486,7 @@ static PfSubstitution recorded(const SubRecord *s)
 /* The objective along x_j = e_0 + e'x, from the record: c_k += (c_j + q_jj e_0) e_k
  * over the row, c_l += e_0 q_l over q, c0 += c_j e_0 + q_jj e_0^2 / 2; then Q, R
  * and h_R. */
-static void rewrite_objective(PfWorkspace *ws, const SubRecord *s)
+static void rewrite_objective(PfWorkspace *ws, const SubRecord *s, bool counted)
 {
     const double e0 = s->rhs / s->pivot;
     const double gradient = s->qjj != 0.0 ? s->cost + s->qjj * e0 : s->cost;
@@ -489,24 +502,32 @@ static void rewrite_objective(PfWorkspace *ws, const SubRecord *s)
         pf_ws_add_cost(ws, s->partner[p], e0 * s->q[p]);
     if (s->n_q == 0 && s->qjj == 0.0 && s->n_r == 0) return;
     const PfSubstitution u = recorded(s);
-    pf_ws_update_quad(ws, &u);
+    pf_ws_update_quad(ws, &u, counted);
     pf_ws_update_factor(ws, &u);
 }
 
-/* Works from the record, whose arrays stay put while the matrices move. [lo, hi] is
- * the interval of s that the bounds of x_j give; [lower, upper] the bounds of x_k
- * for SUB_MOVED. The combinations take x_j out of the other rows, so that it is left
- * in the row alone: a row that goes takes x_j's entry with it, before x_k takes its
- * new bounds in one pass over the rows that remain. */
-static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
-                  double lower, double upper)
+/* Works from the record, whose arrays stay put while the matrices move, and from
+ * what the precondition planned. [lo, hi] is the interval of s that the bounds of
+ * x_j give; [lower, upper] the bounds of x_k for SUB_MOVED. The combinations take
+ * x_j out of the other rows, so that it is left in the row alone: a row that goes
+ * takes x_j's entry with it, before x_k takes its new bounds in one pass over the
+ * rows that remain. They are written from their plans, made in the order of the
+ * record's rows (change_within, or here), the room of the columns their new entries
+ * join reserved once. */
+static void apply(PfWorkspace *ws, const SubRecord *s, const Planned *planned,
+                  double lo, double hi, double lower, double upper)
 {
-    rewrite_objective(ws, s);
-    for (int64_t p = 0; p < s->n_rows; ++p)
+    rewrite_objective(ws, s, planned->quad);
+    if (!planned->rows)
+        pf_ws_plan_rows(ws, s->row, s->j, s->pivot, s->n_rows, s->in_row,
+                        s->a_in_row, -1, 0.0);
+    pf_ws_reserve_rows(ws);
+    for (int64_t p = 0; p < s->n_rows && !ws->failed; ++p)
     {
         const int32_t i = s->in_row[p];
         const double scale = -s->a_in_row[p] / s->pivot;
-        pf_ws_combine_rows(ws, i, scale, s->row, s->j);
+        assert(ws->rows_plan.rows[p].row == i);
+        pf_ws_write_combination(ws, p);
         if (s->rhs != 0.0) pf_ws_shift_sides(ws, i, scale * s->rhs);
     }
     if (s->n_g > 0)
@@ -522,7 +543,7 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
             memcpy(rows, pf_matrix_cols(&ws->GT, s->j),
                    (size_t) s->n_g * sizeof(int32_t));
             u.row_g = rows;
-            pf_ws_update_affine(ws, &u);
+            pf_ws_update_affine(ws, &u, planned->affine);
         }
         free(rows);
     }
@@ -593,15 +614,15 @@ static bool eliminable(const PfWorkspace *ws, int32_t j, int32_t row, Equation *
 
 /* Records the substitution that the precondition settled, then applies it. */
 static PfStatus commit(PfWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
-                       int32_t mode, double lo, double hi, double lower,
-                       double upper)
+                       const Planned *planned, int32_t mode, double lo, double hi,
+                       double lower, double upper)
 {
     if (ws->tape->failed) return PF_NO_MEMORY;
     record(ws, j, row, eq, mode, lower, upper);
     if (ws->tape->failed) return PF_NO_MEMORY;
     const PfRecord last = pf_tape_record(ws->tape, ws->tape->count - 1);
     const SubRecord s = decode(&last);
-    apply(ws, &s, lo, hi, lower, upper);
+    apply(ws, &s, planned, lo, hi, lower, upper);
     return PF_OK;
 }
 
@@ -621,10 +642,11 @@ static PfStatus substitute(PfWorkspace *ws, int32_t j, int32_t row,
         status = moved_bounds(ws, k, pf_ws_coef(ws, row, k), lo, hi, &lower, &upper);
         if (status != PF_OK) return status;
     }
+    Planned planned;
     if (!change_within(ws, j, row, mode, eq.pivot, fill_limit,
-                       eliminate ? ws->nm.tiny : 0.0))
+                       eliminate ? ws->nm.tiny : 0.0, &planned))
         return ws->failed ? PF_NO_MEMORY : PF_REJECTED;
-    return commit(ws, j, row, &eq, mode, lo, hi, lower, upper);
+    return commit(ws, j, row, &eq, &planned, mode, lo, hi, lower, upper);
 }
 
 PfStatus pf_substitute(PfWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit)
@@ -657,7 +679,10 @@ PfStatus pf_eliminate_settled(PfWorkspace *ws, int32_t j, int32_t row)
     Equation eq;
     if (check(ws, j, row, &eq) != PF_OK || !leaves_nothing(ws, j, row, &eq))
         return PF_REJECTED;
-    return commit(ws, j, row, &eq, SUB_DROPPED, -PF_INF, PF_INF, 0.0, 0.0);
+    /* The block's precondition counted on the workspace before its first member
+     * (eliminate_block.c): each member plans its own writes. */
+    const Planned planned = {false, false, false};
+    return commit(ws, j, row, &eq, &planned, SUB_DROPPED, -PF_INF, PF_INF, 0.0, 0.0);
 }
 
 /* ---- Inverse ------------------------------------------------------------ */
