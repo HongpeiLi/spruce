@@ -903,10 +903,17 @@ static int by_index(const void *x, const void *y)
     return (a > b) - (a < b);
 }
 
-/* Marks column j a candidate and lists it, once. */
+/* Marks column j a candidate and lists it, once, when it is screenable: another is
+ * screened here, as screen would, by moving its generation on (cone coordinates,
+ * most of the columns of the rows of a conic problem, cost no more). */
 static void add_candidate(Scan *s, int32_t j, int64_t *count)
 {
     if (s->col_flag[j] & SEEN) return;
+    if (!screenable(s->ws, j))
+    {
+        ++s->generation[j];
+        return;
+    }
     set_col(s, j, s->col_flag[j] | SEEN);
     s->list[(*count)++] = j;
 }
