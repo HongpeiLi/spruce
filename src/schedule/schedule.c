@@ -21,10 +21,11 @@ typedef struct
     const PfOptions *options;
     const PfRule *const *rules;
     int32_t n_rules;
-    int32_t *subscriber; /* per rule: its subscriber number; -1 before it runs */
-    int32_t *altering;   /* per rule with a memo: the subscriber to them, or -1 */
-    uint8_t **memo;      /* per rule with a memo: its memo once the rule made it */
-    PfRuleState **state; /* per rule: its state, or NULL */
+    int32_t *owner;      /* per rule: the rule whose lines, memo and state it uses */
+    int32_t *subscriber; /* per owner: its subscriber number; -1 before it runs */
+    int32_t *altering;   /* per owner with a memo: the subscriber to them, or -1 */
+    uint8_t **memo;      /* per owner with a memo: its memo once a rule made it */
+    PfRuleState **state; /* per owner: its state, or NULL */
     PfIntVec rows, cols, altered_rows, altered_cols;
     PfIntVec cones, affine, altered_cones, altered_affine;
     PfFirstLines first; /* the rows and columns of first runs */
@@ -85,18 +86,21 @@ typedef struct
  * last ran or, on its first run, every line that can act of each sort whose kinds
  * of change it watches (rows, columns, and cones, the rows of G through them), in
  * increasing order, after which it subscribes. The rows and columns of a first run
- * are the schedule's own lists, handed, not copied. */
+ * are the schedule's own lists, handed, not copied. A rule that shares another's
+ * lines (pf_rule_shares) takes the changes since either ran, through the owner's
+ * subscriptions. */
 static PfStatus gather(PfRun *run, int32_t r, Lines *lines)
 {
     PfWorkspace *ws = run->ws;
     const uint32_t watches = pf_rule_watches(run->rules[r]);
     const uint32_t alters = pf_rule_alters(run->rules[r]);
-    if (run->subscriber[r] >= 0)
+    const int32_t o = run->owner[r];
+    if (run->subscriber[o] >= 0)
     {
-        take(run, run->subscriber[r], watches, &run->rows, &run->cols, &run->cones,
+        take(run, run->subscriber[o], watches, &run->rows, &run->cols, &run->cones,
              &run->affine);
-        if (run->altering[r] >= 0)
-            take(run, run->altering[r], alters, &run->altered_rows,
+        if (run->altering[o] >= 0)
+            take(run, run->altering[o], alters, &run->altered_rows,
                  &run->altered_cols, &run->altered_cones, &run->altered_affine);
         *lines = (Lines){run->rows.data, run->cols.data, run->rows.count,
                          run->cols.count, false};
@@ -109,8 +113,8 @@ static PfStatus gather(PfRun *run, int32_t r, Lines *lines)
     *lines = (Lines){NULL, NULL, 0, 0, true};
     if (alters)
     {
-        run->altering[r] = pf_changes_subscribe(&ws->changes, alters);
-        if (run->altering[r] < 0) return PF_NO_MEMORY;
+        run->altering[o] = pf_changes_subscribe(&ws->changes, alters);
+        if (run->altering[o] < 0) return PF_NO_MEMORY;
     }
     PfStatus status = PF_OK;
     if (watches & PF_ROW_CHANGES)
@@ -126,8 +130,8 @@ static PfStatus gather(PfRun *run, int32_t r, Lines *lines)
         lines->n_cols = run->first.cols.count;
     }
     if (status == PF_OK) status = every_cone(run, run->rules[r]);
-    run->subscriber[r] = pf_changes_subscribe(&ws->changes, watches);
-    return run->subscriber[r] < 0 ? PF_NO_MEMORY : status;
+    run->subscriber[o] = pf_changes_subscribe(&ws->changes, watches);
+    return run->subscriber[o] < 0 ? PF_NO_MEMORY : status;
 }
 
 /* Applies the plans in order; the first rejected step ends its plan. Debug builds
@@ -154,6 +158,13 @@ static PfStatus commit(PfRun *run, PfRuleStats *stats, int64_t *committed)
     return memory_status(run);
 }
 
+/* Whether the state of rule r holds work for it without candidates (PfRuleState). */
+static bool has_work(const PfRun *run, int32_t r)
+{
+    const PfRuleState *state = run->state[run->owner[r]];
+    return state && (state->work & PF_LEVEL_BIT(run->rules[r]->level));
+}
+
 static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
 {
     const PfRule *rule = run->rules[r];
@@ -162,9 +173,11 @@ static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
         return PF_OK;
     Lines lines;
     PfStatus status = gather(run, r, &lines);
-    if (status != PF_OK || (lines.n_rows == 0 && lines.n_cols == 0 &&
-                            run->cones.count == 0 && run->affine.count == 0))
+    if (status != PF_OK ||
+        (lines.n_rows == 0 && lines.n_cols == 0 && run->cones.count == 0 &&
+         run->affine.count == 0 && !has_work(run, r)))
         return status;
+    const int32_t o = run->owner[r];
     PfRuleStats *stats = &run->stats->rules[r];
     const double started = pf_seconds();
     pf_plans_clear(&run->plans);
@@ -179,8 +192,8 @@ static PfStatus run_rule(PfRun *run, int32_t r, int64_t *committed)
                            run->altered_cols.data,
                            run->altered_rows.count,
                            run->altered_cols.count,
-                           pf_rule_alters(rule) ? &run->memo[r] : NULL,
-                           &run->state[r],
+                           pf_rule_alters(rule) ? &run->memo[o] : NULL,
+                           &run->state[o],
                            run->cones.data,
                            run->affine.data,
                            run->altered_affine.data,
@@ -324,6 +337,7 @@ static void free_run(PfRun *run)
     free(run->state);
     free(run->altering);
     free(run->subscriber);
+    free(run->owner);
     pf_int_free(&run->rows);
     pf_int_free(&run->cols);
     pf_int_free(&run->altered_rows);
@@ -348,12 +362,14 @@ PfStatus pf_schedule(PfWorkspace *ws, const PfOptions *options,
     const double started = pf_seconds();
     run.deadline = started + options->time_limit;
     const size_t rules = (size_t) (run.n_rules > 0 ? run.n_rules : 1);
+    run.owner = malloc(rules * sizeof(int32_t));
     run.subscriber = malloc(rules * sizeof(int32_t));
     run.altering = malloc(rules * sizeof(int32_t));
     run.memo = calloc(rules, sizeof(uint8_t *));
     run.state = calloc(rules, sizeof(PfRuleState *));
     stats->rules = calloc(rules, sizeof(PfRuleStats));
-    if (!run.subscriber || !run.altering || !run.memo || !run.state || !stats->rules)
+    if (!run.owner || !run.subscriber || !run.altering || !run.memo || !run.state ||
+        !stats->rules)
     {
         free_run(&run);
         return PF_NO_MEMORY;
@@ -363,6 +379,10 @@ PfStatus pf_schedule(PfWorkspace *ws, const PfOptions *options,
     {
         run.subscriber[r] = run.altering[r] = -1;
         stats->rules[r].name = run.rules[r]->name;
+        const PfRule *owner = pf_rule_shares(run.rules[r]);
+        run.owner[r] = r;
+        for (int32_t o = 0; o < run.n_rules; ++o)
+            if (run.rules[o] == owner) run.owner[r] = o;
     }
     const PfStatus status = run_levels(&run);
     stats->seconds = pf_seconds() - started;

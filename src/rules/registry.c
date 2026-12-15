@@ -39,3 +39,8 @@ bool pf_rule_conic(const PfRule *r)
     return r == &pf_rule_empty_cones || r == &pf_rule_zero_affine ||
            r == &pf_rule_cone_faces || r == &pf_rule_psd_split;
 }
+
+const PfRule *pf_rule_shares(const PfRule *r)
+{
+    return r;
+}

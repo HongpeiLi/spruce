@@ -35,11 +35,17 @@ typedef enum
  * reads and not the size of the problem, and work left for a later run. The rule
  * makes it on a run that finds none; the schedule calls `release` at the end. It
  * holds no fact that a proposal relies on (the memo does): a run may always start
- * from a new one, and loses only the work left. */
+ * from a new one, and loses only the work left. `work` names the levels
+ * (PF_LEVEL_BIT) at which a rule of the state has work left without candidates;
+ * the schedule runs it there all the same: elimination's runs leave the run with
+ * fill its pairs (design §8). */
 typedef struct PfRuleState
 {
     void (*release)(struct PfRuleState *state);
+    uint32_t work;
 } PfRuleState;
+
+#define PF_LEVEL_BIT(level) (1u << (level))
 
 typedef struct
 {
@@ -105,6 +111,12 @@ const PfRule *const *pf_rules(int32_t *count);
 
 /* Whether rule r runs only while the problem has a cone (design §8, conic rules). */
 bool pf_rule_conic(const PfRule *r);
+
+/* The rule whose candidates, memo and state rule r shares, or r itself: the same
+ * rule run at a second level, as elimination with fill is elimination at STALLED
+ * (design §8). Both watch the same kinds, and a run of either takes the changes
+ * since either last ran. */
+const PfRule *pf_rule_shares(const PfRule *r);
 
 /* For rules on singleton columns: the candidate rows and the rows of the candidate
  * columns that have one entry, each once, in increasing order. The caller frees
