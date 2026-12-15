@@ -542,53 +542,36 @@ static void apply(PfWorkspace *ws, const SubRecord *s, double lo, double hi,
     }
 }
 
-/* pf_implied_bound for both sides of x_j at once: the contribution of x_j and the
- * activity of each row are read once, and the arithmetic is the same. A row with
- * cone entries is read on its extent (design §6.8), its slices tested only when the
- * rest of the row is finite on the side read. */
-void pf_implied_sides(const PfWorkspace *ws, int32_t j, bool *lower, bool *upper)
+/* Whether one of the rows of x_j implies its bound on `side` (pf_implied_bound),
+ * within tolerance at the scale of x_j; an infinite bound counts as implied. Each
+ * row's test is its own, so the rows read for one side and then for the other find
+ * what one pass for both sides would. */
+static bool implied_side(const PfWorkspace *ws, int32_t j, PfSide side)
 {
-    const double lo = ws->col_lo[j], hi = ws->col_hi[j];
-    const PfColTag tag = ws->col_tag[j];
-    *lower = !pf_finite(lo);
-    *upper = !pf_finite(hi);
+    const double bound = side == PF_LOWER ? ws->col_lo[j] : ws->col_hi[j];
+    if (!pf_finite(bound)) return true;
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
     const double *vals = pf_matrix_vals(&ws->AT, j);
-    for (int64_t p = 0; p < pf_ws_col_len(ws, j) && !(*lower && *upper); ++p)
+    const int64_t len = pf_ws_col_len(ws, j);
+    for (int64_t p = 0; p < len; ++p)
     {
-        const int32_t i = rows[p];
-        const double a = vals[p];
-        const PfContribution part = pf_contribution(a, lo, hi, tag);
-        const PfActivity *act = &ws->act[i];
-        const double min_finite = part.min_inf ? act->min : act->min - part.min;
-        const double max_finite = part.max_inf ? act->max : act->max - part.max;
-        if (!*lower)
-        {
-            const double side = a > 0.0 ? ws->row_lo[i] : ws->row_hi[i];
-            const double rest =
-                !pf_finite(side) ? 0.0
-                : a > 0.0 ? pf_extent_side(ws, false, i, act->inf_max - part.max_inf,
-                                           max_finite, PF_UPPER)
-                          : pf_extent_side(ws, false, i, act->inf_min - part.min_inf,
-                                           min_finite, PF_LOWER);
-            const double bound =
-                pf_finite(side) && pf_finite(rest) ? (side - rest) / a : -PF_INF;
-            *lower = pf_ge(bound, lo, &ws->nm);
-        }
-        if (!*upper)
-        {
-            const double side = a > 0.0 ? ws->row_hi[i] : ws->row_lo[i];
-            const double rest =
-                !pf_finite(side) ? 0.0
-                : a > 0.0 ? pf_extent_side(ws, false, i, act->inf_min - part.min_inf,
-                                           min_finite, PF_LOWER)
-                          : pf_extent_side(ws, false, i, act->inf_max - part.max_inf,
-                                           max_finite, PF_UPPER);
-            const double bound =
-                pf_finite(side) && pf_finite(rest) ? (side - rest) / a : PF_INF;
-            *upper = pf_le(bound, hi, &ws->nm);
-        }
+        const double implied = pf_implied_bound(ws, rows[p], j, vals[p], side);
+        if (side == PF_LOWER ? pf_ge(implied, bound, &ws->nm)
+                             : pf_le(implied, bound, &ws->nm))
+            return true;
     }
+    return false;
+}
+
+void pf_implied_sides(const PfWorkspace *ws, int32_t j, bool *lower, bool *upper)
+{
+    *lower = implied_side(ws, j, PF_LOWER);
+    *upper = implied_side(ws, j, PF_UPPER);
+}
+
+bool pf_implied_free(const PfWorkspace *ws, int32_t j)
+{
+    return implied_side(ws, j, PF_LOWER) && implied_side(ws, j, PF_UPPER);
 }
 
 /* pf_eliminate's precondition beyond check(): an equality row, and a pivot that

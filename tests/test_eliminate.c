@@ -117,6 +117,48 @@ static int bound_rows(void)
     return 0;
 }
 
+/* The bounds that the rows imply, side by side:
+ *   row 0: x0 - x1 = 0        x0 in [0, 4], x1 in [1, 3]: x0 in [1, 3], both
+ *   row 1: x2 + x3 <= 2       x2 in [0, 2], x3 in [0, 1]: x2 <= 2 by row 1, x2 >= 0
+ *   row 2: x2 - x3 >= 0       by row 2; x3 neither
+ *   row 3: x4 + x5 <= 1       x4, x5 in [0, 1]: x4 <= 1 and x5 <= 1, not >= 0
+ *   row 4: -2 x6 + x7 >= -10  x6 <= 5, x7 in [-1, 0]: x6 <= 5, and no lower bound
+ * The others' bounds are not implied. pf_implied_free, which reads the upper side
+ * only once the lower one is implied, says what both sides say. Once x3 lies in
+ * [-1, 1], rows 1 and 2 imply neither bound of x2. */
+static int implied_sides(void)
+{
+    Fixture f;
+    double A[5 * 8] = {0};
+    A[0 * 8 + 0] = 1, A[0 * 8 + 1] = -1;
+    A[1 * 8 + 2] = A[1 * 8 + 3] = 1;
+    A[2 * 8 + 2] = 1, A[2 * 8 + 3] = -1;
+    A[3 * 8 + 4] = A[3 * 8 + 5] = 1;
+    A[4 * 8 + 6] = -2, A[4 * 8 + 7] = 1;
+    const double rl[] = {0, -INFINITY, 0, -INFINITY, -10};
+    const double ru[] = {0, 2, INFINITY, 1, INFINITY};
+    const double cl[] = {0, 1, 0, 0, 0, 0, -INFINITY, -1};
+    const double cu[] = {4, 3, 2, 1, 1, 1, 5, 0};
+    double c[8] = {0};
+    test_problem(&f.t, 5, 8, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    const bool lowers[] = {true, false, true, false, false, false, true, false};
+    const bool uppers[] = {true, false, true, false, true, true, true, false};
+    for (int32_t j = 0; j < 8; ++j)
+    {
+        bool lower, upper;
+        pf_implied_sides(f.ws, j, &lower, &upper);
+        CHECK(lower == lowers[j] && upper == uppers[j]);
+        CHECK(pf_implied_free(f.ws, j) == (lower && upper));
+    }
+    pf_ws_set_bounds(f.ws, 3, -1, 1);
+    bool lower, upper;
+    pf_implied_sides(f.ws, 2, &lower, &upper);
+    CHECK(!lower && !upper && !pf_implied_free(f.ws, 2));
+    close_fixture(&f);
+    return 0;
+}
+
 /* The kept row in the count. x0 in [0, 1.5], rows 1 and 2 imply nothing of it:
  *   row 0: x0 - x1 - x2 = 0,  row 1: x0 + x3 <= 3,  row 2: x0 - x3 >= -3.
  * Rows 1 and 2 each gain x1, x2 and lose x0, +2, against x0's entry in row 0,
@@ -1357,6 +1399,7 @@ int main(void)
 {
     int failures = 0;
     RUN(bound_rows, failures);
+    RUN(implied_sides, failures);
     RUN(bound_row_fill, failures);
     RUN(refusals, failures);
     RUN(tiny_entries, failures);
