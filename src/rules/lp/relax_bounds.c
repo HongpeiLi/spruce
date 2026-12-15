@@ -252,26 +252,25 @@ static bool enabled(const PfOptions *o)
 
 /* The relaxable candidates, shortest first and in increasing order on ties: the
  * candidates in increasing order (sorted, unless they come so, as on the first
- * run), then a stable counting sort by length. Returns their number, in *order,
- * which the caller frees, or -1 without memory. The run so costs its candidates
- * and the rows, not the columns. */
+ * run), then a stable counting sort by length, over the lengths up to the longest
+ * candidate's. Returns their number, in *order, which the caller frees, or -1
+ * without memory. The run so costs the columns it is given, not the rows. */
 static int64_t shortest_first(const PfContext *ctx, int32_t **order)
 {
     const PfWorkspace *ws = ctx->ws;
     PfIntVec relax = {0};
-    bool increasing = true;
     *order = NULL;
+    if (pf_int_reserve(&relax, ctx->n_cols) != PF_OK) return -1;
+    bool increasing = true;
+    int64_t longest = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
     {
         const int32_t j = ctx->cols[k];
         if (!relaxable(ws, j)) continue;
         increasing =
             increasing && (relax.count == 0 || relax.data[relax.count - 1] < j);
-        if (pf_int_push(&relax, j) != PF_OK)
-        {
-            pf_int_free(&relax);
-            return -1;
-        }
+        relax.data[relax.count++] = j;
+        if (pf_ws_col_len(ws, j) > longest) longest = pf_ws_col_len(ws, j);
     }
     if (!increasing && pf_sort_ids(&relax, ws->n) != PF_OK)
     {
@@ -279,7 +278,8 @@ static int64_t shortest_first(const PfContext *ctx, int32_t **order)
         return -1;
     }
     const int64_t count = relax.count;
-    int64_t *start = count > 0 ? calloc((size_t) ws->m + 2, sizeof(int64_t)) : NULL;
+    int64_t *start =
+        count > 0 ? calloc((size_t) longest + 2, sizeof(int64_t)) : NULL;
     *order = count > 0 ? malloc((size_t) count * sizeof(int32_t)) : NULL;
     if (count > 0 && (!start || !*order))
     {
@@ -291,7 +291,7 @@ static int64_t shortest_first(const PfContext *ctx, int32_t **order)
     }
     for (int64_t k = 0; k < count; ++k)
         ++start[pf_ws_col_len(ws, relax.data[k]) + 1];
-    for (int32_t len = 0; count > 0 && len <= ws->m; ++len)
+    for (int64_t len = 0; count > 0 && len <= longest; ++len)
         start[len + 1] += start[len];
     for (int64_t k = 0; k < count; ++k)
     {
