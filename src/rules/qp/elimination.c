@@ -623,6 +623,24 @@ static bool before(const Pair *x, const Pair *y)
     return x->key < y->key || (x->key == y->key && x->row < y->row);
 }
 
+/* Puts `pair` among the `*kept` best pairs of a column so far, in order of key, of
+ * which it keeps PF_ELIMINATION_TRIES. A tie of keys goes by the row of the pair
+ * put in, also for a kept pair it moves down: that one passes a pair of its key
+ * whose row is higher than the new pair's, whatever its own row. Ranked by their
+ * own rows, CONT-101, 201 and 300 end 30, 64 and 97 nonzeros larger. */
+static void keep_best(Pair *best, int *kept, Pair pair)
+{
+    const int32_t row = pair.row;
+    for (int t = 0; t < *kept; ++t)
+        if (pair.key < best[t].key || (pair.key == best[t].key && row < best[t].row))
+        {
+            const Pair next = best[t];
+            best[t] = pair;
+            pair = next;
+        }
+    if (*kept < PF_ELIMINATION_TRIES) best[(*kept)++] = pair;
+}
+
 /* The pairs of column j: the rows that pass the pivot test and, when x_j is not
  * implied free and bound rows must be peeled, that the dependent-row rule peels
  * (*unpeeled tells that a row was passed over so); *free, -1 when not looked at yet,
@@ -632,7 +650,10 @@ static bool before(const Pair *x, const Pair *y)
  * that are not loose, or, without such a pair, the best loose ones, into `best`,
  * their number as the result; with `after`, the best loose pair after it. Each gets
  * the number of pairs the column may enter in a run: the first ones, and the loose
- * ones after them, which come one by one as those are refused (follow). */
+ * ones after them, which come one by one as those are refused (follow). One pass
+ * over the rows ranks both kinds: the loose pairs are kept while no other is found,
+ * and only counted once one is, as a pass over the others and then over the loose
+ * ones would. */
 static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *best,
                       bool *unpeeled)
 {
@@ -646,69 +667,60 @@ static int rank_pairs(Scan *s, int32_t j, int *free, const Pair *after, Pair *be
     /* the lines that receive row i: the other rows of x_j, in A and in G, and Q_j */
     const int64_t receiving = len - 1 + pf_ws_col_affine_len(ws, j) + in_q;
     const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
-    int kept = 0;
-    int64_t tight = 0, loose = 0;
-    for (int pass = 0; pass < 2; ++pass) /* the tight pairs, then the loose ones */
+    Pair ranked[2][PF_ELIMINATION_TRIES]; /* the best tight pairs, and loose ones */
+    int kept[2] = {0, 0};
+    int64_t found[2] = {0, 0}; /* the pairs found, tight and loose */
+    for (int64_t p = 0; p < len; ++p)
     {
-        for (int64_t p = 0; p < len; ++p)
+        const int32_t i = rows[p];
+        if (!acceptable(s, i, j, a[p], largest, len == 1)) continue;
+        if (*free < 0) *free = pf_implied_free(ws, j);
+        if (!*free && s->peel && !peelable(s, i))
         {
-            const int32_t i = rows[p];
-            if (!acceptable(s, i, j, a[p], largest, len == 1)) continue;
-            if (*free < 0) *free = pf_implied_free(ws, j);
-            if (!*free && s->peel && !peelable(s, i))
-            {
-                *unpeeled = true;
-                continue;
-            }
-            const double spread = 1.0 + s->largest[i] / fabs(a[p]);
-            const bool is_loose = quadratic && spread * spread > ws->nm.growth;
-            if (is_loose != (pass == 1)) continue;
-            ++*(is_loose ? &loose : &tight);
-            if (!after && is_loose && tight > 0) continue; /* counted only */
-            const int64_t others = pf_ws_row_len(ws, i) - 1;
-            /* a column of one entry saves its entry and no more, the least any
-             * pair saves, and takes the row's equality: it comes last */
-            Pair pair = {len == 1 ? UINT32_MAX
-                                  : order_key(others * receiving, quadratic,
-                                              fabs(a[p]) / s->largest[i]),
-                         i,
-                         j,
-                         (uint8_t) *free,
-                         0,
-                         is_loose,
-                         0};
-            if (after)
-            {
-                if (is_loose && before(after, &pair) &&
-                    (kept == 0 || before(&pair, &best[0])))
-                {
-                    best[0] = pair;
-                    kept = 1;
-                }
-                continue;
-            }
-            for (int t = 0; t < kept;
-                 ++t) /* into the best, in order of key and row */
-                if (pair.key < best[t].key ||
-                    (pair.key == best[t].key && i < best[t].row))
-                {
-                    const Pair next = best[t];
-                    best[t] = pair;
-                    pair = next;
-                }
-            if (kept < PF_ELIMINATION_TRIES) best[kept++] = pair;
+            *unpeeled = true;
+            continue;
+        }
+        const double pivot = fabs(a[p]);
+        int loose = 0;
+        if (quadratic)
+        {
+            const double spread = 1.0 + s->largest[i] / pivot;
+            loose = spread * spread > ws->nm.growth;
+        }
+        ++found[loose];
+        if (after ? !loose : (loose && found[0] > 0)) continue; /* counted only */
+        const int64_t others = pf_ws_row_len(ws, i) - 1;
+        /* a column of one entry saves its entry and no more, the least any pair
+         * saves, and takes the row's equality: it comes last */
+        const Pair pair = {len == 1 ? UINT32_MAX
+                                    : order_key(others * receiving, quadratic,
+                                                pivot / s->largest[i]),
+                           i,
+                           j,
+                           (uint8_t) *free,
+                           0,
+                           (uint8_t) loose,
+                           0};
+        if (!after)
+            keep_best(ranked[loose], &kept[loose], pair);
+        else if (before(after, &pair) &&
+                 (kept[1] == 0 || before(&pair, &ranked[1][0])))
+        {
+            ranked[1][0] = pair;
+            kept[1] = 1;
         }
     }
+    const int loose = after || found[0] == 0; /* which pairs the column enters */
     const int64_t first =
-        tight > 0 ? (tight < PF_ELIMINATION_TRIES ? tight : PF_ELIMINATION_TRIES)
-                  : 0;
-    const int64_t total = first + loose;
-    for (int t = 0; t < kept; ++t)
+        found[0] < PF_ELIMINATION_TRIES ? found[0] : PF_ELIMINATION_TRIES;
+    const int64_t total = first + found[1];
+    for (int t = 0; t < kept[loose]; ++t)
     {
+        best[t] = ranked[loose][t];
         best[t].pairs = (uint8_t) (total < 255 ? total : 255);
-        best[t].follows = loose > 0;
+        best[t].follows = found[1] > 0;
     }
-    return kept;
+    return kept[loose];
 }
 
 /* Notes that the pairs of column j up to `pair` are entered in this run. */
