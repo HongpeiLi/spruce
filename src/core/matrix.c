@@ -143,23 +143,58 @@ static PfStatus repack(PfMatrix *A, int64_t extra)
     return PF_OK;
 }
 
+/* The storage grown to `capacity` entries, its lines where they are. */
+static PfStatus grow_storage(PfMatrix *A, int64_t capacity)
+{
+    if ((uint64_t) capacity > SIZE_MAX / sizeof(double)) return PF_NO_MEMORY;
+    int32_t *col = realloc(A->col, (size_t) capacity * sizeof(int32_t));
+    if (!col) return PF_NO_MEMORY;
+    A->col = col;
+    double *val = realloc(A->val, (size_t) capacity * sizeof(double));
+    if (!val) return PF_NO_MEMORY;
+    A->val = val;
+    int32_t *twin = realloc(A->twin, (size_t) capacity * sizeof(int32_t));
+    if (!twin) return PF_NO_MEMORY;
+    A->twin = twin;
+    A->capacity = capacity;
+    return PF_OK;
+}
+
+/* Room for `extra` more entries at the end of the storage. A line that moves
+ * leaves its room behind; once the room left behind exceeds the room the lines
+ * hold, the storage is laid out again (repack), with `relaid` entries free at its
+ * end, and otherwise it grows by half at least, the lines staying where they are.
+ * Moving entries and growing lines thus cost amortized constant time per entry, as
+ * in the pool of slices (support.c), and the storage stays within a constant
+ * factor of the room its lines hold. */
+static PfStatus make_room(PfMatrix *A, int64_t extra, int64_t relaid)
+{
+    if (A->used + extra <= A->capacity) return PF_OK;
+    int64_t held = 0;
+    for (int32_t i = 0; i < A->rows; ++i)
+        held += A->span[i].limit - A->span[i].start;
+    if (A->used - held > held) return repack(A, relaid);
+    const int64_t capacity = A->capacity + A->capacity / 2 + 16;
+    return grow_storage(A, capacity > A->used + extra ? capacity : A->used + extra);
+}
+
 PfStatus pf_matrix_reserve(PfMatrix *A, int32_t row, int64_t length)
 {
     PfSpan *span = &A->span[row];
     if (span->limit - span->start >= length) return PF_OK;
     const int64_t room = room_for(length);
-    /* The last row in the storage grows in place. */
-    if (span->limit == A->used && span->start + room <= A->capacity)
+    if (span->limit != A->used || span->start + room > A->capacity)
+    {
+        if (make_room(A, room, room) != PF_OK) return PF_NO_MEMORY;
+        span = &A->span[row];
+        if (span->limit - span->start >= length) return PF_OK;
+    }
+    /* The last row in the storage grows in place; another moves to the end. */
+    if (span->limit == A->used)
     {
         span->limit = span->start + room;
         A->used = span->limit;
         return PF_OK;
-    }
-    if (A->used + room > A->capacity)
-    {
-        if (repack(A, room) != PF_OK) return PF_NO_MEMORY;
-        span = &A->span[row];
-        if (span->limit - span->start >= length) return PF_OK;
     }
     const int64_t count = span->end - span->start;
     copy_row_to(A, A->used, A, *span);

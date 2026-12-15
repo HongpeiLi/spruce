@@ -7,8 +7,10 @@
  *
  * Row i holds its entries in col[start, end) and val[start, end), in no particular
  * order, without duplicates or zeros; it may grow in place up to `limit`. A row
- * that outgrows its room moves to the end of the storage, and the storage is
- * repacked when the end is reached.
+ * that outgrows its room moves to the end of the storage. When the end is reached
+ * the storage grows, by half at least, or, once the room that rows left behind
+ * exceeds the room they hold, is repacked: every row laid out again with the room
+ * of its length.
  *
  * Every entry of A is stored twice, in A and in A', and each copy knows where the
  * other, its twin, lies: twin[p] is the offset of the twin from the start of the
@@ -133,7 +135,9 @@ int64_t pf_matrix_find(const PfMatrix *M, const PfMatrix *T, int32_t row,
 
 /* T is the twin matrix of M throughout: A' for A, A for A', Q for Q. */
 
-/* Ensures that `row` can hold `length` entries without moving again. */
+/* Ensures that `row` can hold `length` entries without moving again: the last line
+ * of the storage grows in place, another moves to the end with the room of
+ * `length` (design §6.1). */
 PfStatus pf_matrix_reserve(PfMatrix *M, int32_t row, int64_t length);
 
 /* Appends the nonzero entry (row, col), absent from M, to its row, and its twin to
