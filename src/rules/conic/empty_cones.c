@@ -14,7 +14,10 @@
  *
  * Candidates: the coordinates whose size, cost or terms (reported as locks) changed;
  * a cone is examined only when one of them is empty, so the work is a few lengths
- * per candidate and the cone's coordinates when one became empty. */
+ * per candidate and the cone's coordinates when one became empty. The first run
+ * is handed every live cone instead of the empty coordinates (design §9), and
+ * examines each, in the order of their least empty coordinate, as candidates in
+ * increasing order would. */
 
 #include "primitives/coordinates.h"
 #include "schedule/rule.h"
@@ -39,9 +42,71 @@ static void release(PfRuleState *state)
     free(s);
 }
 
+/* The plan of cone k for its kind of emptiness, if any. */
+static void propose(const PfContext *ctx, int32_t k, PfEmptyKind kind)
+{
+    if (kind == PF_EMPTY_UNBOUNDED)
+        pf_plan_unbounded_cone(ctx->plans, k);
+    else if (kind != PF_EMPTY_NONE)
+    {
+        const PfConeProof proof = {PF_RESTRICT_EMPTY, -1, PF_LOWER, 0, NULL};
+        pf_plan_restrict_cone(ctx->plans, k, &proof);
+    }
+}
+
+/* A cone with a plan, and its least live empty coordinate. */
+typedef struct
+{
+    int32_t least, cone;
+    PfEmptyKind kind;
+} Empty;
+
+static int by_least(const void *a, const void *b)
+{
+    const int32_t x = ((const Empty *) a)->least, y = ((const Empty *) b)->least;
+    return (x > y) - (x < y);
+}
+
+/* The first run, over the cones handed. A cone has a plan only if a coordinate is
+ * empty (pf_cone_empty): the cones that plan are those the candidates would bring,
+ * and they plan in the order the candidates would bring them. */
+static void first_run(const PfContext *ctx)
+{
+    const PfWorkspace *ws = ctx->ws;
+    Empty *empty = NULL;
+    int64_t count = 0;
+    for (int64_t t = 0; t < ctx->n_cones; ++t)
+    {
+        const int32_t k = ctx->cones[t];
+        const PfEmptyKind kind = pf_cone_empty(ws, k, NULL);
+        if (kind == PF_EMPTY_NONE) continue;
+        if (!empty) empty = malloc((size_t) ctx->n_cones * sizeof(Empty));
+        if (!empty)
+        {
+            ctx->plans->failed = true;
+            return;
+        }
+        const int32_t *coords = pf_cone_coords(&ws->cones, k);
+        int32_t least = INT32_MAX;
+        for (int32_t s = 0; s < ws->cones.cone[k].dim; ++s)
+            if (coords[s] < least && pf_ws_col_live(ws, coords[s]) &&
+                pf_column_empty(ws, coords[s]))
+                least = coords[s];
+        empty[count++] = (Empty){least, k, kind};
+    }
+    if (count > 1) qsort(empty, (size_t) count, sizeof(Empty), by_least);
+    for (int64_t t = 0; t < count; ++t) propose(ctx, empty[t].cone, empty[t].kind);
+    free(empty);
+}
+
 static void find(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
+    if (ctx->first)
+    {
+        first_run(ctx);
+        return;
+    }
     if (!*ctx->state)
     {
         State *made = calloc(1, sizeof(State));
@@ -70,14 +135,7 @@ static void find(const PfContext *ctx)
     for (int64_t t = 0; t < cones->list.count; ++t)
     {
         const int32_t k = cones->list.data[t];
-        const PfEmptyKind kind = pf_cone_empty(ws, k, NULL);
-        if (kind == PF_EMPTY_UNBOUNDED)
-            pf_plan_unbounded_cone(ctx->plans, k);
-        else if (kind != PF_EMPTY_NONE)
-        {
-            const PfConeProof proof = {PF_RESTRICT_EMPTY, -1, PF_LOWER, 0, NULL};
-            pf_plan_restrict_cone(ctx->plans, k, &proof);
-        }
+        propose(ctx, k, pf_cone_empty(ws, k, NULL));
     }
     pf_cone_set_clear(cones);
 }

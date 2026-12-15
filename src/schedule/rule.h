@@ -7,9 +7,12 @@
  * proposes plans; it never writes the workspace, only its own memo and state. The
  * schedule hands it the rows and columns, and the cones and rows of G, that changed
  * in the ways it watches since it last ran, each once, in the order of their first
- * change — on its first run, every live line of each sort whose kinds of change it
- * watches, the rows of G through their cones: every live cone, for a rule that
- * watches a kind of cone or of row of G — and commits its plans afterwards. */
+ * change, and commits its plans afterwards. Its first run gets, of each sort whose
+ * kinds of change it watches, every line that can act, in increasing order: every
+ * live row; every live column but the empty coordinates of direct cones, which
+ * only a conic rule acts on, through their cones (first_lines.h, design §9); the
+ * rows of G through their cones — every live cone, for a rule that watches a kind
+ * of cone or of row of G, or a conic rule that watches a kind of column. */
 
 #ifndef PF_RULE_H
 #define PF_RULE_H
@@ -47,12 +50,13 @@ typedef struct
     int64_t n_rows, n_cols;
     PfPlans *plans;
     /* For a rule with `alters` kinds: the candidates that changed in one of them,
-     * and its memo, one byte per column that it keeps from run to run (zero
-     * before its first run). The memo holds facts about coefficients (design
-     * §2, principle 6); the rule clears what the altered lines invalidate. */
+     * and its memo, one byte per column that it keeps from run to run, zero until
+     * the rule writes it: *memo is NULL until pf_rule_memo makes it. The memo holds
+     * facts about coefficients (design §2, principle 6); the rule clears what the
+     * altered lines invalidate. */
     const int32_t *altered_rows, *altered_cols;
     int64_t n_altered_rows, n_altered_cols;
-    uint8_t *memo;
+    uint8_t **memo;
     PfRuleState **state; /* the rule's state, or NULL: none kept */
     /* The cones and rows of G among the candidates, and the rows of G that changed
      * in an `alters` kind; empty for a rule that watches none of their kinds. A
@@ -60,6 +64,9 @@ typedef struct
      * of G of its first run reads them through their cones. */
     const int32_t *cones, *affine_rows, *altered_affine_rows;
     int64_t n_cones, n_affine_rows, n_altered_affine_rows;
+    /* The rule's first run: the rows and columns are every one that can act, each
+     * once, in increasing order (above). */
+    bool first;
 } PfContext;
 
 typedef struct
@@ -88,6 +95,10 @@ static inline uint32_t pf_rule_alters(const PfRule *r)
 {
     return r->watches >> PF_ALTERS_SHIFT;
 }
+
+/* The rule's memo, made zero on the first call; NULL for a rule without one, or
+ * when memory runs out. */
+uint8_t *pf_rule_memo(const PfContext *ctx);
 
 /* Every rule, in the order the rules of a level run. */
 const PfRule *const *pf_rules(int32_t *count);

@@ -375,9 +375,8 @@ static Scan *open_scan(const PfContext *ctx, double rate)
         s->base.release = release;
         if (ctx->state) *ctx->state = &s->base;
     }
-    if (!fit(s, ctx->ws) || !ctx->memo) return NULL;
+    if (!fit(s, ctx->ws) || !(s->memo = pf_rule_memo(ctx))) return NULL;
     s->ws = ctx->ws;
-    s->memo = ctx->memo;
     s->peel = ctx->options->remove_dependent_rows != 0.0;
     s->rate = rate;
     s->tiny = rate > 0.0
@@ -423,25 +422,27 @@ static bool try_row(Scan *s, int32_t i)
 }
 
 /* Clears the memo of the altered columns and of the columns of the altered rows,
- * of A and of G: what their coefficients settled may no longer hold. */
+ * of A and of G: what their coefficients settled may no longer hold. A memo not
+ * made yet holds nothing. */
 static void forget(const PfContext *ctx)
 {
     const PfWorkspace *ws = ctx->ws;
-    for (int64_t k = 0; k < ctx->n_altered_cols; ++k)
-        ctx->memo[ctx->altered_cols[k]] = 0;
+    uint8_t *memo = ctx->memo ? *ctx->memo : NULL;
+    if (!memo) return;
+    for (int64_t k = 0; k < ctx->n_altered_cols; ++k) memo[ctx->altered_cols[k]] = 0;
     for (int64_t k = 0; k < ctx->n_altered_rows; ++k)
     {
         const int32_t i = ctx->altered_rows[k];
         if (!pf_ws_row_live(ws, i)) continue;
         const int32_t *cols = pf_matrix_cols(&ws->A, i);
-        for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q) ctx->memo[cols[q]] = 0;
+        for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q) memo[cols[q]] = 0;
     }
     for (int64_t k = 0; k < ctx->n_altered_affine_rows; ++k)
     {
         const int32_t t = ctx->altered_affine_rows[k];
         if (!pf_ws_affine_live(ws, t)) continue;
         const int32_t *cols = pf_matrix_cols(&ws->G, t);
-        for (int64_t q = 0; q < pf_ws_affine_len(ws, t); ++q) ctx->memo[cols[q]] = 0;
+        for (int64_t q = 0; q < pf_ws_affine_len(ws, t); ++q) memo[cols[q]] = 0;
     }
 }
 
@@ -681,11 +682,19 @@ static bool clipped_singleton(Scan *s, int32_t j)
  * solver would see it, without bounds in the input and in no cone, direct or
  * through G. The rule with fill screens no other column: its pairs would be
  * elimination's, counted again. */
-static bool earns_allowance(const Scan *s, int32_t j)
+static bool earns_allowance(const PfWorkspace *ws, double rate, int32_t j)
 {
-    const PfModel *in = s->ws->input;
-    return s->rate > 0.0 && !pf_finite(in->col_lo[j]) && !pf_finite(in->col_hi[j]) &&
-           !(s->ws->col_tag[j] & (PF_COL_IN_CONE | PF_COL_IN_G));
+    const PfModel *in = ws->input;
+    return rate > 0.0 && !pf_finite(in->col_lo[j]) && !pf_finite(in->col_hi[j]) &&
+           !(ws->col_tag[j] & (PF_COL_IN_CONE | PF_COL_IN_G));
+}
+
+/* Whether column j passes the tests of screen that read its structure alone: it may
+ * be screened further. */
+static bool screenable(const PfWorkspace *ws, double rate, int32_t j)
+{
+    return pf_ws_col_live(ws, j) && (rate <= 0.0 || earns_allowance(ws, rate, j)) &&
+           pf_col_substitutable(ws->col_tag[j]) && pf_ws_col_len(ws, j) >= 1;
 }
 
 /* Screens column j with each of its rows and keeps its best PF_ELIMINATION_TRIES
@@ -700,9 +709,7 @@ static bool screen(Scan *s, int32_t j)
     const PfWorkspace *ws = s->ws;
     const int64_t len = pf_ws_col_len(ws, j);
     ++s->generation[j];
-    if (s->memo[j] == MEMO_REFUSED || !pf_ws_col_live(ws, j) ||
-        (s->rate > 0.0 && !earns_allowance(s, j)) ||
-        !pf_col_substitutable(ws->col_tag[j]) || len < 1 ||
+    if (s->memo[j] == MEMO_REFUSED || !screenable(ws, s->rate, j) ||
         (len == 1 && !clipped_singleton(s, j)))
         return true;
     const int32_t *rows = pf_matrix_cols(&ws->AT, j);
@@ -780,17 +787,59 @@ static void add_candidate(Scan *s, int32_t j, int64_t *count)
     s->list[(*count)++] = j;
 }
 
-/* The columns that changed and those of the rows that changed, of A and of G, each
- * once and in increasing order: the list sorted, or, when it holds more than a
- * sixteenth of the columns (as on the first run, when the rows' columns are skipped
- * because every live column is a candidate already), the marks scanned. */
-static bool screen_candidates(Scan *s, const PfContext *ctx)
+/* Whether every live column that can act is a candidate already, and the columns
+ * of the rows that changed need not be: on the first run (design §9), or when every
+ * live column changed. */
+static bool every_column(const PfContext *ctx)
+{
+    if (ctx->first) return true;
+    int64_t live = 0;
+    for (int64_t k = 0; k < ctx->n_cols; ++k)
+        live += pf_ws_col_live(ctx->ws, ctx->cols[k]);
+    return live >= ctx->ws->live_cols;
+}
+
+/* Whether a candidate is screenable, among the columns, and unless `every` those of
+ * the rows, of A and of G. */
+static bool any_screenable(const PfContext *ctx, double rate, bool every)
 {
     const PfWorkspace *ws = ctx->ws;
-    int64_t live = 0, count = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
-        live += pf_ws_col_live(ws, ctx->cols[k]);
-    const bool every = live >= ws->live_cols;
+        if (screenable(ws, rate, ctx->cols[k])) return true;
+    for (int64_t k = 0; k < ctx->n_rows && !every; ++k)
+    {
+        const int32_t i = ctx->rows[k];
+        if (!pf_ws_row_live(ws, i)) continue;
+        const int32_t *cols = pf_matrix_cols(&ws->A, i);
+        for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q)
+            if (screenable(ws, rate, cols[q])) return true;
+    }
+    for (int64_t k = 0; k < ctx->n_affine_rows && !every; ++k)
+    {
+        const int32_t t = ctx->affine_rows[k];
+        if (!pf_ws_affine_live(ws, t)) continue;
+        const int32_t *cols = pf_matrix_cols(&ws->G, t);
+        for (int64_t q = 0; q < pf_ws_affine_len(ws, t); ++q)
+            if (screenable(ws, rate, cols[q])) return true;
+    }
+    return false;
+}
+
+/* The columns that changed and those of the rows that changed, of A and of G, each
+ * once and in increasing order: on the first run the columns as handed, which are
+ * so; otherwise the list sorted, or, when it holds more than a sixteenth of the
+ * columns (as when every live column changed, and the rows' columns are skipped),
+ * the marks scanned. */
+static bool screen_candidates(Scan *s, const PfContext *ctx, bool every)
+{
+    const PfWorkspace *ws = ctx->ws;
+    bool ok = true;
+    if (ctx->first)
+    {
+        for (int64_t k = 0; k < ctx->n_cols && ok; ++k) ok = screen(s, ctx->cols[k]);
+        return ok && sort_pairs(s);
+    }
+    int64_t count = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k) add_candidate(s, ctx->cols[k], &count);
     for (int64_t k = 0; k < ctx->n_rows && !every; ++k)
     {
@@ -808,7 +857,6 @@ static bool screen_candidates(Scan *s, const PfContext *ctx)
         for (int64_t q = 0; q < pf_ws_affine_len(ws, t); ++q)
             add_candidate(s, cols[q], &count);
     }
-    bool ok = true;
     if (16 * count > ws->n)
         for (int32_t j = 0; j < ws->n && ok; ++j)
             ok = !(s->col_flag[j] & SEEN) || screen(s, j);
@@ -1217,7 +1265,8 @@ static bool follow(Scan *s, const Pair *refused)
  * with fill*): `rate` per entry of the row, of a column that earns it. */
 static int64_t allowance(const Scan *s, int32_t j, int64_t len)
 {
-    return earns_allowance(s, j) ? (int64_t) (s->rate * (double) len) : 0;
+    return earns_allowance(s->ws, s->rate, j) ? (int64_t) (s->rate * (double) len)
+                                              : 0;
 }
 
 /* Counts pair (i, j) as the primitive counts it: 1 when its change of nnz(A) +
@@ -1373,15 +1422,23 @@ static void tidy(Scan *s)
         footprint(s, s->choices[k].row, s->choices[k].col, CLEAR);
 }
 
+/* A run without a state, whose candidates are none screenable, has no pair to
+ * choose: none screened, none waiting. It makes no state: a later run starts from a
+ * new one, as after a failed run, which loses nothing when no pair waits (the
+ * generations, marks and stamps of the state only tell this run's from earlier
+ * ones). Its scratch is sized by the columns, so the first run of a problem whose
+ * columns are coordinates of cones costs its candidates, not the columns. */
 static void run(const PfContext *ctx, double rate)
 {
     const PfWorkspace *ws = ctx->ws;
     const double budget = ctx->options->elimination_work *
                           (double) (ws->A.nnz + ws->Q.nnz + ws->G.nnz);
+    forget(ctx);
+    const bool every = every_column(ctx);
+    if (!(ctx->state && *ctx->state) && !any_screenable(ctx, rate, every)) return;
     Scan *s = open_scan(ctx, rate);
     bool ok = s != NULL;
-    if (ok) forget(ctx);
-    ok = ok && screen_candidates(s, ctx) && select_pivots(s, budget);
+    ok = ok && screen_candidates(s, ctx, every) && select_pivots(s, budget);
     if (ok && s->n_choices == 0 && s->n_waiting > 0 && s->work <= budget)
         ok = bound_rows(s) && select_pivots(s, budget);
     for (int64_t k = 0; ok && k < s->n_choices; ++k)
