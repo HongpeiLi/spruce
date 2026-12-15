@@ -49,16 +49,23 @@ static PfStatus allocate_storage(PfMatrix *A, int64_t room)
     return PF_OK;
 }
 
-/* Empty rows with their room, row i for start[i + 1] - start[i] entries. */
+/* Row i's length: start[i + 1] if `counted`, else start[i + 1] - start[i]. */
+static inline int64_t row_length(const int64_t *start, int32_t i, bool counted)
+{
+    return counted ? start[i + 1] : start[i + 1] - start[i];
+}
+
+/* Empty rows with their room, row i for row_length(start, i, counted) entries. */
 static PfStatus lay_out(PfMatrix *A, int32_t rows, int32_t cols,
-                        const int64_t *start)
+                        const int64_t *start, bool counted)
 {
     memset(A, 0, sizeof(*A));
     A->rows = rows;
     A->cols = cols;
     A->span = allocate(rows, sizeof(PfSpan));
     int64_t room = 0;
-    for (int32_t i = 0; i < rows; ++i) room += room_for(start[i + 1] - start[i]);
+    for (int32_t i = 0; i < rows; ++i)
+        room += room_for(row_length(start, i, counted));
     if (!A->span || allocate_storage(A, room) != PF_OK)
     {
         pf_matrix_destroy(A);
@@ -67,7 +74,7 @@ static PfStatus lay_out(PfMatrix *A, int32_t rows, int32_t cols,
     for (int32_t i = 0; i < rows; ++i)
     {
         A->span[i].start = A->span[i].end = A->used;
-        A->used += room_for(start[i + 1] - start[i]);
+        A->used += room_for(row_length(start, i, counted));
         A->span[i].limit = A->used;
     }
     return PF_OK;
@@ -487,16 +494,10 @@ done:
 }
 
 /* Zero counts for `lines` lines: the entries of line c are counted into
- * start[c + 1], and cumulate turns the counts into the lines' starts, as lay_out
- * takes them. */
+ * start[c + 1], as lay_out takes them when `counted`. */
 static int64_t *line_starts(int32_t lines)
 {
     return calloc((size_t) lines + 1, sizeof(int64_t));
-}
-
-static void cumulate(int64_t *start, int32_t lines)
-{
-    for (int32_t c = 0; c < lines; ++c) start[c + 1] += start[c];
 }
 
 /* Appends the twin of every entry of row i of A to its line of T, and tells the
@@ -519,9 +520,19 @@ static inline void place_row(PfMatrix *A, PfMatrix *T, int32_t i)
  * the lines of T in order meet the entries of each row of A in order, the order of
  * its columns, so that one sequential pass over T counts them out. (Setting them as
  * the rows are placed adds a third scattered store per entry, which costs more on
- * wide rows than this pass does.) */
+ * wide rows than this pass does.) When T has more lines than entries, as when the
+ * coordinates of a large cone are columns, a pass over the entries of A, each
+ * telling its twin where it lies, costs less than visiting every line. */
 static PfStatus link_twins(const PfMatrix *A, PfMatrix *T)
 {
+    if (T->rows > A->nnz)
+    {
+        for (int32_t i = 0; i < A->rows; ++i)
+            for (int64_t p = A->span[i].start; p < A->span[i].end; ++p)
+                T->twin[T->span[A->col[p]].start + A->twin[p]] =
+                    (int32_t) (p - A->span[i].start);
+        return PF_OK;
+    }
     int32_t *cursor = calloc((size_t) (A->rows > 0 ? A->rows : 1), sizeof(int32_t));
     if (!cursor) return PF_NO_MEMORY;
     for (int32_t c = 0; c < T->rows; ++c)
@@ -542,8 +553,7 @@ PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T)
     for (int32_t i = 0; i < A->rows; ++i)
         for (int64_t p = A->span[i].start; p < A->span[i].end; ++p)
             ++start[A->col[p] + 1];
-    cumulate(start, A->cols);
-    const PfStatus status = lay_out(T, A->cols, A->rows, start);
+    const PfStatus status = lay_out(T, A->cols, A->rows, start, true);
     free(start);
     if (status != PF_OK) return status;
     for (int32_t i = 0; i < A->rows; ++i) place_row(A, T, i);
@@ -563,9 +573,8 @@ PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr)
         return PF_NO_MEMORY;
     }
     for (int64_t k = 0; k < csr->nnz; ++k) ++start[csr->col[k] + 1];
-    cumulate(start, csr->cols);
-    PfStatus status = lay_out(A, csr->rows, csr->cols, csr->row_start);
-    if (status == PF_OK) status = lay_out(T, csr->cols, csr->rows, start);
+    PfStatus status = lay_out(A, csr->rows, csr->cols, csr->row_start, false);
+    if (status == PF_OK) status = lay_out(T, csr->cols, csr->rows, start, true);
     free(start);
     if (status != PF_OK)
     {
@@ -609,8 +618,7 @@ PfStatus pf_matrix_from_upper(PfMatrix *Q, int32_t n, const int64_t *row_start,
             ++start[i + 1];
             start[col[k] + 1] += col[k] != i;
         }
-    cumulate(start, n);
-    const PfStatus status = lay_out(Q, n, n, start);
+    const PfStatus status = lay_out(Q, n, n, start, true);
     free(start);
     if (status != PF_OK) return status;
     /* Rows taken in order fill every row in increasing column order. */

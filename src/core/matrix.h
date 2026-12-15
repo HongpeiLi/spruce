@@ -88,13 +88,14 @@ PfStatus pf_csr_copy_keyed(PfCsr *out, int32_t **key, double **offset_out,
  * The rows of A are in increasing column order, as pf_matrix_from_csr leaves them.
  * One pass counts the entries of each column, one places every entry's twin, and a
  * sequential pass over T links the twins of T: its lines list their rows in
- * increasing order. */
+ * increasing order. When T has more lines than entries, the twins of T are linked
+ * by a pass over the entries instead. */
 PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T);
 
 /* A from a CSR matrix as pf_csr_copy leaves it (validated, each row in increasing
  * column order, no duplicates, finite nonzero values), and T = A': one count pass
  * over the columns, one pass over the rows that copies each into its room and
- * places its twins, and the sequential pass over T of pf_matrix_transpose; the
+ * places its twins, and the linking of the twins of T of pf_matrix_transpose; the
  * matrices pf_matrix_from_csr and pf_matrix_transpose make. Nothing is validated
  * again. */
 PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr);

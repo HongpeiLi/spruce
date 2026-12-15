@@ -568,7 +568,8 @@ static void random_csr(uint64_t *state, int density, int64_t *start, int32_t *co
 
 /* pf_matrix_build from a validated copy makes the storage, twins included, that
  * pf_matrix_from_csr and pf_matrix_transpose make from it, and emitting every row
- * and column gives the copy back; also with no rows and with no entries. */
+ * and column gives the copy back; also with no rows, with no entries, and with
+ * fewer entries than columns (1%), whose twins are linked by entries. */
 static int build_round_trip(void)
 {
     static int64_t start[RT_ROWS + 1];
@@ -578,11 +579,13 @@ static int build_round_trip(void)
     for (int32_t i = 0; i < RT_ROWS; ++i) rows[i] = i;
     for (int32_t c = 0; c < RT_COLS; ++c) cols[c] = c;
     uint64_t state = 0x9e3779b97f4a7c15ull;
-    const int densities[] = {0, 5, 50, 95};
-    for (int d = 0; d < 4; ++d)
+    const int densities[] = {0, 1, 5, 50, 95};
+    for (int d = 0; d < 5; ++d)
         for (int32_t m = 0; m <= RT_ROWS; m += RT_ROWS)
         {
             random_csr(&state, densities[d], start, col, val);
+            if (densities[d] == 1 && m > 0)
+                CHECK(start[m] > 0 && start[m] < RT_COLS);
             PfCsr csr, out;
             PfMatrix A, T, B, U;
             CHECK(pf_csr_copy(&csr, m, RT_COLS, start, col, val) == PF_OK);
