@@ -858,6 +858,18 @@ static int subscriptions(void)
     pf_changes_take(&ws->changes, bounds, &rows, &cols);
     const int32_t again[] = {3, 0};
     CHECK(same_ids(&cols, again, 2));
+    /* An ended subscription gathers nothing more; what it had pending stays, and the
+     * other subscribers are served as before. */
+    pf_changes_take(&ws->changes, activity, &rows, &cols);
+    pf_ws_set_bound(ws, 3, PF_LOWER, 0.3); /* row 2 */
+    pf_changes_unsubscribe(&ws->changes, activity);
+    pf_ws_set_bound(ws, 0, PF_LOWER, 1.75); /* rows 0 and 1 */
+    pf_changes_take(&ws->changes, activity, &rows, &cols);
+    const int32_t ended[] = {2};
+    CHECK(same_ids(&rows, ended, 1) && same_ids(&cols, NULL, 0));
+    CHECK(ws->changes.watching[PF_ROW_ACTIVITY] == 0);
+    pf_changes_take(&ws->changes, bounds, &rows, &cols);
+    CHECK(same_ids(&cols, again, 2));
     /* A generated row beyond the rows covered so far is covered when it changes. */
     const int32_t sizes = pf_changes_subscribe(&ws->changes, PF_CHANGE(PF_ROW_SIZE));
     pf_changes_emit(&ws->changes, PF_ROW_SIZE, 5000);
