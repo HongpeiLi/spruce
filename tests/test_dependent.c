@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Dependent equality rows: the rule on problems small enough to check its proofs by
- * hand, the primitive's own checks, recovery of primal-dual points, certificates
- * and rays, random dependent systems through the public interface, and the plan
- * payload that carries the proofs. */
+/* Dependent equality rows: the rule on problems small enough to check its order and
+ * its proofs by hand, the primitive's own checks, recovery of primal-dual points,
+ * certificates and rays, random dependent systems through the public interface, the
+ * order of elimination and its budgets on larger systems, and the plan payload that
+ * carries the proofs. */
 
 #include "certificates.h"
 #include "parallel_fixture.h"
@@ -56,6 +57,10 @@ static int commit(Fixture *f, const PfPlans *plans, PfStatus expect)
 }
 
 /* ---- Hand cases ---------------------------------------------------------- */
+
+/* The rule eliminates the rows of a component in model order, so that of a dependent
+ * set the last one goes. A proof lists the basis rows from the last one to the
+ * first. */
 
 /*   min x0 + 2 x1 + 3 x2 + x3
  *   row 0:  x0 + x1 + x2      = 3
@@ -173,6 +178,33 @@ static int two_components(void)
      * x2 - x3 = 1, x2 + x3 = 3 with costs (1, 0): y1 = y3 = -1/2. */
     const double x[] = {2, 0, 2, 1}, y[] = {-1, -0.5, -0.5}, z[] = {0, -1, 0, 0};
     CHECK(recover(&f, x, y, z) < 1e-12 && f.y[2] == 0.0 && f.y[4] == 0.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* The row that goes is the last of its set in the model, not the longest, nor the
+ * one that a walk from the component's first row reaches first or last:
+ *   row 0:  x0 + x1             = 2
+ *   row 1:            x2 + x3   = 2     (reached last, through row 2)
+ *   row 2:       x1 + 2x2 + x3  = 4     (the longest, and reached first)
+ *   row 3:       x1 + x2        = 2     (row 2 - row 1)
+ *   row 4:  x0 - x1             = 0
+ * Row 4 comes after the set {1, 2, 3} but depends on no other row, and stays. */
+static int removal_policy(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 0, 0, 0, 0, 1, 1, 0, 1, 2, 1, 0, 1, 1, 0, 1, -1, 0, 0};
+    const double side[] = {2, 2, 4, 2, 0};
+    const double cl[] = {0, 0, 0, 0}, cu[] = {10, 10, 10, 10}, c[] = {1, 1, 1, 1};
+    test_problem(&f.t, 5, 4, A, side, side, cl, cu, c);
+    CHECK(open_fixture(&f) == 0);
+    PfPlans plans = {0};
+    propose(&f, &plans);
+    CHECK(!plans.failed && plans.n_plans == 1);
+    CHECK(drops(&plans, 0, 3, 2, (int32_t[]){2, 1}, (double[]){1, -1}));
+    CHECK(commit(&f, &plans, PF_OK) == 0);
+    pf_plans_free(&plans);
+    CHECK(f.ws->live_rows == 4 && !pf_ws_row_live(f.ws, 3));
     close_fixture(&f);
     return 0;
 }
@@ -644,40 +676,43 @@ static int random_systems(void)
 
 /* ---- Entry order and numbering ------------------------------------------- */
 
-/* Reverses the entries of every row of A in place; twice restores them. */
-static void reverse_rows(PfMatrix *A)
+/* Shuffles the entries of every row of A in place. The rule reads a row's columns
+ * and values, not the links to the transpose, which no longer match. */
+static void shuffle_entries(PfMatrix *A, uint64_t seed)
 {
+    uint64_t s = seed;
     for (int32_t i = 0; i < A->rows; ++i)
-        for (int64_t p = A->span[i].start, q = A->span[i].end - 1; p < q; ++p, --q)
+        for (int64_t p = A->span[i].end - 1; p > A->span[i].start; --p)
         {
-            const int32_t col = A->col[p], twin = A->twin[p];
+            const int64_t length = p - A->span[i].start + 1;
+            const int64_t q = p - (int64_t) next_random(&s) % length;
+            const int32_t col = A->col[p];
             const double val = A->val[p];
-            A->col[p] = A->col[q], A->twin[p] = A->twin[q], A->val[p] = A->val[q];
-            A->col[q] = col, A->twin[q] = twin, A->val[q] = val;
+            A->col[p] = A->col[q], A->val[p] = A->val[q];
+            A->col[q] = col, A->val[q] = val;
         }
 }
 
 /* The rule's plans on problem p, every row a candidate, in a workspace of its own
- * whose rows hold their entries in increasing column order or, `reversed`, in
- * decreasing order. */
-static int plans_of(const PreFOSProblem *p, bool reversed, PfPlans *plans)
+ * whose rows hold their entries in increasing column order or, with a seed, in a
+ * random one. */
+static int plans_of(const PreFOSProblem *p, uint64_t seed, PfPlans *plans)
 {
     const PfNumerics nm = pf_numerics_default();
     PfModel model;
     PfTape tape = {0};
     PfWorkspace *ws = NULL;
     CHECK(pf_model_copy(&model, p) == PF_OK);
-    CHECK(pf_ws_create(&ws, &model, &nm, &tape) == PF_OK);
+    CHECK(pf_ws_create(&ws, &model, &nm, &tape) == PF_OK && pf_ws_check(ws));
     int32_t *rows = malloc((size_t) ws->m * sizeof(int32_t));
     CHECK(rows);
     for (int32_t i = 0; i < ws->m; ++i) rows[i] = i;
     PfOptions options;
     pf_options_preset(&options, PREFOS_PRESET_IPM);
     const PfContext ctx = {ws, &options, rows, NULL, ws->m, 0, plans};
-    if (reversed) reverse_rows(&ws->A);
+    if (seed) shuffle_entries(&ws->A, seed);
     pf_rule_dependent_rows.find(&ctx);
-    if (reversed) reverse_rows(&ws->A);
-    CHECK(!plans->failed && pf_ws_check(ws));
+    CHECK(!plans->failed);
     free(rows);
     pf_ws_destroy(ws);
     pf_tape_free(&tape);
@@ -706,11 +741,24 @@ static bool same_plans(const PfPlans *a, const PfPlans *b)
     return true;
 }
 
-/* The plans depend on the problem, not on the order of the entries in its rows:
- * random systems, and systems whose independent rows hold entries of one magnitude,
- * where pivots tie often, give the same plans forwards and backwards, weights bit
- * for bit. A copy that numbered its columns as the rows first hold them, pivots
- * tying on that number, fails here. */
+/* Whether the plans of problem p, which are `plans`, stay the same, weights bit for
+ * bit, however the entries of its rows are ordered. */
+static int any_entry_order(const PreFOSProblem *p, const PfPlans *plans)
+{
+    for (uint64_t seed = 1; seed <= 4; ++seed)
+    {
+        PfPlans shuffled = {0};
+        CHECK(plans_of(p, seed, &shuffled) == 0);
+        CHECK(same_plans(plans, &shuffled));
+        pf_plans_free(&shuffled);
+    }
+    return 0;
+}
+
+/* The plans depend on the problem, not on the order of the entries in its rows, on
+ * random systems and on systems whose independent rows hold entries of one
+ * magnitude, where pivots tie often. Ties broken on the copy's number of a column,
+ * which follows the order in which the rows first hold them, would fail here. */
 static int entry_order(void)
 {
     static Random r;
@@ -718,21 +766,18 @@ static int entry_order(void)
         for (int level = 0; level < 2; ++level)
         {
             random_system(&r, seed, false, level);
-            PfPlans forwards = {0}, backwards = {0};
-            CHECK(plans_of(&r.p, false, &forwards) == 0);
-            CHECK(plans_of(&r.p, true, &backwards) == 0);
-            CHECK(forwards.n_plans == R_ROWS / 4);
-            CHECK(same_plans(&forwards, &backwards));
-            pf_plans_free(&forwards);
-            pf_plans_free(&backwards);
+            PfPlans plans = {0};
+            CHECK(plans_of(&r.p, 0, &plans) == 0);
+            CHECK(plans.n_plans == R_ROWS / 4);
+            CHECK(any_entry_order(&r.p, &plans) == 0);
+            pf_plans_free(&plans);
         }
     return 0;
 }
 
 /* The rows of two_components on columns a million apart, the first rows holding the
  * last columns, and a row that peels holding column 0: the rule reads only the
- * columns the rows hold, numbers them in the copy in the workspace's order, which is
- * not the order the rows first hold them in, and plans as on the small problem. */
+ * columns the rows hold, and plans as on the small problem. */
 static int distant_columns(void)
 {
     enum
@@ -754,7 +799,7 @@ static int distant_columns(void)
     p.row_lower = p.row_upper = side;
     p.col_lower = lo, p.col_upper = hi, p.c = c;
     PfPlans plans = {0};
-    CHECK(plans_of(&p, false, &plans) == 0);
+    CHECK(plans_of(&p, 0, &plans) == 0);
     CHECK(plans.n_plans == 2);
     CHECK(drops(&plans, 0, 2, 1, (int32_t[]){0}, (double[]){2.0}));
     CHECK(drops(&plans, 1, 4, 2, (int32_t[]){3, 1}, (double[]){1.0, 2.0}));
@@ -763,58 +808,277 @@ static int distant_columns(void)
     return 0;
 }
 
-/* A dense block of k random rows and a last row that is the sum of the first two.
- * Reducing the block costs about k^3 / 3 against a budget of 128 k^2, so a block
- * of 40 rows finds the last row dependent and one of 480 rows stops before it. */
-static int budget_case(int32_t k, double expect)
+/* ---- Larger systems: the order and the budgets ---------------------------- */
+
+/* An equality system built row by row, with columns in [0, 10] and the point of all
+ * ones in every row. */
+typedef struct
 {
-    const int32_t m = k + 1;
-    int64_t *start = malloc((size_t) (m + 1) * sizeof(int64_t));
-    int32_t *col = malloc((size_t) m * (size_t) k * sizeof(int32_t));
-    double *val = malloc((size_t) m * (size_t) k * sizeof(double));
-    double *side = malloc((size_t) m * sizeof(double));
-    double *lo = malloc((size_t) k * sizeof(double)),
-           *hi = malloc((size_t) k * sizeof(double));
-    double *c = malloc((size_t) k * sizeof(double));
-    CHECK(start && col && val && side && lo && hi && c);
-    uint64_t s = 7;
-    start[0] = 0;
-    for (int32_t i = 0; i < m; ++i)
+    PreFOSProblem p;
+    int64_t *start;
+    int32_t *col;
+    double *val, *side, *lo, *hi, *c;
+} System;
+
+static bool system_open(System *s, int32_t rows, int32_t cols, int64_t entries)
+{
+    memset(s, 0, sizeof(*s));
+    s->start = calloc((size_t) rows + 1, sizeof(int64_t));
+    s->col = malloc((size_t) entries * sizeof(int32_t));
+    s->val = malloc((size_t) entries * sizeof(double));
+    s->side = calloc((size_t) rows, sizeof(double));
+    s->lo = calloc((size_t) cols, sizeof(double));
+    s->hi = malloc((size_t) cols * sizeof(double));
+    s->c = calloc((size_t) cols, sizeof(double));
+    if (!s->start || !s->col || !s->val || !s->side || !s->lo || !s->hi || !s->c)
+        return false;
+    for (int32_t j = 0; j < cols; ++j) s->hi[j] = 10.0;
+    s->p.n = cols;
+    s->p.A = (PreFOSSparse){0, cols, 0, s->start, s->col, s->val};
+    s->p.row_lower = s->p.row_upper = s->side;
+    s->p.col_lower = s->lo, s->p.col_upper = s->hi, s->p.c = s->c;
+    return true;
+}
+
+static void system_close(System *s)
+{
+    free(s->start), free(s->col), free(s->val), free(s->side);
+    free(s->lo), free(s->hi), free(s->c);
+}
+
+/* An entry of the row being built. */
+static void entry(System *s, int32_t col, double val)
+{
+    s->col[s->p.A.nnz] = col;
+    s->val[s->p.A.nnz++] = val;
+    s->side[s->p.A.rows] += val;
+}
+
+static void end_row(System *s)
+{
+    s->start[++s->p.A.rows] = s->p.A.nnz;
+}
+
+/* A cycle of flow-conservation rows: row i is x_q - x_{q + 1} with q = 3089 i mod N,
+ * so that rows next to each other in the cycle are far apart in the model. The rows
+ * sum to zero, and the last goes as minus the sum of all the others. */
+static int path_like(void)
+{
+    enum
     {
-        side[i] = 0.0;
-        for (int32_t j = 0; j < k; ++j)
-        {
-            const int64_t p = (int64_t) i * k + j;
-            col[p] = j;
-            val[p] = i < k ? uniform(&s, 1, 2) : val[j] + val[k + j];
-            side[i] += val[p];
-        }
-        start[i + 1] = start[i] + k;
+        N = 5000
+    };
+    System s;
+    CHECK(system_open(&s, N, N, 2 * N));
+    for (int32_t i = 0; i < N; ++i)
+    {
+        const int32_t q = (int32_t) ((int64_t) i * 3089 % N), next = (q + 1) % N;
+        entry(&s, q < next ? q : next, q < next ? 1.0 : -1.0);
+        entry(&s, q < next ? next : q, q < next ? -1.0 : 1.0);
+        end_row(&s);
     }
-    for (int32_t j = 0; j < k; ++j) lo[j] = 0.0, hi[j] = 10.0, c[j] = 1.0;
-    PreFOSProblem problem = {0};
-    problem.n = k;
-    problem.A = (PreFOSSparse) {m, k, start[m], start, col, val};
-    problem.row_lower = problem.row_upper = side;
-    problem.col_lower = lo, problem.col_upper = hi, problem.c = c;
-    PreFOSOptions *o = dependent_alone();
-    PreFOSPresolver *p = NULL;
-    CHECK(o && prefos_create(&problem, o, &p) == PREFOS_OK);
-    prefos_options_free(o);
-    double steps = -1.0, rows = -1.0;
-    CHECK(prefos_presolve(p) == PREFOS_OK);
-    CHECK(prefos_stat(p, "dependent_rows.steps", &steps) == PREFOS_OK);
-    CHECK(prefos_stat(p, "reduced_rows", &rows) == PREFOS_OK);
-    CHECK(steps == expect && rows == m - expect);
-    prefos_free(p);
-    free(start), free(col), free(val), free(side), free(lo), free(hi), free(c);
+    PfPlans plans = {0};
+    CHECK(plans_of(&s.p, 0, &plans) == 0);
+    CHECK(plans.n_plans == 1 && plans.steps[0].a == N - 1);
+    CHECK(plans.steps[0].c == N - 1);
+    static bool named[N];
+    for (int32_t k = 0; k < N - 1; ++k)
+    {
+        const int32_t i = plans.payload_idx.data[k];
+        CHECK(i >= 0 && i < N - 1 && !named[i] && plans.payload_val.data[k] == -1.0);
+        named[i] = true;
+    }
+    CHECK(any_entry_order(&s.p, &plans) == 0);
+    pf_plans_free(&plans);
+    system_close(&s);
     return 0;
 }
 
+/* A network: the nodes of a long grid, shuffled, conserve flow, so that the columns
+ * of the arcs sum to zero and the rows depend on each other once. The last row goes
+ * as minus the sum of all the others, after 37 times the nonzeros in work. Pivots
+ * that count a basis row like a row to come fill the basis until the search
+ * stops. */
+static int network(void)
+{
+    enum
+    {
+        W = 10,
+        H = 400,
+        N = W * H
+    };
+    System s;
+    CHECK(system_open(&s, N, (W - 1) * H + W * (H - 1), 4 * N));
+    for (int32_t i = 0; i < N; ++i)
+    {
+        /* The arcs are numbered node by node, the one along x first; those of line y
+         * start at y (2W - 1), and the last line has none along y. */
+        const int32_t q = i * 1997 % N, x = q % W, y = q / W, L = 2 * W - 1;
+        const int32_t along = y < H - 1 ? 2 : 1;
+        if (y > 0) entry(&s, (y - 1) * L + 2 * x + (x < W - 1), -1.0);
+        if (x > 0) entry(&s, y * L + along * (x - 1), -1.0);
+        if (x < W - 1) entry(&s, y * L + along * x, 1.0);
+        if (y < H - 1) entry(&s, y * L + 2 * x + (x < W - 1), 1.0);
+        end_row(&s);
+    }
+    PfPlans plans = {0};
+    CHECK(plans_of(&s.p, 0, &plans) == 0);
+    CHECK(plans.n_plans == 1 && plans.steps[0].a == N - 1);
+    CHECK(plans.steps[0].c == N - 1);
+    for (int32_t k = 0; k < N - 1; ++k) CHECK(plans.payload_val.data[k] == -1.0);
+    CHECK(any_entry_order(&s.p, &plans) == 0);
+    pf_plans_free(&plans);
+    system_close(&s);
+    return 0;
+}
+
+/* C components of three rows, interleaved, each the rows of sum_of_rows: component c
+ * has rows c, C + c and 2C + c. Each is found and eliminated on its own, in the
+ * order of the first rows, and gives up its last row as the sum of the others. */
+static int many_components(void)
+{
+    enum
+    {
+        C = 1000
+    };
+    System s;
+    CHECK(system_open(&s, 3 * C, 3 * C, 7 * C));
+    for (int32_t c = 0; c < C; ++c)
+        entry(&s, 3 * c, 1), entry(&s, 3 * c + 1, 1), end_row(&s);
+    for (int32_t c = 0; c < C; ++c)
+        entry(&s, 3 * c + 1, 1), entry(&s, 3 * c + 2, 1), end_row(&s);
+    for (int32_t c = 0; c < C; ++c)
+    {
+        entry(&s, 3 * c, 1), entry(&s, 3 * c + 1, 2), entry(&s, 3 * c + 2, 1);
+        end_row(&s);
+    }
+    PfPlans plans = {0};
+    CHECK(plans_of(&s.p, 0, &plans) == 0);
+    CHECK(plans.n_plans == C);
+    for (int32_t c = 0; c < C; ++c)
+        CHECK(drops(&plans, c, 2 * C + c, 2, (int32_t[]){C + c, c},
+                    (double[]){1.0, 1.0}));
+    CHECK(any_entry_order(&s.p, &plans) == 0);
+    pf_plans_free(&plans);
+    system_close(&s);
+    return 0;
+}
+
+/* A shuffled system in stages, z_{t + 1} = A_t z_t with S states, and every tenth
+ * stage a row that is the sum of the stage's. The basis fills, as the stages are
+ * scattered over the model, and every dependent row is still found within the
+ * budgets; with pivots that count the rows to come alone, 6 of the 40 are. */
+static int shuffled_stages(void)
+{
+    enum
+    {
+        S = 4,
+        T = 400,
+        M = S * T + T / 10,
+        N = S * (T + 1)
+    };
+    System s;
+    static double A[T][S][S];
+    CHECK(system_open(&s, M, N, (int64_t) M * 2 * S));
+    uint64_t seed = 5;
+    for (int32_t t = 0; t < T; ++t)
+        for (int32_t a = 0; a < S; ++a)
+            for (int32_t b = 0; b < S; ++b)
+            {
+                const double v = uniform(&seed, 1, 2);
+                A[t][a][b] = next_random(&seed) % 2 ? v : -v;
+            }
+    for (int32_t i = 0; i < M; ++i)
+    {
+        const int32_t k = (int32_t) ((int64_t) i * 1013 % M); /* 1013 is prime */
+        const bool sum = k >= S * T;
+        const int32_t t = sum ? 10 * (k - S * T) + 9 : k / S;
+        for (int32_t b = 0; b < S; ++b)
+        {
+            double v = 0.0;
+            for (int32_t a = 0; a < S; ++a) v += sum || a == k % S ? A[t][a][b] : 0;
+            entry(&s, S * t + b, v);
+        }
+        for (int32_t a = 0; a < S; ++a)
+            if (sum || a == k % S) entry(&s, S * (t + 1) + a, -1.0);
+        end_row(&s);
+    }
+    PfPlans plans = {0};
+    CHECK(plans_of(&s.p, 0, &plans) == 0);
+    CHECK(plans.n_plans == T / 10);
+    CHECK(any_entry_order(&s.p, &plans) == 0);
+    pf_plans_free(&plans);
+    system_close(&s);
+    return 0;
+}
+
+/* `blocks` dense blocks, block b with k[b] random rows over k[b] columns of its own,
+ * followed by the sum of its first two rows or, with `copies`, each followed by a
+ * copy of itself; plans holds the rows found dependent. */
+static int dense_blocks(const int32_t *k, int32_t blocks, bool copies,
+                        PfPlans *plans)
+{
+    int32_t rows = 0, cols = 0;
+    int64_t entries = 0;
+    for (int32_t b = 0; b < blocks; ++b)
+    {
+        const int32_t m = copies ? 2 * k[b] : k[b] + 1;
+        rows += m, cols += k[b], entries += (int64_t) m * k[b];
+    }
+    System s;
+    CHECK(system_open(&s, rows, cols, entries));
+    uint64_t seed = 7;
+    for (int32_t b = 0, first = 0; b < blocks; first += k[b++])
+    {
+        double *R = malloc((size_t) k[b] * (size_t) k[b] * sizeof(double));
+        CHECK(R);
+        for (int32_t q = 0; q < k[b] * k[b]; ++q) R[q] = uniform(&seed, 1, 2);
+        for (int32_t i = 0; i < k[b] * (copies ? 2 : 1); ++i)
+        {
+            const double *row = R + (int64_t) (copies ? i / 2 : i) * k[b];
+            for (int32_t j = 0; j < k[b]; ++j) entry(&s, first + j, row[j]);
+            end_row(&s);
+        }
+        if (!copies)
+        {
+            for (int32_t j = 0; j < k[b]; ++j)
+                entry(&s, first + j, R[j] + R[k[b] + j]);
+            end_row(&s);
+        }
+        free(R);
+    }
+    CHECK(plans_of(&s.p, 0, plans) == 0);
+    system_close(&s);
+    return 0;
+}
+
+/* The budgets stop an elimination, and the rows it has not taken stay.
+ *  - Without a find: the sum of two rows of a dense block comes last, after an
+ *    elimination that costs about k / 3 times the k^2 nonzeros. It is found for
+ *    k = 120 and not for k = 240, where the cost since the start passes 64 times.
+ *  - In all: a dense block whose rows all come twice keeps finding copies, k of them
+ *    for about 0.4 k times its nonzeros. With k = 200 it finds them all, beyond 64
+ *    times; with k = 400 it stops at 128 times, with the last copies not reached.
+ *  - Per component: a block that runs out leaves the next one its own budgets. */
 static int budget(void)
 {
-    CHECK(budget_case(40, 1.0) == 0);
-    CHECK(budget_case(480, 0.0) == 0);
+    PfPlans plans = {0};
+    CHECK(dense_blocks((int32_t[]){120}, 1, false, &plans) == 0);
+    CHECK(plans.n_plans == 1 && plans.steps[0].a == 120);
+    pf_plans_clear(&plans);
+    CHECK(dense_blocks((int32_t[]){240}, 1, false, &plans) == 0);
+    CHECK(plans.n_plans == 0);
+    pf_plans_clear(&plans);
+    CHECK(dense_blocks((int32_t[]){200}, 1, true, &plans) == 0);
+    CHECK(plans.n_plans == 200);
+    pf_plans_clear(&plans);
+    CHECK(dense_blocks((int32_t[]){400}, 1, true, &plans) == 0);
+    CHECK(plans.n_plans > 200 && plans.n_plans < 400);
+    for (int64_t q = 0; q < plans.n_plans; ++q) CHECK(plans.steps[q].a == 2 * q + 1);
+    pf_plans_clear(&plans);
+    CHECK(dense_blocks((int32_t[]){240, 20}, 2, false, &plans) == 0);
+    CHECK(plans.n_plans == 1 && plans.steps[0].a == 261);
+    pf_plans_free(&plans);
     return 0;
 }
 
@@ -825,6 +1089,7 @@ int main(void)
     RUN(sum_of_rows, failures);
     RUN(chain, failures);
     RUN(two_components, failures);
+    RUN(removal_policy, failures);
     RUN(peeling_cascade, failures);
     RUN(large_weights, failures);
     RUN(threshold_pivoting, failures);
@@ -837,6 +1102,10 @@ int main(void)
     RUN(random_systems, failures);
     RUN(entry_order, failures);
     RUN(distant_columns, failures);
+    RUN(path_like, failures);
+    RUN(network, failures);
+    RUN(many_components, failures);
+    RUN(shuffled_stages, failures);
     RUN(budget, failures);
     return failures != 0;
 }
