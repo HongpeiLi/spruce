@@ -32,13 +32,34 @@ static double *copy_doubles(const double *src, int64_t count, PfPool *pool)
     return dst;
 }
 
-/* A scan of values in parts: per part, whether they pass, and their largest
- * magnitude. The largest of the parts' largest is the largest of all, whatever the
+/* Whether every value is finite, and the largest magnitude, from the same pass. */
+static bool finite_scale(const double *x, int64_t count, double *largest)
+{
+    double scale = 0.0;
+    for (int64_t k = 0; k < count; ++k)
+    {
+        const double v = fabs(x[k]);
+        if (!(v <= DBL_MAX)) return false;
+        scale = v > scale ? v : scale;
+    }
+    *largest = scale;
+    return true;
+}
+
+static bool no_nan(const double *x, int64_t count)
+{
+    for (int64_t k = 0; k < count; ++k)
+        if (isnan(x[k])) return false;
+    return true;
+}
+
+/* The same in parts on a pool: per part, whether its values pass, and their largest
+ * magnitude, the largest of the parts' being the largest of all, whatever the
  * parts. */
 typedef struct
 {
     const double *x;
-    bool finite; /* finite, with the largest magnitude; else not NaN */
+    bool finite; /* finite_scale; else no_nan */
     bool pass[PF_POOL_MOST_PARTS];
     double largest[PF_POOL_MOST_PARTS];
 } Scan;
@@ -48,20 +69,13 @@ static void scan_part(void *context, int64_t begin, int64_t end, int32_t part,
 {
     (void) worker;
     Scan *s = context;
-    double scale = 0.0;
-    bool pass = true;
-    for (int64_t k = begin; k < end && pass; ++k)
-    {
-        const double v = fabs(s->x[k]);
-        pass = s->finite ? v <= DBL_MAX : !isnan(v);
-        scale = v > scale ? v : scale;
-    }
-    s->pass[part] = pass;
-    s->largest[part] = scale;
+    s->pass[part] = s->finite
+                        ? finite_scale(s->x + begin, end - begin, &s->largest[part])
+                        : no_nan(s->x + begin, end - begin);
 }
 
-static bool scan(const double *x, int64_t count, bool finite, double *largest,
-                 PfPool *pool)
+static bool scan_on(const double *x, int64_t count, bool finite, double *largest,
+                    PfPool *pool)
 {
     Scan s = {.x = x, .finite = finite};
     PfRanges ranges;
@@ -77,19 +91,28 @@ static bool scan(const double *x, int64_t count, bool finite, double *largest,
     return true;
 }
 
-/* Whether every value is finite, and the largest magnitude, from the same pass. */
-static bool finite_scale(const double *x, int64_t count, double *largest,
-                         PfPool *pool)
+static bool finite_scale_on(const double *x, int64_t count, double *largest,
+                            PfPool *pool)
 {
-    return scan(x, count, true, largest, pool);
+    return pool ? scan_on(x, count, true, largest, pool)
+                : finite_scale(x, count, largest);
 }
 
-static bool no_nan(const double *x, int64_t count, PfPool *pool)
+static bool no_nan_on(const double *x, int64_t count, PfPool *pool)
 {
-    return scan(x, count, false, NULL, pool);
+    return pool ? scan_on(x, count, false, NULL, pool) : no_nan(x, count);
 }
 
-/* Whether every row of a CSR matrix holds only columns from its index on. */
+/* Whether rows [begin, end) of a CSR matrix hold only columns from their index on:
+ * an upper triangle. */
+static bool rows_upper(const PfCsr *csr, int64_t begin, int64_t end)
+{
+    for (int64_t i = begin; i < end; ++i)
+        for (int64_t k = csr->row_start[i]; k < csr->row_start[i + 1]; ++k)
+            if (csr->col[k] < i) return false;
+    return true;
+}
+
 typedef struct
 {
     const PfCsr *csr;
@@ -101,17 +124,12 @@ static void upper_part(void *context, int64_t begin, int64_t end, int32_t part,
 {
     (void) worker;
     Upper *u = context;
-    const PfCsr *csr = u->csr;
-    bool upper = true;
-    for (int64_t i = begin; i < end && upper; ++i)
-        for (int64_t k = csr->row_start[i]; k < csr->row_start[i + 1]; ++k)
-            upper = upper && csr->col[k] >= i;
-    u->upper[part] = upper;
+    u->upper[part] = rows_upper(u->csr, begin, end);
 }
 
 static bool upper_triangle(const PfCsr *csr, PfPool *pool)
 {
-    if (csr->rows == 0) return true;
+    if (!pool) return rows_upper(csr, 0, csr->rows);
     Upper u = {.csr = csr};
     PfRanges ranges;
     pf_pool_ranges(pool, &ranges, csr->rows, pf_pool_starts, csr->row_start, 0);
@@ -231,7 +249,8 @@ static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p,
 
 static PfStatus copy_objective(PfModel *model, const PreFOSProblem *p, PfPool *pool)
 {
-    if (!finite_scale(p->c, model->n, &model->cost_scale, pool) || !isfinite(p->c0))
+    if (!finite_scale_on(p->c, model->n, &model->cost_scale, pool) ||
+        !isfinite(p->c0))
         return PF_INVALID;
     model->c = copy_doubles(p->c, model->n, pool);
     model->c0 = p->c0;
@@ -245,7 +264,8 @@ static PfStatus copy_objective(PfModel *model, const PreFOSProblem *p, PfPool *p
     if (model->R.rows > 0)
     {
         if (!p->D) return PF_INVALID;
-        if (!finite_scale(p->D, model->R.rows, NULL, pool)) return PF_INVALID;
+        for (int32_t r = 0; r < model->R.rows; ++r)
+            if (!isfinite(p->D[r])) return PF_INVALID;
         model->D = copy_doubles(p->D, model->R.rows, pool);
         if (!model->D) return PF_NO_MEMORY;
     }
@@ -264,10 +284,11 @@ PfStatus pf_model_copy_on(PfModel *model, const PreFOSProblem *p, PfPool *pool)
         (p->n > 0 && (!p->c || !p->col_lower || !p->col_upper)))
         return PF_INVALID;
     const int32_t m = p->A.rows;
-    if (m > 0 && (!p->row_lower || !p->row_upper || !no_nan(p->row_lower, m, pool) ||
-                  !no_nan(p->row_upper, m, pool)))
+    if (m > 0 &&
+        (!p->row_lower || !p->row_upper || !no_nan_on(p->row_lower, m, pool) ||
+         !no_nan_on(p->row_upper, m, pool)))
         return PF_INVALID;
-    if (!no_nan(p->col_lower, p->n, pool) || !no_nan(p->col_upper, p->n, pool))
+    if (!no_nan_on(p->col_lower, p->n, pool) || !no_nan_on(p->col_upper, p->n, pool))
         return PF_INVALID;
     model->n = p->n;
     model->m = m;

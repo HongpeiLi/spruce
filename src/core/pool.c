@@ -420,7 +420,9 @@ static void fill_range(void *context, int64_t begin, int64_t end, int32_t part,
     (void) part;
     (void) worker;
     const Block *block = context;
-    for (int64_t k = begin; k < end; ++k) block->fill[k] = block->value;
+    int32_t *fill = block->fill;
+    const int32_t value = block->value; /* not reread after each store */
+    for (int64_t k = begin; k < end; ++k) fill[k] = value;
 }
 
 static int64_t fill_weight(const void *data, int64_t i)
