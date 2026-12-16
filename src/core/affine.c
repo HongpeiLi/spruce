@@ -8,10 +8,11 @@
  *
  * A substitution x_j = e_0 + e'x combines its row into each row t of G that holds
  * x_j, G_t += g_tj e' and h_t += g_tj e_0, as a combination of rows of A combines
- * the row into the other rows of x_j: the same lookups (a position map over the
- * target, or the shorter of the target and each column, whichever costs less), the
- * same cancellation (pf_combine), and x_j leaves the target. Counting the change of
- * nnz(G) walks the same entries with the same arithmetic, so the count is exact.
+ * the row into the other rows of x_j: planned, then written (pf_combination_plan,
+ * matrix.h), with the same lookups (a position map over the target, or the shorter
+ * of the target and each column, whichever costs less) and the same cancellation
+ * (pf_combine); x_j leaves the target after the entries of e. The change of nnz(G)
+ * is counted from the plan, which the write then makes, so the count is exact.
  * The activities of the rows of G are those of g_r'x over the bounds, h apart; they
  * are updated per entry and recomputed as those of A are. */
 
@@ -29,35 +30,12 @@ void pf_affine_col_changed(PfWorkspace *ws, int32_t j)
     pf_changes_emit(&ws->changes, PF_COL_LOCKS, j);
 }
 
-/* Entry (t, col) of G, at offset k of row t (-1: absent), becomes `value`; either
- * may be zero. G, G', the activity of row t (unreported) and the tag of the column
- * follow, and the column is reported. `map`, unless NULL, holds row t scattered and
- * follows it. Returns whether the entry changed. */
-static bool set_entry(PfWorkspace *ws, int32_t t, int32_t col, int64_t k,
-                      double value, int32_t *map)
+/* Entry (t, col) of G changed from `old` to `value`, either of which may be zero:
+ * the activity of row t (unreported), the cone entries and the tag of the column
+ * follow, and the column is reported. */
+static void entry_changed(PfWorkspace *ws, int32_t t, int32_t col, double old,
+                          double value)
 {
-    PfMatrix *G = &ws->G;
-    const int64_t p = G->span[t].start + k;
-    const double old = k >= 0 ? G->val[p] : 0.0;
-    if (old == value) return false;
-    if (value == 0.0)
-    {
-        if (map)
-        {
-            map[G->col[G->span[t].end - 1]] = (int32_t) k;
-            map[col] = -1;
-        }
-        pf_matrix_remove(G, &ws->GT, t, p);
-    }
-    else if (k >= 0)
-        pf_matrix_update(G, &ws->GT, p, value);
-    else if (pf_matrix_insert(G, &ws->GT, t, col, value) != PF_OK)
-    {
-        ws->failed = PF_NO_MEMORY;
-        return false;
-    }
-    else if (map)
-        map[col] = (int32_t) (pf_matrix_len(G, t) - 1);
     const double lo = ws->col_lo[col], hi = ws->col_hi[col];
     const PfColTag tag = ws->col_tag[col];
     if (old != 0.0)
@@ -66,110 +44,72 @@ static bool set_entry(PfWorkspace *ws, int32_t t, int32_t col, int64_t k,
         pf_activity_add(&ws->g_act[t], pf_contribution(value, lo, hi, tag), +1);
     pf_cone_entry_add(ws, true, t, col, tag, (value != 0.0) - (old != 0.0));
     pf_affine_col_changed(ws, col);
-    return true;
 }
 
-/* Whether a position map finds the entries of row t of G more cheaply than the
- * shorter of the row and each column of e (pf_ws_combine_rows' choice). */
-static bool by_map(const PfWorkspace *ws, int32_t t, const PfSubstitution *u)
+/* Plans the combination of each row t of G that holds x_j with e's row, x_j leaving
+ * it after the entries of e (ws->affine_plan): the change of nnz(G), or INT64_MAX
+ * when `tiny` > 0 and a row would receive an entry below `tiny` times the largest
+ * of the row, those it receives included, or when memory runs out. */
+static int64_t plan_rows(PfWorkspace *ws, const PfSubstitution *u, double tiny)
 {
-    const int64_t lt = pf_matrix_len(&ws->G, t), budget = 2 * lt;
-    int64_t scans = 0;
-    for (int64_t s = 0; s < u->ne && scans <= budget; ++s)
+    PfCombinationPlan *plan = &ws->affine_plan;
+    const PfSource source = {u->col_e, u->a, u->ne, u->j, u->j};
+    pf_combination_begin(plan, &source, ws->scatter);
+    int64_t fill = 0;
+    for (int64_t p = 0; p < u->ng && fill != INT64_MAX; ++p)
     {
-        const int64_t lc = pf_matrix_len(&ws->GT, u->col_e[s]);
-        scans += lc < lt ? lc : lt;
+        PfWritten written = {PF_INF, 0.0};
+        int64_t change;
+        if (pf_combination_plan(plan, &ws->G, &ws->GT, u->row_g[p],
+                                -u->g[p] / u->pivot, -1, &ws->nm,
+                                tiny > 0.0 ? &written : NULL, &change) != PF_OK)
+        {
+            ws->failed = PF_NO_MEMORY;
+            fill = INT64_MAX;
+        }
+        else if (written.smallest < tiny * written.largest)
+            fill = INT64_MAX;
+        else
+            fill += change;
     }
-    return scans > budget;
+    pf_combination_end(plan);
+    return fill;
 }
 
-/* The offset of column col in row t of G, -1 when absent: through `map`, row t
- * scattered, or through the shorter of the row and the column. */
-static int64_t offset_of(const PfWorkspace *ws, const int32_t *map, int32_t t,
-                         int32_t col)
-{
-    if (map) return map[col];
-    const int64_t p = pf_matrix_find(&ws->G, &ws->GT, t, col);
-    return p < 0 ? -1 : p - ws->G.span[t].start;
-}
-
-static double entry_at(const PfWorkspace *ws, int32_t t, int64_t k)
-{
-    return k >= 0 ? ws->G.val[ws->G.span[t].start + k] : 0.0;
-}
-
-/* Row t of G += scale * e's row, x_j leaving it. */
-static void combine(PfWorkspace *ws, const PfSubstitution *u, int32_t t,
-                    double scale)
-{
-    int32_t *map = by_map(ws, t, u) ? ws->scatter : NULL;
-    if (map) pf_matrix_scatter(&ws->G, t, map);
-    int64_t updates = 0;
-    for (int64_t s = 0; s < u->ne && !ws->failed; ++s)
-    {
-        const int32_t col = u->col_e[s];
-        if (col == u->j) continue;
-        const int64_t k = offset_of(ws, map, t, col);
-        const double value = pf_combine(entry_at(ws, t, k), scale, u->a[s], &ws->nm);
-        updates += set_entry(ws, t, col, k, value, map);
-    }
-    updates += set_entry(ws, t, u->j, offset_of(ws, map, t, u->j), 0.0, map);
-    if (map) pf_matrix_gather(&ws->G, t, map);
-    pf_affine_coefs_changed(ws, t);
-    pf_affine_activity_changed(ws, t, updates);
-}
-
-void pf_ws_update_affine(PfWorkspace *ws, const PfSubstitution *u)
+void pf_ws_update_affine(PfWorkspace *ws, const PfSubstitution *u, bool planned)
 {
     if (ws->G.rows == 0) return;
+    if (!planned && plan_rows(ws, u, 0.0) == INT64_MAX) return;
+    PfCombinationPlan *plan = &ws->affine_plan;
+    if (pf_combination_reserve(&ws->GT, plan) != PF_OK)
+    {
+        ws->failed = PF_NO_MEMORY;
+        return;
+    }
     const double e0 = u->rhs / u->pivot;
     for (int64_t p = 0; p < u->ng && !ws->failed; ++p)
     {
-        const int32_t t = u->row_g[p];
-        combine(ws, u, t, -u->g[p] / u->pivot);
+        const PfPlannedRow row = plan->rows[p];
+        const int32_t t = row.row;
+        assert(t == u->row_g[p]);
+        if (pf_combination_write(&ws->G, &ws->GT, plan, p, ws->scatter) != PF_OK)
+        {
+            ws->failed = PF_NO_MEMORY;
+            return;
+        }
+        const PfEdit *edit = plan->edits + row.first;
+        for (int64_t e = 0; e < row.count; ++e)
+            entry_changed(ws, t, edit[e].col, edit[e].old, edit[e].value);
+        pf_affine_coefs_changed(ws, t);
+        pf_affine_activity_changed(ws, t, row.count);
         if (e0 != 0.0) ws->h[t] = pf_combine(ws->h[t], u->g[p], e0, &ws->nm);
     }
-}
-
-/* The change of the length of row t of G that combine() would make; with `tiny` >
- * 0, false when it would write an entry below `tiny` times the largest entry of the
- * row, those it writes included. */
-static bool count_row(PfWorkspace *ws, const PfSubstitution *u, int32_t t,
-                      double scale, double tiny, int64_t *fill)
-{
-    int32_t *map = by_map(ws, t, u) ? ws->scatter : NULL;
-    if (map) pf_matrix_scatter(&ws->G, t, map);
-    double smallest = PF_INF, largest = 0.0;
-    for (int64_t s = 0; s < u->ne; ++s)
-    {
-        const int32_t col = u->col_e[s];
-        if (col == u->j) continue;
-        const double old = entry_at(ws, t, offset_of(ws, map, t, col));
-        const double value = pf_combine(old, scale, u->a[s], &ws->nm);
-        *fill += (value != 0.0) - (old != 0.0);
-        if (value != 0.0 && value != old)
-        {
-            smallest = pf_min(smallest, fabs(value));
-            largest = pf_max(largest, fabs(value));
-        }
-    }
-    *fill -= entry_at(ws, t, offset_of(ws, map, t, u->j)) != 0.0;
-    if (map) pf_matrix_gather(&ws->G, t, map);
-    if (!(tiny > 0.0)) return true;
-    const double *vals = pf_matrix_vals(&ws->G, t);
-    for (int64_t k = 0; k < pf_matrix_len(&ws->G, t); ++k)
-        largest = pf_max(largest, fabs(vals[k]));
-    return !(smallest < tiny * largest);
 }
 
 int64_t pf_ws_affine_fill(PfWorkspace *ws, const PfSubstitution *u, double tiny)
 {
     if (ws->G.rows == 0) return 0;
-    int64_t fill = 0;
-    for (int64_t p = 0; p < u->ng; ++p)
-        if (!count_row(ws, u, u->row_g[p], -u->g[p] / u->pivot, tiny, &fill))
-            return INT64_MAX;
-    return fill;
+    return plan_rows(ws, u, tiny);
 }
 
 void pf_ws_fold_affine(PfWorkspace *ws, int32_t j, double value)

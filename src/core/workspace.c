@@ -188,6 +188,9 @@ void pf_ws_destroy(PfWorkspace *ws)
     free(ws->locks);
     free(ws->scatter);
     pf_quad_scratch_free(&ws->quad);
+    pf_combination_free(&ws->rows_plan);
+    pf_combination_free(&ws->affine_plan);
+    pf_combination_free(&ws->factor_plan);
     free(ws);
 }
 

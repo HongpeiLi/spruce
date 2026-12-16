@@ -13,14 +13,19 @@
  * earlier of their two columns in e, the others from their column in e. The twin of
  * each changed entry, in row l, follows in constant time. Counting the fill and
  * applying the update walk the same pairs with the same arithmetic, so the count is
- * exact. Composing several substitutions (pf_ws_quad_compose) walks the same pairs
- * once more with the same arithmetic, into an overlay that holds the entries they
- * change, so that a block of substitutions is counted exactly before any is
- * applied.
+ * exact. The count also notes the entries each row gains, the pair's row and, off
+ * the diagonal, its twin's, so that the update reserves the room of every row it
+ * adds to once, before it writes (pf_matrix_reserve_lines): from the substitution's
+ * own count when its precondition made one on Q as it is, from a count made first
+ * otherwise. The pairs, their order and so the order of the entries in each row are
+ * those of an update that reserves entry by entry. Composing several substitutions
+ * (pf_ws_quad_compose) walks the same pairs once more with the same arithmetic, into
+ * an overlay that holds the entries they change, so that a block of substitutions
+ * is counted exactly before any is applied.
  *
  * R += r e' and h_R += e_0 r, with r column j of R: each row of R that holds x_j
- * combines with the row of the substitution, as the rows of A do. Fill in R is not
- * counted (design §8). */
+ * combines with the row of the substitution, as the rows of A do, planned and then
+ * written (pf_combination_plan, matrix.h). Fill in R is not counted (design §8). */
 
 #include "maintain.h"
 
@@ -37,12 +42,13 @@ typedef struct
     PfQuadScratch *scratch;
     const PfSubstitution *u;
     PfQuadOverlay *overlay;
+    bool gains;  /* counting, note the entries each row gains */
     bool failed; /* the overlay could not grow */
 } Walk;
 
 /* Prepares the scratch: qe[t], the entry of q in the column of e's entry t; eq, the
- * entries of e with a nonzero qe; only, the entries of q whose column e lacks. One
- * pass over q through the position map. */
+ * entries of e with a nonzero qe; only, the entries of q whose column e lacks; and,
+ * noting gains, zero gains. One pass over q through the position map. */
 static PfStatus prepare(Walk *w)
 {
     const PfSubstitution *u = w->u;
@@ -51,6 +57,15 @@ static PfStatus prepare(Walk *w)
         pf_int_reserve(&q->eq, u->ne) != PF_OK ||
         pf_int_reserve(&q->only, u->nq) != PF_OK)
         return PF_NO_MEMORY;
+    if (w->gains)
+    {
+        q->grow.count = q->more.count = 0;
+        if (pf_int_reserve(&q->gain, u->ne + u->nq) != PF_OK ||
+            pf_int_reserve(&q->grow, u->ne + u->nq) != PF_OK ||
+            pf_int_reserve(&q->more, u->ne + u->nq) != PF_OK)
+            return PF_NO_MEMORY;
+        memset(q->gain.data, 0, (size_t) (u->ne + u->nq) * sizeof(int32_t));
+    }
     int32_t *map = w->map;
     double *qe = q->qe.data;
     q->eq.count = q->only.count = 0;
@@ -211,21 +226,30 @@ static int32_t pair(Walk *w, int32_t k, int32_t l, double t1, double t2, double 
     }
     else if (at >= 0)
         pf_matrix_update(&ws->Q, &ws->Q, Q->span[k].start + at, value);
-    else if (pf_matrix_insert(&ws->Q, &ws->Q, k, l, value) != PF_OK)
-    {
-        ws->failed = PF_NO_MEMORY;
-        return 0;
-    }
     else
+    {
+        /* rows k and l reserved for what the count found they gain */
+        pf_matrix_append(&ws->Q, &ws->Q, k, l, value);
         map[l] = (int32_t) (pf_matrix_len(Q, k) - 1);
+    }
     quad_changed(ws, k);
     if (l != k) quad_changed(ws, l);
     return fill;
 }
 
+/* Notes, counting, that the pair of rows a and b of the scratch's gains gained an
+ * entry (fill 1): row a, and row b unless the entry is on the diagonal (a = b). */
+static inline void gained(Walk *w, int32_t fill, int64_t a, int64_t b)
+{
+    if (!w->gains || fill <= 0) return;
+    int32_t *gain = w->scratch->gain.data;
+    ++gain[a];
+    gain[b] += a != b;
+}
+
 /* The pairs of row k, the column of e's entry t: those of supp(e) from t on (only
  * the entries with a q when neither qjj nor q_k contributes), then those of q
- * outside e. */
+ * outside e. Gains are noted per entry of e, then per entry of q. */
 static int64_t walk_row(Walk *w, int64_t t)
 {
     const PfSubstitution *u = w->u;
@@ -239,20 +263,43 @@ static int64_t walk_row(Walk *w, int64_t t)
         {
             if (u->col_e[s] == u->j) continue;
             const double el = -u->a[s] / u->pivot;
-            fill += pair(w, k, u->col_e[s], ek * qe[s], qk * el, u->qjj * ek * el);
+            const int32_t f =
+                pair(w, k, u->col_e[s], ek * qe[s], qk * el, u->qjj * ek * el);
+            gained(w, f, t, s);
+            fill += f;
         }
     else
         for (int64_t r = 0; r < q->eq.count; ++r)
         {
             const int64_t s = q->eq.data[r];
-            if (s > t) fill += pair(w, k, u->col_e[s], ek * qe[s], 0.0, 0.0);
+            if (s <= t) continue;
+            const int32_t f = pair(w, k, u->col_e[s], ek * qe[s], 0.0, 0.0);
+            gained(w, f, t, s);
+            fill += f;
         }
     for (int64_t r = 0; r < q->only.count; ++r)
     {
         const int64_t s = q->only.data[r];
-        fill += pair(w, k, u->col_q[s], ek * u->q[s], 0.0, 0.0);
+        const int32_t f = pair(w, k, u->col_q[s], ek * u->q[s], 0.0, 0.0);
+        gained(w, f, t, u->ne + s);
+        fill += f;
     }
     return fill;
+}
+
+/* The rows of Q that a count found gaining entries, and how many each: those of
+ * e's columns, then those of q's. */
+static void list_gains(Walk *w)
+{
+    const PfSubstitution *u = w->u;
+    PfQuadScratch *q = w->scratch;
+    for (int64_t s = 0; s < u->ne + u->nq; ++s)
+    {
+        if (q->gain.data[s] == 0) continue;
+        q->grow.data[q->grow.count++] =
+            s < u->ne ? u->col_e[s] : u->col_q[s - u->ne];
+        q->more.data[q->more.count++] = q->gain.data[s];
+    }
 }
 
 /* Walks the rows of supp(e). Counting, it stops once the change is sure to exceed
@@ -279,9 +326,10 @@ static PfStatus walk(Walk *w, int64_t budget, int64_t *fill)
         if (counting && *fill - rest > budget)
         {
             *fill -= rest;
-            break;
+            return w->failed ? PF_NO_MEMORY : PF_OK;
         }
     }
+    if (w->gains) list_gains(w);
     return w->failed ? PF_NO_MEMORY : PF_OK;
 }
 
@@ -293,7 +341,7 @@ static bool updates_quad(const PfWorkspace *ws, const PfSubstitution *u)
 int64_t pf_ws_quad_fill(PfWorkspace *ws, const PfSubstitution *u, int64_t budget)
 {
     if (!updates_quad(ws, u)) return 0;
-    Walk w = {ws, NULL, ws->scatter, &ws->quad, u, NULL, false};
+    Walk w = {ws, NULL, ws->scatter, &ws->quad, u, NULL, true, false};
     int64_t fill;
     if (walk(&w, budget, &fill) == PF_OK) return fill;
     ws->failed = PF_NO_MEMORY;
@@ -305,7 +353,7 @@ PfStatus pf_quad_fill(const PfWorkspace *ws, int32_t *map, PfQuadScratch *scratc
 {
     *fill = 0;
     if (!updates_quad(ws, u)) return PF_OK;
-    Walk w = {ws, NULL, map, scratch, u, NULL, false};
+    Walk w = {ws, NULL, map, scratch, u, NULL, false, false};
     return walk(&w, budget, fill);
 }
 
@@ -314,13 +362,32 @@ void pf_quad_scratch_free(PfQuadScratch *scratch)
     pf_dbl_free(&scratch->qe);
     pf_int_free(&scratch->eq);
     pf_int_free(&scratch->only);
+    pf_int_free(&scratch->gain);
+    pf_int_free(&scratch->grow);
+    pf_int_free(&scratch->more);
 }
 
-void pf_ws_update_quad(PfWorkspace *ws, const PfSubstitution *u)
+void pf_ws_update_quad(PfWorkspace *ws, const PfSubstitution *u, bool counted)
 {
     if (!updates_quad(ws, u)) return;
-    Walk w = {ws, ws, ws->scatter, &ws->quad, u, NULL, false};
     int64_t fill;
+    if (!counted)
+    {
+        Walk count = {ws, NULL, ws->scatter, &ws->quad, u, NULL, true, false};
+        if (walk(&count, INT64_MAX, &fill) != PF_OK)
+        {
+            ws->failed = PF_NO_MEMORY;
+            return;
+        }
+    }
+    const PfQuadScratch *q = &ws->quad;
+    if (pf_matrix_reserve_lines(&ws->Q, q->grow.count, q->grow.data, q->more.data) !=
+        PF_OK)
+    {
+        ws->failed = PF_NO_MEMORY;
+        return;
+    }
+    Walk w = {ws, ws, ws->scatter, &ws->quad, u, NULL, false, false};
     if (walk(&w, 0, &fill) != PF_OK) ws->failed = PF_NO_MEMORY;
 }
 
@@ -328,7 +395,7 @@ int64_t pf_ws_quad_compose(PfWorkspace *ws, const PfSubstitution *u,
                            PfQuadOverlay *overlay)
 {
     if (!updates_quad(ws, u)) return 0;
-    Walk w = {ws, NULL, ws->scatter, &ws->quad, u, overlay, false};
+    Walk w = {ws, NULL, ws->scatter, &ws->quad, u, overlay, false, false};
     int64_t fill;
     if (walk(&w, 0, &fill) == PF_OK) return fill;
     ws->failed = PF_NO_MEMORY;
@@ -347,46 +414,39 @@ static void factor_changed(PfWorkspace *ws, int32_t k)
     pf_changes_emit(&ws->changes, PF_COL_LOCKS, k);
 }
 
-/* Row t of R += scale * (the row of the substitution, x_j left out), in one pass
- * through the position map, with the cancellation of a combination of rows. */
-static void factor_row(PfWorkspace *ws, const PfSubstitution *u, int32_t t,
-                       double scale)
-{
-    PfMatrix *R = &ws->R, *RT = &ws->RT;
-    int32_t *map = ws->scatter;
-    pf_matrix_scatter(R, t, map);
-    for (int64_t s = 0; s < u->ne && !ws->failed; ++s)
-    {
-        const int32_t k = u->col_e[s], at = k == u->j ? -1 : map[k];
-        if (k == u->j) continue;
-        const double old = at >= 0 ? R->val[R->span[t].start + at] : 0.0;
-        const double value = pf_combine(old, scale, u->a[s], &ws->nm);
-        if (value == old) continue;
-        if (value == 0.0)
-        {
-            map[R->col[R->span[t].end - 1]] = at;
-            map[k] = -1;
-            pf_matrix_remove(R, RT, t, R->span[t].start + at);
-        }
-        else if (at >= 0)
-            pf_matrix_update(R, RT, R->span[t].start + at, value);
-        else if (pf_matrix_insert(R, RT, t, k, value) != PF_OK)
-            ws->failed = PF_NO_MEMORY;
-        else
-            map[k] = (int32_t) (pf_matrix_len(R, t) - 1);
-        factor_changed(ws, k);
-    }
-    pf_matrix_gather(R, t, map);
-}
-
 void pf_ws_update_factor(PfWorkspace *ws, const PfSubstitution *u)
 {
-    if (ws->R.rows == 0) return;
+    if (ws->R.rows == 0 || u->nr == 0) return;
+    /* Row t of R += -(r_t / pivot) * the row of the substitution, x_j left out. */
+    PfCombinationPlan *plan = &ws->factor_plan;
+    const PfSource source = {u->col_e, u->a, u->ne, u->j, -1};
+    pf_combination_begin(plan, &source, ws->scatter);
+    bool ok = true;
+    for (int64_t p = 0; p < u->nr && ok; ++p)
+    {
+        int64_t fill;
+        ok = pf_combination_plan(plan, &ws->R, &ws->RT, u->row_r[p],
+                                 -u->r[p] / u->pivot, -1, &ws->nm, NULL,
+                                 &fill) == PF_OK;
+    }
+    pf_combination_end(plan);
+    if (!ok || pf_combination_reserve(&ws->RT, plan) != PF_OK)
+    {
+        ws->failed = PF_NO_MEMORY;
+        return;
+    }
     const double e0 = u->rhs / u->pivot;
     for (int64_t p = 0; p < u->nr; ++p)
     {
+        const PfPlannedRow row = plan->rows[p];
+        if (pf_combination_write(&ws->R, &ws->RT, plan, p, ws->scatter) != PF_OK)
+        {
+            ws->failed = PF_NO_MEMORY;
+            return;
+        }
+        const PfEdit *edit = plan->edits + row.first;
+        for (int64_t e = 0; e < row.count; ++e) factor_changed(ws, edit[e].col);
         const int32_t t = u->row_r[p];
-        factor_row(ws, u, t, -u->r[p] / u->pivot);
         if (e0 != 0.0) ws->h_R[t] = pf_combine(ws->h_R[t], u->r[p], e0, &ws->nm);
     }
 }
