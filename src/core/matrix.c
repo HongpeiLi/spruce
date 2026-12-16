@@ -4,56 +4,11 @@
  */
 
 #include "matrix.h"
+#include "matrix_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* Room given to a row of `length` entries: the entries plus half again, at least
- * two. */
-static int64_t room_for(int64_t length)
-{
-    return length + 2 + length / 2;
-}
-
-static void *allocate(int64_t count, size_t size)
-{
-    if (count < 0 || (uint64_t) count > SIZE_MAX / size) return NULL;
-    return malloc((size_t) (count > 0 ? count : 1) * size);
-}
-
-static void free_storage(PfMatrix *A)
-{
-    free(A->col);
-    free(A->val);
-    free(A->twin);
-    A->col = NULL;
-    A->val = NULL;
-    A->twin = NULL;
-}
-
-/* Storage for `room` entries plus a quarter for rows that move. */
-static PfStatus allocate_storage(PfMatrix *A, int64_t room)
-{
-    const int64_t capacity = room + room / 4 + 16;
-    A->col = allocate(capacity, sizeof(int32_t));
-    A->val = allocate(capacity, sizeof(double));
-    A->twin = allocate(capacity, sizeof(int32_t));
-    if (!A->col || !A->val || !A->twin)
-    {
-        free_storage(A);
-        return PF_NO_MEMORY;
-    }
-    A->capacity = capacity;
-    A->used = 0;
-    return PF_OK;
-}
-
-/* Row i's length: start[i + 1] if `counted`, else start[i + 1] - start[i]. */
-static inline int64_t row_length(const int64_t *start, int32_t i, bool counted)
-{
-    return counted ? start[i + 1] : start[i + 1] - start[i];
-}
 
 /* Empty rows with their room, row i for row_length(start, i, counted) entries. */
 static PfStatus lay_out(PfMatrix *A, int32_t rows, int32_t cols,
@@ -292,51 +247,6 @@ PfStatus pf_matrix_add_rows(PfMatrix *M, PfMatrix *T, int32_t count, int32_t *fi
 
 /* ---- Construction ------------------------------------------------------- */
 
-/* Sorts entries by column: insertion sort for short rows, merge sort otherwise. */
-static void sort_entries(int32_t *col, double *val, int64_t n, int32_t *tmp_col,
-                         double *tmp_val)
-{
-    if (n <= 16)
-    {
-        for (int64_t k = 1; k < n; ++k)
-        {
-            const int32_t c = col[k];
-            const double v = val[k];
-            int64_t p = k;
-            for (; p > 0 && col[p - 1] > c; --p)
-            {
-                col[p] = col[p - 1];
-                val[p] = val[p - 1];
-            }
-            col[p] = c;
-            val[p] = v;
-        }
-        return;
-    }
-    const int64_t half = n / 2;
-    sort_entries(col, val, half, tmp_col, tmp_val);
-    sort_entries(col + half, val + half, n - half, tmp_col, tmp_val);
-    int64_t a = 0, b = half, k = 0;
-    while (a < half && b < n)
-    {
-        const bool left = col[a] <= col[b];
-        tmp_col[k] = left ? col[a] : col[b];
-        tmp_val[k++] = left ? val[a++] : val[b++];
-    }
-    for (; a < half; ++a, ++k)
-    {
-        tmp_col[k] = col[a];
-        tmp_val[k] = val[a];
-    }
-    for (; b < n; ++b, ++k)
-    {
-        tmp_col[k] = col[b];
-        tmp_val[k] = val[b];
-    }
-    memcpy(col, tmp_col, (size_t) n * sizeof(int32_t));
-    memcpy(val, tmp_val, (size_t) n * sizeof(double));
-}
-
 /* Validates the row starts of a CSR matrix and measures its rows: the longest, and
  * the room they take in a PfMatrix. */
 static bool measure_rows(int32_t rows, int32_t cols, const int64_t *row_start,
@@ -353,34 +263,6 @@ static bool measure_rows(int32_t rows, int32_t cols, const int64_t *row_start,
         *longest = length > *longest ? length : *longest;
     }
     return row_start[rows] == 0 || (col && val);
-}
-
-/* Copies the `length` entries of an input row to col_out and val_out without its
- * explicit zeros. Entries already in increasing column order are copied as they
- * are; only the others are sorted, in the output, with the scratch of the longest
- * row. Returns the number of entries kept, or -1 for a column outside [0, cols), a
- * nonfinite value or a duplicate column. */
-static inline int64_t copy_row(const int32_t *col, const double *val, int64_t length,
-                               int32_t cols, int32_t *col_out, double *val_out,
-                               int32_t *tmp_col, double *tmp_val)
-{
-    int64_t kept = 0;
-    int32_t last = -1;
-    bool increasing = true;
-    for (int64_t k = 0; k < length; ++k)
-    {
-        if (col[k] < 0 || col[k] >= cols || !isfinite(val[k])) return -1;
-        if (val[k] == 0.0) continue;
-        increasing = increasing && last < col[k];
-        last = col[k];
-        col_out[kept] = col[k];
-        val_out[kept++] = val[k];
-    }
-    if (increasing) return kept;
-    sort_entries(col_out, val_out, kept, tmp_col, tmp_val);
-    for (int64_t k = 1; k < kept; ++k)
-        if (col_out[k] == col_out[k - 1]) return -1;
-    return kept;
 }
 
 PfStatus pf_matrix_from_csr(PfMatrix *A, int32_t rows, int32_t cols,
@@ -418,22 +300,16 @@ done:
     return status;
 }
 
-/* Room for `nnz` entries of a CSR matrix with `rows` rows. */
-static PfStatus allocate_csr(PfCsr *out, int32_t rows, int32_t cols, int64_t nnz)
-{
-    *out = (PfCsr) {rows, cols, 0, NULL, NULL, NULL};
-    out->row_start = allocate((int64_t) rows + 1, sizeof(int64_t));
-    out->col = allocate(nnz, sizeof(int32_t));
-    out->val = allocate(nnz, sizeof(double));
-    if (out->row_start && out->col && out->val) return PF_OK;
-    pf_csr_destroy(out);
-    return PF_NO_MEMORY;
-}
-
 PfStatus pf_csr_copy(PfCsr *out, int32_t rows, int32_t cols,
-                     const int64_t *row_start, const int32_t *col, const double *val)
+                     const int64_t *row_start, const int32_t *col, const double *val,
+                     PfPool *pool)
 {
     memset(out, 0, sizeof(*out));
+    if (pool && rows > 0 && cols >= 0 && row_start && row_start[0] == 0)
+        return row_start[rows] != 0 && (!col || !val)
+                   ? PF_INVALID
+                   : pf_csr_copy_on(out, NULL, NULL, rows, cols, row_start, col, val,
+                                    NULL, pool);
     int64_t longest, room;
     if (!measure_rows(rows, cols, row_start, col, val, &longest, &room))
         return PF_INVALID;
@@ -463,17 +339,10 @@ done:
     return status;
 }
 
-/* An offset that leaves its row identically zero: +0, not -0, which the output must
- * give back. */
-static bool zero_offset(double offset)
-{
-    return offset == 0.0 && !signbit(offset);
-}
-
 PfStatus pf_csr_copy_keyed(PfCsr *out, int32_t **key, double **offset_out,
                            int32_t rows, int32_t cols, const int64_t *row_start,
                            const int32_t *col, const double *val,
-                           const double *offset)
+                           const double *offset, PfPool *pool)
 {
     memset(out, 0, sizeof(*out));
     *key = NULL;
@@ -481,6 +350,9 @@ PfStatus pf_csr_copy_keyed(PfCsr *out, int32_t **key, double **offset_out,
     if (rows < 0 || cols < 0 || !row_start || row_start[0] != 0 || !offset ||
         (row_start[rows] > 0 && (!col || !val)))
         return PF_INVALID;
+    if (pool && rows > 0)
+        return pf_csr_copy_on(out, key, offset_out, rows, cols, row_start, col, val,
+                              offset, pool);
     int32_t *tmp_col = NULL;
     double *tmp_val = NULL;
     PfStatus status = PF_INVALID;
@@ -620,8 +492,9 @@ PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T)
     return PF_NO_MEMORY;
 }
 
-PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr)
+PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr, PfPool *pool)
 {
+    if (pool && csr->rows > 0) return pf_matrix_build_on(A, T, csr, pool);
     memset(T, 0, sizeof(*T));
     int64_t *start = line_starts(csr->cols);
     if (!start)
@@ -661,8 +534,10 @@ PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr)
 }
 
 PfStatus pf_matrix_from_upper(PfMatrix *Q, int32_t n, const int64_t *row_start,
-                              const int32_t *col, const double *val)
+                              const int32_t *col, const double *val, PfPool *pool)
 {
+    if (pool && n > 0)
+        return pf_matrix_from_upper_on(Q, n, row_start, col, val, pool);
     int64_t *start = line_starts(n);
     if (!start)
     {
@@ -1011,35 +886,6 @@ PfStatus pf_combination_write(PfMatrix *M, PfMatrix *T, PfCombinationPlan *plan,
 
 /* ---- Output ------------------------------------------------------------- */
 
-/* Row i of A into `out` from place `at` on, its columns renumbered and those below
- * `least` dropped; returns the place after it, and whether it came out in column
- * order. */
-static int64_t row_to_csr(const PfMatrix *A, int32_t i, const int32_t *col_map,
-                          int32_t least, PfCsr *out, int64_t at, bool *sorted)
-{
-    const int64_t first = at;
-    const PfSpan span = A->span[i];
-    bool in_order = true;
-    for (int64_t p = span.start; p < span.end; ++p)
-    {
-        const int32_t j = col_map[A->col[p]];
-        if (j < least) continue;
-        in_order = in_order && (at == first || out->col[at - 1] < j);
-        out->col[at] = j;
-        out->val[at++] = A->val[p];
-    }
-    *sorted = in_order;
-    return at;
-}
-
-/* The comparisons that sorting n entries takes, about: n log2 n. */
-static int64_t sort_work(int64_t n)
-{
-    int64_t levels = 0;
-    for (int64_t k = 1; k < n; k *= 2) ++levels;
-    return n * levels;
-}
-
 /* The output rows that came out of column order, which `unsorted` lists by their
  * index t in row_of, each sorted on its own. */
 static PfStatus sort_rows(const int32_t *key, const int32_t *unsorted, int32_t count,
@@ -1134,8 +980,11 @@ static void spread_starts(const int32_t *key, const int64_t *ends, int32_t count
 static PfStatus rows_to_csr(const PfMatrix *A, const PfMatrix *T,
                             const int32_t *row_of, const int32_t *key, int32_t count,
                             int32_t rows, const int32_t *col_map, int32_t cols,
-                            bool upper, PfCsr *out)
+                            bool upper, PfCsr *out, PfPool *pool)
 {
+    if (pool)
+        return pf_matrix_rows_to_csr_on(A, T, row_of, key, count, rows, col_map,
+                                        cols, upper, out, pool);
     PfStatus status = allocate_csr(out, rows, cols, A->nnz);
     if (status != PF_OK) return status;
     int32_t *unsorted = allocate(count, sizeof(int32_t));
@@ -1182,17 +1031,19 @@ static PfStatus rows_to_csr(const PfMatrix *A, const PfMatrix *T,
 PfStatus pf_matrix_to_csr(const PfMatrix *A, const PfMatrix *T,
                           const int32_t *row_of, int32_t rows,
                           const int32_t *col_map, int32_t cols, bool upper,
-                          PfCsr *out)
+                          PfCsr *out, PfPool *pool)
 {
-    return rows_to_csr(A, T, row_of, NULL, rows, rows, col_map, cols, upper, out);
+    return rows_to_csr(A, T, row_of, NULL, rows, rows, col_map, cols, upper, out,
+                       pool);
 }
 
 PfStatus pf_matrix_to_csr_keyed(const PfMatrix *A, const PfMatrix *T,
                                 const int32_t *row_of, const int32_t *key,
                                 int32_t count, int32_t rows, const int32_t *col_map,
-                                int32_t cols, PfCsr *out)
+                                int32_t cols, PfCsr *out, PfPool *pool)
 {
-    return rows_to_csr(A, T, row_of, key, count, rows, col_map, cols, false, out);
+    return rows_to_csr(A, T, row_of, key, count, rows, col_map, cols, false, out,
+                       pool);
 }
 
 void pf_csr_destroy(PfCsr *csr)

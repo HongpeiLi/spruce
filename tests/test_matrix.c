@@ -121,7 +121,7 @@ static int copies(void)
     PfMatrix A;
     PfCsr csr;
     CHECK(pf_matrix_from_csr(&A, 4, LONG, start, col, val) == PF_OK);
-    CHECK(pf_csr_copy(&csr, 4, LONG, start, col, val) == PF_OK);
+    CHECK(pf_csr_copy(&csr, 4, LONG, start, col, val, NULL) == PF_OK);
     CHECK(pf_matrix_check(&A) && same_rows(&A, &csr) && csr.nnz == 4 + LONG);
     CHECK(csr.row_start[1] == 2 && csr.col[0] == 0 && csr.col[1] == 2);
     CHECK(csr.col[2] == 1 && csr.val[2] == 3.0); /* sorted row: as it was */
@@ -130,10 +130,10 @@ static int copies(void)
     pf_matrix_destroy(&A);
     pf_csr_destroy(&csr);
     col[5 + LONG / 2] = col[5];
-    CHECK(pf_csr_copy(&csr, 4, LONG, start, col, val) == PF_INVALID);
+    CHECK(pf_csr_copy(&csr, 4, LONG, start, col, val, NULL) == PF_INVALID);
     CHECK(pf_matrix_from_csr(&A, 4, LONG, start, col, val) == PF_INVALID);
     col[5 + LONG / 2] = LONG;
-    CHECK(pf_csr_copy(&csr, 4, LONG, start, col, val) == PF_INVALID);
+    CHECK(pf_csr_copy(&csr, 4, LONG, start, col, val, NULL) == PF_INVALID);
     CHECK(csr.row_start == NULL && csr.nnz == 0);
     return 0;
 }
@@ -160,7 +160,7 @@ static PfStatus small_symmetric(PfMatrix *Q)
     const int64_t start[] = {0, 2, 3, 4};
     const int32_t col[] = {0, 1, 2, 2};
     const double val[] = {2.0, 1.0, 3.0, 5.0};
-    return pf_matrix_from_upper(Q, 3, start, col, val);
+    return pf_matrix_from_upper(Q, 3, start, col, val, NULL);
 }
 
 static int symmetric(void)
@@ -235,7 +235,8 @@ static int output(void)
     CHECK(pf_matrix_insert(&A, &T, 0, 1, -1.0) == PF_OK); /* row 0: 0, 2, 1 */
     /* Drop row 1 and column 2; keep the order of the rest. */
     const int32_t row_of[] = {0, 2}, col_map[] = {0, 1, -1, 2};
-    CHECK(pf_matrix_to_csr(&A, &T, row_of, 2, col_map, 3, false, &csr) == PF_OK);
+    CHECK(pf_matrix_to_csr(&A, &T, row_of, 2, col_map, 3, false, &csr, NULL) ==
+          PF_OK);
     CHECK(csr.nnz == 4 && csr.row_start[1] == 2 && csr.row_start[2] == 4);
     CHECK(csr.col[0] == 0 && csr.val[0] == 1.0 && csr.col[1] == 1 &&
           csr.val[1] == -1.0);
@@ -253,7 +254,7 @@ static int output(void)
         CHECK(pf_matrix_insert(&A, &T, 0, LONG - 1 - k, 1.0 + k) == PF_OK);
     }
     const int32_t only[] = {0};
-    CHECK(pf_matrix_to_csr(&A, &T, only, 1, all, LONG, false, &csr) == PF_OK);
+    CHECK(pf_matrix_to_csr(&A, &T, only, 1, all, LONG, false, &csr, NULL) == PF_OK);
     for (int32_t k = 0; k < LONG; ++k)
         CHECK(csr.col[k] == k && csr.val[k] == (double) (LONG - k));
     pf_csr_destroy(&csr);
@@ -265,7 +266,8 @@ static int output(void)
     PfMatrix Q;
     CHECK(small_symmetric(&Q) == PF_OK);
     const int32_t reverse[] = {2, 1, 0};
-    CHECK(pf_matrix_to_csr(&Q, &Q, reverse, 3, reverse, 3, true, &csr) == PF_OK);
+    CHECK(pf_matrix_to_csr(&Q, &Q, reverse, 3, reverse, 3, true, &csr, NULL) ==
+          PF_OK);
     CHECK(csr.nnz == 4 && csr.row_start[1] == 2 && csr.row_start[2] == 3);
     CHECK(csr.col[0] == 0 && csr.val[0] == 5.0 && csr.col[1] == 1 &&
           csr.val[1] == 3.0);
@@ -391,7 +393,7 @@ static int random_symmetric(void)
     memset(dense, 0, sizeof(dense));
     const int64_t start[RE_COLS + 1] = {0};
     PfMatrix Q;
-    CHECK(pf_matrix_from_upper(&Q, RE_COLS, start, NULL, NULL) == PF_OK);
+    CHECK(pf_matrix_from_upper(&Q, RE_COLS, start, NULL, NULL, NULL) == PF_OK);
     uint64_t state = 0xda3e39cb94b95bdbull;
     int64_t moves = 0, repacks = 0, diagonal = 0;
     for (int step = 0; step < RE_STEPS; ++step)
@@ -588,15 +590,15 @@ static int build_round_trip(void)
                 CHECK(start[m] > 0 && start[m] < RT_COLS);
             PfCsr csr, out;
             PfMatrix A, T, B, U;
-            CHECK(pf_csr_copy(&csr, m, RT_COLS, start, col, val) == PF_OK);
-            CHECK(pf_matrix_build(&A, &T, &csr) == PF_OK);
+            CHECK(pf_csr_copy(&csr, m, RT_COLS, start, col, val, NULL) == PF_OK);
+            CHECK(pf_matrix_build(&A, &T, &csr, NULL) == PF_OK);
             CHECK(pf_matrix_from_csr(&B, m, RT_COLS, csr.row_start, csr.col,
                                      csr.val) == PF_OK);
             CHECK(pf_matrix_transpose(&B, &U) == PF_OK);
             CHECK(pair_valid(&A, &T) && same_storage(&A, &B) &&
                   same_storage(&T, &U) && same_rows(&A, &csr));
-            CHECK(pf_matrix_to_csr(&A, &T, rows, m, cols, RT_COLS, false, &out) ==
-                  PF_OK);
+            CHECK(pf_matrix_to_csr(&A, &T, rows, m, cols, RT_COLS, false, &out,
+                                   NULL) == PF_OK);
             CHECK(same_rows(&A, &out));
             pf_csr_destroy(&out);
             pf_csr_destroy(&csr);
@@ -645,7 +647,7 @@ static int emit_orders(void)
         PfMatrix A, T, Q;
         CHECK(empty_pair(&A, &T, RT_ROWS, RT_COLS) == PF_OK);
         const int64_t none[RT_COLS + 1] = {0};
-        CHECK(pf_matrix_from_upper(&Q, RT_COLS, none, NULL, NULL) == PF_OK);
+        CHECK(pf_matrix_from_upper(&Q, RT_COLS, none, NULL, NULL, NULL) == PF_OK);
         memset(dense, 0, sizeof(dense));
         memset(sym, 0, sizeof(sym));
         int32_t cell[RT_ROWS * RT_COLS];
@@ -670,14 +672,14 @@ static int emit_orders(void)
         shuffle(&state, col_map, RT_COLS);
         const int32_t rows = RT_ROWS - 10, cols = RT_COLS - 8;
         PfCsr out;
-        CHECK(pf_matrix_to_csr(&A, &T, row_of, rows, col_map, cols, false, &out) ==
-              PF_OK);
+        CHECK(pf_matrix_to_csr(&A, &T, row_of, rows, col_map, cols, false, &out,
+                               NULL) == PF_OK);
         for (int32_t r = 0; r < rows; ++r)
             CHECK(emitted(&out, r, row_of[r], dense, RT_COLS, col_map, 0));
         pf_csr_destroy(&out);
         for (int32_t t = 0; t < rows; ++t) key[t] = 2 * t + 1;
         CHECK(pf_matrix_to_csr_keyed(&A, &T, row_of, key, rows, 2 * rows + 1,
-                                     col_map, cols, &out) == PF_OK);
+                                     col_map, cols, &out, NULL) == PF_OK);
         for (int32_t t = 0; t < rows; ++t)
             CHECK(emitted(&out, key[t], row_of[t], dense, RT_COLS, col_map, 0) &&
                   out.row_start[key[t]] == out.row_start[key[t] - 1]);
@@ -688,8 +690,8 @@ static int emit_orders(void)
         for (int32_t j = 0; j < RT_COLS; ++j) perm[j] = j;
         shuffle(&state, perm, RT_COLS);
         for (int32_t r = 0; r < RT_COLS; ++r) map[perm[r]] = r;
-        CHECK(pf_matrix_to_csr(&Q, &Q, perm, RT_COLS, map, RT_COLS, true, &out) ==
-              PF_OK);
+        CHECK(pf_matrix_to_csr(&Q, &Q, perm, RT_COLS, map, RT_COLS, true, &out,
+                               NULL) == PF_OK);
         for (int32_t r = 0; r < RT_COLS; ++r)
             CHECK(emitted(&out, r, perm[r], sym, RT_COLS, map, r));
         pf_csr_destroy(&out);

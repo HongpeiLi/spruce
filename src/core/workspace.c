@@ -16,10 +16,23 @@ static void *zalloc(int64_t count, size_t size)
     return calloc((size_t) (count > 0 ? count : 1), size);
 }
 
-static double *copy_doubles(const double *src, int64_t count)
+/* A vector of the derived state: zeroed, unless the passes on a pool write it in
+ * full (`filled`). On a pool it is zeroed in parts: libmalloc hands back a large
+ * block freed before as it was, and calloc then zeroes it on one thread. */
+static void *state_vector(PfPool *pool, int64_t count, size_t size, bool filled)
+{
+    if (!pool) return zalloc(count, size);
+    void *vector = malloc((size_t) (count > 0 ? count : 1) * size);
+    if (vector && !filled && count > 0)
+        pf_pool_zero(pool, vector, (size_t) count * size);
+    return vector;
+}
+
+static double *copy_doubles(const double *src, int64_t count, PfPool *pool)
 {
     double *dst = malloc((size_t) (count > 0 ? count : 1) * sizeof(double));
-    if (dst && count > 0) memcpy(dst, src, (size_t) count * sizeof(double));
+    if (dst && count > 0)
+        pf_pool_copy(pool, dst, src, (size_t) count * sizeof(double));
     return dst;
 }
 
@@ -27,22 +40,21 @@ static double *copy_doubles(const double *src, int64_t count)
  * below fill. */
 static PfStatus allocate_vectors(PfWorkspace *ws, const PfModel *model)
 {
-    ws->row_lo = copy_doubles(model->row_lo, model->m);
-    ws->row_hi = copy_doubles(model->row_hi, model->m);
-    ws->col_lo = copy_doubles(model->col_lo, model->n);
-    ws->col_hi = copy_doubles(model->col_hi, model->n);
-    ws->c = copy_doubles(model->c, model->n);
-    ws->row_tag = zalloc(model->m, sizeof(PfRowTag));
-    ws->col_tag = zalloc(model->n, sizeof(PfColTag));
-    ws->act = zalloc(model->m, sizeof(PfActivity));
-    ws->epoch = zalloc(model->m, sizeof(uint32_t));
-    ws->locks = zalloc(model->n, sizeof(PfLocks));
+    ws->row_lo = copy_doubles(model->row_lo, model->m, ws->pool);
+    ws->row_hi = copy_doubles(model->row_hi, model->m, ws->pool);
+    ws->col_lo = copy_doubles(model->col_lo, model->n, ws->pool);
+    ws->col_hi = copy_doubles(model->col_hi, model->n, ws->pool);
+    ws->c = copy_doubles(model->c, model->n, ws->pool);
+    ws->row_tag = state_vector(ws->pool, model->m, sizeof(PfRowTag), true);
+    ws->col_tag = state_vector(ws->pool, model->n, sizeof(PfColTag), true);
+    ws->act = state_vector(ws->pool, model->m, sizeof(PfActivity), true);
+    ws->epoch = state_vector(ws->pool, model->m, sizeof(uint32_t), false);
+    ws->locks = state_vector(ws->pool, model->n, sizeof(PfLocks), true);
     int32_t lines = model->n > model->m ? model->n : model->m;
     if (model->G.rows > lines) lines = model->G.rows;
     ws->scatter = malloc((size_t) (lines > 0 ? lines : 1) * sizeof(int32_t));
     ws->scatter_lines = lines;
-    if (ws->scatter)
-        for (int32_t k = 0; k < lines; ++k) ws->scatter[k] = -1;
+    if (ws->scatter) pf_pool_fill(ws->pool, ws->scatter, -1, lines);
     return ws->row_lo && ws->row_hi && ws->col_lo && ws->col_hi && ws->c &&
                    ws->row_tag && ws->col_tag && ws->act && ws->epoch && ws->locks &&
                    ws->scatter
@@ -91,11 +103,120 @@ static void derive_rows(PfWorkspace *ws)
     }
 }
 
+/* The same on the workspace's pool: the tags of each column from its bounds and its
+ * lines of R', G' and Q (G' has the model's entries of G), then the cones'. */
+static void tag_part(void *context, int64_t begin, int64_t end, int32_t part,
+                     int32_t worker)
+{
+    (void) part;
+    (void) worker;
+    PfWorkspace *ws = context;
+    for (int64_t k = begin; k < end; ++k)
+    {
+        const int32_t j = (int32_t) k;
+        PfColTag tag = pf_col_bound_tags(ws->col_lo[j], ws->col_hi[j], &ws->nm);
+        if (j < ws->RT.rows && pf_matrix_len(&ws->RT, j) > 0) tag |= PF_COL_IN_R;
+        if (pf_ws_col_affine_len(ws, j) > 0) tag |= PF_COL_IN_G;
+        if (j < ws->Q.rows && pf_matrix_len(&ws->Q, j) > 0) tag |= PF_COL_IN_Q;
+        ws->col_tag[j] = tag;
+    }
+}
+
+static void tag_columns_on(PfWorkspace *ws, const PfModel *model)
+{
+    PfRanges ranges;
+    pf_pool_ranges(ws->pool, &ranges, ws->n, NULL, NULL, 0);
+    pf_pool_for(ws->pool, &ranges, tag_part, ws);
+    for (int32_t c = 0; c < model->n_cones; ++c)
+        for (int32_t s = 0; s < model->cones[c].dim; ++s)
+            ws->col_tag[model->cones[c].index[s]] |= PF_COL_IN_CONE;
+}
+
+/* derive_rows on the workspace's pool, in three loops: the rows of G, the rows of A
+ * (tags, activities, cone entries), each a function of its row; then the locks of
+ * each column from its line of A', which counts in integers what the rows' entries
+ * add to it. */
+static void derive_affine_part(void *context, int64_t begin, int64_t end,
+                               int32_t part, int32_t worker)
+{
+    (void) part;
+    (void) worker;
+    PfWorkspace *ws = context;
+    for (int64_t k = begin; k < end; ++k)
+    {
+        const int32_t r = (int32_t) k;
+        ws->g_act[r] = pf_affine_activity_exact(ws, r);
+        if (ws->cone_entries)
+            ws->g_cone_entries[r] = pf_cone_entries_exact(ws, true, r);
+    }
+}
+
+static void derive_row_part(void *context, int64_t begin, int64_t end, int32_t part,
+                            int32_t worker)
+{
+    (void) part;
+    (void) worker;
+    PfWorkspace *ws = context;
+    for (int64_t k = begin; k < end; ++k)
+    {
+        const int32_t i = (int32_t) k;
+        ws->row_tag[i] = pf_row_tags(ws->row_lo[i], ws->row_hi[i]);
+        ws->act[i] = pf_activity_exact(ws, i);
+        if (ws->cone_entries)
+            ws->cone_entries[i] = pf_cone_entries_exact(ws, false, i);
+    }
+}
+
+static void derive_lock_part(void *context, int64_t begin, int64_t end, int32_t part,
+                             int32_t worker)
+{
+    (void) part;
+    (void) worker;
+    PfWorkspace *ws = context;
+    for (int64_t k = begin; k < end; ++k)
+    {
+        const int32_t j = (int32_t) k;
+        PfLocks locks = {0, 0};
+        const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+        const double *vals = pf_matrix_vals(&ws->AT, j);
+        for (int64_t q = 0; q < pf_matrix_len(&ws->AT, j); ++q)
+            pf_lock_update(&locks, vals[q], ws->row_tag[rows[q]], +1);
+        ws->locks[j] = locks;
+    }
+}
+
+/* The weight of the lines before j of a matrix laid out in order, as the build
+ * leaves it: their room. */
+static int64_t laid_out_weight(const void *data, int64_t j)
+{
+    const PfMatrix *M = data;
+    return (j < M->rows ? M->span[j].start : M->used) + j;
+}
+
+static void derive_rows_on(PfWorkspace *ws, const PfModel *model)
+{
+    PfRanges ranges;
+    if (ws->G.rows > 0)
+    {
+        pf_pool_ranges(ws->pool, &ranges, ws->G.rows, pf_pool_starts,
+                       model->G.row_start, 0);
+        pf_pool_for(ws->pool, &ranges, derive_affine_part, ws);
+    }
+    if (ws->m > 0)
+    {
+        pf_pool_ranges(ws->pool, &ranges, ws->m, pf_pool_starts, model->A.row_start,
+                       0);
+        pf_pool_for(ws->pool, &ranges, derive_row_part, ws);
+    }
+    pf_pool_ranges(ws->pool, &ranges, ws->n, laid_out_weight, &ws->AT, 0);
+    pf_pool_for(ws->pool, &ranges, derive_lock_part, ws);
+}
+
 /* R row by row, R' its transpose, and zero offsets. */
 static PfStatus create_factor(PfWorkspace *ws, const PfModel *model)
 {
-    const PfStatus status = pf_matrix_build(&ws->R, &ws->RT, &model->R);
-    ws->h_R = zalloc(model->R.rows, sizeof(double));
+    const PfStatus status = pf_matrix_build(&ws->R, &ws->RT, &model->R, ws->pool);
+    ws->h_R = state_vector(ws->pool, model->R.rows, sizeof(double), false);
     return status == PF_OK && !ws->h_R ? PF_NO_MEMORY : status;
 }
 
@@ -104,12 +225,12 @@ static PfStatus create_factor(PfWorkspace *ws, const PfModel *model)
 static PfStatus create_affine(PfWorkspace *ws, const PfModel *model)
 {
     const PfCsr *G = &model->G;
-    const PfStatus status = pf_matrix_build(&ws->G, &ws->GT, G);
+    const PfStatus status = pf_matrix_build(&ws->G, &ws->GT, G, ws->pool);
     ws->g_coord = model->g_coord;
-    ws->h = copy_doubles(model->h, G->rows);
-    ws->g_act = zalloc(G->rows, sizeof(PfActivity));
-    ws->g_tag = zalloc(G->rows, sizeof(PfAffineTag));
-    ws->g_epoch = zalloc(G->rows, sizeof(uint32_t));
+    ws->h = copy_doubles(model->h, G->rows, ws->pool);
+    ws->g_act = state_vector(ws->pool, G->rows, sizeof(PfActivity), true);
+    ws->g_tag = state_vector(ws->pool, G->rows, sizeof(PfAffineTag), false);
+    ws->g_epoch = state_vector(ws->pool, G->rows, sizeof(uint32_t), false);
     ws->live_g_rows = G->rows;
     return status == PF_OK && (!ws->h || !ws->g_act || !ws->g_tag || !ws->g_epoch)
                ? PF_NO_MEMORY
@@ -126,9 +247,16 @@ static PfStatus create_affine(PfWorkspace *ws, const PfModel *model)
 PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics *nm,
                       struct PfTape *tape)
 {
+    return pf_ws_create_on(out, model, nm, tape, NULL);
+}
+
+PfStatus pf_ws_create_on(PfWorkspace **out, const PfModel *model,
+                         const PfNumerics *nm, struct PfTape *tape, PfPool *pool)
+{
     PfWorkspace *ws = calloc(1, sizeof(PfWorkspace));
     *out = ws;
     if (!ws) return PF_NO_MEMORY;
+    ws->pool = pool;
     ws->nm = *nm;
     ws->n = ws->live_cols = model->n;
     ws->m = ws->m_input = ws->live_rows = ws->row_capacity = model->m;
@@ -137,22 +265,32 @@ PfStatus pf_ws_create(PfWorkspace **out, const PfModel *model, const PfNumerics 
     ws->input = model;
     ws->tape = tape;
     PfStatus status = allocate_vectors(ws, model);
-    if (status == PF_OK) status = pf_matrix_build(&ws->A, &ws->AT, &model->A);
+    if (status == PF_OK) status = pf_matrix_build(&ws->A, &ws->AT, &model->A, pool);
     if (status == PF_OK)
-        status =
-            pf_matrix_from_upper(&ws->Q, model->Q.rows > 0 ? model->n : 0,
-                                 model->Q.row_start, model->Q.col, model->Q.val);
+        status = pf_matrix_from_upper(&ws->Q, model->Q.rows > 0 ? model->n : 0,
+                                      model->Q.row_start, model->Q.col, model->Q.val,
+                                      pool);
     if (status == PF_OK && model->R.rows > 0) status = create_factor(ws, model);
     if (status == PF_OK && model->G.rows > 0) status = create_affine(ws, model);
     if (status == PF_OK) status = pf_cones_create(&ws->cones, model);
     if (status == PF_OK && model->n_cones > 0 &&
         (!(ws->support = pf_support_create()) ||
-         !(ws->cone_entries = zalloc(model->m, sizeof(PfConeEntries))) ||
-         !(ws->g_cone_entries = zalloc(model->G.rows, sizeof(PfConeEntries)))))
+         !(ws->cone_entries =
+               state_vector(pool, model->m, sizeof(PfConeEntries), true)) ||
+         !(ws->g_cone_entries =
+               state_vector(pool, model->G.rows, sizeof(PfConeEntries), true))))
         status = PF_NO_MEMORY;
     if (status != PF_OK) return status;
-    tag_columns(ws, model);
-    derive_rows(ws);
+    if (pool)
+    {
+        tag_columns_on(ws, model);
+        derive_rows_on(ws, model);
+    }
+    else
+    {
+        tag_columns(ws, model);
+        derive_rows(ws);
+    }
     return PF_OK;
 }
 
@@ -313,7 +451,7 @@ static PfStatus emit_affine(const PfWorkspace *ws, const int32_t *col_map,
     }
     if (status == PF_OK)
         status = pf_matrix_to_csr_keyed(&ws->G, &ws->GT, row_of, key, rows, coords,
-                                        col_map, out->n, &out->G);
+                                        col_map, out->n, &out->G, ws->pool);
     free(row_of);
     free(key);
     return status;
@@ -330,11 +468,11 @@ static PfStatus emit_factor(const PfWorkspace *ws, const int32_t *col_map,
     if (!row_of) return PF_NO_MEMORY;
     for (int32_t t = 0; t < rows; ++t) row_of[t] = t;
     PfStatus status = pf_matrix_to_csr(&ws->R, &ws->RT, row_of, rows, col_map,
-                                       out->n, false, &out->R);
+                                       out->n, false, &out->R, ws->pool);
     free(row_of);
     if (status != PF_OK) return status;
     const double *D = ws->input->D;
-    if (!(out->D = copy_doubles(D, rows))) return PF_NO_MEMORY;
+    if (!(out->D = copy_doubles(D, rows, ws->pool))) return PF_NO_MEMORY;
     for (int32_t t = 0; t < rows; ++t)
     {
         const double h = ws->h_R[t];
@@ -359,25 +497,12 @@ static PfStatus emit_terms(const PfWorkspace *ws, const int32_t *col_map,
     return status;
 }
 
-PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *out, int32_t **col_of,
-                    int32_t **row_of)
+/* The live columns and rows, renumbered in order, with their data; col_map takes a
+ * removed column to -1. */
+static void renumber(const PfWorkspace *ws, PfModel *out, int32_t *col_map,
+                     int32_t *cols, int32_t *rows)
 {
-    memset(out, 0, sizeof(*out));
     int32_t n = 0, m = 0;
-    int32_t *col_map = zalloc(ws->n, sizeof(int32_t));
-    int32_t *cols = *col_of = zalloc(ws->live_cols, sizeof(int32_t));
-    int32_t *rows = *row_of = zalloc(ws->live_rows, sizeof(int32_t));
-    out->col_lo = zalloc(ws->live_cols, sizeof(double));
-    out->col_hi = zalloc(ws->live_cols, sizeof(double));
-    out->c = zalloc(ws->live_cols, sizeof(double));
-    out->row_lo = zalloc(ws->live_rows, sizeof(double));
-    out->row_hi = zalloc(ws->live_rows, sizeof(double));
-    PfStatus status = PF_NO_MEMORY;
-    if (!col_map || !cols || !rows || !out->col_lo || !out->col_hi || !out->c ||
-        !out->row_lo || !out->row_hi)
-        goto done;
-    /* The live columns and rows, renumbered in order, with their data; col_map
-     * takes a removed column to -1. */
     for (int32_t j = 0; j < ws->n; ++j)
     {
         col_map[j] = pf_ws_col_live(ws, j) ? n : -1;
@@ -396,13 +521,125 @@ PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *out, int32_t **col_of,
     }
     out->n = n;
     out->m = m;
+}
+
+/* The same on the workspace's pool: per part its live columns (rows), whose
+ * number, put together in the order of the parts, gives each part where its first
+ * goes; then each part writes its own. */
+typedef struct
+{
+    const PfWorkspace *ws;
+    PfModel *out;
+    int32_t *col_map, *cols, *rows;
+    int64_t live[PF_POOL_MOST_PARTS];
+} Renumber;
+
+static void count_live_cols(void *context, int64_t begin, int64_t end, int32_t part,
+                            int32_t worker)
+{
+    (void) worker;
+    Renumber *r = context;
+    int64_t live = 0;
+    for (int64_t j = begin; j < end; ++j) live += pf_ws_col_live(r->ws, (int32_t) j);
+    r->live[part] = live;
+}
+
+static void renumber_cols(void *context, int64_t begin, int64_t end, int32_t part,
+                          int32_t worker)
+{
+    (void) worker;
+    Renumber *r = context;
+    const PfWorkspace *ws = r->ws;
+    int64_t n = r->live[part];
+    for (int64_t k = begin; k < end; ++k)
+    {
+        const int32_t j = (int32_t) k;
+        r->col_map[j] = pf_ws_col_live(ws, j) ? (int32_t) n : -1;
+        if (r->col_map[j] < 0) continue;
+        r->cols[n] = j;
+        r->out->col_lo[n] = ws->col_lo[j];
+        r->out->col_hi[n] = ws->col_hi[j];
+        r->out->c[n++] = ws->c[j];
+    }
+}
+
+static void count_live_rows(void *context, int64_t begin, int64_t end, int32_t part,
+                            int32_t worker)
+{
+    (void) worker;
+    Renumber *r = context;
+    int64_t live = 0;
+    for (int64_t i = begin; i < end; ++i) live += pf_ws_row_live(r->ws, (int32_t) i);
+    r->live[part] = live;
+}
+
+static void renumber_rows(void *context, int64_t begin, int64_t end, int32_t part,
+                          int32_t worker)
+{
+    (void) worker;
+    Renumber *r = context;
+    const PfWorkspace *ws = r->ws;
+    int64_t m = r->live[part];
+    for (int64_t k = begin; k < end; ++k)
+    {
+        const int32_t i = (int32_t) k;
+        if (!pf_ws_row_live(ws, i)) continue;
+        r->rows[m] = i;
+        r->out->row_lo[m] = ws->row_lo[i];
+        r->out->row_hi[m++] = ws->row_hi[i];
+    }
+}
+
+static void renumber_on(const PfWorkspace *ws, PfModel *out, int32_t *col_map,
+                        int32_t *cols, int32_t *rows)
+{
+    Renumber r = {ws, out, col_map, cols, rows, {0}};
+    PfRanges ranges;
+    pf_pool_ranges(ws->pool, &ranges, ws->n, NULL, NULL, 0);
+    pf_pool_for(ws->pool, &ranges, count_live_cols, &r);
+    out->n = (int32_t) pf_pool_offsets(r.live, ranges.parts);
+    pf_pool_for(ws->pool, &ranges, renumber_cols, &r);
+    pf_pool_ranges(ws->pool, &ranges, ws->m, NULL, NULL, 0);
+    pf_pool_for(ws->pool, &ranges, count_live_rows, &r);
+    out->m = (int32_t) pf_pool_offsets(r.live, ranges.parts);
+    pf_pool_for(ws->pool, &ranges, renumber_rows, &r);
+}
+
+PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *out, int32_t **col_of,
+                    int32_t **row_of)
+{
+    memset(out, 0, sizeof(*out));
+    int32_t n = 0, m = 0;
+    /* the renumbering writes them in full */
+    PfPool *pool = ws->pool;
+    int32_t *col_map = state_vector(pool, ws->n, sizeof(int32_t), true);
+    int32_t *cols = *col_of =
+        state_vector(pool, ws->live_cols, sizeof(int32_t), true);
+    int32_t *rows = *row_of =
+        state_vector(pool, ws->live_rows, sizeof(int32_t), true);
+    out->col_lo = state_vector(pool, ws->live_cols, sizeof(double), true);
+    out->col_hi = state_vector(pool, ws->live_cols, sizeof(double), true);
+    out->c = state_vector(pool, ws->live_cols, sizeof(double), true);
+    out->row_lo = state_vector(pool, ws->live_rows, sizeof(double), true);
+    out->row_hi = state_vector(pool, ws->live_rows, sizeof(double), true);
+    PfStatus status = PF_NO_MEMORY;
+    if (!col_map || !cols || !rows || !out->col_lo || !out->col_hi || !out->c ||
+        !out->row_lo || !out->row_hi)
+        goto done;
+    if (ws->pool)
+        renumber_on(ws, out, col_map, cols, rows);
+    else
+        renumber(ws, out, col_map, cols, rows);
+    n = out->n;
+    m = out->m;
     out->c0 = ws->c0;
     /* Live rows hold only live columns, so A's entries are the reduced ones, and
      * removed columns have left Q: the upper triangle of the live rows of Q. */
-    status = pf_matrix_to_csr(&ws->A, &ws->AT, rows, m, col_map, n, false, &out->A);
+    status = pf_matrix_to_csr(&ws->A, &ws->AT, rows, m, col_map, n, false, &out->A,
+                              ws->pool);
     if (status == PF_OK && ws->Q.rows > 0)
-        status =
-            pf_matrix_to_csr(&ws->Q, &ws->Q, cols, n, col_map, n, true, &out->Q);
+        status = pf_matrix_to_csr(&ws->Q, &ws->Q, cols, n, col_map, n, true, &out->Q,
+                                  ws->pool);
     if (status == PF_OK) status = emit_terms(ws, col_map, out);
 done:
     free(col_map);

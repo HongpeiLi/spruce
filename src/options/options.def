@@ -29,6 +29,13 @@ PF_OPTION(projection_rows, 0, 1, 0, INFINITY,
           "rows a projection may add per row it removes; nonzeros never grow")
 PF_OPTION(verbose, 0, 0, 0, 2, "0 quiet, 1 summary, 2 every round")
 
+/* Threads (design §12.7): the result is the same, bit for bit, for every value. */
+PF_OPTION(threads, 0, 0, 0, 64,
+          "threads of the presolver's pool: 0 automatic (macOS: Super and Performance cores; "
+          "elsewhere: online cores; at most 8), 1 serial")
+PF_OPTION(parallel_min_nonzeros, 2e6, 2e6, 0, INFINITY,
+          "nnz(A) + nnz(Q) + nnz(G) of the input below which the presolve runs on one thread")
+
 /* Rules: 1 runs the rule, 0 skips it. */
 PF_OPTION(rule_fixed_columns, 1, 1, 0, 1, "fix columns whose bounds coincide")
 PF_OPTION(rule_empty_rows, 1, 1, 0, 1, "drop rows without entries")

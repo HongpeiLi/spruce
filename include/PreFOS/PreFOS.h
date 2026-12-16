@@ -149,7 +149,14 @@ extern "C"
     typedef struct PreFOSPresolver PreFOSPresolver;
 
     /* Copies the problem and the options; nothing the caller passes is retained.
-     * NULL options select the interior-point preset. */
+     * NULL options select the interior-point preset.
+     *
+     * prefos_create and prefos_presolve run on threads of their own when the
+     * problem has nnz(A) + nnz(Q) + nnz(G) of `parallel_min_nonzeros` (2e6) or
+     * more: `threads` of them (0, the default: the Super and Performance cores on
+     * macOS, the online cores elsewhere, at most 8; 1: none). The threads live
+     * only during the call, and every result is the same, bit for bit, whatever
+     * their number. A presolver is used by one thread at a time. */
     PREFOS_API PreFOSStatus prefos_create(const PreFOSProblem *problem,
                                           const PreFOSOptions *options,
                                           PreFOSPresolver **presolver);

@@ -26,6 +26,7 @@
 #define PF_MATRIX_H
 
 #include "numerics.h"
+#include "pool.h"
 #include "status.h"
 #include "vec.h"
 #include <stdbool.h>
@@ -70,10 +71,12 @@ PfStatus pf_matrix_from_csr(PfMatrix *A, int32_t rows, int32_t cols,
                             const int64_t *row_start, const int32_t *col,
                             const double *val);
 
-/* The same copy into tightly packed CSR. */
+/* The same copy into tightly packed CSR. On a pool (NULL: on the caller), parts of
+ * the rows are copied each from where its input entries start, and, when explicit
+ * zeros were dropped, moved down in the order of the parts (design §12.7). */
 PfStatus pf_csr_copy(PfCsr *out, int32_t rows, int32_t cols,
-                     const int64_t *row_start, const int32_t *col,
-                     const double *val);
+                     const int64_t *row_start, const int32_t *col, const double *val,
+                     PfPool *pool);
 
 /* The rows of a CSR matrix with an offset each that are not identically zero: those
  * that hold an entry, explicit zeros apart, or whose offset is not +0 (design §6.1,
@@ -81,11 +84,12 @@ PfStatus pf_csr_copy(PfCsr *out, int32_t rows, int32_t cols,
  * pf_csr_copy copies rows, in order, `out` holding them alone; key[t] is the input
  * row of output row t and offset_out[t] its offset. Every row and offset is
  * validated as pf_csr_copy validates them, the offsets finite; one pass over the row
- * starts and offsets, and the rest in the rows kept. */
+ * starts and offsets, and the rest in the rows kept. On a pool as pf_csr_copy, the
+ * rows kept moved down with their entries. */
 PfStatus pf_csr_copy_keyed(PfCsr *out, int32_t **key, double **offset_out,
                            int32_t rows, int32_t cols, const int64_t *row_start,
                            const int32_t *col, const double *val,
-                           const double *offset);
+                           const double *offset, PfPool *pool);
 
 /* T = A' with the same room policy; A and T become each other's twin matrices.
  * The rows of A are in increasing column order, as pf_matrix_from_csr leaves them.
@@ -100,13 +104,22 @@ PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T);
  * over the columns, one pass over the rows that copies each into its room and
  * places its twins, and the linking of the twins of T of pf_matrix_transpose; the
  * matrices pf_matrix_from_csr and pf_matrix_transpose make. Nothing is validated
- * again. */
-PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr);
+ * again.
+ *
+ * On a pool (NULL: on the caller), the rows are cut into parts, each of which
+ * counts its entries per column; the counts, put together in the order of the
+ * parts, give each part the place of its first entry in every line of T, so that
+ * the parts then place their rows and twins in T where the rows taken in order put
+ * them (design §6.6, §12.7). The parts are as many as such counts can be had for
+ * twice the entries and rows; both matrices are laid out in parts. */
+PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr, PfPool *pool);
 
 /* The full symmetric pattern of an n x n matrix from its upper triangle (CSR,
- * validated), its own twin matrix. */
+ * validated), its own twin matrix: row i holds the entries (i, r), r < i, in the
+ * order of r, then its upper triangle as given. On a pool as pf_matrix_build, the
+ * entries off the diagonal counted per part and column. */
 PfStatus pf_matrix_from_upper(PfMatrix *Q, int32_t n, const int64_t *row_start,
-                              const int32_t *col, const double *val);
+                              const int32_t *col, const double *val, PfPool *pool);
 
 void pf_matrix_destroy(PfMatrix *A);
 
@@ -366,11 +379,17 @@ void pf_combination_free(PfCombinationPlan *plan);
  * r keeps only the columns from r on: the upper triangle of a symmetric matrix
  * whose rows are renumbered as its columns. T is the twin matrix of A. One pass
  * copies the rows; those it leaves unsorted are sorted, or written again in one
- * sweep over the lines of T, whichever takes less work: the output is the same. */
+ * sweep over the lines of T, whichever takes less work: the output is the same.
+ *
+ * On a pool (NULL: on the caller), the row starts come first, from the lengths of
+ * the rows (counted entry by entry with `upper`), and parts of the rows are then
+ * copied each to its place; the unsorted rows are sorted in parts, or swept in parts
+ * of the output columns, each part of which counts what it writes to each row first
+ * (design §6.6, §12.7). */
 PfStatus pf_matrix_to_csr(const PfMatrix *A, const PfMatrix *T,
                           const int32_t *row_of, int32_t rows,
                           const int32_t *col_map, int32_t cols, bool upper,
-                          PfCsr *out);
+                          PfCsr *out, PfPool *pool);
 
 /* The same for `rows` output rows of which only `count` hold a row of A: output
  * row key[t] is row row_of[t] of A, the keys increasing, and every other output
@@ -379,7 +398,7 @@ PfStatus pf_matrix_to_csr(const PfMatrix *A, const PfMatrix *T,
 PfStatus pf_matrix_to_csr_keyed(const PfMatrix *A, const PfMatrix *T,
                                 const int32_t *row_of, const int32_t *key,
                                 int32_t count, int32_t rows, const int32_t *col_map,
-                                int32_t cols, PfCsr *out);
+                                int32_t cols, PfCsr *out, PfPool *pool);
 
 void pf_csr_destroy(PfCsr *csr);
 

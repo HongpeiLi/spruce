@@ -7,6 +7,15 @@ project(PreFOS VERSION 2.0.0 LANGUAGES C)
 option(BUILD_SHARED_LIBS "Build PreFOS as a shared library" ON)
 option(PREFOS_BUILD_TESTING "Build the PreFOS tests" ON)
 option(PREFOS_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+# The presolver's pool of threads (design §12.7) runs on POSIX threads; OFF builds a
+# serial library, whose results are the same.
+if(WIN32)
+  set(PREFOS_THREADS_DEFAULT OFF)
+else()
+  set(PREFOS_THREADS_DEFAULT ON)
+endif()
+option(PREFOS_THREADS "Build PreFOS with its thread pool (POSIX threads)"
+       ${PREFOS_THREADS_DEFAULT})
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -21,7 +30,9 @@ set(PREFOS_SOURCES
   src/core/cones.c
   src/core/maintain.c
   src/core/matrix.c
+  src/core/matrix_pool.c
   src/core/model.c
+  src/core/pool.c
   src/core/quadratic.c
   src/core/support.c
   src/core/workspace.c
@@ -93,6 +104,15 @@ endif()
 if(PREFOS_WARNINGS_AS_ERRORS)
   target_compile_options(prefos_objects PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/WX,-Werror>)
 endif()
+if(PREFOS_THREADS)
+  set(THREADS_PREFER_PTHREAD_FLAG ON)
+  find_package(Threads REQUIRED)
+  if(NOT CMAKE_USE_PTHREADS_INIT)
+    message(FATAL_ERROR "PREFOS_THREADS needs POSIX threads: configure with -DPREFOS_THREADS=OFF")
+  endif()
+  target_compile_definitions(prefos_objects PRIVATE PREFOS_THREADS)
+  target_link_libraries(prefos_objects PRIVATE Threads::Threads)
+endif()
 
 add_library(PreFOS $<TARGET_OBJECTS:prefos_objects>)
 add_library(PreFOS::PreFOS ALIAS PreFOS)
@@ -105,6 +125,9 @@ endif()
 if(NOT MSVC)
   target_link_libraries(PreFOS PRIVATE m)
 endif()
+if(PREFOS_THREADS)
+  target_link_libraries(PreFOS PRIVATE Threads::Threads)
+endif()
 
 if(PREFOS_BUILD_TESTING)
   enable_testing()
@@ -114,11 +137,14 @@ if(PREFOS_BUILD_TESTING)
   if(NOT MSVC)
     target_link_libraries(prefos_internal PUBLIC m)
   endif()
+  if(PREFOS_THREADS)
+    target_link_libraries(prefos_internal PUBLIC Threads::Threads)
+  endif()
   foreach(name numerics matrix workspace primitives snapshot presolve dual_fixing cones
                evaluate parallel merge substitute elimination propagation dependent
                quadratic project eliminate eliminate_block conic_workspace
                affine_substitute cone_geometry certificates restrict_cone split_cone
-               support free_stationarity substitute_write)
+               support free_stationarity substitute_write pool pool_matrix)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

@@ -12,7 +12,8 @@
 
 /* Copies a sparse matrix in one pass, which sorts only unsorted rows, drops zeros
  * and rejects duplicates, out-of-range columns and nonfinite values. */
-static PfStatus copy_sparse(PfCsr *out, const PreFOSSparse *in, int32_t cols)
+static PfStatus copy_sparse(PfCsr *out, const PreFOSSparse *in, int32_t cols,
+                            PfPool *pool)
 {
     memset(out, 0, sizeof(*out));
     out->cols = cols;
@@ -20,13 +21,14 @@ static PfStatus copy_sparse(PfCsr *out, const PreFOSSparse *in, int32_t cols)
     if (in->rows < 0 || in->cols != cols || !in->row_start ||
         in->nnz != in->row_start[in->rows])
         return PF_INVALID;
-    return pf_csr_copy(out, in->rows, cols, in->row_start, in->col, in->val);
+    return pf_csr_copy(out, in->rows, cols, in->row_start, in->col, in->val, pool);
 }
 
-static double *copy_doubles(const double *src, int64_t count)
+static double *copy_doubles(const double *src, int64_t count, PfPool *pool)
 {
     double *dst = malloc((size_t) (count > 0 ? count : 1) * sizeof(double));
-    if (dst && count > 0) memcpy(dst, src, (size_t) count * sizeof(double));
+    if (dst && count > 0)
+        pf_pool_copy(pool, dst, src, (size_t) count * sizeof(double));
     return dst;
 }
 
@@ -48,6 +50,92 @@ static bool no_nan(const double *x, int64_t count)
 {
     for (int64_t k = 0; k < count; ++k)
         if (isnan(x[k])) return false;
+    return true;
+}
+
+/* The same in parts on a pool: per part, whether its values pass, and their largest
+ * magnitude, the largest of the parts' being the largest of all, whatever the
+ * parts. */
+typedef struct
+{
+    const double *x;
+    bool finite; /* finite_scale; else no_nan */
+    bool pass[PF_POOL_MOST_PARTS];
+    double largest[PF_POOL_MOST_PARTS];
+} Scan;
+
+static void scan_part(void *context, int64_t begin, int64_t end, int32_t part,
+                      int32_t worker)
+{
+    (void) worker;
+    Scan *s = context;
+    s->pass[part] = s->finite
+                        ? finite_scale(s->x + begin, end - begin, &s->largest[part])
+                        : no_nan(s->x + begin, end - begin);
+}
+
+static bool scan_on(const double *x, int64_t count, bool finite, double *largest,
+                    PfPool *pool)
+{
+    Scan s = {.x = x, .finite = finite};
+    PfRanges ranges;
+    pf_pool_ranges(pool, &ranges, count, NULL, NULL, 0);
+    pf_pool_for(pool, &ranges, scan_part, &s);
+    double scale = 0.0;
+    for (int32_t k = 0; k < ranges.parts; ++k)
+    {
+        if (!s.pass[k]) return false;
+        scale = s.largest[k] > scale ? s.largest[k] : scale;
+    }
+    if (largest) *largest = scale;
+    return true;
+}
+
+static bool finite_scale_on(const double *x, int64_t count, double *largest,
+                            PfPool *pool)
+{
+    return pool ? scan_on(x, count, true, largest, pool)
+                : finite_scale(x, count, largest);
+}
+
+static bool no_nan_on(const double *x, int64_t count, PfPool *pool)
+{
+    return pool ? scan_on(x, count, false, NULL, pool) : no_nan(x, count);
+}
+
+/* Whether rows [begin, end) of a CSR matrix hold only columns from their index on:
+ * an upper triangle. */
+static bool rows_upper(const PfCsr *csr, int64_t begin, int64_t end)
+{
+    for (int64_t i = begin; i < end; ++i)
+        for (int64_t k = csr->row_start[i]; k < csr->row_start[i + 1]; ++k)
+            if (csr->col[k] < i) return false;
+    return true;
+}
+
+typedef struct
+{
+    const PfCsr *csr;
+    bool upper[PF_POOL_MOST_PARTS];
+} Upper;
+
+static void upper_part(void *context, int64_t begin, int64_t end, int32_t part,
+                       int32_t worker)
+{
+    (void) worker;
+    Upper *u = context;
+    u->upper[part] = rows_upper(u->csr, begin, end);
+}
+
+static bool upper_triangle(const PfCsr *csr, PfPool *pool)
+{
+    if (!pool) return rows_upper(csr, 0, csr->rows);
+    Upper u = {.csr = csr};
+    PfRanges ranges;
+    pf_pool_ranges(pool, &ranges, csr->rows, pf_pool_starts, csr->row_start, 0);
+    pf_pool_for(pool, &ranges, upper_part, &u);
+    for (int32_t k = 0; k < ranges.parts; ++k)
+        if (!u.upper[k]) return false;
     return true;
 }
 
@@ -126,7 +214,8 @@ static PfStatus copy_direct_cones(PfModel *model, const PreFOSProblem *p)
     return status;
 }
 
-static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p)
+static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p,
+                                  PfPool *pool)
 {
     if (p->n_affine < 0 || (p->n_affine > 0 && !p->affine)) return PF_INVALID;
     int64_t rows = 0;
@@ -147,7 +236,7 @@ static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p)
             return PF_INVALID;
         const PfStatus status =
             pf_csr_copy_keyed(&model->G, &model->g_coord, &model->h, (int32_t) rows,
-                              model->n, G->row_start, G->col, G->val, p->h);
+                              model->n, G->row_start, G->col, G->val, p->h, pool);
         if (status != PF_OK) return status;
     }
     model->affine =
@@ -158,28 +247,26 @@ static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p)
     return PF_OK;
 }
 
-static PfStatus copy_objective(PfModel *model, const PreFOSProblem *p)
+static PfStatus copy_objective(PfModel *model, const PreFOSProblem *p, PfPool *pool)
 {
-    if (!finite_scale(p->c, model->n, &model->cost_scale) || !isfinite(p->c0))
+    if (!finite_scale_on(p->c, model->n, &model->cost_scale, pool) ||
+        !isfinite(p->c0))
         return PF_INVALID;
-    model->c = copy_doubles(p->c, model->n);
+    model->c = copy_doubles(p->c, model->n, pool);
     model->c0 = p->c0;
     if (!model->c) return PF_NO_MEMORY;
     if (p->Q.rows != 0 && p->Q.rows != model->n) return PF_INVALID;
-    PfStatus status = copy_sparse(&model->Q, &p->Q, model->n);
+    PfStatus status = copy_sparse(&model->Q, &p->Q, model->n, pool);
     if (status != PF_OK) return status;
-    for (int32_t i = 0; i < model->Q.rows; ++i)
-        for (int64_t k = model->Q.row_start[i]; k < model->Q.row_start[i + 1]; ++k)
-            if (model->Q.col[k] < i) /* upper triangle only */
-                return PF_INVALID;
-    status = copy_sparse(&model->R, &p->R, model->n);
+    if (!upper_triangle(&model->Q, pool)) return PF_INVALID;
+    status = copy_sparse(&model->R, &p->R, model->n, pool);
     if (status != PF_OK) return status;
     if (model->R.rows > 0)
     {
         if (!p->D) return PF_INVALID;
         for (int32_t r = 0; r < model->R.rows; ++r)
             if (!isfinite(p->D[r])) return PF_INVALID;
-        model->D = copy_doubles(p->D, model->R.rows);
+        model->D = copy_doubles(p->D, model->R.rows, pool);
         if (!model->D) return PF_NO_MEMORY;
     }
     return PF_OK;
@@ -187,26 +274,32 @@ static PfStatus copy_objective(PfModel *model, const PreFOSProblem *p)
 
 PfStatus pf_model_copy(PfModel *model, const PreFOSProblem *p)
 {
+    return pf_model_copy_on(model, p, NULL);
+}
+
+PfStatus pf_model_copy_on(PfModel *model, const PreFOSProblem *p, PfPool *pool)
+{
     memset(model, 0, sizeof(*model));
     if (!p || p->n < 0 || p->A.rows < 0 ||
         (p->n > 0 && (!p->c || !p->col_lower || !p->col_upper)))
         return PF_INVALID;
     const int32_t m = p->A.rows;
-    if (m > 0 && (!p->row_lower || !p->row_upper || !no_nan(p->row_lower, m) ||
-                  !no_nan(p->row_upper, m)))
+    if (m > 0 &&
+        (!p->row_lower || !p->row_upper || !no_nan_on(p->row_lower, m, pool) ||
+         !no_nan_on(p->row_upper, m, pool)))
         return PF_INVALID;
-    if (!no_nan(p->col_lower, p->n) || !no_nan(p->col_upper, p->n))
+    if (!no_nan_on(p->col_lower, p->n, pool) || !no_nan_on(p->col_upper, p->n, pool))
         return PF_INVALID;
     model->n = p->n;
     model->m = m;
-    PfStatus status = copy_sparse(&model->A, &p->A, p->n);
+    PfStatus status = copy_sparse(&model->A, &p->A, p->n, pool);
     if (status == PF_OK)
     {
         model->A.rows = m;
-        model->row_lo = copy_doubles(p->row_lower, m);
-        model->row_hi = copy_doubles(p->row_upper, m);
-        model->col_lo = copy_doubles(p->col_lower, p->n);
-        model->col_hi = copy_doubles(p->col_upper, p->n);
+        model->row_lo = copy_doubles(p->row_lower, m, pool);
+        model->row_hi = copy_doubles(p->row_upper, m, pool);
+        model->col_lo = copy_doubles(p->col_lower, p->n, pool);
+        model->col_hi = copy_doubles(p->col_upper, p->n, pool);
         if (!model->row_lo || !model->row_hi || !model->col_lo || !model->col_hi)
             status = PF_NO_MEMORY;
     }
@@ -216,9 +309,9 @@ PfStatus pf_model_copy(PfModel *model, const PreFOSProblem *p)
         model->A.row_start = calloc(1, sizeof(int64_t));
         status = model->A.row_start ? PF_OK : PF_NO_MEMORY;
     }
-    if (status == PF_OK) status = copy_objective(model, p);
+    if (status == PF_OK) status = copy_objective(model, p, pool);
     if (status == PF_OK) status = copy_direct_cones(model, p);
-    if (status == PF_OK) status = copy_affine_cones(model, p);
+    if (status == PF_OK) status = copy_affine_cones(model, p, pool);
     if (status != PF_OK) pf_model_free(model);
     return status;
 }

@@ -138,17 +138,29 @@ typedef struct PfWorkspace
     /* The combinations of a substitution's row into the rows that hold x_j, in A,
      * in G and in R, planned before they are written (design §6.5, §7). */
     PfCombinationPlan rows_plan, affine_plan, factor_plan;
+
+    /* The presolver's threads (design §12.7), NULL for one: the build and the
+     * emission run on it, and so may a rule's reading passes, as long as their
+     * results do not depend on its workers. It outlives the workspace. */
+    PfPool *pool;
 } PfWorkspace;
 
 /* ---- Lifetime ----------------------------------------------------------- */
 
 PfStatus pf_ws_create(PfWorkspace **ws, const PfModel *model, const PfNumerics *nm,
                       struct PfTape *tape);
+
+/* The same on a pool (NULL: pf_ws_create), which the workspace keeps: the matrices
+ * built, the vectors copied and the tags, activities and locks derived in parts,
+ * the workspace the same, bit for bit (design §6.6, §12.7). */
+PfStatus pf_ws_create_on(PfWorkspace **ws, const PfModel *model,
+                         const PfNumerics *nm, struct PfTape *tape, PfPool *pool);
 void pf_ws_destroy(PfWorkspace *ws);
 
 /* The reduced problem: live rows and columns, renumbered in order, and the live
  * cones in index order, direct then affine (design §6.6). `col_of[k]` and
- * `row_of[k]` give the workspace index of reduced column and row k. */
+ * `row_of[k]` give the workspace index of reduced column and row k. On the
+ * workspace's pool, the renumbering and the matrices are written in parts. */
 PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *reduced, int32_t **col_of,
                     int32_t **row_of);
 
