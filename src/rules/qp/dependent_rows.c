@@ -27,29 +27,26 @@
  * their own, with the rows of each column listed beside it. Everything the rule
  * keeps per row or per column from here on is sized by that matrix.
  *
- * Order. Rows that share no column, directly or through other rows, cannot depend on
- * each other: they form components, each reduced on its own with budgets of its own.
- * A breadth-first sweep from the first row of a component lists its rows, the new
- * neighbours of a row in model order, and the elimination takes them last first, as
- * reverse Cuthill-McKee does. The rows a row couples with are then close to it in
- * the order, and the fill stays near them, however the model numbers its rows. Taken
- * in model order by the same elimination, QPLIB 8785 shows all its 2,290 dependent
- * rows within the budgets, but 838 once its rows are shuffled, against 2,083 and
- * 2,013 in this order (QPLIB 8602: 12,606 and 641 of 16,241, against 12,468 and
- * 12,506; means of ten shuffles). The order depends on the rows' indices and
- * pattern, not on the order of the entries. Ordering the neighbours by length, or
- * starting from a row at an end of the component, as reverse Cuthill-McKee is
- * usually stated, costs time and changes what is found by less than a shuffle of the
- * rows does.
+ * Components. Rows that share no column, directly or through other rows, cannot
+ * depend on each other: they form components, each reduced on its own, in the order
+ * of their first rows, with budgets of its own.
  *
- * Elimination. Each row is reduced against the rows kept so far, a basis in echelon
- * form: basis row b has coefficient 1 in its pivot column and is zero in the pivot
- * columns of the basis rows before it, so that eliminating the pivots a row holds in
- * the order of their basis rows never brings back one already eliminated. A row
- * whose remainder is at most nm.dependency times its largest coefficient is
- * dependent; otherwise its remainder joins the basis. Of a dependent set, the row
- * that comes last in the order goes, that is, the one nearest the first row of the
- * component.
+ * Elimination. The rows of a component are taken in model order, each reduced
+ * against the rows kept so far, a basis in echelon form: basis row b has coefficient
+ * 1 in its pivot column and is zero in the pivot columns of the basis rows before
+ * it, so that eliminating the pivots a row holds in the order of their basis rows
+ * never brings back one already eliminated. A row whose remainder is at most
+ * nm.dependency times its largest coefficient is dependent; otherwise its remainder
+ * joins the basis. Of a dependent set, the row that comes last in the model goes.
+ *
+ * Model order. Models tend to list near each other the rows that couple, and the
+ * fill then stays low: QPLIB 8785 shows all its 2,290 dependent rows within the
+ * budgets, and QPLIB 8602 12,606 of 16,241. The price is that what is found depends
+ * on the numbering: with their rows shuffled the two show 838 and 641 (means of ten
+ * shuffles). Listing a component breadth first and taking it last row first, as
+ * reverse Cuthill-McKee does, shows 2,013 and 12,506 of them shuffled, but no more
+ * than model order as they stand (2,083 and 12,468), and it drops other rows of the
+ * dependent sets, which left nursesched-sprint02 a third more nonzeros (design §17).
  *
  * Pivots. A row still to come that holds the pivot column takes the basis row's
  * entries when it eliminates it; a basis row that holds it passes them on only to
@@ -59,11 +56,10 @@
  * coefficient (threshold partial pivoting); ties go to the larger coefficient, then
  * to the lower column of the workspace, so that the choice depends on the problem,
  * not on the order of the entries. Counting the rows to come alone lets pivots chain
- * through the basis: QPLIB 8785 then shows 51 dependent rows within the budgets,
- * against 2,083. Counting both alike fills networks: a grid of 200 by 200 nodes that
- * all conserve flow then shows its one dependent row for 28 to 38 times its nonzeros
- * in work, against 7 or 8. Ratios between 2 and 3 rank small counts alike and do
- * about equally well on both.
+ * through the basis: QPLIB 8785 then shows 480 dependent rows within the budgets.
+ * Counting both alike fills networks: a grid of 200 by 200 nodes, numbered line by
+ * line, that all conserve flow then shows its one dependent row for 38 times its
+ * nonzeros in work, against 7. Ratios between 2 and 3 do about equally well on both.
  *
  * Weights. Basis row b is (row source_b - sum_q f_q basis_{t_q}) / pivot_b and
  * keeps its eliminations (t_q, f_q): a sparse triangular factor, one entry per
@@ -75,12 +71,14 @@
  *
  * Both walks need the next basis row among those pending, the first or the last, and
  * take it from a bitmap with summaries (Set), which costs a word per level where a
- * heap costs a path of comparisons (QPLIB 8602's backward solves: 9.9 to 6.9 ms).
+ * heap costs a path of comparisons. That pays where many are pending (QPLIB 8602's
+ * backward solves: 11 ms against 16); where few are, a heap is a little faster
+ * (nql180's elimination: 25 ms against 28).
  *
  * v1 tried short rows first: on SOS models that kept nearly dependent short rows,
  * and the removed rows then needed weights in the hundreds, which amplify the
- * solver's residuals in recovery. drop_row refuses weights beyond nm.weight; in this
- * order the largest on the corpora is 4.
+ * solver's residuals in recovery. drop_row refuses weights beyond nm.weight; in
+ * model order the largest in a proof it accepts is 6 on the corpora.
  *
  * Budgets, in units of the nonzeros of the component. Work counts the entries the
  * elimination touches, the factor entries the solves read and the rows of the
@@ -88,16 +86,17 @@
  * stay, when
  *  - it has spent IDLE_PER_NONZERO since the last dependent row it found, or since
  *    the start: what finds nothing soon rarely finds anything. The widest gap before
- *    a find is 7.5 on the corpora, and 18.4 on networks of 2,000 to 40,000 nodes
- *    (grids, planar and random graphs, periods) whose one dependent row comes last.
- *    The models where the rule took longest show nothing within four times this;
+ *    a find is 47 on the corpora (neos-525149), and 37 on networks of 2,000 to
+ *    40,000 nodes (grids, planar and random graphs, periods) whose one dependent
+ *    row comes last. nql180 and db-plate-yield-line, where the rule spends most
+ *    without a find, show none within 1,000;
  *  - it has spent WORK_PER_NONZERO in all, which bounds the rule on a model that
- *    keeps finding rows (QPLIB 8785 and 8602);
+ *    keeps finding rows (QPLIB 8602);
  *  - the basis and factor would hold more than FILL_PER_NONZERO entries, which
- *    bounds the memory. On the corpora they reach 10.4.
+ *    bounds the memory. On the corpora they reach 21.
  * The idle limit has a price: the elimination of a dense block of k rows costs about
- * k / 3 times its nonzeros, so that a block of more than 89 rows whose only
- * dependent row comes last stops before it (WORK_PER_NONZERO alone: 370).
+ * k / 3 times its nonzeros, so that a block of more than 185 rows whose only
+ * dependent row comes last stops before it (WORK_PER_NONZERO alone: 377).
  *
  * The rule proposes every dependent row it finds. drop_row keeps those whose
  * right-hand side disagrees with that of the combination, or whose weights are too
@@ -113,7 +112,7 @@
 #define LATER_WEIGHT 7
 #define BASIS_WEIGHT 3
 #define WORK_PER_NONZERO 128
-#define IDLE_PER_NONZERO 32
+#define IDLE_PER_NONZERO 64
 #define FILL_PER_NONZERO 32
 
 static void *zeros(int64_t count, size_t size)
@@ -357,61 +356,68 @@ static void remaining_free(Remaining *s)
     free(s->holder);
 }
 
-/* ---- The order ----------------------------------------------------------- */
+/* ---- Components ---------------------------------------------------------- */
 
-/* The rows of a component, breadth first from its first row, the rows and columns
- * that the sweeps have reached, and the new neighbours of one row. */
+/* Component k has the rows row[start[k], start[k + 1]) of the copy, in model
+ * order. */
 typedef struct
 {
-    int32_t *row;
-    bool *seen_row, *seen_column;
-    Set neighbours;
-} Order;
+    int32_t count;
+    int32_t *row, *start;
+} Components;
 
-static bool order_create(Order *o, const Remaining *s)
+/* Splits the rows of s into components, numbered in the order of their first rows.
+ * A sweep from the first row of each, through the rows of the columns it reaches,
+ * labels its rows, with g->row as the queue; a pass over the labels then lists them
+ * in model order. Each column hands over its rows once, so this takes time linear in
+ * the entries of s. */
+static bool split(const Remaining *s, Components *g)
 {
-    o->row = malloc(sizeof(int32_t) * (size_t) s->m);
-    o->seen_row = zeros(s->m, sizeof(bool));
-    o->seen_column = zeros(s->n, sizeof(bool));
-    return o->row && o->seen_row && o->seen_column &&
-           set_create(&o->neighbours, s->m);
-}
-
-static void order_free(Order *o)
-{
-    free(o->row);
-    free(o->seen_row);
-    free(o->seen_column);
-    set_free(&o->neighbours);
-}
-
-/* Lists in o->row the rows of the component of row first, breadth first from it,
- * the new neighbours of a row in model order; returns their number. Each column
- * hands over its rows once, so a sweep costs the entries of the component. */
-static int32_t breadth_first(Order *o, const Remaining *s, int32_t first)
-{
-    int32_t count = 1;
-    o->row[0] = first;
-    o->seen_row[first] = true;
-    for (int32_t k = 0; k < count; ++k)
+    int32_t *label = malloc(sizeof(int32_t) * (size_t) s->m);
+    bool *seen = zeros(s->n, sizeof(bool));
+    g->row = malloc(sizeof(int32_t) * (size_t) s->m);
+    g->start = malloc(sizeof(int32_t) * (size_t) (s->m + 1));
+    const bool ok = label && seen && g->row && g->start;
+    for (int32_t r = 0; ok && r < s->m; ++r) label[r] = -1;
+    int32_t reached = 0;
+    /* start[k + 1] is the first place of component k until the last pass takes it to
+     * the end. */
+    if (ok) g->start[0] = 0;
+    for (int32_t r = 0; ok && r < s->m; ++r)
     {
-        const int32_t r = o->row[k];
-        for (int64_t q = s->start[r]; q < s->start[r + 1]; ++q)
+        if (label[r] >= 0) continue;
+        const int32_t k = g->count++;
+        g->start[k + 1] = reached;
+        label[r] = k;
+        g->row[reached] = r;
+        for (int32_t next = reached++; next < reached; ++next)
         {
-            const int32_t c = s->col[q];
-            if (o->seen_column[c]) continue;
-            o->seen_column[c] = true;
-            for (int64_t h = s->held[c]; h < s->held[c + 1]; ++h)
+            const int32_t i = g->row[next];
+            for (int64_t q = s->start[i]; q < s->start[i + 1]; ++q)
             {
-                const int32_t t = s->holder[h];
-                if (o->seen_row[t]) continue;
-                o->seen_row[t] = true;
-                set_insert(&o->neighbours, t);
+                const int32_t c = s->col[q];
+                if (seen[c]) continue;
+                seen[c] = true;
+                for (int64_t h = s->held[c]; h < s->held[c + 1]; ++h)
+                {
+                    const int32_t t = s->holder[h];
+                    if (label[t] >= 0) continue;
+                    label[t] = k;
+                    g->row[reached++] = t;
+                }
             }
         }
-        while (!set_empty(&o->neighbours)) o->row[count++] = set_pop(&o->neighbours);
     }
-    return count;
+    for (int32_t r = 0; ok && r < s->m; ++r) g->row[g->start[label[r] + 1]++] = r;
+    free(label);
+    free(seen);
+    return ok;
+}
+
+static void components_free(Components *g)
+{
+    free(g->row);
+    free(g->start);
 }
 
 /* ---- Elimination --------------------------------------------------------- */
@@ -673,8 +679,8 @@ static bool keep(Elimination *e, int32_t r, double remainder, int64_t limit)
     return true;
 }
 
-/* Reduces the rows row[0, count) of a component, the last one first, until a budget
- * runs out. */
+/* Reduces the rows row[0, count) of a component, in this order, until a budget runs
+ * out. */
 static void component(Elimination *e, const int32_t *row, int32_t count)
 {
     const Remaining *s = e->s;
@@ -686,9 +692,9 @@ static void component(Elimination *e, const int32_t *row, int32_t count)
     e->work = 0;
     b->count = 0;
     b->col.count = b->val.count = b->by.count = b->factor.count = 0;
-    for (int32_t k = count - 1; k >= 0 && e->work <= WORK_PER_NONZERO * nonzeros &&
-                                e->work - found_at <= IDLE_PER_NONZERO * nonzeros;
-         --k)
+    for (int32_t k = 0; k < count && e->work <= WORK_PER_NONZERO * nonzeros &&
+                        e->work - found_at <= IDLE_PER_NONZERO * nonzeros;
+         ++k)
     {
         double largest;
         const double remainder = reduce(e, row[k], &largest);
@@ -721,16 +727,15 @@ static void find(const PfContext *ctx)
     bool ok = remaining(ctx->ws, &s);
     if (ok && s.m > 0)
     {
-        Order o = {0};
+        Components g = {0};
         Elimination e = {.ws = ctx->ws, .s = &s, .plans = ctx->plans};
-        ok = order_create(&o, &s) && elimination_create(&e);
-        for (int32_t r = 0; ok && r < s.m; ++r)
+        ok = split(&s, &g) && elimination_create(&e);
+        for (int32_t k = 0; ok && k < g.count; ++k)
         {
-            if (o.seen_row[r]) continue;
-            component(&e, o.row, breadth_first(&o, &s, r));
+            component(&e, g.row + g.start[k], g.start[k + 1] - g.start[k]);
             ok = !e.failed;
         }
-        order_free(&o);
+        components_free(&g);
         elimination_free(&e);
     }
     if (!ok) ctx->plans->failed = true;

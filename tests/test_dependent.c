@@ -58,19 +58,17 @@ static int commit(Fixture *f, const PfPlans *plans, PfStatus expect)
 
 /* ---- Hand cases ---------------------------------------------------------- */
 
-/* The rule lists the rows of a component breadth first from its first row, the new
- * neighbours of a row in model order, and eliminates them last first; of a dependent
- * set the row eliminated last goes. A proof lists the basis rows from the last one
- * to the first. */
+/* The rule eliminates the rows of a component in model order, so that of a dependent
+ * set the last one goes. A proof lists the basis rows from the last one to the
+ * first. */
 
 /*   min x0 + 2 x1 + 3 x2 + x3
  *   row 0:  x0 + x1 + x2      = 3
  *   row 1:  x1 + x3           = 1     (x3 is its own: peeled)
  *   row 2:  x0 + x1 + x2      = 3     (row 0 again)
  *   row 3:  x0 - x1           = 0,      x in [0, 10].
- * Rows 3, 2 and 0 are eliminated in this order, and row 0 goes with the proof
- * (row 2, 1); row 1 has weight zero in every vanishing combination and never enters
- * the elimination. */
+ * Row 2 goes with the proof (row 0, 1); row 1 has weight zero in every vanishing
+ * combination and never enters the elimination. */
 static int duplicated_row(void)
 {
     Fixture f;
@@ -82,15 +80,15 @@ static int duplicated_row(void)
     PfPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
-    CHECK(drops(&plans, 0, 0, 1, (int32_t[]){2}, (double[]){1.0}));
+    CHECK(drops(&plans, 0, 2, 1, (int32_t[]) {0}, (double[]) {1.0}));
     CHECK(commit(&f, &plans, PF_OK) == 0);
     pf_plans_free(&plans);
-    CHECK(f.ws->live_rows == 3 && !pf_ws_row_live(f.ws, 0) && f.tape.count == 1);
-    /* Reduced rows 1, 2, 3: x0 = x1 = t, x2 = 3 - 2t, x3 = 1 - t cost 10 - 4t, so
-     * t = 1: x = (1, 1, 1, 0), y = (3, -3, 2) and z3 = -4 at the lower bound. */
-    const double x[] = {1, 1, 1, 0}, y[] = {3, -3, 2}, z[] = {0, 0, 0, -4};
+    CHECK(f.ws->live_rows == 3 && !pf_ws_row_live(f.ws, 2) && f.tape.count == 1);
+    /* Reduced rows 0, 1, 3: x0 = x1 = t, x2 = 3 - 2t, x3 = 1 - t cost 10 - 4t, so
+     * t = 1: x = (1, 1, 1, 0), y = (-3, 3, 2) and z3 = -4 at the lower bound. */
+    const double x[] = {1, 1, 1, 0}, y[] = {-3, 3, 2}, z[] = {0, 0, 0, -4};
     CHECK(recover(&f, x, y, z) < 1e-12);
-    CHECK(f.y[0] == 0.0 && f.y[2] == -3.0);
+    CHECK(f.y[2] == 0.0 && f.y[0] == -3.0);
     close_fixture(&f);
     return 0;
 }
@@ -98,8 +96,7 @@ static int duplicated_row(void)
 /*   min x0 + x1 + x2
  *   row 0:  x0 + x1         = 2
  *   row 1:       x1 + x2    = 3
- *   row 2:  x0 + 2x1 + x2   = 5      (row 0 + row 1),   x in [0, 10].
- * Rows 2 and 1 join the basis, and row 0 = row 2 - row 1 goes. */
+ *   row 2:  x0 + 2x1 + x2   = 5      (row 0 + row 1),   x in [0, 10]. */
 static int sum_of_rows(void)
 {
     Fixture f;
@@ -111,15 +108,15 @@ static int sum_of_rows(void)
     PfPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
-    CHECK(drops(&plans, 0, 0, 2, (int32_t[]){1, 2}, (double[]){-1.0, 1.0}));
+    CHECK(drops(&plans, 0, 2, 2, (int32_t[]) {1, 0}, (double[]) {1.0, 1.0}));
     CHECK(commit(&f, &plans, PF_OK) == 0);
     pf_plans_free(&plans);
-    /* Reduced rows 1 and 2: x = (0, 2, 1), y = (-1, 0), z0 = -1 at the lower bound
-     * of x0. The inverse sets the multiplier of row 0 to zero, whatever it held. */
-    const double x[] = {0, 2, 1}, y[] = {-1, 0}, z[] = {-1, 0, 0};
+    /* Reduced: x = (0, 2, 1), y = (0, -1), z0 = -1 at the lower bound of x0. The
+     * inverse sets the multiplier of row 2 to zero, whatever it held. */
+    const double x[] = {0, 2, 1}, y[] = {0, -1}, z[] = {-1, 0, 0};
     CHECK(scatter(&f, x, y, z));
-    f.y[0] = 7.0;
-    CHECK(replay(&f, PREFOS_PRIMAL_DUAL) == PF_OK && f.y[0] == 0.0);
+    f.y[2] = 7.0;
+    CHECK(replay(&f, PREFOS_PRIMAL_DUAL) == PF_OK && f.y[2] == 0.0);
     CHECK(test_kkt(&f.t.p, f.x, f.y, f.z) < 1e-12);
     close_fixture(&f);
     return 0;
@@ -130,9 +127,8 @@ static int sum_of_rows(void)
  *   row 1:  x0      + x2          = 1
  *   row 2:            x2 + x3     = 2
  *   row 3:       x1 + 2x2 + x3    = 3     (row 1 - row 0 + row 2),   x in [0, 10].
- * The order is 0, 1, 3, 2. Row 2 joins the basis with pivot x3 and reduces row 3 to
- * x1 + x2 before it joins; row 1 follows, and row 0 = row 1 - row 3 + row 2 goes:
- * its proof reaches row 2 through the elimination of row 3. */
+ * Row 1 is reduced by row 0 before it joins the basis, as x1 + x2: the proof of
+ * row 3 reaches row 0 through that elimination, with weight -1. */
 static int chain(void)
 {
     Fixture f;
@@ -144,12 +140,12 @@ static int chain(void)
     PfPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
-    CHECK(drops(&plans, 0, 0, 3, (int32_t[]){1, 3, 2}, (double[]){1, -1, 1}));
+    CHECK(drops(&plans, 0, 3, 3, (int32_t[]) {2, 1, 0}, (double[]) {1, 1, -1}));
     CHECK(commit(&f, &plans, PF_OK) == 0);
     pf_plans_free(&plans);
-    /* Reduced: x = (0, 0, 1, 1), y = (1, -1, 0), z = (-2, -1, 0, 0). */
-    const double x[] = {0, 0, 1, 1}, y[] = {1, -1, 0}, z[] = {-2, -1, 0, 0};
-    CHECK(recover(&f, x, y, z) < 1e-12 && f.y[0] == 0.0);
+    /* Reduced: x = (0, 0, 1, 1), y = (0, 1, -1), z = (-2, -1, 0, 0). */
+    const double x[] = {0, 0, 1, 1}, y[] = {0, 1, -1}, z[] = {-2, -1, 0, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12 && f.y[3] == 0.0);
     close_fixture(&f);
     return 0;
 }
@@ -160,10 +156,7 @@ static int chain(void)
  *   row 2: 2x0 + 2x1            = 4      (2 row 0)
  *   row 3:            x2 + x3   = 3
  *   row 4:           3x2 - x3   = 5      (2 row 1 + row 3)
- * min x0 + 2 x1 + x2,  x in [0, 10].
- * Each component gives up its first row: row 0 = row 2 / 2, row 1 = (row 4 - row 3)
- * / 2.
- */
+ * min x0 + 2 x1 + x2,  x in [0, 10]. */
 static int two_components(void)
 {
     Fixture f;
@@ -176,45 +169,42 @@ static int two_components(void)
     PfPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 2);
-    CHECK(drops(&plans, 0, 0, 1, (int32_t[]){2}, (double[]){0.5}));
-    CHECK(drops(&plans, 1, 1, 2, (int32_t[]){3, 4}, (double[]){-0.5, 0.5}));
+    CHECK(drops(&plans, 0, 2, 1, (int32_t[]) {0}, (double[]) {2.0}));
+    CHECK(drops(&plans, 1, 4, 2, (int32_t[]) {3, 1}, (double[]) {1.0, 2.0}));
     CHECK(commit(&f, &plans, PF_OK) == 0);
     pf_plans_free(&plans);
     CHECK(f.ws->live_rows == 3 && f.tape.count == 2);
-    /* Reduced rows 2, 3, 4: x = (2, 0, 2, 1); y2 = -1/2 and z1 = -1 for x0 + 2 x1;
-     * x2 + x3 = 3, 3 x2 - x3 = 5 with costs (1, 0): y3 = y4 = -1/4. */
-    const double x[] = {2, 0, 2, 1}, y[] = {-0.5, -0.25, -0.25};
-    const double z[] = {0, -1, 0, 0};
-    CHECK(recover(&f, x, y, z) < 1e-12 && f.y[0] == 0.0 && f.y[1] == 0.0);
+    /* Reduced rows 0, 1, 3: x = (2, 0, 2, 1); y0 = -1 and z1 = -1 for x0 + 2 x1;
+     * x2 - x3 = 1, x2 + x3 = 3 with costs (1, 0): y1 = y3 = -1/2. */
+    const double x[] = {2, 0, 2, 1}, y[] = {-1, -0.5, -0.5}, z[] = {0, -1, 0, 0};
+    CHECK(recover(&f, x, y, z) < 1e-12 && f.y[2] == 0.0 && f.y[4] == 0.0);
     close_fixture(&f);
     return 0;
 }
 
-/* The row that goes is the one nearest the component's first row, not the first or
- * the last of its set in the model:
+/* The row that goes is the last of its set in the model, not the longest, nor the
+ * one that a walk from the component's first row reaches first or last:
  *   row 0:  x0 + x1             = 2
- *   row 1:            x2 + x3   = 2     (two steps from row 0, through row 2)
- *   row 2:       x1 + x2        = 2
- *   row 3:       x1 + 2x2 + x3  = 4     (row 1 + row 2)
+ *   row 1:            x2 + x3   = 2     (reached last, through row 2)
+ *   row 2:       x1 + 2x2 + x3  = 4     (the longest, and reached first)
+ *   row 3:       x1 + x2        = 2     (row 2 - row 1)
  *   row 4:  x0 - x1             = 0
- * The order is 0, 2, 3, 4, 1: of the set {1, 2, 3}, row 2 is eliminated last and
- * goes as row 3 - row 1. Row 0 comes after it but depends on no other row, and
- * stays. */
+ * Row 4 comes after the set {1, 2, 3} but depends on no other row, and stays. */
 static int removal_policy(void)
 {
     Fixture f;
-    const double A[] = {1, 1, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 1, 2, 1, 1, -1, 0, 0};
-    const double side[] = {2, 2, 2, 4, 0};
+    const double A[] = {1, 1, 0, 0, 0, 0, 1, 1, 0, 1, 2, 1, 0, 1, 1, 0, 1, -1, 0, 0};
+    const double side[] = {2, 2, 4, 2, 0};
     const double cl[] = {0, 0, 0, 0}, cu[] = {10, 10, 10, 10}, c[] = {1, 1, 1, 1};
     test_problem(&f.t, 5, 4, A, side, side, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     PfPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
-    CHECK(drops(&plans, 0, 2, 2, (int32_t[]){3, 1}, (double[]){1, -1}));
+    CHECK(drops(&plans, 0, 3, 2, (int32_t[]){2, 1}, (double[]){1, -1}));
     CHECK(commit(&f, &plans, PF_OK) == 0);
     pf_plans_free(&plans);
-    CHECK(f.ws->live_rows == 4 && !pf_ws_row_live(f.ws, 2));
+    CHECK(f.ws->live_rows == 4 && !pf_ws_row_live(f.ws, 3));
     close_fixture(&f);
     return 0;
 }
@@ -226,8 +216,8 @@ static int removal_policy(void)
  *   row 3:  x1 + x2             = 1
  *   row 4:  x2 + x3             = 1     (x3 is its own once row 2 is peeled)
  *   row 5:  x0 + 2x1 + x2       = 2     (row 1 + row 3),   x in [0, 10].
- * Rows 1, 3 and 5 remain, and row 1 = row 5 - row 3 goes. Without row 5 the rows
- * form a path, every row peels, and the rule plans nothing. */
+ * Rows 1, 3 and 5 remain, and row 5 goes with the proof (3, 1). Without row 5 the
+ * rows form a path, every row peels, and the rule plans nothing. */
 static int peeling_cascade(void)
 {
     const double A[] = {0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0,
@@ -245,7 +235,7 @@ static int peeling_cascade(void)
         CHECK(!plans.failed && plans.n_plans == (m == 6));
         if (m == 6)
         {
-            CHECK(drops(&plans, 0, 1, 2, (int32_t[]){3, 5}, (double[]){-1, 1}));
+            CHECK(drops(&plans, 0, 5, 2, (int32_t[]){3, 1}, (double[]){1, 1}));
             CHECK(commit(&f, &plans, PF_OK) == 0);
         }
         pf_plans_free(&plans);
@@ -254,22 +244,22 @@ static int peeling_cascade(void)
     return 0;
 }
 
-/*   row 0:       x1             = 0.5
+/*   row 0:  x0 + x1             = 1
  *   row 1:  x0 + 1.0001 x1      = 1.00005
- *   row 2:  x0 + x1             = 1
- * Row 0 = 1e4 (row 1 - row 2): the weights are too large, and row 0 stays, until
+ *   row 2:       x1             = 0.5
+ * Row 2 = 1e4 (row 1 - row 0): the weights are too large, and row 2 stays, until
  * the limit allows them. */
 static int large_weights(void)
 {
     Fixture f;
-    const double A[] = {0, 1, 1, 1.0001, 1, 1};
-    const double rl[] = {0.5, 1.00005, 1}, ru[] = {0.5, 1.00005, 1};
+    const double A[] = {1, 1, 1, 1.0001, 0, 1};
+    const double rl[] = {1, 1.00005, 0.5}, ru[] = {1, 1.00005, 0.5};
     const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {1, 1};
     test_problem(&f.t, 3, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     PfPlans plans = {0};
     propose(&f, &plans);
-    CHECK(!plans.failed && plans.n_plans == 1 && plans.steps[0].a == 0);
+    CHECK(!plans.failed && plans.n_plans == 1 && plans.steps[0].a == 2);
     CHECK(plans.steps[0].c == 2 && fabs(plans.payload_val.data[0]) > 9.99e3);
     CHECK(commit(&f, &plans, PF_REJECTED) == 0);
     CHECK(f.ws->live_rows == 3 && f.tape.count == 0);
@@ -281,34 +271,34 @@ static int large_weights(void)
     return 0;
 }
 
-/* Threshold pivoting: x0, in the fewest rows, has a coefficient of 1e-13 in row 4,
- * eliminated first, which would scale its basis row by 1e13. The pivot is x2, and
- * row 0 = row 3 + row 4 goes with exact weights.
- *   row 0:  (1 + 1e-13) x0 + 2x1 + x2 + x3 = 5 + 1e-13
- *   row 1:             x1 - x2 + x3   = 1
+/* Threshold pivoting: x0, in the fewest rows, has a coefficient of 1e-13 in row 0,
+ * which would scale its basis row by 1e13. The pivot is x2, and row 4 = row 0 +
+ * row 1 goes with exact weights.
+ *   row 0:  1e-13 x0 + x1 + x2        = 2 + 1e-13
+ *   row 1:        x0 + x1      + x3   = 3
  *   row 2:             x1 + x2 + x3   = 3
- *   row 3:        x0 + x1      + x3   = 3
- *   row 4:  1e-13 x0 + x1 + x2        = 2 + 1e-13 */
+ *   row 3:             x1 - x2 + x3   = 1
+ *   row 4:  (1 + 1e-13) x0 + 2x1 + x2 + x3 = 5 + 1e-13 */
 static int threshold_pivoting(void)
 {
     Fixture f;
-    const double A[] = {1 + 1e-13, 2, 1, 1, 0, 1, -1,    1, 0, 1,
-                        1,         1, 1, 1, 0, 1, 1e-13, 1, 1, 0};
-    const double rl[] = {5 + 1e-13, 1, 3, 3, 2 + 1e-13};
+    const double A[] = {1e-13, 1, 1, 0, 1,  1, 0,         1, 0, 1,
+                        1,     1, 0, 1, -1, 1, 1 + 1e-13, 2, 1, 1};
+    const double rl[] = {2 + 1e-13, 3, 3, 1, 5 + 1e-13};
     const double cl[] = {0, 0, 0, 0}, cu[] = {10, 10, 10, 10}, c[] = {1, 1, 1, 1};
     test_problem(&f.t, 5, 4, A, rl, rl, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     PfPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
-    CHECK(drops(&plans, 0, 0, 2, (int32_t[]){3, 4}, (double[]){1, 1}));
+    CHECK(drops(&plans, 0, 4, 2, (int32_t[]) {1, 0}, (double[]) {1, 1}));
     pf_plans_free(&plans);
     close_fixture(&f);
     return 0;
 }
 
-/* Row 2 = row 0 + row 1 in its coefficients, so that row 0 is proposed; the sides
- * agree within the tolerance, or disagree, and the row stays. */
+/* Row 2 = row 0 + row 1 in its coefficients; its right-hand side agrees within
+ * the tolerance, or disagrees, and the row stays. */
 static int inconsistent(void)
 {
     const double A[] = {1, 1, 0, 0, 1, 1, 1, 2, 1};
@@ -323,7 +313,7 @@ static int inconsistent(void)
         const Outcome out = run_rule(&f, &pf_rule_dependent_rows);
         CHECK(out.status == PF_OK && out.plans == 1);
         CHECK(out.steps == (k == 0) && out.rejected == (k == 1));
-        CHECK(pf_ws_row_live(f.ws, 0) == (k == 1) && pf_ws_check(f.ws));
+        CHECK(pf_ws_row_live(f.ws, 2) == (k == 1) && pf_ws_check(f.ws));
         close_fixture(&f);
     }
     return 0;
@@ -401,7 +391,7 @@ static int inequality_implied(void)
 
 /* Rows 0 and 1 are one equality twice; the bounds make it infeasible:
  * x0 + x1 = 1 with x >= 2. A certificate of the reduced problem holds for the
- * original with y0 = 0. */
+ * original with y1 = 0. */
 static int farkas_round_trip(void)
 {
     Fixture f;
@@ -411,11 +401,11 @@ static int farkas_round_trip(void)
     test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     const Outcome out = run_rule(&f, &pf_rule_dependent_rows);
-    CHECK(out.status == PF_OK && out.steps == 1 && !pf_ws_row_live(f.ws, 0));
-    /* y1 = 1 at the side 1 and z = (-1, -1) at the bounds 2: 1 - 4 < 0. */
+    CHECK(out.status == PF_OK && out.steps == 1 && !pf_ws_row_live(f.ws, 1));
+    /* y0 = 1 at the side 1 and z = (-1, -1) at the bounds 2: 1 - 4 < 0. */
     const double y[] = {1}, z[] = {-1, -1};
     CHECK(scatter(&f, NULL, y, z) && replay(&f, PREFOS_FARKAS) == PF_OK);
-    CHECK(f.y[0] == 0.0 && f.y[1] == 1.0);
+    CHECK(f.y[0] == 1.0 && f.y[1] == 0.0);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) == 0.0);
     CHECK(test_support(&f.t.p, f.y, f.z) == -3.0);
     close_fixture(&f);
@@ -622,51 +612,9 @@ static PreFOSOptions *dependent_alone(void)
     return o;
 }
 
-/* The rank of the rows of the system that `in` selects (NULL: all), with their
- * right- hand sides as a further column if `sides`: elimination with complete
- * pivoting on rows scaled to largest coefficient 1. */
-static int32_t rank_of(const Random *r, const bool *in, bool sides)
-{
-    static double M[R_ROWS][R_COLS + 1];
-    const int32_t cols = R_COLS + sides;
-    int32_t rows = 0, rank = 0;
-    for (int32_t i = 0; i < R_ROWS; ++i)
-    {
-        if (in && !in[i]) continue;
-        double largest = 0.0;
-        for (int32_t j = 0; j < R_COLS; ++j)
-            largest = fmax(largest, fabs(r->dense[i][j]));
-        for (int32_t j = 0; j < R_COLS; ++j) M[rows][j] = r->dense[i][j] / largest;
-        M[rows++][R_COLS] = r->lo[i] / largest;
-    }
-    for (; rank < rows; ++rank)
-    {
-        int32_t p = rank, q = 0;
-        for (int32_t i = rank; i < rows; ++i)
-            for (int32_t j = 0; j < cols; ++j)
-                if (fabs(M[i][j]) > fabs(M[p][q])) p = i, q = j;
-        if (fabs(M[p][q]) <= 1e-10) break;
-        for (int32_t j = 0; j < cols; ++j)
-        {
-            const double v = M[p][j];
-            M[p][j] = M[rank][j], M[rank][j] = v;
-        }
-        for (int32_t i = rank + 1; i < rows; ++i)
-        {
-            const double f = M[i][q] / M[rank][q];
-            for (int32_t j = 0; j < cols; ++j) M[i][j] -= f * M[rank][j];
-            M[i][q] = 0.0;
-        }
-    }
-    return rank;
-}
-
-/* Presolves a random system. The rule proposes as many rows as the rank falls short
- * of the rows. With consistent sides they all go, and what stays has full rank. With
- * moved sides drop_row rejects some, and those that go follow from what stays, sides
- * included: the rank with the sides does not fall. The point x of the reduced
- * problem meets every row whose side was not moved, and the dropped rows recover y =
- * 0. */
+/* Presolves a random system: exactly the dependent rows go, but those whose side
+ * was moved, which drop_row rejects. The point x of the reduced problem meets every
+ * row of the original, and the dropped rows recover y = 0. */
 static int random_case(uint64_t seed, bool perturb)
 {
     static Random r;
@@ -676,21 +624,24 @@ static int random_case(uint64_t seed, bool perturb)
     CHECK(o && prefos_create(&r.p, o, &p) == PREFOS_OK);
     prefos_options_free(o);
     CHECK(prefos_presolve(p) == PREFOS_OK);
+    int32_t dropped = 0, rejected = 0;
+    for (int32_t i = 0; i < R_ROWS; ++i)
+    {
+        dropped += r.dependent[i] && !r.perturbed[i];
+        rejected += r.perturbed[i];
+    }
     double steps = -1.0, rejections = -1.0;
     CHECK(prefos_stat(p, "dependent_rows.steps", &steps) == PREFOS_OK);
     CHECK(prefos_stat(p, "dependent_rows.rejected", &rejections) == PREFOS_OK);
-    const int32_t rank = rank_of(&r, NULL, false);
-    CHECK(rank == R_ROWS - R_ROWS / 4 && steps + rejections == R_ROWS - rank);
-    CHECK(perturb ? rejections > 0 : rejections == 0);
+    CHECK(steps == dropped && rejections == rejected);
     const PreFOSProblem *reduced = prefos_reduced(p);
-    CHECK(reduced->n == R_COLS && reduced->A.rows == R_ROWS - steps);
+    CHECK(reduced->n == R_COLS && reduced->A.rows == R_ROWS - dropped);
     const int32_t *columns, *rows;
     CHECK(prefos_reduced_indices(p, &columns, &rows) == PREFOS_OK);
     bool kept[R_ROWS] = {false};
     for (int32_t k = 0; k < reduced->A.rows; ++k) kept[rows[k]] = true;
-    CHECK(rank_of(&r, kept, false) == rank);
-    CHECK(rank_of(&r, kept, true) == rank_of(&r, NULL, true));
-    for (int32_t i = 0; i < R_ROWS; ++i) CHECK(kept[i] || !r.perturbed[i]);
+    for (int32_t i = 0; i < R_ROWS; ++i)
+        CHECK(kept[i] == (!r.dependent[i] || r.perturbed[i]));
     double xr[R_COLS], yr[R_ROWS], zr[R_COLS], x[R_COLS], y[R_ROWS], z[R_COLS];
     for (int32_t k = 0; k < R_COLS; ++k) xr[k] = r.x[columns[k]], zr[k] = 0.0;
     for (int32_t k = 0; k < reduced->A.rows; ++k) yr[k] = 1.0 + k;
@@ -850,8 +801,8 @@ static int distant_columns(void)
     PfPlans plans = {0};
     CHECK(plans_of(&p, 0, &plans) == 0);
     CHECK(plans.n_plans == 2);
-    CHECK(drops(&plans, 0, 0, 1, (int32_t[]){2}, (double[]){0.5}));
-    CHECK(drops(&plans, 1, 1, 2, (int32_t[]){3, 4}, (double[]){-0.5, 0.5}));
+    CHECK(drops(&plans, 0, 2, 1, (int32_t[]){0}, (double[]){2.0}));
+    CHECK(drops(&plans, 1, 4, 2, (int32_t[]){3, 1}, (double[]){1.0, 2.0}));
     pf_plans_free(&plans);
     free(lo), free(hi), free(c);
     return 0;
@@ -908,10 +859,9 @@ static void end_row(System *s)
     s->start[++s->p.A.rows] = s->p.A.nnz;
 }
 
-/* A cycle of flow-conservation rows, the longest path there is between neighbours:
- * row i is x_q - x_{q + 1} with q = 3089 i mod N, so that rows next to each other in
- * the cycle are far apart in the model. The rows sum to zero, and row 0 goes as
- * minus the sum of all the others, found with work in proportion to N. */
+/* A cycle of flow-conservation rows: row i is x_q - x_{q + 1} with q = 3089 i mod N,
+ * so that rows next to each other in the cycle are far apart in the model. The rows
+ * sum to zero, and the last goes as minus the sum of all the others. */
 static int path_like(void)
 {
     enum
@@ -929,12 +879,13 @@ static int path_like(void)
     }
     PfPlans plans = {0};
     CHECK(plans_of(&s.p, 0, &plans) == 0);
-    CHECK(plans.n_plans == 1 && plans.steps[0].a == 0 && plans.steps[0].c == N - 1);
+    CHECK(plans.n_plans == 1 && plans.steps[0].a == N - 1);
+    CHECK(plans.steps[0].c == N - 1);
     static bool named[N];
     for (int32_t k = 0; k < N - 1; ++k)
     {
         const int32_t i = plans.payload_idx.data[k];
-        CHECK(i > 0 && i < N && !named[i] && plans.payload_val.data[k] == -1.0);
+        CHECK(i >= 0 && i < N - 1 && !named[i] && plans.payload_val.data[k] == -1.0);
         named[i] = true;
     }
     CHECK(any_entry_order(&s.p, &plans) == 0);
@@ -943,32 +894,37 @@ static int path_like(void)
     return 0;
 }
 
-/* A network: the nodes of a grid, shuffled, conserve flow, so that the columns of
- * the arcs sum to zero and the rows depend on each other once. Row 0 comes last and
- * goes as minus the sum of all the others. Pivots that count a basis row like a row
- * to come fill the basis until the search stops. */
+/* A network: the nodes of a long grid, shuffled, conserve flow, so that the columns
+ * of the arcs sum to zero and the rows depend on each other once. The last row goes
+ * as minus the sum of all the others, after 37 times the nonzeros in work. Pivots
+ * that count a basis row like a row to come fill the basis until the search
+ * stops. */
 static int network(void)
 {
     enum
     {
-        W = 60,
-        N = W * W
+        W = 10,
+        H = 400,
+        N = W * H
     };
     System s;
-    CHECK(system_open(&s, N, 2 * W * (W - 1), 4 * N));
-    const int32_t across = W * (W - 1); /* the arcs along x come first */
+    CHECK(system_open(&s, N, (W - 1) * H + W * (H - 1), 4 * N));
     for (int32_t i = 0; i < N; ++i)
     {
-        const int32_t q = i * 1997 % N, x = q % W, y = q / W;
-        if (x > 0) entry(&s, y * (W - 1) + x - 1, -1.0);
-        if (x < W - 1) entry(&s, y * (W - 1) + x, 1.0);
-        if (y > 0) entry(&s, across + (y - 1) * W + x, -1.0);
-        if (y < W - 1) entry(&s, across + y * W + x, 1.0);
+        /* The arcs are numbered node by node, the one along x first; those of line y
+         * start at y (2W - 1), and the last line has none along y. */
+        const int32_t q = i * 1997 % N, x = q % W, y = q / W, L = 2 * W - 1;
+        const int32_t along = y < H - 1 ? 2 : 1;
+        if (y > 0) entry(&s, (y - 1) * L + 2 * x + (x < W - 1), -1.0);
+        if (x > 0) entry(&s, y * L + along * (x - 1), -1.0);
+        if (x < W - 1) entry(&s, y * L + along * x, 1.0);
+        if (y < H - 1) entry(&s, y * L + 2 * x + (x < W - 1), 1.0);
         end_row(&s);
     }
     PfPlans plans = {0};
     CHECK(plans_of(&s.p, 0, &plans) == 0);
-    CHECK(plans.n_plans == 1 && plans.steps[0].a == 0 && plans.steps[0].c == N - 1);
+    CHECK(plans.n_plans == 1 && plans.steps[0].a == N - 1);
+    CHECK(plans.steps[0].c == N - 1);
     for (int32_t k = 0; k < N - 1; ++k) CHECK(plans.payload_val.data[k] == -1.0);
     CHECK(any_entry_order(&s.p, &plans) == 0);
     pf_plans_free(&plans);
@@ -978,8 +934,7 @@ static int network(void)
 
 /* C components of three rows, interleaved, each the rows of sum_of_rows: component c
  * has rows c, C + c and 2C + c. Each is found and eliminated on its own, in the
- * order of the first rows, and gives up its first row as the third minus the second.
- */
+ * order of the first rows, and gives up its last row as the sum of the others. */
 static int many_components(void)
 {
     enum
@@ -1001,8 +956,8 @@ static int many_components(void)
     CHECK(plans_of(&s.p, 0, &plans) == 0);
     CHECK(plans.n_plans == C);
     for (int32_t c = 0; c < C; ++c)
-        CHECK(drops(&plans, c, c, 2, (int32_t[]){C + c, 2 * C + c},
-                    (double[]){-1.0, 1.0}));
+        CHECK(drops(&plans, c, 2 * C + c, 2, (int32_t[]){C + c, c},
+                    (double[]){1.0, 1.0}));
     CHECK(any_entry_order(&s.p, &plans) == 0);
     pf_plans_free(&plans);
     system_close(&s);
@@ -1010,14 +965,14 @@ static int many_components(void)
 }
 
 /* A shuffled system in stages, z_{t + 1} = A_t z_t with S states, and every tenth
- * stage a row that is the sum of the stage's. The sweep recovers the stages from the
- * shuffled rows, so that the fill stays within a stage or two and every dependent
- * row is found; in the order of the model the fill exhausts the budgets. */
+ * stage a row that is the sum of the stage's. The basis fills, as the stages are
+ * scattered over the model, and every dependent row is still found within the
+ * budgets; with pivots that count the rows to come alone, 6 of the 40 are. */
 static int shuffled_stages(void)
 {
     enum
     {
-        S = 8,
+        S = 4,
         T = 400,
         M = S * T + T / 10,
         N = S * (T + 1)
@@ -1029,11 +984,13 @@ static int shuffled_stages(void)
     for (int32_t t = 0; t < T; ++t)
         for (int32_t a = 0; a < S; ++a)
             for (int32_t b = 0; b < S; ++b)
-                A[t][a][b] =
-                    uniform(&seed, 1, 2) * (next_random(&seed) % 2 ? 1 : -1);
+            {
+                const double v = uniform(&seed, 1, 2);
+                A[t][a][b] = next_random(&seed) % 2 ? v : -v;
+            }
     for (int32_t i = 0; i < M; ++i)
     {
-        const int32_t k = (int32_t) ((int64_t) i * 1997 % M); /* 1997 is prime */
+        const int32_t k = (int32_t) ((int64_t) i * 1013 % M); /* 1013 is prime */
         const bool sum = k >= S * T;
         const int32_t t = sum ? 10 * (k - S * T) + 9 : k / S;
         for (int32_t b = 0; b < S; ++b)
@@ -1056,7 +1013,7 @@ static int shuffled_stages(void)
 }
 
 /* `blocks` dense blocks, block b with k[b] random rows over k[b] columns of its own,
- * preceded by the sum of its first two rows or, with `copies`, each followed by a
+ * followed by the sum of its first two rows or, with `copies`, each followed by a
  * copy of itself; plans holds the rows found dependent. */
 static int dense_blocks(const int32_t *k, int32_t blocks, bool copies,
                         PfPlans *plans)
@@ -1076,16 +1033,16 @@ static int dense_blocks(const int32_t *k, int32_t blocks, bool copies,
         double *R = malloc((size_t) k[b] * (size_t) k[b] * sizeof(double));
         CHECK(R);
         for (int32_t q = 0; q < k[b] * k[b]; ++q) R[q] = uniform(&seed, 1, 2);
-        if (!copies)
-        {
-            for (int32_t j = 0; j < k[b]; ++j)
-                entry(&s, first + j, R[j] + R[k[b] + j]);
-            end_row(&s);
-        }
         for (int32_t i = 0; i < k[b] * (copies ? 2 : 1); ++i)
         {
             const double *row = R + (int64_t) (copies ? i / 2 : i) * k[b];
             for (int32_t j = 0; j < k[b]; ++j) entry(&s, first + j, row[j]);
+            end_row(&s);
+        }
+        if (!copies)
+        {
+            for (int32_t j = 0; j < k[b]; ++j)
+                entry(&s, first + j, R[j] + R[k[b] + j]);
             end_row(&s);
         }
         free(R);
@@ -1098,18 +1055,18 @@ static int dense_blocks(const int32_t *k, int32_t blocks, bool copies,
 /* The budgets stop an elimination, and the rows it has not taken stay.
  *  - Without a find: the sum of two rows of a dense block comes last, after an
  *    elimination that costs about k / 3 times the k^2 nonzeros. It is found for
- *    k = 60 and not for k = 120, where the cost since the start passes 32 times.
+ *    k = 120 and not for k = 240, where the cost since the start passes 64 times.
  *  - In all: a dense block whose rows all come twice keeps finding copies, k of them
- *    for about 0.4 k times its nonzeros. With k = 200 it finds them all, far beyond
- * 32 times; with k = 400 it stops at 128 times, with the last copies not reached.
+ *    for about 0.4 k times its nonzeros. With k = 200 it finds them all, beyond 64
+ *    times; with k = 400 it stops at 128 times, with the last copies not reached.
  *  - Per component: a block that runs out leaves the next one its own budgets. */
 static int budget(void)
 {
     PfPlans plans = {0};
-    CHECK(dense_blocks((int32_t[]){60}, 1, false, &plans) == 0);
-    CHECK(plans.n_plans == 1 && plans.steps[0].a == 0);
-    pf_plans_clear(&plans);
     CHECK(dense_blocks((int32_t[]){120}, 1, false, &plans) == 0);
+    CHECK(plans.n_plans == 1 && plans.steps[0].a == 120);
+    pf_plans_clear(&plans);
+    CHECK(dense_blocks((int32_t[]){240}, 1, false, &plans) == 0);
     CHECK(plans.n_plans == 0);
     pf_plans_clear(&plans);
     CHECK(dense_blocks((int32_t[]){200}, 1, true, &plans) == 0);
@@ -1117,11 +1074,10 @@ static int budget(void)
     pf_plans_clear(&plans);
     CHECK(dense_blocks((int32_t[]){400}, 1, true, &plans) == 0);
     CHECK(plans.n_plans > 200 && plans.n_plans < 400);
-    for (int64_t q = 0; q < plans.n_plans; ++q)
-        CHECK(plans.steps[q].a == 798 - 2 * q);
+    for (int64_t q = 0; q < plans.n_plans; ++q) CHECK(plans.steps[q].a == 2 * q + 1);
     pf_plans_clear(&plans);
-    CHECK(dense_blocks((int32_t[]){120, 20}, 2, false, &plans) == 0);
-    CHECK(plans.n_plans == 1 && plans.steps[0].a == 121);
+    CHECK(dense_blocks((int32_t[]){240, 20}, 2, false, &plans) == 0);
+    CHECK(plans.n_plans == 1 && plans.steps[0].a == 261);
     pf_plans_free(&plans);
     return 0;
 }
