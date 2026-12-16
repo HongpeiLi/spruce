@@ -301,9 +301,15 @@ done:
 }
 
 PfStatus pf_csr_copy(PfCsr *out, int32_t rows, int32_t cols,
-                     const int64_t *row_start, const int32_t *col, const double *val)
+                     const int64_t *row_start, const int32_t *col, const double *val,
+                     PfPool *pool)
 {
     memset(out, 0, sizeof(*out));
+    if (pool && rows > 0 && cols >= 0 && row_start && row_start[0] == 0)
+        return row_start[rows] != 0 && (!col || !val)
+                   ? PF_INVALID
+                   : pf_csr_copy_on(out, NULL, NULL, rows, cols, row_start, col, val,
+                                    NULL, pool);
     int64_t longest, room;
     if (!measure_rows(rows, cols, row_start, col, val, &longest, &room))
         return PF_INVALID;
@@ -336,7 +342,7 @@ done:
 PfStatus pf_csr_copy_keyed(PfCsr *out, int32_t **key, double **offset_out,
                            int32_t rows, int32_t cols, const int64_t *row_start,
                            const int32_t *col, const double *val,
-                           const double *offset)
+                           const double *offset, PfPool *pool)
 {
     memset(out, 0, sizeof(*out));
     *key = NULL;
@@ -344,6 +350,9 @@ PfStatus pf_csr_copy_keyed(PfCsr *out, int32_t **key, double **offset_out,
     if (rows < 0 || cols < 0 || !row_start || row_start[0] != 0 || !offset ||
         (row_start[rows] > 0 && (!col || !val)))
         return PF_INVALID;
+    if (pool && rows > 0)
+        return pf_csr_copy_on(out, key, offset_out, rows, cols, row_start, col, val,
+                              offset, pool);
     int32_t *tmp_col = NULL;
     double *tmp_val = NULL;
     PfStatus status = PF_INVALID;
@@ -483,8 +492,9 @@ PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T)
     return PF_NO_MEMORY;
 }
 
-PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr)
+PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr, PfPool *pool)
 {
+    if (pool && csr->rows > 0) return pf_matrix_build_on(A, T, csr, pool);
     memset(T, 0, sizeof(*T));
     int64_t *start = line_starts(csr->cols);
     if (!start)
@@ -524,8 +534,10 @@ PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr)
 }
 
 PfStatus pf_matrix_from_upper(PfMatrix *Q, int32_t n, const int64_t *row_start,
-                              const int32_t *col, const double *val)
+                              const int32_t *col, const double *val, PfPool *pool)
 {
+    if (pool && n > 0)
+        return pf_matrix_from_upper_on(Q, n, row_start, col, val, pool);
     int64_t *start = line_starts(n);
     if (!start)
     {
@@ -968,8 +980,11 @@ static void spread_starts(const int32_t *key, const int64_t *ends, int32_t count
 static PfStatus rows_to_csr(const PfMatrix *A, const PfMatrix *T,
                             const int32_t *row_of, const int32_t *key, int32_t count,
                             int32_t rows, const int32_t *col_map, int32_t cols,
-                            bool upper, PfCsr *out)
+                            bool upper, PfCsr *out, PfPool *pool)
 {
+    if (pool)
+        return pf_matrix_rows_to_csr_on(A, T, row_of, key, count, rows, col_map,
+                                        cols, upper, out, pool);
     PfStatus status = allocate_csr(out, rows, cols, A->nnz);
     if (status != PF_OK) return status;
     int32_t *unsorted = allocate(count, sizeof(int32_t));
@@ -1016,17 +1031,19 @@ static PfStatus rows_to_csr(const PfMatrix *A, const PfMatrix *T,
 PfStatus pf_matrix_to_csr(const PfMatrix *A, const PfMatrix *T,
                           const int32_t *row_of, int32_t rows,
                           const int32_t *col_map, int32_t cols, bool upper,
-                          PfCsr *out)
+                          PfCsr *out, PfPool *pool)
 {
-    return rows_to_csr(A, T, row_of, NULL, rows, rows, col_map, cols, upper, out);
+    return rows_to_csr(A, T, row_of, NULL, rows, rows, col_map, cols, upper, out,
+                       pool);
 }
 
 PfStatus pf_matrix_to_csr_keyed(const PfMatrix *A, const PfMatrix *T,
                                 const int32_t *row_of, const int32_t *key,
                                 int32_t count, int32_t rows, const int32_t *col_map,
-                                int32_t cols, PfCsr *out)
+                                int32_t cols, PfCsr *out, PfPool *pool)
 {
-    return rows_to_csr(A, T, row_of, key, count, rows, col_map, cols, false, out);
+    return rows_to_csr(A, T, row_of, key, count, rows, col_map, cols, false, out,
+                       pool);
 }
 
 void pf_csr_destroy(PfCsr *csr)

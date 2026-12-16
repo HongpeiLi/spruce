@@ -30,6 +30,7 @@ set(PREFOS_SOURCES
   src/core/cones.c
   src/core/maintain.c
   src/core/matrix.c
+  src/core/matrix_pool.c
   src/core/model.c
   src/core/pool.c
   src/core/quadratic.c
@@ -143,7 +144,7 @@ if(PREFOS_BUILD_TESTING)
                evaluate parallel merge substitute elimination propagation dependent
                quadratic project eliminate eliminate_block conic_workspace
                affine_substitute cone_geometry certificates restrict_cone split_cone
-               support free_stationarity substitute_write pool)
+               support free_stationarity substitute_write pool pool_matrix)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)

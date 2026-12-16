@@ -65,6 +65,11 @@ typedef struct
  * lower bounds. */
 PfStatus pf_model_copy(PfModel *model, const PreFOSProblem *problem);
 
+/* The same on a pool (NULL: on the caller): the vectors and the matrices copied and
+ * validated in parts (design §12.7); the model is the same, bit for bit. */
+PfStatus pf_model_copy_on(PfModel *model, const PreFOSProblem *problem,
+                          PfPool *pool);
+
 void pf_model_free(PfModel *model);
 
 /* A public view of the model's arrays, valid while the model lives: a model that

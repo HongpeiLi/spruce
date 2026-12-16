@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* What the construction, the copy and the output of matrices share: the room
- * policy, the allocation of storage and output, the copy of an input row and of a
- * row to output. Not for other modules. */
+/* What matrix.c and its versions on a pool, matrix_pool.c, share: the room policy,
+ * the allocation of storage and output, the copy of an input row and of a row to
+ * output, and the versions on a pool that matrix.c hands its work to when it is
+ * given one (design §6.6, §12.7). Not for other modules. */
 
 #ifndef PF_MATRIX_INTERNAL_H
 #define PF_MATRIX_INTERNAL_H
@@ -184,5 +185,29 @@ static inline int64_t sort_work(int64_t n)
     for (int64_t k = 1; k < n; k *= 2) ++levels;
     return n * levels;
 }
+
+/* ---- On a pool (matrix_pool.c) ------------------------------------------- */
+
+/* pf_csr_copy (offset NULL) and pf_csr_copy_keyed on a pool, their arguments
+ * checked as they check them first. */
+PfStatus pf_csr_copy_on(PfCsr *out, int32_t **key, double **offset_out, int32_t rows,
+                        int32_t cols, const int64_t *row_start, const int32_t *col,
+                        const double *val, const double *offset, PfPool *pool);
+
+/* pf_matrix_build on a pool, for a matrix with rows. */
+PfStatus pf_matrix_build_on(PfMatrix *A, PfMatrix *T, const PfCsr *csr,
+                            PfPool *pool);
+
+/* pf_matrix_from_upper on a pool, for n > 0. */
+PfStatus pf_matrix_from_upper_on(PfMatrix *Q, int32_t n, const int64_t *row_start,
+                                 const int32_t *col, const double *val,
+                                 PfPool *pool);
+
+/* pf_matrix_to_csr and pf_matrix_to_csr_keyed on a pool. */
+PfStatus pf_matrix_rows_to_csr_on(const PfMatrix *A, const PfMatrix *T,
+                                  const int32_t *row_of, const int32_t *key,
+                                  int32_t count, int32_t rows,
+                                  const int32_t *col_map, int32_t cols, bool upper,
+                                  PfCsr *out, PfPool *pool);
 
 #endif

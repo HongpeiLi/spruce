@@ -37,6 +37,10 @@ typedef struct
 struct PreFOSPresolver
 {
     PfOptions options;
+    /* Whether the calls run on a pool (design §12.7): the input's nnz(A) + nnz(Q) +
+     * nnz(G) reach the option parallel_min_nonzeros, and the option threads asks
+     * for more than one. Decided once, from the input as given. */
+    int32_t threads;
     PfModel original;
     PfTape tape;
     PfScheduleStats stats;
@@ -86,6 +90,27 @@ static PreFOSStatus public_status(PfStatus status)
     return PREFOS_INVALID;
 }
 
+/* The threads a presolve of `problem` runs on: 1 below the size gate, else the
+ * option's, 0 taken as pf_pool_automatic. */
+static int32_t threads_for(const PfOptions *options, const PreFOSProblem *problem)
+{
+    const double nonzeros = (double) (problem->A.nnz > 0 ? problem->A.nnz : 0) +
+                            (double) (problem->Q.nnz > 0 ? problem->Q.nnz : 0) +
+                            (double) (problem->G.nnz > 0 ? problem->G.nnz : 0);
+    if (nonzeros < options->parallel_min_nonzeros) return 1;
+    const int32_t threads = (int32_t) options->threads;
+    return threads > 0 ? threads : pf_pool_automatic();
+}
+
+/* The pool of one call, or NULL: one thread, or no threads to be had, which changes
+ * nothing but the time. */
+static PfPool *open_pool(int32_t threads)
+{
+    PfPool *pool = NULL;
+    if (threads > 1 && pf_pool_create(&pool, threads) != PF_OK) pool = NULL;
+    return pool;
+}
+
 PreFOSStatus prefos_create(const PreFOSProblem *problem,
                            const PreFOSOptions *options, PreFOSPresolver **out)
 {
@@ -97,7 +122,10 @@ PreFOSStatus prefos_create(const PreFOSProblem *problem,
         p->options = options->values;
     else
         pf_options_preset(&p->options, PREFOS_PRESET_IPM);
-    const PfStatus status = pf_model_copy(&p->original, problem);
+    p->threads = problem ? threads_for(&p->options, problem) : 1;
+    PfPool *pool = open_pool(p->threads);
+    const PfStatus status = pf_model_copy_on(&p->original, problem, pool);
+    pf_pool_destroy(pool);
     if (status != PF_OK)
     {
         free(p);
@@ -172,7 +200,8 @@ static PfStatus keep_factor(PreFOSPresolver *p, const PfWorkspace *ws)
     p->offset = malloc((size_t) R->rows * sizeof(double));
     if (!p->offset) return PF_NO_MEMORY;
     memcpy(p->offset, ws->h_R, (size_t) R->rows * sizeof(double));
-    return pf_csr_copy(&p->factor, R->rows, R->cols, R->row_start, R->col, R->val);
+    return pf_csr_copy(&p->factor, R->rows, R->cols, R->row_start, R->col, R->val,
+                       ws->pool);
 }
 
 static void add_cones(PfSizes *s, const PfCone *cones, int32_t count, bool affine)
@@ -211,11 +240,55 @@ static PfStatus keep_faces(PreFOSPresolver *p, const PfWorkspace *ws)
     return status;
 }
 
-static void count_records(PreFOSPresolver *p)
+/* The records on the tape per kind: counted in parts on a pool, the counts added. */
+typedef struct
+{
+    const PfTape *tape;
+    int64_t (*records)[PF_RECORD_KINDS]; /* per part */
+} Records;
+
+static void count_part(void *context, int64_t begin, int64_t end, int32_t part,
+                       int32_t worker)
+{
+    (void) worker;
+    const Records *c = context;
+    int64_t *records = c->records[part];
+    memset(records, 0, sizeof(c->records[part]));
+    for (int64_t r = begin; r < end; ++r)
+        if (c->tape->kind[r] < PF_RECORD_KINDS) ++records[c->tape->kind[r]];
+}
+
+static PfStatus count_records(PreFOSPresolver *p, PfPool *pool)
 {
     memset(p->records, 0, sizeof(p->records));
-    for (int64_t r = 0; r < p->tape.count; ++r)
-        if (p->tape.kind[r] < PF_RECORD_KINDS) ++p->records[p->tape.kind[r]];
+    PfRanges ranges;
+    pf_pool_ranges(pool, &ranges, p->tape.count, NULL, NULL, 0);
+    Records c = {&p->tape, malloc((size_t) ranges.parts * sizeof(*c.records))};
+    if (!c.records) return PF_NO_MEMORY;
+    pf_pool_for(pool, &ranges, count_part, &c);
+    for (int32_t k = 0; k < ranges.parts; ++k)
+        for (int kind = 0; kind < PF_RECORD_KINDS; ++kind)
+            p->records[kind] += c.records[k][kind];
+    free(c.records);
+    return PF_OK;
+}
+
+/* The input row of each reduced row, -1 for a generated one: in parts on a pool. */
+static void origin_part(void *context, int64_t begin, int64_t end, int32_t part,
+                        int32_t worker)
+{
+    (void) part;
+    (void) worker;
+    PreFOSPresolver *p = context;
+    for (int64_t r = begin; r < end; ++r)
+        p->row_origin[r] = p->row_of[r] < p->original.m ? p->row_of[r] : -1;
+}
+
+static void origins(PreFOSPresolver *p, PfPool *pool)
+{
+    PfRanges ranges;
+    pf_pool_ranges(pool, &ranges, p->reduced.m, NULL, NULL, 0);
+    pf_pool_for(pool, &ranges, origin_part, p);
 }
 
 static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
@@ -244,10 +317,10 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
         pf_model_free(&p->reduced);
         return PF_NO_MEMORY;
     }
-    for (int32_t r = 0; r < p->reduced.m; ++r)
-        p->row_origin[r] = p->row_of[r] < p->original.m ? p->row_of[r] : -1;
+    origins(p, ws->pool);
     status = keep_factor(p, ws);
     if (status == PF_OK) status = keep_faces(p, ws);
+    if (status == PF_OK) status = count_records(p, ws->pool);
     if (status != PF_OK)
     {
         free(p->row_origin);
@@ -257,7 +330,6 @@ static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
         pf_model_free(&p->reduced);
         return status;
     }
-    count_records(p);
     p->rows = ws->m;
     p->n_reduced = p->reduced.n;
     p->m_reduced = p->reduced.m;
@@ -299,13 +371,16 @@ PreFOSStatus prefos_presolve(PreFOSPresolver *p)
     const PfNumerics nm = pf_options_numerics(&p->options);
     PfStatus status = check_intervals(&p->original, &nm);
     PfWorkspace *ws = NULL;
-    if (status == PF_OK) status = pf_ws_create(&ws, &p->original, &nm, &p->tape);
+    PfPool *pool = status == PF_OK ? open_pool(p->threads) : NULL;
+    if (status == PF_OK)
+        status = pf_ws_create_on(&ws, &p->original, &nm, &p->tape, pool);
     if (status == PF_OK) status = pf_restrict_orthants(ws);
     /* Debug builds check the invariants after the build, as after every commit. */
     assert(status != PF_OK || pf_ws_check(ws));
     if (status == PF_OK) status = pf_schedule(ws, &p->options, &p->stats);
     if (status == PF_OK) status = keep_reduced(p, ws);
     pf_ws_destroy(ws);
+    pf_pool_destroy(pool);
     p->presolved = status == PF_OK;
     report(p, status);
     return public_status(status);
