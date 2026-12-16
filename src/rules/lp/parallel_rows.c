@@ -35,7 +35,14 @@
  * run its candidates, and compares a candidate only with the rows of its hash, so
  * that a run costs about what changed, not O(nnz) (a MEDIUM rerun after
  * EXHAUSTIVE cost QPLIB 8547 0.13 s for nothing). The same machinery finds
- * parallel columns through A' (parallel.h). */
+ * parallel columns through A' (parallel.h).
+ *
+ * On the workspace's pool (design §12.7) the hashes of a first build, and those of
+ * many candidates, are made in parts, each line's from the line alone; the index
+ * lists its lines in parts, each after the count of the parts before it, and sorts
+ * them in parts (pf_pool_sort), the same stable sort: the index, the groups and the
+ * plans are those of one thread. The grouping stays serial: its position map over
+ * the columns would be one more per worker, for a few milliseconds. */
 
 #include "parallel.h"
 #include "schedule/rule.h"
@@ -405,14 +412,160 @@ static Index *index_of(PfRuleState **state, const PfMatrix *M)
     return NULL;
 }
 
-/* Rebuilds `sorted` from the hashes of the indexed lines, in increasing order of
- * lines, so that a stable sort leaves each run of hashes in increasing order. */
-static void rebuild(Index *x, const PfMatrix *M)
+/* ---- Hashing on a pool (design §12.7) ---------------------------------- */
+
+/* A candidate's hash, made ahead of the serial pass that takes it (rehash_on). */
+typedef struct
 {
+    double pivot;
+    uint32_t hash;
+    uint8_t eligible;
+} Hashed;
+
+typedef struct
+{
+    const PfWorkspace *ws;
+    const PfMatrix *M;
+    const double *extra;
+    bool (*eligible)(const PfWorkspace *ws, int32_t line);
+    Index *x;
+    const int32_t *lines; /* the candidates (rehash_on) */
+    Hashed *hashed;       /* per candidate */
+    int64_t
+        at[PF_POOL_MOST_PARTS]; /* per part: its indexed lines, then their place */
+} HashRun;
+
+/* Lines weigh as much as about four entries (hash_on, rehash_on, rebuild). */
+static int64_t line_weight(const void *data, int64_t i)
+{
+    (void) data;
+    return 4 * i;
+}
+
+/* Every line of a part: whether it is indexed, its hash and pivot. */
+static void hash_part(void *context, int64_t begin, int64_t end, int32_t part,
+                      int32_t worker)
+{
+    (void) part;
+    (void) worker;
+    const HashRun *run = context;
+    Index *x = run->x;
+    for (int64_t t = begin; t < end; ++t)
+    {
+        const int32_t i = (int32_t) t;
+        if ((x->indexed[i] = run->eligible(run->ws, i)) != 0)
+            x->hash[i] =
+                line_hash(run->M, i, run->extra ? run->extra[i] : 0.0, &x->pivot[i]);
+    }
+}
+
+/* The first build's hashes, every line on its own (line_hash), in parts. False when
+ * the lines are too few for parts, and nothing is done. */
+static bool hash_on(const PfWorkspace *ws, const PfMatrix *M, const double *extra,
+                    bool (*eligible)(const PfWorkspace *ws, int32_t line), Index *x)
+{
+    PfRanges ranges;
+    pf_pool_ranges(ws->pool, &ranges, M->rows, line_weight, NULL, 0);
+    if (ranges.parts < 2) return false;
+    HashRun run = {.ws = ws, .M = M, .extra = extra, .eligible = eligible, .x = x};
+    pf_pool_for(ws->pool, &ranges, hash_part, &run);
+    return true;
+}
+
+/* Each candidate of a part: whether it is eligible, its hash and pivot, kept for
+ * the candidate, not yet for its line. */
+static void rehash_part(void *context, int64_t begin, int64_t end, int32_t part,
+                        int32_t worker)
+{
+    (void) part;
+    (void) worker;
+    const HashRun *run = context;
+    for (int64_t k = begin; k < end; ++k)
+    {
+        const int32_t i = run->lines[k];
+        Hashed *h = &run->hashed[k];
+        h->eligible = i < run->M->rows && run->eligible(run->ws, i);
+        if (h->eligible)
+            h->hash =
+                line_hash(run->M, i, run->extra ? run->extra[i] : 0.0, &h->pivot);
+    }
+}
+
+/* The candidates' hashes, made in parts; NULL when they are too few for parts or
+ * memory runs out, and the serial pass makes them. The pass takes them in the
+ * order of the candidates, each line once: the hashes, a function of the line, are
+ * the ones it would make. The caller frees the result. */
+static Hashed *rehash_on(const PfWorkspace *ws, const PfMatrix *M,
+                         const double *extra,
+                         bool (*eligible)(const PfWorkspace *ws, int32_t line),
+                         const int32_t *candidates, int64_t count)
+{
+    if (!ws->pool) return NULL;
+    PfRanges ranges;
+    pf_pool_ranges(ws->pool, &ranges, count, line_weight, NULL, 0);
+    if (ranges.parts < 2) return NULL;
+    Hashed *hashed = malloc((size_t) count * sizeof(Hashed));
+    if (!hashed) return NULL;
+    HashRun run = {.ws = ws,
+                   .M = M,
+                   .extra = extra,
+                   .eligible = eligible,
+                   .lines = candidates,
+                   .hashed = hashed};
+    pf_pool_for(ws->pool, &ranges, rehash_part, &run);
+    return hashed;
+}
+
+static void list_count(void *context, int64_t begin, int64_t end, int32_t part,
+                       int32_t worker)
+{
+    (void) worker;
+    HashRun *run = context;
+    int64_t count = 0;
+    for (int64_t i = begin; i < end; ++i) count += run->x->indexed[i] != 0;
+    run->at[part] = count;
+}
+
+static void list_write(void *context, int64_t begin, int64_t end, int32_t part,
+                       int32_t worker)
+{
+    (void) worker;
+    const HashRun *run = context;
+    Index *x = run->x;
+    int64_t at = run->at[part];
+    for (int64_t i = begin; i < end; ++i)
+        if (x->indexed[i]) x->sorted[at++] = (Keyed){x->hash[i], (int32_t) i};
+}
+
+/* Rebuilds `sorted` from the hashes of the indexed lines, in increasing order of
+ * lines, so that a stable sort leaves each run of hashes in increasing order. On a
+ * pool, the lines are listed in parts, each after the count of the parts before
+ * it, and sorted in parts (pf_pool_sort): the same list, the same stable order. */
+static void rebuild(Index *x, const PfMatrix *M, PfPool *pool)
+{
+    PfRanges ranges;
+    ranges.parts = 1;
+    if (pool) pf_pool_ranges(pool, &ranges, M->rows, line_weight, NULL, 0);
     int64_t n = 0;
-    for (int32_t i = 0; i < M->rows; ++i)
-        if (x->indexed[i]) x->sorted[n++] = (Keyed) {x->hash[i], i};
-    sort_by_key(x->sorted, x->scratch, n);
+    if (ranges.parts > 1)
+    {
+        HashRun run = {.x = x};
+        pf_pool_for(pool, &ranges, list_count, &run);
+        n = pf_pool_offsets(run.at, ranges.parts);
+        pf_pool_for(pool, &ranges, list_write, &run);
+        const Keyed *sorted =
+            pf_pool_sort(pool, x->sorted, x->scratch, n, sizeof(Keyed), 0);
+        if (!sorted)
+            sort_by_key(x->sorted, x->scratch, n);
+        else if (sorted != x->sorted)
+            pf_pool_copy(pool, x->sorted, sorted, (size_t) n * sizeof(Keyed));
+    }
+    else
+    {
+        for (int32_t i = 0; i < M->rows; ++i)
+            if (x->indexed[i]) x->sorted[n++] = (Keyed){x->hash[i], i};
+        sort_by_key(x->sorted, x->scratch, n);
+    }
     x->n_sorted = n;
     x->n_delta = 0;
 }
@@ -551,21 +704,35 @@ PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
     }
     if (!x->built)
     {
-        for (int32_t i = 0; i < M->rows; ++i)
-            if ((x->indexed[i] = eligible(ws, i)) != 0)
-                x->hash[i] = line_hash(M, i, extra ? extra[i] : 0.0, &x->pivot[i]);
+        if (!ws->pool || !hash_on(ws, M, extra, eligible, x))
+            for (int32_t i = 0; i < M->rows; ++i)
+                if ((x->indexed[i] = eligible(ws, i)) != 0)
+                    x->hash[i] =
+                        line_hash(M, i, extra ? extra[i] : 0.0, &x->pivot[i]);
         x->n_sorted = x->n_delta = 0;
     }
     else
+    {
+        Hashed *hashed = rehash_on(ws, M, extra, eligible, candidates, count);
         for (int64_t k = 0; k < count; ++k)
         {
             const int32_t i = candidates[k];
             if (i >= M->rows || x->marked[i] == x->run) continue;
             x->marked[i] = x->run; /* rehashed once */
-            if ((x->indexed[i] = eligible(ws, i)) == 0) continue;
-            x->hash[i] = line_hash(M, i, extra ? extra[i] : 0.0, &x->pivot[i]);
-            x->delta[x->n_delta++] = (Keyed) {x->hash[i], i};
+            if (hashed)
+            {
+                if ((x->indexed[i] = hashed[k].eligible) != 0)
+                {
+                    x->hash[i] = hashed[k].hash;
+                    x->pivot[i] = hashed[k].pivot;
+                }
+            }
+            else if ((x->indexed[i] = eligible(ws, i)) != 0)
+                x->hash[i] = line_hash(M, i, extra ? extra[i] : 0.0, &x->pivot[i]);
+            if (x->indexed[i]) x->delta[x->n_delta++] = (Keyed){x->hash[i], i};
         }
+        free(hashed);
+    }
     if (++x->run == 0) /* a new stamp for the marks of this run's candidates */
     {
         memset(x->marked, 0, (size_t) x->lines * sizeof(uint32_t));
@@ -585,7 +752,7 @@ PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
     /* Many candidates: every run of hashes in order, as a full pass does. */
     const bool full = 16 * marked > x->n_sorted + x->n_delta;
     if (!x->built || full || x->n_delta > x->n_sorted / 8)
-        rebuild(x, M);
+        rebuild(x, M, ws->pool);
     else
         sort_by_key(x->delta, x->scratch, x->n_delta);
     x->built = true;
