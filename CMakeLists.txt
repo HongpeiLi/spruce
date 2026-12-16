@@ -144,7 +144,8 @@ if(PREFOS_BUILD_TESTING)
                evaluate parallel merge substitute elimination propagation dependent
                quadratic project eliminate eliminate_block conic_workspace
                affine_substitute cone_geometry certificates restrict_cone split_cone
-               support free_stationarity substitute_write pool pool_matrix)
+               support free_stationarity substitute_write pool pool_matrix
+               pool_rules)
     add_executable(prefos_test_${name} tests/test_${name}.c)
     target_link_libraries(prefos_test_${name} PRIVATE prefos_internal)
     if(NOT MSVC)
