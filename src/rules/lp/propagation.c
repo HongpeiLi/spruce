@@ -99,10 +99,13 @@ typedef struct
     PfIntVec queued; /* queue_on's */
 } WavePart;
 
-/* The rule's scratch for waves on the pool, kept with its state: a part per range
- * of a wave, and per worker the bounds of the row in process. */
+/* The rule's scratch for waves on the pool, kept with its state: the cut of a
+ * wave (kept here, not in the frames of the serial loops), a part per range of it,
+ * and per worker the bounds of the row in process. */
 typedef struct
 {
+    PfRanges ranges;
+    int64_t at[PF_POOL_MOST_PARTS]; /* queue_on's: where each part's rows go */
     WavePart *parts;
     int32_t n_parts;
     PfDblVec *lo, *hi;
@@ -642,6 +645,25 @@ static PfStatus rows_of_cones(const PfContext *ctx, PfIntVec *rows)
     return pf_sort_ids(rows, ctx->ws->G.rows);
 }
 
+/* Processes rows [begin, end) of the wave whose first row is at place `first` of
+ * `queued`, in order, each joining the wave, until one proves infeasibility or
+ * memory runs out; returns the place after the last row processed. The one loop
+ * that processes rows, the serial wave's and a part's, so that process_row stays
+ * inlined in it. */
+static int64_t process_rows(Propagation *p, int64_t first, int64_t begin,
+                            int64_t end)
+{
+    int64_t k = begin;
+    for (; k < end && !p->proved && !p->failed; ++k)
+    {
+        const int32_t row = p->queued->data[first + k];
+        uint8_t *flags = row >= 0 ? &p->flags[row] : &p->g_flags[-1 - row];
+        *flags = (uint8_t) ((*flags & ~PF_QUEUED) + 1);
+        process_row(p, row);
+    }
+    return k;
+}
+
 /* ---- Waves on the pool (design §12.7) ------------------------------------ */
 
 /* The parts of a wave and the workers' bounds, widened; false when memory runs
@@ -697,17 +719,9 @@ static void wave_part(void *context, int64_t begin, int64_t end, int32_t part,
     q.part = w;
     q.proved = q.failed = false;
     w->n_derived = 0;
-    int64_t k = begin;
-    for (; k < end && !q.proved && !q.failed; ++k)
-    {
-        const int32_t row = p->queued->data[run->first + k];
-        uint8_t *flags = row >= 0 ? &p->flags[row] : &p->g_flags[-1 - row];
-        *flags = (uint8_t) ((*flags & ~PF_QUEUED) + 1);
-        process_row(&q, row);
-    }
+    w->end = process_rows(&q, run->first, begin, end);
     p->waves->lo[worker] = q.lo;
     p->waves->hi[worker] = q.hi;
-    w->end = k;
     w->infeasible = q.infeasible;
     w->proved = q.proved;
     w->failed = q.failed;
@@ -762,25 +776,19 @@ static void run_waves(Propagation *p)
         const int64_t first = next;
         next = p->queued->count;
         ++p->wave_id;
-        PfRanges ranges;
-        ranges.parts = 1;
+        PfRanges *ranges = &p->waves->ranges;
+        ranges->parts = 1;
         if (p->pool)
-            pf_pool_ranges(p->pool, &ranges, next - first, wave_weight, NULL, 0);
-        if (ranges.parts > 1 &&
-            waves_for(p->waves, ranges.parts, pf_pool_workers(p->pool)))
+            pf_pool_ranges(p->pool, ranges, next - first, wave_weight, NULL, 0);
+        if (ranges->parts > 1 &&
+            waves_for(p->waves, ranges->parts, pf_pool_workers(p->pool)))
         {
             WaveRun run = {p, first};
-            pf_pool_for(p->pool, &ranges, wave_part, &run);
-            keep_wave(p, &ranges, first);
+            pf_pool_for(p->pool, ranges, wave_part, &run);
+            keep_wave(p, ranges, first);
         }
         else
-            for (int64_t k = first; k < next && !p->proved && !p->failed; ++k)
-            {
-                const int32_t row = p->queued->data[k];
-                uint8_t *flags = row >= 0 ? &p->flags[row] : &p->g_flags[-1 - row];
-                *flags = (uint8_t) ((*flags & ~PF_QUEUED) + 1);
-                process_row(p, row);
-            }
+            process_rows(p, first, 0, next - first);
         close_wave(p);
     }
 }
@@ -885,7 +893,6 @@ typedef struct
 {
     const Propagation *p;
     const int32_t *rows;
-    int64_t at[PF_POOL_MOST_PARTS]; /* per part: where its rows go in `queued` */
 } QueueRun;
 
 /* The promising rows of a range of the candidates, in order, each marked queued:
@@ -918,7 +925,7 @@ static void queue_copy(void *context, int32_t part, int32_t worker)
     (void) worker;
     const QueueRun *run = context;
     const PfIntVec *rows = &run->p->waves->parts[part].queued;
-    memcpy(run->p->queued->data + run->at[part], rows->data,
+    memcpy(run->p->queued->data + run->p->waves->at[part], rows->data,
            (size_t) rows->count * sizeof(int32_t));
 }
 
@@ -928,34 +935,30 @@ static void queue_copy(void *context, int32_t part, int32_t worker)
 static bool queue_on(Propagation *p, const int32_t *rows, int64_t count)
 {
     if (!p->pool || p->queued->count > 0) return false;
-    PfRanges ranges;
-    pf_pool_ranges(p->pool, &ranges, count, NULL, NULL, 0);
-    if (ranges.parts < 2 || !waves_for(p->waves, ranges.parts, 1)) return false;
-    QueueRun *run = malloc(sizeof(QueueRun));
-    if (!run) return false;
-    run->p = p;
-    run->rows = rows;
-    pf_pool_for(p->pool, &ranges, queue_part, run);
+    PfRanges *ranges = &p->waves->ranges;
+    pf_pool_ranges(p->pool, ranges, count, NULL, NULL, 0);
+    if (ranges->parts < 2 || !waves_for(p->waves, ranges->parts, 1)) return false;
+    QueueRun run = {p, rows};
+    pf_pool_for(p->pool, ranges, queue_part, &run);
     bool failed = false;
-    for (int32_t k = 0; k < ranges.parts; ++k)
+    int64_t *at = p->waves->at;
+    for (int32_t k = 0; k < ranges->parts; ++k)
     {
         failed = failed || p->waves->parts[k].failed;
-        run->at[k] = p->waves->parts[k].queued.count;
+        at[k] = p->waves->parts[k].queued.count;
     }
-    const int64_t total = pf_pool_offsets(run->at, ranges.parts);
+    const int64_t total = pf_pool_offsets(at, ranges->parts);
     if (failed || pf_int_reserve(p->queued, total) != PF_OK)
     {
-        for (int32_t k = 0; k < ranges.parts; ++k)
+        for (int32_t k = 0; k < ranges->parts; ++k)
         {
             const PfIntVec *q = &p->waves->parts[k].queued;
             for (int64_t t = 0; t < q->count; ++t) p->flags[q->data[t]] = 0;
         }
-        free(run);
         return false;
     }
-    pf_pool_run(p->pool, ranges.parts, queue_copy, run);
+    pf_pool_run(p->pool, ranges->parts, queue_copy, &run);
     p->queued->count = total;
-    free(run);
     return true;
 }
 
