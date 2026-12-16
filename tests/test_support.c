@@ -580,11 +580,11 @@ static int affine_infeasible(void)
 /* Two direct PSD cones of order 2 (x0 .. x2, x3 .. x5), s = x6 >= 0:
  *   r0: -X00 - Y00 + s = 0        s = X00 + Y00 >= 0: its bound is implied
  *   r1: X11 + Y11 = 1
- * min s. */
-static void implied_model(Conic *t)
+ * min s. With `x` 1, r0 holds X01 in place of X00. */
+static void implied_model_at(Conic *t, int32_t x)
 {
     double A[2 * 7] = {0};
-    A[0] = -1, A[3] = -1, A[6] = 1;
+    A[x] = -1, A[3] = -1, A[6] = 1;
     A[7 + 2] = 1, A[7 + 5] = 1;
     const double rl[] = {0, 1}, ru[] = {0, 1};
     double cl[7], cu[7], c[7] = {0, 0, 0, 0, 0, 0, 1};
@@ -594,6 +594,11 @@ static void implied_model(Conic *t)
     const PreFOSCone psd[] = {cone(PREFOS_PSD, 3, 2), cone(PREFOS_PSD, 3, 2)};
     const int32_t index[] = {0, 1, 2, 3, 4, 5};
     conic_direct(t, 2, psd, index);
+}
+
+static void implied_model(Conic *t)
+{
+    implied_model_at(t, 0);
 }
 
 static int implied_bounds(void)
@@ -606,6 +611,29 @@ static int implied_bounds(void)
     CHECK(lower && upper && pf_implied_free(f.ws, 6));
     CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
     CHECK(f.ws->col_lo[6] == -INFINITY && f.tape.count == 1);
+    close_fixture(&f);
+    return 0;
+}
+
+/* The batch of relaxations proves through extents: s >= 0 goes through r0, whose
+ * slices are supported (s = X00 + Y00), and stays when r0 holds X01, of either sign,
+ * in place of X00; a cone coordinate in the plan is no candidate. */
+static int relax_extents(void)
+{
+    Fixture f;
+    const int32_t cols[] = {0, 6, 6};
+    implied_model_at(&f.t, 0);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(pf_relax_bounds(f.ws, 3, cols) == PF_OK && pf_ws_check(f.ws));
+    CHECK(f.ws->col_lo[6] == -INFINITY && f.tape.count == 1 && tests_of(&f) >= 1);
+    const PfRecord r = pf_tape_record(&f.tape, 0);
+    CHECK(r.kind == PF_REC_BOUND && r.idx[0] == 6 && r.idx[1] == PF_LOWER);
+    CHECK(r.idx[2] == 0 && r.val[1] == 0.0 && r.val[2] == 1.0);
+    close_fixture(&f);
+    implied_model_at(&f.t, 1);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(pf_relax_bounds(f.ws, 3, cols) == PF_REJECTED);
+    CHECK(f.ws->col_lo[6] == 0.0 && f.tape.count == 0 && tests_of(&f) >= 1);
     close_fixture(&f);
     return 0;
 }
@@ -651,6 +679,7 @@ int main(void)
     RUN(affine_unit_proof, failures);
     RUN(affine_infeasible, failures);
     RUN(implied_bounds, failures);
+    RUN(relax_extents, failures);
     RUN(end_to_end, failures);
     return failures != 0;
 }

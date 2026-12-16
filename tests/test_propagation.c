@@ -8,6 +8,7 @@
  * problem is solved by hand and the recovered point must satisfy the KKT conditions
  * of the original problem. */
 
+#include "core/maintain.h"
 #include "recover/recover.h"
 #include "schedule/rule.h"
 #include "support.h"
@@ -515,7 +516,7 @@ static int relax_bounds(void)
     test_problem(&f.t, 5, 8, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 6 && f.tape.count == 6);
+    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 1 && f.tape.count == 6);
     const double inf = INFINITY;
     const double lo[] = {0, 0, 0, 0, 1, 0, -inf, 0};
     const double hi[] = {inf, inf, 0.5, inf, 1, inf, inf, 1};
@@ -562,7 +563,7 @@ static int relax_needed(void)
     test_problem(&f.t, 3, 4, C, el, eu, dl, du, d);
     CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 2 && f.tape.count == 2);
+    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 1 && f.tape.count == 2);
     CHECK(isinf(f.ws->col_hi[0]) && isinf(f.ws->col_hi[1]) &&
           f.ws->col_hi[2] == 1.0);
     close_fixture(&f);
@@ -582,7 +583,7 @@ static int relax_shortest_first(void)
     test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 2 && f.tape.count == 2);
+    CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 1 && f.tape.count == 2);
     CHECK(isinf(f.ws->col_lo[1]) && isinf(f.ws->col_hi[1]));
     CHECK(f.ws->col_lo[0] == 0.0 && f.ws->col_hi[0] == 1.0);
     CHECK(f.ws->col_lo[2] == 0.0 && f.ws->col_hi[2] == 1.0);
@@ -617,6 +618,296 @@ static int relax_recovery(void)
     return 0;
 }
 
+/* ---- The batch of relaxations (pf_relax_bounds) ---------------------------- */
+
+/* Each bound record of the tape from `first` on relaxed a bound to infinity that its
+ * proof row, live and unchanged, still implies over the bounds the workspace holds
+ * now: one row implies each relaxed bound over bounds of the reduced problem. */
+static int proofs_hold(const Fixture *f, int64_t first)
+{
+    for (int64_t r = first; r < f->tape.count; ++r)
+    {
+        const PfRecord rec = pf_tape_record(&f->tape, r);
+        CHECK(rec.kind == PF_REC_BOUND && rec.len == 3 && isinf(rec.val[0]));
+        const int32_t j = rec.idx[0], i = rec.idx[2];
+        const PfSide side = (PfSide) rec.idx[1];
+        const double previous = rec.val[1], a = rec.val[2];
+        CHECK(pf_finite(previous) && pf_ws_row_live(f->ws, i));
+        CHECK(pf_ws_coef(f->ws, i, j) == a);
+        const double v = pf_implied_bound(f->ws, i, j, a, side);
+        CHECK(side == PF_UPPER ? pf_le(v, previous, &f->ws->nm)
+                               : pf_ge(v, previous, &f->ws->nm));
+    }
+    return 0;
+}
+
+/* The plan names columns; the primitive proves what it relaxes. A wrong plan is
+ * refused, with nothing changed:
+ *   r0: x0 + x1 <= 1,  r1: x2 + x3 <= 10,  r2: x3 - x0 <= 1,
+ *   x0, x1 in [0, 1],  x2 in [0, 5],  x3 in [2, 2].
+ * r1 implies x2 <= 8, not x2 <= 5; r2 implies x3 <= 2, but x3 is fixed and keeps its
+ * bounds; -1 and 4 are no columns. */
+static int relax_refused(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 0, 0, 0, 0, 1, 1, -1, 0, 0, 1};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY}, ru[] = {1, 10, 1};
+    const double cl[] = {0, 0, 0, 2}, cu[] = {1, 1, 5, 2}, c[] = {0, 0, 0, 0};
+    test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    const int32_t wrong[] = {2, 3, -1, 4, 2};
+    CHECK(pf_relax_bounds(f.ws, 5, wrong) == PF_REJECTED);
+    CHECK(f.tape.count == 0 && f.ws->col_hi[2] == 5.0);
+    CHECK(f.ws->col_lo[3] == 2.0 && f.ws->col_hi[3] == 2.0);
+    /* A plan made before an earlier commit of the round took its proof away: the
+     * rule plans x0 and x1, whose upper bounds r0 implies; x1 then loses its lower
+     * bound, which r0 needs for x0 <= 1. The step refuses x0 <= 1 and relaxes
+     * x1 <= 1, which r0 still implies through x0 >= 0. */
+    pf_plans_clear(&f.plans);
+    const int32_t cols[] = {0, 1, 2, 3};
+    const PfContext ctx = {f.ws, &f.options, NULL, cols, 0, 4, &f.plans};
+    pf_rule_relax_bounds.find(&ctx);
+    CHECK(f.plans.n_plans == 1 && f.plans.n_steps == 1);
+    pf_ws_set_bound(f.ws, 1, PF_LOWER, -INFINITY);
+    CHECK(pf_step_apply(f.ws, &f.plans, 0) == PF_OK);
+    CHECK(pf_ws_check(f.ws) && f.tape.count == 1);
+    CHECK(f.ws->col_hi[0] == 1.0 && isinf(f.ws->col_hi[1]));
+    CHECK(pf_tape_record(&f.tape, 0).idx[0] == 1 && proof_of(&f, 0) == 0);
+    CHECK(proofs_hold(&f, 0) == 0);
+    /* With x0's lower bound gone as well, nothing is left to relax. */
+    pf_ws_set_bound(f.ws, 0, PF_LOWER, -INFINITY);
+    CHECK(pf_step_apply(f.ws, &f.plans, 0) == PF_REJECTED && f.tape.count == 1);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Chains, along which the order of the plan decides what goes:
+ *   r0: x0 - x1 <= 0,  r1: x1 - x2 <= 0,  r2: x2 - x3 <= 0,  x in [0, 1].
+ * In increasing order: x0 <= 1 goes through r0, which reads x1 <= 1, so that x1 <= 1
+ * stays although r1 implies it; x1 >= 0 goes through r0 (x0 >= 0 stays); x2 >= 0,
+ * which r1 implied through x1 >= 0, has lost its proof; x2 <= 1 and x3 >= 0 go
+ * through r2, which reads x3 <= 1 and x2 >= 0. Starting from x1, both its bounds go
+ * (through r1 and r0), which takes the proofs of x0 <= 1 and x2 >= 0 and keeps x2 <=
+ * 1 and x0 >= 0, which they read; x3 >= 0 goes through r2. */
+static int relax_chain(void)
+{
+    Fixture f;
+    const double A[] = {1, -1, 0, 0, 0, 1, -1, 0, 0, 0, 1, -1};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY}, ru[] = {0, 0, 0};
+    const double cl[] = {0, 0, 0, 0}, cu[] = {1, 1, 1, 1}, c[] = {0, 0, 0, 0};
+    const double inf = INFINITY;
+    test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    const int32_t up[] = {0, 1, 2, 3};
+    CHECK(pf_relax_bounds(f.ws, 4, up) == PF_OK && pf_ws_check(f.ws));
+    const double lo_up[] = {0, -inf, 0, -inf}, hi_up[] = {inf, 1, inf, 1};
+    for (int32_t j = 0; j < 4; ++j)
+        CHECK(f.ws->col_lo[j] == lo_up[j] && f.ws->col_hi[j] == hi_up[j]);
+    CHECK(f.tape.count == 4 && proofs_hold(&f, 0) == 0);
+    CHECK(proof_of(&f, 0) == 0 && proof_of(&f, 1) == 0);
+    CHECK(proof_of(&f, 2) == 2 && proof_of(&f, 3) == 2);
+    /* What is left has no proof: a second batch relaxes nothing. */
+    CHECK(pf_relax_bounds(f.ws, 4, up) == PF_REJECTED && f.tape.count == 4);
+    close_fixture(&f);
+    test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    const int32_t from_x1[] = {1, 0, 2, 3};
+    CHECK(pf_relax_bounds(f.ws, 4, from_x1) == PF_OK && pf_ws_check(f.ws));
+    const double lo_x1[] = {0, -inf, 0, -inf}, hi_x1[] = {1, inf, 1, 1};
+    for (int32_t j = 0; j < 4; ++j)
+        CHECK(f.ws->col_lo[j] == lo_x1[j] && f.ws->col_hi[j] == hi_x1[j]);
+    CHECK(f.tape.count == 3 && proofs_hold(&f, 0) == 0);
+    CHECK(proof_of(&f, 0) == 1 && proof_of(&f, 1) == 0 && proof_of(&f, 2) == 2);
+    close_fixture(&f);
+    return 0;
+}
+
+/* The removals the rule planned before the batch (2d81bce), as a reference: against
+ * its own copy of the activities, which counts the planned removals as infinite,
+ * the shortest proof row first, the bounds a planned proof reads needed; each plan
+ * then committed through pf_bound. Without cones, and with fewer updates of a row
+ * than PF_ACTIVITY_REFRESH, the batch makes the same removals with the same proofs,
+ * in the same order, and writes the same records. */
+typedef struct
+{
+    const PfWorkspace *ws;
+    PfActivity act[T_MAX];
+    uint8_t removed[T_MAX], needed[T_MAX];
+    int32_t proved[2 * T_MAX];
+} Reference;
+
+static PfContribution reference_part(const Reference *r, int32_t j, double a,
+                                     uint8_t removed)
+{
+    const PfWorkspace *ws = r->ws;
+    PfColTag tag = ws->col_tag[j];
+    if (removed & 1u) tag |= PF_COL_LOWER_INF;
+    if (removed & 2u) tag |= PF_COL_UPPER_INF;
+    return pf_contribution(a, ws->col_lo[j], ws->col_hi[j], tag);
+}
+
+static double reference_implied(const Reference *r, int32_t i, int32_t j, double a,
+                                PfSide side)
+{
+    const PfWorkspace *ws = r->ws;
+    const bool from_hi = (side == PF_UPPER) == (a > 0.0);
+    const double row_side = from_hi ? ws->row_hi[i] : ws->row_lo[i];
+    const PfContribution own = reference_part(r, j, a, r->removed[j]);
+    const PfActivity *act = &r->act[i];
+    const bool infinite =
+        from_hi ? act->inf_min - own.min_inf > 0 : act->inf_max - own.max_inf > 0;
+    if (!pf_finite(row_side) || infinite)
+        return side == PF_UPPER ? INFINITY : -INFINITY;
+    const double rest = from_hi ? act->min - (own.min_inf ? 0.0 : own.min)
+                                : act->max - (own.max_inf ? 0.0 : own.max);
+    return (row_side - rest) / a;
+}
+
+static void reference_need(Reference *r, int32_t i, int32_t j, bool least)
+{
+    const PfWorkspace *ws = r->ws;
+    int32_t *state = &r->proved[2 * i + (least ? 0 : 1)];
+    const int32_t *cols = pf_matrix_cols(&ws->A, i);
+    const double *vals = pf_matrix_vals(&ws->A, i);
+    for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
+        if ((*state == 0 && cols[k] != j) ||
+            (*state > 0 && cols[k] == *state - 1 && *state - 1 != j))
+            r->needed[cols[k]] |=
+                (uint8_t) (1u << ((vals[k] > 0.0) == least ? PF_LOWER : PF_UPPER));
+    if (*state == 0)
+        *state = j + 1;
+    else if (*state > 0 && *state - 1 != j)
+        *state = -1;
+}
+
+/* Plans as the rule did and commits each plan through pf_bound. */
+static int reference_relax(Fixture *f, int64_t count, const int32_t *order)
+{
+    Reference r = {f->ws, {{0}}, {0}, {0}, {0}};
+    const PfWorkspace *ws = f->ws;
+    memcpy(r.act, ws->act, (size_t) ws->m * sizeof(PfActivity));
+    int32_t col[2 * T_MAX], row[2 * T_MAX];
+    PfSide sides[2 * T_MAX];
+    int32_t plans = 0;
+    for (int64_t k = 0; k < count; ++k)
+    {
+        const int32_t j = order[k];
+        const double bound[2] = {ws->col_lo[j], ws->col_hi[j]};
+        int32_t best[2] = {-1, -1};
+        int64_t best_len[2] = {0, 0};
+        double best_a[2] = {0, 0};
+        const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+        const double *vals = pf_matrix_vals(&ws->AT, j);
+        for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
+            for (int s = PF_LOWER; s <= PF_UPPER; ++s)
+            {
+                const int32_t i = rows[p];
+                const int64_t len = pf_ws_row_len(ws, i);
+                if (len < 2 || !pf_finite(bound[s]) || (r.needed[j] & (1u << s)) ||
+                    (best[s] >= 0 &&
+                     (len > best_len[s] || (len == best_len[s] && i > best[s]))))
+                    continue;
+                const double v = reference_implied(&r, i, j, vals[p], (PfSide) s);
+                if (s == PF_UPPER ? pf_le(v, bound[s], &ws->nm)
+                                  : pf_ge(v, bound[s], &ws->nm))
+                    best[s] = i, best_len[s] = len, best_a[s] = vals[p];
+            }
+        for (int s = PF_UPPER; s >= PF_LOWER; --s)
+        {
+            if (best[s] < 0) continue;
+            col[plans] = j, row[plans] = best[s], sides[plans++] = (PfSide) s;
+            reference_need(&r, best[s], j, (s == PF_UPPER) == (best_a[s] > 0.0));
+            const uint8_t before = r.removed[j],
+                          after = before | (uint8_t) (1u << s);
+            r.removed[j] = after;
+            for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
+            {
+                PfActivity *act = &r.act[rows[p]];
+                pf_activity_add(act, reference_part(&r, j, vals[p], before), -1);
+                pf_activity_add(act, reference_part(&r, j, vals[p], after), +1);
+            }
+        }
+    }
+    for (int32_t p = 0; p < plans; ++p)
+        CHECK(pf_bound(f->ws, col[p], sides[p],
+                       sides[p] == PF_UPPER ? INFINITY : -INFINITY,
+                       row[p]) == PF_OK);
+    return 0;
+}
+
+static uint64_t lcg(uint64_t *state)
+{
+    *state = *state * 6364136223846793005ull + 1442695040888963407ull;
+    return *state >> 33;
+}
+
+/* Random problems of up to 8 rows and columns: the rule and its batch against the
+ * reference, record for record; and every relaxed bound still implied by its proof
+ * row over the final bounds. */
+static int relax_random(void)
+{
+    static const double coefs[] = {1, -1, 2, -2, 0.5, -3, 0.25};
+    static const double lows[] = {0, -1, -0.5, -INFINITY},
+                        highs[] = {1, 2, 0.5, INFINITY};
+    static const double row_highs[] = {0, 1, 2, 3, INFINITY},
+                        row_lows[] = {-1, -3, 0};
+    uint64_t seed = 12345;
+    int64_t relaxed = 0, kept = 0;
+    for (int trial = 0; trial < 3000; ++trial)
+    {
+        const int32_t m = 2 + (int32_t) (lcg(&seed) % 7),
+                      n = 2 + (int32_t) (lcg(&seed) % 7);
+        double A[T_MAX * T_MAX], rl[T_MAX], ru[T_MAX], cl[T_MAX], cu[T_MAX],
+            c[T_MAX];
+        for (int32_t i = 0; i < m; ++i)
+        {
+            for (int32_t j = 0; j < n; ++j)
+                A[i * n + j] = lcg(&seed) % 2 ? coefs[lcg(&seed) % 7] : 0.0;
+            ru[i] = row_highs[lcg(&seed) % 5];
+            rl[i] = lcg(&seed) % 3 ? -INFINITY : row_lows[lcg(&seed) % 3];
+            if (rl[i] > ru[i]) rl[i] = ru[i];
+        }
+        for (int32_t j = 0; j < n; ++j)
+        {
+            cl[j] = lows[lcg(&seed) % 4], cu[j] = highs[lcg(&seed) % 4], c[j] = 0.0;
+            if (lcg(&seed) % 8 == 0) cl[j] = cu[j] = 1.0;
+        }
+        Fixture ref, f;
+        test_problem(&ref.t, m, n, A, rl, ru, cl, cu, c);
+        test_problem(&f.t, m, n, A, rl, ru, cl, cu, c);
+        CHECK(open_fixture(&ref, PREFOS_PRESET_IPM) == 0);
+        CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+        CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK && pf_ws_check(f.ws));
+        if (f.plans.n_steps > 0)
+        {
+            const PfStep *step = &f.plans.steps[0];
+            CHECK(f.plans.n_steps == 1 && step->kind == PF_STEP_RELAX_BOUNDS);
+            CHECK(reference_relax(&ref, step->a,
+                                  f.plans.payload_idx.data + step->data) == 0);
+        }
+        CHECK(ref.tape.count == f.tape.count && proofs_hold(&f, 0) == 0);
+        for (int64_t r = 0; r < f.tape.count; ++r)
+        {
+            const PfRecord a = pf_tape_record(&ref.tape, r),
+                           b = pf_tape_record(&f.tape, r);
+            CHECK(a.kind == b.kind && a.len == b.len);
+            for (int64_t k = 0; k < a.len; ++k)
+                CHECK(a.idx[k] == b.idx[k] && a.val[k] == b.val[k]);
+        }
+        for (int32_t j = 0; j < n; ++j)
+        {
+            CHECK(f.ws->col_lo[j] == ref.ws->col_lo[j]);
+            CHECK(f.ws->col_hi[j] == ref.ws->col_hi[j]);
+            kept += pf_finite(f.ws->col_lo[j]) + pf_finite(f.ws->col_hi[j]);
+        }
+        relaxed += f.tape.count;
+        close_fixture(&ref);
+        close_fixture(&f);
+    }
+    CHECK(relaxed > 2000 && kept > 2000);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -635,5 +926,8 @@ int main(void)
     RUN(relax_needed, failures);
     RUN(relax_shortest_first, failures);
     RUN(relax_recovery, failures);
+    RUN(relax_refused, failures);
+    RUN(relax_chain, failures);
+    RUN(relax_random, failures);
     return failures != 0;
 }

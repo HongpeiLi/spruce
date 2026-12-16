@@ -31,7 +31,8 @@ typedef enum
     PF_STEP_RESTRICT_CONE,
     PF_STEP_SPLIT_CONE,
     PF_STEP_UNBOUNDED_CONE,
-    PF_STEP_INFEASIBLE_AFFINE
+    PF_STEP_INFEASIBLE_AFFINE,
+    PF_STEP_RELAX_BOUNDS
 } PfStepKind;
 
 /* The arguments of one primitive call; see the pf_plan_* helpers for their meaning.
@@ -83,6 +84,9 @@ void pf_plan_eliminate(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limi
  * the payload (the columns, then the rows). */
 void pf_plan_eliminate_block(PfPlans *plans, int32_t count, const int32_t *cols,
                              const int32_t *rows, int32_t fill_limit);
+/* pf_relax_bounds: the columns cols[k], k < count, in the order to visit them,
+ * copied into the payload. */
+void pf_plan_relax_bounds(PfPlans *plans, int64_t count, const int32_t *cols);
 void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale);
 void pf_plan_fix_at_infinity(PfPlans *plans, int32_t j, PfSide side);
 void pf_plan_infeasible_row(PfPlans *plans, int32_t i);

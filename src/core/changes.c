@@ -32,6 +32,13 @@ int32_t pf_changes_subscribe(PfChanges *changes, uint32_t watches)
     return s;
 }
 
+void pf_changes_unsubscribe(PfChanges *changes, int32_t subscriber)
+{
+    const PfSubscribers others = (PfSubscribers) ~((PfSubscribers) 1 << subscriber);
+    for (int32_t kind = 0; kind < PF_CHANGE_KINDS; ++kind)
+        changes->watching[kind] &= others;
+}
+
 static void take(PfPending *lines, int32_t s, PfIntVec *out)
 {
     PfIntVec *list = &lines->list[s];

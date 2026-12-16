@@ -84,6 +84,10 @@ void pf_changes_free(PfChanges *changes);
  * the subscriber's number, or -1 when every bit is taken. */
 int32_t pf_changes_subscribe(PfChanges *changes, uint32_t watches);
 
+/* Ends a subscription: no change makes a line pending for `subscriber` from now
+ * on. Its number is not reused, and what it has pending stays until freed. */
+void pf_changes_unsubscribe(PfChanges *changes, int32_t subscriber);
+
 /* Hands `subscriber` its pending rows and columns and clears its bits on them. The
  * lists are swapped into `rows` and `cols`: their contents are dropped, and their
  * storage takes the subscriber's next changes. */

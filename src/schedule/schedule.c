@@ -85,10 +85,10 @@ typedef struct
 /* The lines rule r should look at: what changed in the ways it watches since it
  * last ran or, on its first run, every line that can act of each sort whose kinds
  * of change it watches (rows, columns, and cones, the rows of G through them), in
- * increasing order, after which it subscribes. The rows and columns of a first run
- * are the schedule's own lists, handed, not copied. A rule that shares another's
- * lines (pf_rule_shares) takes the changes since either ran, through the owner's
- * subscriptions. */
+ * increasing order, after which it subscribes, unless it runs only once (FINAL).
+ * The rows and columns of a first run are the schedule's own lists, handed, not
+ * copied. A rule that shares another's lines (pf_rule_shares) takes the changes
+ * since either ran, through the owner's subscriptions. */
 static PfStatus gather(PfRun *run, int32_t r, Lines *lines)
 {
     PfWorkspace *ws = run->ws;
@@ -111,7 +111,8 @@ static PfStatus gather(PfRun *run, int32_t r, Lines *lines)
     run->cones.count = run->affine.count = 0;
     run->altered_cones.count = run->altered_affine.count = 0;
     *lines = (Lines){NULL, NULL, 0, 0, true};
-    if (alters)
+    const bool again = run->rules[r]->level != PF_FINAL;
+    if (alters && again)
     {
         run->altering[o] = pf_changes_subscribe(&ws->changes, alters);
         if (run->altering[o] < 0) return PF_NO_MEMORY;
@@ -130,8 +131,30 @@ static PfStatus gather(PfRun *run, int32_t r, Lines *lines)
         lines->n_cols = run->first.cols.count;
     }
     if (status == PF_OK) status = every_cone(run, run->rules[r]);
+    if (!again) return status;
     run->subscriber[o] = pf_changes_subscribe(&ws->changes, watches);
     return run->subscriber[o] < 0 ? PF_NO_MEMORY : status;
+}
+
+/* Before FINAL, ends the subscriptions of the rules that will not run again: every
+ * rule but those of TRIVIAL, which run after it (FINAL's own run once and never
+ * subscribe). Nobody would take what their lists gather, and a report of a kind
+ * that only they watched, such as the activities of the rows that FINAL's
+ * relaxations change, then costs a test of the kind's subscribers. */
+static void retire(PfRun *run)
+{
+    PfChanges *changes = &run->ws->changes;
+    for (int32_t o = 0; o < run->n_rules; ++o)
+    {
+        bool runs_again = false;
+        for (int32_t r = 0; r < run->n_rules; ++r)
+            runs_again = runs_again ||
+                         (run->owner[r] == o && run->rules[r]->level == PF_TRIVIAL);
+        if (runs_again) continue;
+        if (run->subscriber[o] >= 0)
+            pf_changes_unsubscribe(changes, run->subscriber[o]);
+        if (run->altering[o] >= 0) pf_changes_unsubscribe(changes, run->altering[o]);
+    }
 }
 
 /* Applies the plans in order; the first rejected step ends its plan. Debug builds
@@ -330,6 +353,7 @@ static PfStatus run_levels(PfRun *run)
     }
     PfStatus status = PF_OK;
     int64_t committed = 0;
+    retire(run);
     status = run_level(run, PF_FINAL, &committed);
     return status == PF_OK ? run_trivial(run) : status;
 }

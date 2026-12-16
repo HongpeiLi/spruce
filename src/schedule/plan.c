@@ -110,6 +110,22 @@ void pf_plan_eliminate_block(PfPlans *plans, int32_t count, const int32_t *cols,
         (PfStep) {PF_STEP_ELIMINATE_BLOCK, count, fill_limit, 0, 0.0, 0.0, data});
 }
 
+void pf_plan_relax_bounds(PfPlans *plans, int64_t count, const int32_t *cols)
+{
+    const int64_t data = plans->payload_idx.count, end = data + count;
+    if (count > INT32_MAX || pf_int_reserve(&plans->payload_idx, end) != PF_OK ||
+        pf_dbl_reserve(&plans->payload_val, end) != PF_OK)
+    {
+        plans->failed = true;
+        return;
+    }
+    memcpy(plans->payload_idx.data + data, cols, (size_t) count * sizeof(int32_t));
+    for (int64_t k = data; k < end; ++k) plans->payload_val.data[k] = 0.0;
+    plans->payload_idx.count = plans->payload_val.count = end;
+    add(plans,
+        (PfStep){PF_STEP_RELAX_BOUNDS, (int32_t) count, 0, 0, 0.0, 0.0, data});
+}
+
 void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale)
 {
     add(plans, (PfStep) {PF_STEP_MERGE, keep, drop, 0, scale, 0.0, 0});
@@ -247,6 +263,8 @@ PfStatus pf_step_apply(PfWorkspace *ws, const PfPlans *plans, int64_t step)
             return pf_prove_unbounded_cone(ws, s->a);
         case PF_STEP_INFEASIBLE_AFFINE:
             return pf_prove_infeasible_affine(ws, s->a);
+        case PF_STEP_RELAX_BOUNDS:
+            return pf_relax_bounds(ws, s->a, plans->payload_idx.data + s->data);
     }
     return PF_REJECTED;
 }
