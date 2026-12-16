@@ -2181,10 +2181,13 @@ static const Measure *measured(const Scan *s, int64_t k)
 
 /* Whether the pass's pairs are measured ahead: on a pool, of pairs enough to cut
  * into parts, and enough to pay for reading every row first (read_rows), a
- * sixteenth of the live rows, unless the screen read them. */
+ * sixteenth of the live rows, unless the screen read them. Not in the pass with the
+ * allowance, which takes most of its counts from elimination's (kept_count): on
+ * PushT NON N=100 (interior point) its reading of the rows cost more than its
+ * counts. */
 static bool measures_pay(Scan *s)
 {
-    if (!s->pool || s->n_pairs < 2) return false;
+    if (!s->pool || s->allow || s->n_pairs < 2) return false;
     PfRanges ranges;
     pf_pool_ranges(s->pool, &ranges, s->n_pairs, pair_weight, NULL, 0);
     if (ranges.parts < 2 || (!s->rows_read && 16 * s->n_pairs < s->ws->live_rows))
