@@ -32,14 +32,15 @@
  * A breadth-first sweep from the first row of a component lists its rows, the new
  * neighbours of a row in model order, and the elimination takes them last first, as
  * reverse Cuthill-McKee does. The rows a row couples with are then close to it in
- * the order, and the fill stays near them. In model order the fill is whatever the
- * model makes of it: with its rows shuffled, QPLIB 8785 shows 96 of its 2,290
- * dependent rows within the budgets, against 2,013 in this order (QPLIB 8602: 207
- * and 12,506 of 16,241; means of ten shuffles). The order depends on the rows'
- * indices and pattern, not on the order of the entries. Ordering the neighbours by
- * length, or starting from a row at an end of the component, as reverse
- * Cuthill-McKee is usually stated, costs time and changes what is found by less than
- * a shuffle of the rows does.
+ * the order, and the fill stays near them, however the model numbers its rows. Taken
+ * in model order by the same elimination, QPLIB 8785 shows all its 2,290 dependent
+ * rows within the budgets, but 838 once its rows are shuffled, against 2,083 and
+ * 2,013 in this order (QPLIB 8602: 12,606 and 641 of 16,241, against 12,468 and
+ * 12,506; means of ten shuffles). The order depends on the rows' indices and
+ * pattern, not on the order of the entries. Ordering the neighbours by length, or
+ * starting from a row at an end of the component, as reverse Cuthill-McKee is
+ * usually stated, costs time and changes what is found by less than a shuffle of the
+ * rows does.
  *
  * Elimination. Each row is reduced against the rows kept so far, a basis in echelon
  * form: basis row b has coefficient 1 in its pivot column and is zero in the pivot
