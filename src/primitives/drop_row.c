@@ -24,7 +24,7 @@
  * are refused: a solver's residual of 1e-9 then costs the dropped row at most
  * 1e-6 per row of its proof. v1 saw recovered residuals grow with weights in the
  * hundreds, where an order of rows that kept nearly dependent rows produced them;
- * in model order the weights are mostly +-1. */
+ * in the order dependent_rows takes them, the largest weight on the corpora is 4. */
 
 #include "primitives.h"
 
