@@ -63,6 +63,17 @@ static inline int32_t pf_affine_proof(int32_t r)
 PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
                   int32_t proof);
 
+/* Relaxes, column by column in the order of cols[k], k < count, each finite bound
+ * of x_j that a row of A implies over the current bounds of its other columns and
+ * the supports of its slices, as pf_bound relaxes one: the upper bound, then the
+ * lower, each proved by the shortest such row of two entries or more (the lowest on
+ * ties) and checked against the workspace as the relaxations before it left it.
+ * The bounds a relaxation of the batch read stay: a later column's bound that one
+ * of its proofs read is not relaxed. Columns that are not live, coordinates of
+ * direct cones, or closed (pf_closed) keep their bounds. One bound record per
+ * relaxation. PF_REJECTED when none is relaxed, with nothing changed. */
+PfStatus pf_relax_bounds(PfWorkspace *ws, int64_t count, const int32_t *cols);
+
 /* Sets a side of row i. With proof = -1 the side is relaxed to infinity, which
  * requires that the extent of row i implies it. Otherwise row i is `ratio` times
  * row `proof` and the new side is implied by the matching side of row `proof`. */

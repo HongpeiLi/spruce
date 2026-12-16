@@ -617,6 +617,92 @@ static int relax_recovery(void)
     return 0;
 }
 
+/* ---- The batch of relaxations (pf_relax_bounds) ---------------------------- */
+
+/* Each bound record of the tape from `first` on relaxed a bound to infinity that its
+ * proof row, live and unchanged, still implies over the bounds the workspace holds
+ * now: one row implies each relaxed bound over bounds of the reduced problem. */
+static int proofs_hold(const Fixture *f, int64_t first)
+{
+    for (int64_t r = first; r < f->tape.count; ++r)
+    {
+        const PfRecord rec = pf_tape_record(&f->tape, r);
+        CHECK(rec.kind == PF_REC_BOUND && rec.len == 3 && isinf(rec.val[0]));
+        const int32_t j = rec.idx[0], i = rec.idx[2];
+        const PfSide side = (PfSide) rec.idx[1];
+        const double previous = rec.val[1], a = rec.val[2];
+        CHECK(pf_finite(previous) && pf_ws_row_live(f->ws, i));
+        CHECK(pf_ws_coef(f->ws, i, j) == a);
+        const double v = pf_implied_bound(f->ws, i, j, a, side);
+        CHECK(side == PF_UPPER ? pf_le(v, previous, &f->ws->nm)
+                               : pf_ge(v, previous, &f->ws->nm));
+    }
+    return 0;
+}
+
+/* The plan names columns; the primitive proves what it relaxes. A wrong plan is
+ * refused, with nothing changed:
+ *   r0: x0 + x1 <= 1,  r1: x2 + x3 <= 10,  r2: x3 - x0 <= 1,
+ *   x0, x1 in [0, 1],  x2 in [0, 5],  x3 in [2, 2].
+ * r1 implies x2 <= 8, not x2 <= 5; r2 implies x3 <= 2, but x3 is fixed and keeps its
+ * bounds; -1 and 4 are no columns. */
+static int relax_refused(void)
+{
+    Fixture f;
+    const double A[] = {1, 1, 0, 0, 0, 0, 1, 1, -1, 0, 0, 1};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY}, ru[] = {1, 10, 1};
+    const double cl[] = {0, 0, 0, 2}, cu[] = {1, 1, 5, 2}, c[] = {0, 0, 0, 0};
+    test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    const int32_t wrong[] = {2, 3, -1, 4, 2};
+    CHECK(pf_relax_bounds(f.ws, 5, wrong) == PF_REJECTED);
+    CHECK(f.tape.count == 0 && f.ws->col_hi[2] == 5.0);
+    CHECK(f.ws->col_lo[3] == 2.0 && f.ws->col_hi[3] == 2.0);
+    close_fixture(&f);
+    return 0;
+}
+
+/* Chains, along which the order of the plan decides what goes:
+ *   r0: x0 - x1 <= 0,  r1: x1 - x2 <= 0,  r2: x2 - x3 <= 0,  x in [0, 1].
+ * In increasing order: x0 <= 1 goes through r0, which reads x1 <= 1, so that x1 <= 1
+ * stays although r1 implies it; x1 >= 0 goes through r0 (x0 >= 0 stays); x2 >= 0,
+ * which r1 implied through x1 >= 0, has lost its proof; x2 <= 1 and x3 >= 0 go
+ * through r2, which reads x3 <= 1 and x2 >= 0. Starting from x1, both its bounds go
+ * (through r1 and r0), which takes the proofs of x0 <= 1 and x2 >= 0 and keeps x2 <=
+ * 1 and x0 >= 0, which they read; x3 >= 0 goes through r2. */
+static int relax_chain(void)
+{
+    Fixture f;
+    const double A[] = {1, -1, 0, 0, 0, 1, -1, 0, 0, 0, 1, -1};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY}, ru[] = {0, 0, 0};
+    const double cl[] = {0, 0, 0, 0}, cu[] = {1, 1, 1, 1}, c[] = {0, 0, 0, 0};
+    const double inf = INFINITY;
+    test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    const int32_t up[] = {0, 1, 2, 3};
+    CHECK(pf_relax_bounds(f.ws, 4, up) == PF_OK && pf_ws_check(f.ws));
+    const double lo_up[] = {0, -inf, 0, -inf}, hi_up[] = {inf, 1, inf, 1};
+    for (int32_t j = 0; j < 4; ++j)
+        CHECK(f.ws->col_lo[j] == lo_up[j] && f.ws->col_hi[j] == hi_up[j]);
+    CHECK(f.tape.count == 4 && proofs_hold(&f, 0) == 0);
+    CHECK(proof_of(&f, 0) == 0 && proof_of(&f, 1) == 0);
+    CHECK(proof_of(&f, 2) == 2 && proof_of(&f, 3) == 2);
+    /* What is left has no proof: a second batch relaxes nothing. */
+    CHECK(pf_relax_bounds(f.ws, 4, up) == PF_REJECTED && f.tape.count == 4);
+    close_fixture(&f);
+    test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
+    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    const int32_t from_x1[] = {1, 0, 2, 3};
+    CHECK(pf_relax_bounds(f.ws, 4, from_x1) == PF_OK && pf_ws_check(f.ws));
+    const double lo_x1[] = {0, -inf, 0, -inf}, hi_x1[] = {1, inf, 1, 1};
+    for (int32_t j = 0; j < 4; ++j)
+        CHECK(f.ws->col_lo[j] == lo_x1[j] && f.ws->col_hi[j] == hi_x1[j]);
+    CHECK(f.tape.count == 3 && proofs_hold(&f, 0) == 0);
+    CHECK(proof_of(&f, 0) == 1 && proof_of(&f, 1) == 0 && proof_of(&f, 2) == 2);
+    close_fixture(&f);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -635,5 +721,7 @@ int main(void)
     RUN(relax_needed, failures);
     RUN(relax_shortest_first, failures);
     RUN(relax_recovery, failures);
+    RUN(relax_refused, failures);
+    RUN(relax_chain, failures);
     return failures != 0;
 }

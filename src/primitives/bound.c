@@ -43,6 +43,8 @@
 
 #include "primitives.h"
 
+#include <stdlib.h>
+
 /* The proof of a bound: row `row` of A, or of G when `affine`, in which x_j has the
  * coefficient a. */
 typedef struct
@@ -74,6 +76,22 @@ static bool read_proof(const PfWorkspace *ws, int32_t code, int32_t j, Proof *p)
 static bool implies(double implied, double bound, PfSide side, const PfNumerics *nm)
 {
     return side == PF_UPPER ? pf_le(implied, bound, nm) : pf_ge(implied, bound, nm);
+}
+
+/* Records bound(j, side, value) with its proof code and coefficient, and, when
+ * tightening, the snapshot of the proof row; then sets the bound. */
+static void commit(PfWorkspace *ws, int32_t j, PfSide side, double value,
+                   double current, int32_t proof, double a, bool tighter,
+                   int32_t snapshot)
+{
+    PfTape *tape = ws->tape;
+    pf_tape_begin(tape, PF_REC_BOUND);
+    pf_tape_push(tape, j, value);
+    pf_tape_push(tape, (int32_t) side, current);
+    pf_tape_push(tape, proof, a);
+    if (tighter) pf_tape_push(tape, snapshot, 0.0);
+    pf_tape_end(tape);
+    pf_ws_set_bound(ws, j, side, value);
 }
 
 /* Whether the proof row meets the side that bounds x_j on `side`, at the row's
@@ -112,18 +130,188 @@ PfStatus pf_bound(PfWorkspace *ws, int32_t j, PfSide side, double value,
         if (!pf_eq(value, other, &ws->nm)) return PF_REJECTED;
         value = other;
     }
-    PfTape *tape = ws->tape;
     const int32_t snapshot = !tighter   ? -1
                              : p.affine ? pf_snapshot_affine_row(ws, p.row)
                                         : pf_snapshot_row(ws, p.row);
-    pf_tape_begin(tape, PF_REC_BOUND);
-    pf_tape_push(tape, j, value);
-    pf_tape_push(tape, (int32_t) side, current);
-    pf_tape_push(tape, p.affine ? pf_affine_proof(ws->g_coord[p.row]) : proof, p.a);
-    if (tighter) pf_tape_push(tape, snapshot, 0.0);
-    pf_tape_end(tape);
-    pf_ws_set_bound(ws, j, side, value);
+    commit(ws, j, side, value, current,
+           p.affine ? pf_affine_proof(ws->g_coord[p.row]) : proof, p.a, tighter,
+           snapshot);
     return PF_OK;
+}
+
+/* ---- Relaxations in a batch --------------------------------------------- */
+
+/* pf_relax_bounds proves and commits; the caller only orders the columns. Each
+ * relaxation is checked as pf_bound checks one, against the workspace as the
+ * relaxations before it left it, and recorded as pf_bound records it. The batch adds
+ * what one step cannot see: the bounds that its proofs read stay, so that each
+ * relaxed bound is implied by one row over bounds of the reduced problem and
+ * tolerances do not compound along chains (design §8). */
+
+/* Bit of a side in the needed masks. */
+static uint8_t side_bit(PfSide side)
+{
+    return (uint8_t) (1u << side);
+}
+
+typedef struct
+{
+    PfWorkspace *ws;
+    uint8_t *needed; /* [n]: sides whose bound a relaxation of the batch read */
+    /* [2m]: per row and activity (0 least, 1 greatest) that proofs read: 1 + the
+     * column of the first proof, whose own bound it did not read; -1 once the
+     * bounds of all its columns are read; 0 before any proof. */
+    int32_t *proved;
+} Batch;
+
+/* A row of x_j that implies a bound: the shortest, then the lowest. */
+typedef struct
+{
+    int32_t row; /* -1: none */
+    int64_t len;
+    double a; /* the coefficient of x_j in the row */
+} Candidate;
+
+/* The bound of x_j that row i implies on `side`, read through the row's box part
+ * alone: infinite unless every infinite contribution to the activity it reads is
+ * x_j's own; or, with `extent`, through its extent (design §6.8): infinite unless
+ * those contributions, x_j's aside, are the row's cone entries, each slice supported
+ * that way. Where finite, pf_line_implied_bound's value, bit for bit. */
+static double implied(const PfWorkspace *ws, int32_t i, int32_t j, double a,
+                      PfSide side, bool extent)
+{
+    const bool from_hi = (side == PF_UPPER) == (a > 0.0); /* least activity */
+    const double row_side = from_hi ? ws->row_hi[i] : ws->row_lo[i];
+    const PfContribution own =
+        pf_contribution(a, ws->col_lo[j], ws->col_hi[j], ws->col_tag[j]);
+    const PfActivity *act = &ws->act[i];
+    const int32_t others =
+        from_hi ? act->inf_min - own.min_inf : act->inf_max - own.max_inf;
+    if (!pf_finite(row_side) || (others > 0) != extent ||
+        (extent &&
+         !pf_support_covers(ws, false, i, others, from_hi ? PF_LOWER : PF_UPPER)))
+        return side == PF_UPPER ? PF_INF : -PF_INF;
+    const double rest = from_hi ? act->min - (own.min_inf ? 0.0 : own.min)
+                                : act->max - (own.max_inf ? 0.0 : own.max);
+    return (row_side - rest) / a;
+}
+
+/* For each side of x_j in `wanted`, the shortest row of two entries or more that
+ * implies its bound in the workspace as it is, the lowest on ties: pf_bound's check,
+ * made on every row that could be the proof. First through box parts, then, in a
+ * workspace with direct cones, through extents, under the same order, so that a
+ * row's slices are asked about only when the row could be the proof. One scan
+ * serves both sides: relaxing one bound of x_j leaves what its rows imply for the
+ * other unchanged, since x_j is taken out of the activities, up to the rounding of
+ * an activity recomputed exactly (relax). */
+static void search(const PfWorkspace *ws, int32_t j, const bool wanted[2],
+                   Candidate best[2])
+{
+    const double bound[2] = {ws->col_lo[j], ws->col_hi[j]};
+    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const double *vals = pf_matrix_vals(&ws->AT, j);
+    const int64_t len_j = pf_ws_col_len(ws, j);
+    best[PF_LOWER].row = best[PF_UPPER].row = -1;
+    for (int pass = 0; pass < (ws->support ? 2 : 1); ++pass)
+        for (int64_t k = 0; k < len_j; ++k)
+        {
+            const int32_t i = rows[k];
+            const int64_t len = pf_ws_row_len(ws, i);
+            for (int s = PF_LOWER; s <= PF_UPPER && len >= 2; ++s)
+            {
+                if (!wanted[s] ||
+                    (best[s].row >= 0 &&
+                     (len > best[s].len || (len == best[s].len && i > best[s].row))))
+                    continue;
+                const double v = implied(ws, i, j, vals[k], (PfSide) s, pass > 0);
+                if (implies(v, bound[s], (PfSide) s, &ws->nm))
+                    best[s] = (Candidate){i, len, vals[k]};
+            }
+        }
+}
+
+/* Marks as needed the bound of column k that an activity of a row reads: the least
+ * activity reads the lower bound of a positive entry. */
+static void need(Batch *b, int32_t k, double a, bool least)
+{
+    b->needed[k] |= side_bit((a > 0.0) == least ? PF_LOWER : PF_UPPER);
+}
+
+/* Row i proved a bound of x_j through one activity, which reads the bounds of the
+ * row's other columns. Marking them all at the first proof and the first column at
+ * the second keeps the cost per row linear. */
+static void hold(Batch *b, int32_t i, int32_t j, bool least)
+{
+    int32_t *state = &b->proved[2 * (int64_t) i + (least ? 0 : 1)];
+    const PfWorkspace *ws = b->ws;
+    if (*state == 0)
+    {
+        const int32_t *cols = pf_matrix_cols(&ws->A, i);
+        const double *vals = pf_matrix_vals(&ws->A, i);
+        for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
+            if (cols[k] != j) need(b, cols[k], vals[k], least);
+        *state = j + 1;
+    }
+    else if (*state > 0 && *state - 1 != j)
+    {
+        const int32_t first = *state - 1;
+        need(b, first, pf_ws_coef(ws, i, first), least);
+        *state = -1;
+    }
+}
+
+/* Relaxes the bound of x_j on `side` that row c->row implies, and records it as
+ * pf_bound records a relaxation. The search checked the proof against the workspace
+ * as it is unless the column's other bound went since (`checked` false): the
+ * activities of the column's rows then changed, and may have been recomputed
+ * exactly, so the proof is checked again, as pf_bound checks one. */
+static bool relax(Batch *b, int32_t j, PfSide side, const Candidate *c, bool checked)
+{
+    PfWorkspace *ws = b->ws;
+    const double current = side == PF_LOWER ? ws->col_lo[j] : ws->col_hi[j];
+    if (!checked && !implies(pf_line_implied_bound(ws, false, c->row, j, c->a, side),
+                             current, side, &ws->nm))
+        return false;
+    commit(ws, j, side, side == PF_UPPER ? PF_INF : -PF_INF, current, c->row, c->a,
+           false, -1);
+    hold(b, c->row, j, (side == PF_UPPER) == (c->a > 0.0));
+    return true;
+}
+
+PfStatus pf_relax_bounds(PfWorkspace *ws, int64_t count, const int32_t *cols)
+{
+    const size_t m = (size_t) (ws->m > 0 ? ws->m : 1);
+    const size_t n = (size_t) (ws->n > 0 ? ws->n : 1);
+    Batch b = {ws, calloc(n, 1), calloc(2 * m, sizeof(int32_t))};
+    if (!b.needed || !b.proved)
+    {
+        free(b.needed);
+        free(b.proved);
+        return PF_NO_MEMORY;
+    }
+    int64_t relaxed = 0;
+    for (int64_t k = 0; k < count; ++k)
+    {
+        const int32_t j = cols[k];
+        if (j < 0 || j >= ws->n || !pf_ws_col_live(ws, j) ||
+            (ws->col_tag[j] & PF_COL_IN_CONE) ||
+            pf_closed(ws->col_lo[j], ws->col_hi[j], &ws->nm))
+            continue;
+        const bool wanted[2] = {
+            pf_finite(ws->col_lo[j]) && !(b.needed[j] & side_bit(PF_LOWER)),
+            pf_finite(ws->col_hi[j]) && !(b.needed[j] & side_bit(PF_UPPER))};
+        if (!wanted[PF_LOWER] && !wanted[PF_UPPER]) continue;
+        Candidate best[2];
+        search(ws, j, wanted, best);
+        const bool upper =
+            best[PF_UPPER].row >= 0 && relax(&b, j, PF_UPPER, &best[PF_UPPER], true);
+        const bool lower = best[PF_LOWER].row >= 0 &&
+                           relax(&b, j, PF_LOWER, &best[PF_LOWER], !upper);
+        relaxed += upper + lower;
+    }
+    free(b.needed);
+    free(b.proved);
+    return relaxed > 0 ? PF_OK : PF_REJECTED;
 }
 
 /* ---- Inverse ------------------------------------------------------------ */
