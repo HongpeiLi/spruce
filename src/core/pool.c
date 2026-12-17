@@ -278,6 +278,11 @@ void pf_pool_set_grain(PfPool *pool, int64_t grain)
     if (pool) pool->grain = grain > 1 ? grain : 1;
 }
 
+int64_t pf_pool_grain(const PfPool *pool)
+{
+    return pool ? pool->grain : DEFAULT_GRAIN;
+}
+
 /* ---- Loops over ranges -------------------------------------------------- */
 
 int64_t pf_pool_starts(const void *starts, int64_t i)
@@ -358,6 +363,120 @@ int64_t pf_pool_offsets(int64_t *counts, int32_t parts)
         total += count;
     }
     return total;
+}
+
+/* ---- Sorting ------------------------------------------------------------ */
+
+#define DIGITS 256
+
+typedef struct
+{
+    const char *from;
+    char *to;
+    size_t size, key;
+    int shift;
+    uint32_t first;                      /* the key of the first item */
+    uint32_t differ[PF_POOL_MOST_PARTS]; /* per part: the bits its keys change */
+    int64_t *count;                      /* [parts][DIGITS]: then where each goes */
+} Sort;
+
+static inline uint32_t key_at(const char *item, size_t key)
+{
+    uint32_t k;
+    memcpy(&k, item + key, sizeof(k));
+    return k;
+}
+
+static void sort_differ(void *context, int64_t begin, int64_t end, int32_t part,
+                        int32_t worker)
+{
+    (void) worker;
+    Sort *s = context;
+    uint32_t differ = 0;
+    for (int64_t k = begin; k < end; ++k)
+        differ |= key_at(s->from + (size_t) k * s->size, s->key) ^ s->first;
+    s->differ[part] = differ;
+}
+
+static void sort_count(void *context, int64_t begin, int64_t end, int32_t part,
+                       int32_t worker)
+{
+    (void) worker;
+    const Sort *s = context;
+    int64_t *count = s->count + (int64_t) part * DIGITS;
+    memset(count, 0, DIGITS * sizeof(int64_t));
+    for (int64_t k = begin; k < end; ++k)
+        ++count[(key_at(s->from + (size_t) k * s->size, s->key) >> s->shift) & 0xff];
+}
+
+/* A part's items to their places, in order, the size known to the compiler. */
+static inline void place(const Sort *s, int64_t begin, int64_t end, int64_t *at,
+                         size_t size)
+{
+    for (int64_t k = begin; k < end; ++k)
+    {
+        const char *item = s->from + (size_t) k * size;
+        const uint32_t digit = (key_at(item, s->key) >> s->shift) & 0xff;
+        memcpy(s->to + (size_t) at[digit]++ * size, item, size);
+    }
+}
+
+static void sort_place(void *context, int64_t begin, int64_t end, int32_t part,
+                       int32_t worker)
+{
+    (void) worker;
+    const Sort *s = context;
+    int64_t *at = s->count + (int64_t) part * DIGITS;
+    if (s->size == 8)
+        place(s, begin, end, at, 8);
+    else if (s->size == 16)
+        place(s, begin, end, at, 16);
+    else
+        place(s, begin, end, at, s->size);
+}
+
+void *pf_pool_sort(PfPool *pool, void *items, void *scratch, int64_t count,
+                   size_t size, size_t key)
+{
+    if (count < 2) return items;
+    PfRanges ranges;
+    pf_pool_ranges(pool, &ranges, count, NULL, NULL, 0);
+    Sort *s = malloc(sizeof(Sort));
+    int64_t *counts = malloc((size_t) ranges.parts * DIGITS * sizeof(int64_t));
+    if (!s || !counts)
+    {
+        free(s);
+        free(counts);
+        return NULL;
+    }
+    *s = (Sort){.from = items, .to = scratch, .size = size, .key = key};
+    s->count = counts;
+    s->first = key_at(items, key);
+    pf_pool_for(pool, &ranges, sort_differ, s);
+    uint32_t differ = 0;
+    for (int32_t p = 0; p < ranges.parts; ++p) differ |= s->differ[p];
+    for (s->shift = 0; s->shift < 32; s->shift += 8)
+    {
+        if (((differ >> s->shift) & 0xff) == 0) continue;
+        pf_pool_for(pool, &ranges, sort_count, s);
+        /* digit by digit, part by part: where each part's items of a digit go */
+        int64_t at = 0;
+        for (int d = 0; d < DIGITS; ++d)
+            for (int32_t p = 0; p < ranges.parts; ++p)
+            {
+                const int64_t here = counts[(int64_t) p * DIGITS + d];
+                counts[(int64_t) p * DIGITS + d] = at;
+                at += here;
+            }
+        pf_pool_for(pool, &ranges, sort_place, s);
+        const char *swap = s->from;
+        s->from = s->to;
+        s->to = (char *) swap;
+    }
+    void *sorted = (void *) s->from;
+    free(counts);
+    free(s);
+    return sorted;
 }
 
 /* ---- Helpers ------------------------------------------------------------ */

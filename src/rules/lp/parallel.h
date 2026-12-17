@@ -50,7 +50,8 @@ PfStatus pf_parallel_groups(const PfMatrix *M, const double *extra,
  * run with an eligible candidate hashes every eligible line, a later one its
  * candidates only, which are all the lines whose entries (or extra coefficient, or
  * eligibility) changed since, and compares only the lines that share a candidate's
- * hash. */
+ * hash. On the workspace's pool, many lines are hashed and the index sorted in
+ * parts, with the same result (parallel_rows.c). */
 PfStatus pf_parallel_find(const PfWorkspace *ws, const PfMatrix *M,
                           const double *extra, const int32_t *candidates,
                           int64_t count,

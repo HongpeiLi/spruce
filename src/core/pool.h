@@ -54,6 +54,11 @@ int32_t pf_pool_workers(const PfPool *pool);
  * workers allow. */
 void pf_pool_set_grain(PfPool *pool, int64_t grain);
 
+/* The pool's grain; the default for NULL. Work a loop takes a piece at a time (a
+ * window of a rule's list) is sized by it, so that the tests' grain of 1 cuts it as
+ * finely as it cuts loops. */
+int64_t pf_pool_grain(const PfPool *pool);
+
 /* ---- Runs --------------------------------------------------------------- */
 
 /* Part `part` of a run, on worker `worker` (0 the caller). */
@@ -104,6 +109,19 @@ void pf_pool_for(PfPool *pool, const PfRanges *ranges, PfPoolBody body,
  * first in the parts' results put together in the order of the parts; returns their
  * number. */
 int64_t pf_pool_offsets(int64_t *counts, int32_t parts);
+
+/* ---- Sorting ------------------------------------------------------------ */
+
+/* Sorts `count` items of `size` bytes (8 and 16 the fastest) by the uint32_t at
+ * byte `key` of each, stably, in parts on the pool: a radix sort over bytes, between
+ * `items` and `scratch` (room for `count` items), whose passes count the bytes of
+ * each part's range and place the part's items after those of the parts before it,
+ * digit by digit; a byte that every key shares costs no pass. The result is the
+ * stable order, whatever the parts; it lies in the array returned, `items` or
+ * `scratch`, and the other holds what it holds. NULL when memory runs out, the items
+ * as they were. */
+void *pf_pool_sort(PfPool *pool, void *items, void *scratch, int64_t count,
+                   size_t size, size_t key);
 
 /* ---- Helpers ------------------------------------------------------------ */
 

@@ -395,6 +395,87 @@ static int helpers(void)
     return 0;
 }
 
+/* ---- Sorting ------------------------------------------------------------ */
+
+typedef struct
+{
+    uint32_t key;
+    int32_t index;
+} Ref;
+
+static int by_ref(const void *x, const void *y)
+{
+    const Ref *a = x, *b = y;
+    if (a->key != b->key) return a->key < b->key ? -1 : 1;
+    return (a->index > b->index) - (a->index < b->index);
+}
+
+static uint64_t sort_random(uint64_t *state)
+{
+    *state = *state * 6364136223846793005ull + 1442695040888963407ull;
+    return *state >> 33;
+}
+
+/* pf_pool_sort gives the stable order, item for item, at 1 to 8 threads with loops
+ * cut finely, coarsely and by default: items of 8, 12 and 16 bytes, the key at the
+ * front or behind, keys of every byte, keys that share bytes, all equal keys, and
+ * empty and short arrays. */
+static int sorts(void)
+{
+    const int64_t counts[] = {0, 1, 2, 3, 100, 5000, 70001};
+    const size_t sizes[] = {8, 12, 16};
+    uint64_t state = 0x9e3779b97f4a7c15ull;
+    for (int threads = 1; threads <= 8; ++threads)
+        for (int g = 0; g < 3; ++g)
+        {
+            PfPool *pool;
+            CHECK(pf_pool_create(&pool, threads) == PF_OK);
+            const int64_t grains[] = {1, 64, 32768};
+            pf_pool_set_grain(pool, grains[g]);
+            CHECK(pf_pool_grain(pool) == (pool ? grains[g] : 32768));
+            for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); ++c)
+                for (size_t z = 0; z < 3; ++z)
+                    for (int kind = 0; kind < 4; ++kind)
+                    {
+                        const int64_t n = counts[c];
+                        const size_t size = sizes[z], key = kind % 2 ? size - 4 : 0;
+                        char *items = malloc((size_t) (n > 0 ? n : 1) * size);
+                        char *scratch = malloc((size_t) (n > 0 ? n : 1) * size);
+                        char *expected = malloc((size_t) (n > 0 ? n : 1) * size);
+                        Ref *ref = malloc((size_t) (n > 0 ? n : 1) * sizeof(Ref));
+                        CHECK(items && scratch && expected && ref);
+                        for (int64_t k = 0; k < n; ++k)
+                        {
+                            for (size_t b = 0; b < size; ++b)
+                                items[(size_t) k * size + b] =
+                                    (char) sort_random(&state);
+                            uint32_t v = (uint32_t) sort_random(&state);
+                            if (kind == 1)
+                                v = (uint32_t) (v % 7) << 12 | 0x5a00005au;
+                            if (kind == 2) v = 77;
+                            if (kind == 3) v = (uint32_t) (v % 1000) * 0x01010101u;
+                            memcpy(items + (size_t) k * size + key, &v, 4);
+                            ref[k] = (Ref){v, (int32_t) k};
+                        }
+                        qsort(ref, (size_t) n, sizeof(Ref), by_ref);
+                        for (int64_t k = 0; k < n; ++k)
+                            memcpy(expected + (size_t) k * size,
+                                   items + (size_t) ref[k].index * size, size);
+                        const char *sorted =
+                            pf_pool_sort(pool, items, scratch, n, size, key);
+                        CHECK(sorted == items || (n >= 2 && sorted == scratch));
+                        CHECK(n == 0 ||
+                              memcmp(sorted, expected, (size_t) n * size) == 0);
+                        free(items);
+                        free(scratch);
+                        free(expected);
+                        free(ref);
+                    }
+            pf_pool_destroy(pool);
+        }
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -405,5 +486,6 @@ int main(void)
     RUN(nested, failures);
     RUN(empty_ranges, failures);
     RUN(helpers, failures);
+    RUN(sorts, failures);
     return failures != 0;
 }
