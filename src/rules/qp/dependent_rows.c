@@ -122,68 +122,98 @@ static void *zeros(int64_t count, size_t size)
 
 /* ---- A set of integers --------------------------------------------------- */
 
-/* A subset of [0, size), size <= 2^31, that gives up its members in increasing
- * order: bit k of level 0 says whether k is in it, bit w of level l + 1 whether word
- * w of level l has a bit. The last level is one word, so that inserting a member,
- * or finding and removing the first, reads one word per level, at most 6. */
+/* A subset of [0, size), 1 <= size <= 2^31, that gives up its members in
+ * increasing order: bit k of level 0 says whether k is in it, bit w of level l + 1
+ * whether word w of level l has a bit. The last level is one word, so that inserting
+ * a member, or finding and removing the first, reads one word per level, at most 6.
+ * The levels lie one after another in `word`, level 0 first, and level l has
+ * ceil(size / 64^(l + 1)) words: a walk computes their places from the size, and a
+ * set copied into a loop's locals is four registers (the hot loops, below). */
 typedef struct
 {
-    uint64_t *level[6];
-    int levels;
+    uint64_t *word;
+    int64_t top; /* the place of the last level's word */
+    int32_t size, levels;
 } Set;
+
+static inline int64_t level_words(int32_t size, int32_t l)
+{
+    return (((int64_t) size - 1) >> (6 * (l + 1))) + 1;
+}
 
 static bool set_create(Set *s, int32_t size)
 {
-    int64_t words = size;
+    s->size = size > 0 ? size : 1;
+    s->levels = 0;
+    int64_t total = 0, words;
     do
     {
-        words = (words + 63) / 64;
-        s->level[s->levels] = zeros(words, sizeof(uint64_t));
-        if (!s->level[s->levels++]) return false;
+        words = level_words(s->size, s->levels++);
+        total += words;
     } while (words > 1);
-    return true;
+    s->top = total - 1;
+    s->word = zeros(total, sizeof(uint64_t));
+    return s->word != NULL;
 }
 
 static void set_free(Set *s)
 {
-    for (int l = 0; l < s->levels; ++l) free(s->level[l]);
+    free(s->word);
 }
 
 static inline void set_insert(Set *s, int32_t k)
 {
-    for (int l = 0; l < s->levels; ++l, k >>= 6)
+    uint64_t *level = s->word;
+    for (int32_t l = 0; l < s->levels; ++l, k >>= 6)
     {
-        uint64_t *word = &s->level[l][k >> 6];
+        uint64_t *word = &level[k >> 6];
         const uint64_t before = *word;
         *word = before | (uint64_t) 1 << (k & 63);
         if (before) return; /* the levels above have it */
+        level += level_words(s->size, l);
     }
 }
 
-/* The place of the lowest bit of a word that has one: its isolated bit times a de
- * Bruijn sequence has a different six leading bits for each place. */
+/* The place of the lowest bit of a word that has one: a count of trailing zeros,
+ * or, without one, its isolated bit times a de Bruijn sequence, which has a
+ * different six leading bits for each place. */
 static inline int32_t lowest_bit(uint64_t word)
 {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll(word);
+#else
     static const uint8_t place[64] = {
         0,  1,  2,  53, 3,  7,  54, 27, 4,  38, 41, 8,  34, 55, 48, 28,
         62, 5,  39, 46, 44, 42, 22, 9,  24, 35, 59, 56, 49, 18, 29, 11,
         63, 52, 6,  26, 37, 40, 33, 47, 61, 45, 43, 21, 23, 58, 17, 10,
         51, 25, 36, 32, 60, 20, 57, 16, 50, 31, 19, 15, 30, 14, 13, 12};
     return place[(word & (~word + 1)) * 0x022FDD63CC95386Dull >> 58];
+#endif
 }
 
 static inline bool set_empty(const Set *s)
 {
-    return s->level[s->levels - 1][0] == 0;
+    return s->word[s->top] == 0;
 }
 
-/* Removes the first member of a set that has one. */
+/* Removes the first member of a set that has one: down the levels from the last,
+ * then up from level 0, clearing bits while their words empty. */
 static inline int32_t set_pop(Set *s)
 {
     int32_t k = 0;
-    for (int l = s->levels - 1; l >= 0; --l) k = k << 6 | lowest_bit(s->level[l][k]);
+    int64_t at = s->top;
+    for (int32_t l = s->levels - 1;; --l)
+    {
+        k = k << 6 | lowest_bit(s->word[at + k]);
+        if (l == 0) break;
+        at -= level_words(s->size, l - 1);
+    }
+    uint64_t *level = s->word;
     for (int32_t l = 0, w = k; l < s->levels; ++l, w >>= 6)
-        if (s->level[l][w >> 6] &= ~((uint64_t) 1 << (w & 63))) break;
+    {
+        if (level[w >> 6] &= ~((uint64_t) 1 << (w & 63))) break;
+        level += level_words(s->size, l);
+    }
     return k;
 }
 
@@ -215,7 +245,8 @@ static bool equality(const PfWorkspace *ws, int32_t i)
 static bool private_column(const PfWorkspace *ws, const int32_t *count, int32_t i)
 {
     const int32_t *cols = pf_matrix_cols(&ws->A, i);
-    for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
+    const int64_t len = pf_ws_row_len(ws, i);
+    for (int64_t k = 0; k < len; ++k)
         if (count[cols[k]] == 1) return true;
     return false;
 }
@@ -246,7 +277,8 @@ static int32_t peel(const PfWorkspace *ws, int32_t *row, int32_t rows,
         {
             const int32_t r = stack[--top];
             const int32_t *cols = pf_matrix_cols(&ws->A, r);
-            for (int64_t k = 0; k < pf_ws_row_len(ws, r); ++k)
+            const int64_t len = pf_ws_row_len(ws, r);
+            for (int64_t k = 0; k < len; ++k)
             {
                 const int32_t j = cols[k];
                 held[j] ^= r;
@@ -279,35 +311,41 @@ static bool copy(const PfWorkspace *ws, const int32_t *row, int32_t rows,
     s->holder = malloc(sizeof(int32_t) * (size_t) entries);
     if (!s->start || !s->col || !s->val || !s->column || !s->holder) return false;
     int64_t q = 0;
+    int32_t n = 0;
+    int32_t *const column = s->column, *const col = s->col;
+    double *const val = s->val;
     s->start[0] = 0;
     for (int32_t r = 0; r < rows; ++r)
     {
         const int32_t *cols = pf_matrix_cols(&ws->A, row[r]);
         const double *vals = pf_matrix_vals(&ws->A, row[r]);
-        for (int64_t k = 0; k < pf_ws_row_len(ws, row[r]); ++k, ++q)
+        const int64_t len = pf_ws_row_len(ws, row[r]);
+        for (int64_t k = 0; k < len; ++k, ++q)
         {
             /* place[j] is the number of column j once column[place[j]] is j. */
             const int32_t j = cols[k];
-            if (place[j] >= s->n || s->column[place[j]] != j)
+            if (place[j] >= n || column[place[j]] != j)
             {
-                place[j] = s->n;
-                s->column[s->n++] = j;
+                place[j] = n;
+                column[n++] = j;
             }
-            s->col[q] = place[j];
-            s->val[q] = vals[k];
+            col[q] = place[j];
+            val[q] = vals[k];
         }
         s->start[r + 1] = q;
     }
+    s->n = n;
     /* held[c + 1] goes from the first place of column c to the end of its rows. */
     s->held = malloc(sizeof(int64_t) * (size_t) (s->n + 1));
     if (!s->held) return false;
-    s->held[0] = 0;
+    int64_t *const held = s->held;
+    const int64_t *const start = s->start;
+    int32_t *const holder = s->holder;
+    held[0] = 0;
     int64_t first = 0;
-    for (int32_t c = 0; c < s->n; first += count[s->column[c++]])
-        s->held[c + 1] = first;
+    for (int32_t c = 0; c < n; first += count[column[c++]]) held[c + 1] = first;
     for (int32_t r = 0; r < rows; ++r)
-        for (q = s->start[r]; q < s->start[r + 1]; ++q)
-            s->holder[s->held[s->col[q] + 1]++] = r;
+        for (q = start[r]; q < start[r + 1]; ++q) holder[held[col[q] + 1]++] = r;
     return true;
 }
 
@@ -323,12 +361,15 @@ static bool remaining(const PfWorkspace *ws, Remaining *s)
     s->row = malloc(sizeof(int32_t) * (size_t) (ws->m > 0 ? ws->m : 1));
     bool ok = count && held && peeled && s->row;
     int32_t rows = 0;
-    for (int32_t i = 0; ok && i < ws->m; ++i)
+    int32_t *const row = s->row;
+    const int32_t m = ok ? ws->m : 0;
+    for (int32_t i = 0; i < m; ++i)
     {
         if (!equality(ws, i)) continue;
-        s->row[rows++] = i;
+        row[rows++] = i;
         const int32_t *cols = pf_matrix_cols(&ws->A, i);
-        for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
+        const int64_t len = pf_ws_row_len(ws, i);
+        for (int64_t k = 0; k < len; ++k)
         {
             ++count[cols[k]];
             held[cols[k]] ^= i;
@@ -518,124 +559,180 @@ static void elimination_free(Elimination *e)
     pf_dbl_free(&e->proof_weight);
 }
 
+/* The hot loops. A loop over terms that kept a counter, a pointer or a size in
+ * memory, in a struct reached through a pointer or spilled to the stack, would read
+ * it back after each store, since a store of a term may alias it in C (a bool, or an
+ * int64_t beside a uint64_t); and the compiler reads two such words with one pair
+ * access, which in some placements of the stack straddles a page boundary (design
+ * §12.8): ns1456591 then ran this rule 5.7 times slower (§17 M5 acceptance). The
+ * loops below therefore copy what they keep into locals, whose addresses are not
+ * taken, and write them back after; a vector they fill is reserved first, for the
+ * most it can take. */
+
 /* Adds a term to column c of the row being reduced; the basis row of a pivot column
  * becomes pending. */
-static inline void add(Elimination *e, int32_t c, double term)
+static inline void add(Column *column, int32_t *touched, int64_t *n_touched,
+                       Set *pending, int32_t c, double term)
 {
-    Column *p = &e->column[c];
+    Column *p = &column[c];
     if (!p->touched)
     {
         p->touched = true;
-        e->touched[e->n_touched++] = c;
-        if (p->pivot_of >= 0) set_insert(&e->pending, p->pivot_of);
+        touched[(*n_touched)++] = c;
+        if (p->pivot_of >= 0) set_insert(pending, p->pivot_of);
     }
     p->value += term;
     p->magnitude += fabs(term);
 }
 
-static inline void clear(Elimination *e, int32_t c)
+static inline void clear(Column *column, int32_t c)
 {
-    e->column[c].value = e->column[c].magnitude = 0.0;
-    e->column[c].touched = false;
+    column[c].value = column[c].magnitude = 0.0;
+    column[c].touched = false;
 }
 
 /* Reduces row r, which no longer counts as a row to come, against the basis,
  * recording its eliminations after those of the basis, and leaves the remainder in
  * the columns touched. Returns the largest coefficient of the remainder; *largest
- * is that of the row. */
+ * is that of the row. Each basis row eliminates at most once: its pivot column is
+ * touched once. */
 static double reduce(Elimination *e, int32_t r, double *largest)
 {
     const Remaining *s = e->s;
-    const double cancellation = e->ws->nm.cancellation;
     Basis *b = &e->basis;
     *largest = 0.0;
-    for (int64_t q = s->start[r]; q < s->start[r + 1]; ++q)
+    if (pf_int_reserve(&b->by, b->by.count + b->count) != PF_OK ||
+        pf_dbl_reserve(&b->factor, b->factor.count + b->count) != PF_OK)
     {
-        e->column[s->col[q]].rows -= LATER_WEIGHT;
-        add(e, s->col[q], s->val[q]);
-        *largest = pf_max(*largest, fabs(s->val[q]));
+        e->failed = true;
+        return 0.0;
     }
-    e->work += s->start[r + 1] - s->start[r];
-    while (!set_empty(&e->pending))
+    const double cancellation = e->ws->nm.cancellation;
+    Column *const column = e->column;
+    int32_t *const touched = e->touched;
+    const int64_t *const start = s->start;
+    const int32_t *const col = s->col;
+    const double *const val = s->val;
+    const int32_t *const pivot = b->pivot;
+    const int64_t *const entry = b->entry;
+    const int32_t *const basis_col = b->col.data;
+    const double *const basis_val = b->val.data;
+    int32_t *const by = b->by.data;
+    double *const factor = b->factor.data;
+    Set pending = e->pending;
+    int64_t n_touched = e->n_touched, eliminations = b->by.count, work = e->work;
+    double most = 0.0;
+    for (int64_t q = start[r]; q < start[r + 1]; ++q)
     {
-        const int32_t t = set_pop(&e->pending);
-        Column *p = &e->column[b->pivot[t]];
+        column[col[q]].rows -= LATER_WEIGHT;
+        add(column, touched, &n_touched, &pending, col[q], val[q]);
+        most = pf_max(most, fabs(val[q]));
+    }
+    work += start[r + 1] - start[r];
+    while (!set_empty(&pending))
+    {
+        const int32_t t = set_pop(&pending);
+        Column *p = &column[pivot[t]];
         const double f = p->value;
         p->value = 0.0;
         if (fabs(f) <= cancellation * p->magnitude) continue;
-        if (pf_int_push(&b->by, t) != PF_OK || pf_dbl_push(&b->factor, f) != PF_OK)
-            e->failed = true;
-        for (int64_t q = b->entry[t]; q < b->entry[t + 1]; ++q)
-            add(e, b->col.data[q], -f * b->val.data[q]);
-        e->work += b->entry[t + 1] - b->entry[t] + 1;
+        by[eliminations] = t;
+        factor[eliminations++] = f;
+        for (int64_t q = entry[t]; q < entry[t + 1]; ++q)
+            add(column, touched, &n_touched, &pending, basis_col[q],
+                -f * basis_val[q]);
+        work += entry[t + 1] - entry[t] + 1;
     }
     double remainder = 0.0;
     int64_t left = 0;
-    for (int64_t k = 0; k < e->n_touched; ++k)
+    for (int64_t k = 0; k < n_touched; ++k)
     {
-        const int32_t c = e->touched[k];
-        const double v = fabs(e->column[c].value);
-        if (v <= cancellation * e->column[c].magnitude)
-            clear(e, c);
+        const int32_t c = touched[k];
+        const double v = fabs(column[c].value);
+        if (v <= cancellation * column[c].magnitude)
+            clear(column, c);
         else
         {
             remainder = pf_max(remainder, v);
-            e->touched[left++] = c;
+            touched[left++] = c;
         }
     }
-    e->work += e->n_touched;
+    e->work = work + n_touched;
     e->n_touched = left;
+    b->by.count = b->factor.count = eliminations;
+    *largest = most;
     return remainder;
 }
 
 /* Basis row t enters the backward solve with coefficient v. */
-static inline void seed(Elimination *e, int32_t t, double v)
+static inline void seed(Coefficient *g, Set *pending, int32_t m, int32_t t, double v)
 {
-    e->g[t].value += v;
-    e->g[t].magnitude += fabs(v);
-    set_insert(&e->pending, e->s->m - 1 - t);
+    g[t].value += v;
+    g[t].magnitude += fabs(v);
+    set_insert(pending, m - 1 - t);
 }
 
 /* Row r is dependent: the sum of f basis_t over its eliminations. The backward
  * solve writes each basis row with a coefficient in terms of its source row and
- * the basis rows before it, last row first, and proposes the drop. */
+ * the basis rows before it, last row first, and proposes the drop. A basis row is
+ * seeded only by later ones, so each is taken once: the proof has at most as many
+ * rows as the basis. */
 static void propose(Elimination *e, int32_t r)
 {
     const Remaining *s = e->s;
     const Basis *b = &e->basis;
-    for (int64_t q = b->step[b->count]; q < b->by.count; ++q)
-        seed(e, b->by.data[q], b->factor.data[q]);
-    e->proof_row.count = e->proof_weight.count = 0;
-    while (!set_empty(&e->pending))
+    if (pf_int_reserve(&e->proof_row, b->count) != PF_OK ||
+        pf_dbl_reserve(&e->proof_weight, b->count) != PF_OK)
     {
-        const int32_t t = s->m - 1 - set_pop(&e->pending);
-        const Coefficient g = e->g[t];
-        e->g[t] = (Coefficient){0.0, 0.0};
-        if (fabs(g.value) <= e->ws->nm.cancellation * g.magnitude) continue;
-        const double w = g.value * b->scale[t];
-        const int32_t source = b->source[t];
-        if (pf_int_push(&e->proof_row, s->row[source]) != PF_OK ||
-            pf_dbl_push(&e->proof_weight, w) != PF_OK)
-            e->failed = true;
-        for (int64_t q = b->step[t]; q < b->step[t + 1]; ++q)
-            seed(e, b->by.data[q], -w * b->factor.data[q]);
-        e->work +=
-            b->step[t + 1] - b->step[t] + s->start[source + 1] - s->start[source];
+        e->failed = true;
+        return;
     }
-    if (e->failed) return;
-    const PfCombination proof = {(int32_t) e->proof_row.count, e->proof_row.data,
-                                 e->proof_weight.data};
-    pf_plan_drop_row(e->plans, s->row[r], PF_DROP_DEPENDENT, &proof);
+    const double cancellation = e->ws->nm.cancellation;
+    const int32_t m = s->m;
+    const int32_t *const row = s->row;
+    const int64_t *const start = s->start;
+    const int32_t *const source = b->source;
+    const double *const scale = b->scale;
+    const int64_t *const step = b->step;
+    const int32_t *const by = b->by.data;
+    const double *const factor = b->factor.data;
+    Coefficient *const g = e->g;
+    int32_t *const proof_row = e->proof_row.data;
+    double *const proof_weight = e->proof_weight.data;
+    Set pending = e->pending;
+    int64_t proofs = 0, work = e->work;
+    for (int64_t q = step[b->count]; q < b->by.count; ++q)
+        seed(g, &pending, m, by[q], factor[q]);
+    while (!set_empty(&pending))
+    {
+        const int32_t t = m - 1 - set_pop(&pending);
+        const Coefficient c = g[t];
+        g[t] = (Coefficient){0.0, 0.0};
+        if (fabs(c.value) <= cancellation * c.magnitude) continue;
+        const double w = c.value * scale[t];
+        const int32_t from = source[t];
+        proof_row[proofs] = row[from];
+        proof_weight[proofs++] = w;
+        for (int64_t q = step[t]; q < step[t + 1]; ++q)
+            seed(g, &pending, m, by[q], -w * factor[q]);
+        work += step[t + 1] - step[t] + start[from + 1] - start[from];
+    }
+    e->work = work;
+    e->proof_row.count = e->proof_weight.count = proofs;
+    const PfCombination proof = {(int32_t) proofs, proof_row, proof_weight};
+    pf_plan_drop_row(e->plans, row[r], PF_DROP_DEPENDENT, &proof);
 }
 
-/* Whether column c makes a better pivot than column p (-1: none). */
-static bool better(const Elimination *e, int32_t c, int32_t p)
+/* Whether column c makes a better pivot than column p (-1: none); number gives
+ * the workspace's column of each. */
+static inline bool better(const Column *column, const int32_t *number, int32_t c,
+                          int32_t p)
 {
     if (p < 0) return true;
-    const Column *a = &e->column[c], *b = &e->column[p];
+    const Column *a = &column[c], *b = &column[p];
     if (a->rows != b->rows) return a->rows < b->rows;
     const double x = fabs(a->value), y = fabs(b->value);
-    return x > y || (!(x < y) && e->s->column[c] < e->s->column[p]);
+    return x > y || (!(x < y) && number[c] < number[p]);
 }
 
 /* Row r is independent: its remainder joins the basis, scaled to a pivot of 1.
@@ -643,14 +740,18 @@ static bool better(const Elimination *e, int32_t c, int32_t p)
 static bool keep(Elimination *e, int32_t r, double remainder, int64_t limit)
 {
     Basis *b = &e->basis;
-    const int64_t entries = b->col.count + e->n_touched - 1;
+    Column *const column = e->column;
+    const int32_t *const touched = e->touched;
+    const int32_t *const number = e->s->column;
+    const int64_t n_touched = e->n_touched;
+    const int64_t entries = b->col.count + n_touched - 1;
     if (entries + b->by.count > limit) return false;
     int32_t p = -1;
-    for (int64_t k = 0; k < e->n_touched; ++k)
+    for (int64_t k = 0; k < n_touched; ++k)
     {
-        const int32_t c = e->touched[k];
-        if (fabs(e->column[c].value) >= PIVOT_THRESHOLD * remainder &&
-            better(e, c, p))
+        const int32_t c = touched[k];
+        if (fabs(column[c].value) >= PIVOT_THRESHOLD * remainder &&
+            better(column, number, c, p))
             p = c;
     }
     if (pf_int_reserve(&b->col, entries) != PF_OK ||
@@ -659,23 +760,27 @@ static bool keep(Elimination *e, int32_t r, double remainder, int64_t limit)
         e->failed = true;
         return false;
     }
-    const double scale = 1.0 / e->column[p].value;
-    for (int64_t k = 0; k < e->n_touched; ++k)
+    int32_t *const basis_col = b->col.data;
+    double *const basis_val = b->val.data;
+    int64_t at = b->col.count;
+    const double scale = 1.0 / column[p].value;
+    for (int64_t k = 0; k < n_touched; ++k)
     {
-        const int32_t c = e->touched[k];
+        const int32_t c = touched[k];
         if (c == p) continue;
-        b->col.data[b->col.count++] = c;
-        b->val.data[b->val.count++] = e->column[c].value * scale;
-        e->column[c].rows += BASIS_WEIGHT;
+        basis_col[at] = c;
+        basis_val[at++] = column[c].value * scale;
+        column[c].rows += BASIS_WEIGHT;
     }
+    b->col.count = b->val.count = at;
     const int32_t t = b->count++;
     b->source[t] = r;
     b->pivot[t] = p;
     b->scale[t] = scale;
-    b->entry[t + 1] = b->col.count;
+    b->entry[t + 1] = at;
     b->step[t + 1] = b->by.count;
-    e->column[p].pivot_of = t;
-    e->work += e->n_touched;
+    column[p].pivot_of = t;
+    e->work += n_touched;
     return true;
 }
 
@@ -685,9 +790,10 @@ static void component(Elimination *e, const int32_t *row, int32_t count)
 {
     const Remaining *s = e->s;
     Basis *b = &e->basis;
+    const int64_t *const start = s->start;
     int64_t nonzeros = 0;
     for (int32_t k = 0; k < count; ++k)
-        nonzeros += s->start[row[k] + 1] - s->start[row[k]];
+        nonzeros += start[row[k] + 1] - start[row[k]];
     int64_t found_at = 0; /* the work when the last dependent row was found */
     e->work = 0;
     b->count = 0;
@@ -706,7 +812,9 @@ static void component(Elimination *e, const int32_t *row, int32_t count)
         }
         else if (more)
             more = keep(e, row[k], remainder, FILL_PER_NONZERO * nonzeros);
-        for (int64_t q = 0; q < e->n_touched; ++q) clear(e, e->touched[q]);
+        Column *const column = e->column;
+        const int32_t *const touched = e->touched;
+        for (int64_t q = 0, n = e->n_touched; q < n; ++q) clear(column, touched[q]);
         e->n_touched = 0;
         /* The eliminations of a row that did not join the basis. */
         b->by.count = b->factor.count = b->step[b->count];
