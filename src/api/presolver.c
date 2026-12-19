@@ -9,6 +9,7 @@
 
 #include "core/clock.h"
 #include "core/model.h"
+#include "core/stack.h"
 #include "core/workspace.h"
 #include "options/options.h"
 #include "primitives/primitives.h"
@@ -111,7 +112,7 @@ static PfPool *open_pool(int32_t threads)
     return pool;
 }
 
-PreFOSStatus prefos_create(const PreFOSProblem *problem,
+static PreFOSStatus create(const PreFOSProblem *problem,
                            const PreFOSOptions *options, PreFOSPresolver **out)
 {
     if (!out) return PREFOS_INVALID;
@@ -154,8 +155,9 @@ static void drop_reduced(PreFOSPresolver *p)
 
 /* The free system is built before its source goes (design §10). Without memory for
  * it the reduced problem stays, and requests build the system from it as before. */
-void prefos_release_reduced(PreFOSPresolver *p)
+static void release_reduced(void *context)
 {
+    PreFOSPresolver *p = context;
     if (!p || !p->has_reduced) return;
     if (pf_free_build(&p->free_system, &p->reduced) != PF_OK) return;
     p->free_kept = true;
@@ -364,7 +366,7 @@ static void report(const PreFOSPresolver *p, PfStatus status)
     }
 }
 
-PreFOSStatus prefos_presolve(PreFOSPresolver *p)
+static PreFOSStatus presolve(PreFOSPresolver *p)
 {
     if (!p) return PREFOS_INVALID;
     clear_results(p);
@@ -477,7 +479,7 @@ static PreFOSStatus corrected_point(const PreFOSPresolver *p,
     return status == PF_OK ? PREFOS_OK : PREFOS_NO_MEMORY;
 }
 
-PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *request,
+static PreFOSStatus recover(const PreFOSPresolver *p, const PreFOSRequest *request,
                             const PreFOSPointView *in, PreFOSPoint *out)
 {
     if (!request_valid(p, request, in, out)) return PREFOS_INVALID;
@@ -654,6 +656,79 @@ static bool size_stat(const PreFOSPresolver *p, const char *key, double *value)
             return true;
         }
     return false;
+}
+
+/* ---- Entry points ------------------------------------------------------- */
+
+/* The calls that work run on a stack placed by pf_on_stack (design §12.8). */
+
+typedef struct
+{
+    const PreFOSProblem *problem;
+    const PreFOSOptions *options;
+    PreFOSPresolver **out;
+    PreFOSStatus status;
+} CreateCall;
+
+static void create_call(void *context)
+{
+    CreateCall *call = context;
+    call->status = create(call->problem, call->options, call->out);
+}
+
+PreFOSStatus prefos_create(const PreFOSProblem *problem,
+                           const PreFOSOptions *options, PreFOSPresolver **out)
+{
+    CreateCall call = {problem, options, out, PREFOS_OK};
+    pf_on_stack(create_call, &call);
+    return call.status;
+}
+
+void prefos_release_reduced(PreFOSPresolver *p)
+{
+    pf_on_stack(release_reduced, p);
+}
+
+typedef struct
+{
+    PreFOSPresolver *p;
+    PreFOSStatus status;
+} PresolveCall;
+
+static void presolve_call(void *context)
+{
+    PresolveCall *call = context;
+    call->status = presolve(call->p);
+}
+
+PreFOSStatus prefos_presolve(PreFOSPresolver *p)
+{
+    PresolveCall call = {p, PREFOS_OK};
+    pf_on_stack(presolve_call, &call);
+    return call.status;
+}
+
+typedef struct
+{
+    const PreFOSPresolver *p;
+    const PreFOSRequest *request;
+    const PreFOSPointView *in;
+    PreFOSPoint *out;
+    PreFOSStatus status;
+} RecoverCall;
+
+static void recover_call(void *context)
+{
+    RecoverCall *call = context;
+    call->status = recover(call->p, call->request, call->in, call->out);
+}
+
+PreFOSStatus prefos_recover(const PreFOSPresolver *p, const PreFOSRequest *request,
+                            const PreFOSPointView *in, PreFOSPoint *out)
+{
+    RecoverCall call = {p, request, in, out, PREFOS_OK};
+    pf_on_stack(recover_call, &call);
+    return call.status;
 }
 
 PreFOSStatus prefos_stat(const PreFOSPresolver *p, const char *key, double *value)

@@ -34,6 +34,7 @@ set(PREFOS_SOURCES
   src/core/model.c
   src/core/pool.c
   src/core/quadratic.c
+  src/core/stack.c
   src/core/support.c
   src/core/workspace.c
   src/options/options.c
