@@ -241,35 +241,42 @@ static bool equality(const PfWorkspace *ws, int32_t i)
            pf_finite(ws->row_lo[i]) && pf_ws_row_len(ws, i) > 0;
 }
 
+/* Per column of the workspace, the remaining equality rows that hold it: their
+ * number, and the exclusive or of their indices. Together, so that a term reads and
+ * writes one line. */
+typedef struct
+{
+    int32_t count, held;
+} Tally;
+
 /* Whether row i holds a column that no other remaining equality row holds. */
-static bool private_column(const PfWorkspace *ws, const int32_t *count, int32_t i)
+static bool private_column(const PfWorkspace *ws, const Tally *tally, int32_t i)
 {
     const int32_t *cols = pf_matrix_cols(&ws->A, i);
     const int64_t len = pf_ws_row_len(ws, i);
     for (int64_t k = 0; k < len; ++k)
-        if (count[cols[k]] == 1) return true;
+        if (tally[cols[k]].count == 1) return true;
     return false;
 }
 
 /* Peels the equality rows row[0, rows), in model order, that hold a column of no
  * other remaining equality row. Such a row has weight zero in every combination of
  * the rows that vanishes, so it is neither dependent nor part of a proof, and
- * peeling it may leave another row with a private column. count[j] and held[j] are
- * the number of remaining rows in column j and the exclusive or of their indices:
- * when a count falls to 1, held is the row left, so peeling costs the entries of the
- * equality rows. A sweep in model order peels the rows it finds with a private
- * column; a row that peeling leaves with one waits for the sweep when it lies ahead,
- * and is peeled at once, from a stack, when the sweep has passed it. What remains
- * does not depend on the order: it is the largest set of the rows in which no row
- * holds a column alone. Returns the number of rows that remain, listed in model
- * order at the front of row. */
-static int32_t peel(const PfWorkspace *ws, int32_t *row, int32_t rows,
-                    int32_t *count, int32_t *held, uint8_t *peeled, int32_t *stack)
+ * peeling it may leave another row with a private column. When the count of a
+ * column's tally falls to 1, its held is the row left, so peeling costs the entries
+ * of the equality rows. A sweep in model order peels the rows it finds with a
+ * private column; a row that peeling leaves with one waits for the sweep when it
+ * lies ahead, and is peeled at once, from a stack, when the sweep has passed it.
+ * What remains does not depend on the order: it is the largest set of the rows in
+ * which no row holds a column alone. Returns the number of rows that remain, listed
+ * in model order at the front of row. */
+static int32_t peel(const PfWorkspace *ws, int32_t *row, int32_t rows, Tally *tally,
+                    uint8_t *peeled, int32_t *stack)
 {
     for (int32_t q = 0; q < rows; ++q)
     {
         const int32_t i = row[q];
-        if (peeled[i] || !private_column(ws, count, i)) continue;
+        if (peeled[i] || !private_column(ws, tally, i)) continue;
         peeled[i] = 1;
         int32_t top = 0;
         stack[top++] = i;
@@ -280,10 +287,10 @@ static int32_t peel(const PfWorkspace *ws, int32_t *row, int32_t rows,
             const int64_t len = pf_ws_row_len(ws, r);
             for (int64_t k = 0; k < len; ++k)
             {
-                const int32_t j = cols[k];
-                held[j] ^= r;
-                if (--count[j] != 1) continue;
-                const int32_t h = held[j];
+                Tally *t = &tally[cols[k]];
+                t->held ^= r;
+                if (--t->count != 1) continue;
+                const int32_t h = t->held;
                 if (h > i || peeled[h]) continue; /* the sweep comes to h */
                 peeled[h] = 1;
                 stack[top++] = h;
@@ -296,10 +303,10 @@ static int32_t peel(const PfWorkspace *ws, int32_t *row, int32_t rows,
     return kept;
 }
 
-/* Copies the rows row[0, rows), whose columns hold count[j] of them, into s; place,
- * one nonnegative entry per column of the workspace, is scratch. */
+/* Copies the rows row[0, rows), whose columns hold tally[j].count of them, into s;
+ * the tallies' held, nonnegative, are scratch. */
 static bool copy(const PfWorkspace *ws, const int32_t *row, int32_t rows,
-                 const int32_t *count, int32_t *place, Remaining *s)
+                 Tally *tally, Remaining *s)
 {
     int64_t entries = 0;
     for (int32_t r = 0; r < rows; ++r) entries += pf_ws_row_len(ws, row[r]);
@@ -322,14 +329,15 @@ static bool copy(const PfWorkspace *ws, const int32_t *row, int32_t rows,
         const int64_t len = pf_ws_row_len(ws, row[r]);
         for (int64_t k = 0; k < len; ++k, ++q)
         {
-            /* place[j] is the number of column j once column[place[j]] is j. */
+            /* place is the number of column j once column[place] is j. */
             const int32_t j = cols[k];
-            if (place[j] >= n || column[place[j]] != j)
+            int32_t *place = &tally[j].held;
+            if (*place >= n || column[*place] != j)
             {
-                place[j] = n;
+                *place = n;
                 column[n++] = j;
             }
-            col[q] = place[j];
+            col[q] = *place;
             val[q] = vals[k];
         }
         s->start[r + 1] = q;
@@ -343,7 +351,8 @@ static bool copy(const PfWorkspace *ws, const int32_t *row, int32_t rows,
     int32_t *const holder = s->holder;
     held[0] = 0;
     int64_t first = 0;
-    for (int32_t c = 0; c < n; first += count[column[c++]]) held[c + 1] = first;
+    for (int32_t c = 0; c < n; first += tally[column[c++]].count)
+        held[c + 1] = first;
     for (int32_t r = 0; r < rows; ++r)
         for (q = start[r]; q < start[r + 1]; ++q) holder[held[col[q] + 1]++] = r;
     return true;
@@ -355,11 +364,10 @@ static bool remaining(const PfWorkspace *ws, Remaining *s)
 {
     /* Zeroed and never swept: only the pages of the columns the rows hold are
      * touched. */
-    int32_t *count = zeros(ws->n, sizeof(int32_t));
-    int32_t *held = zeros(ws->n, sizeof(int32_t));
+    Tally *tally = zeros(ws->n, sizeof(Tally));
     uint8_t *peeled = zeros(ws->m, sizeof(uint8_t));
     s->row = malloc(sizeof(int32_t) * (size_t) (ws->m > 0 ? ws->m : 1));
-    bool ok = count && held && peeled && s->row;
+    bool ok = tally && peeled && s->row;
     int32_t rows = 0;
     int32_t *const row = s->row;
     const int32_t m = ok ? ws->m : 0;
@@ -371,16 +379,16 @@ static bool remaining(const PfWorkspace *ws, Remaining *s)
         const int64_t len = pf_ws_row_len(ws, i);
         for (int64_t k = 0; k < len; ++k)
         {
-            ++count[cols[k]];
-            held[cols[k]] ^= i;
+            Tally *t = &tally[cols[k]];
+            ++t->count;
+            t->held ^= i;
         }
     }
     int32_t *stack = ok ? zeros(rows, sizeof(int32_t)) : NULL;
     ok = ok && stack;
-    if (ok) rows = peel(ws, s->row, rows, count, held, peeled, stack);
-    if (ok && rows > 0) ok = copy(ws, s->row, rows, count, held, s);
-    free(count);
-    free(held);
+    if (ok) rows = peel(ws, s->row, rows, tally, peeled, stack);
+    if (ok && rows > 0) ok = copy(ws, s->row, rows, tally, s);
+    free(tally);
     free(peeled);
     free(stack);
     return ok;
