@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Fourier–Motzkin projection (design §8, EXHAUSTIVE): proposes pf_project for the
+/* Fourier–Motzkin projection (design §8, EXHAUSTIVE): proposes sp_project for the
  * linear columns of zero cost whose rows are all inequalities, those that fill
  * least first.
  *
@@ -39,7 +39,7 @@
  *
  * Work: one pass over each candidate column, and for each proposed column the
  * pairs the primitive combines, sum over the pairs (|S| + |T|), up to
- * PF_PROJECTION_WORK times nnz(A) per run. Columns beyond the budget wait until
+ * SP_PROJECTION_WORK times nnz(A) per run. Columns beyond the budget wait until
  * they change again. */
 
 #include "schedule/rule.h"
@@ -48,9 +48,9 @@
 
 /* The work a run may propose, in units of the nonzeros of A: enough for every
  * candidate of the regression models in one run (app1-2 needs 8). */
-#define PF_PROJECTION_WORK 8
+#define SP_PROJECTION_WORK 8
 
-static bool enabled(const PfOptions *o)
+static bool enabled(const SpOptions *o)
 {
     return o->rule_projection != 0.0;
 }
@@ -71,15 +71,15 @@ typedef struct
 /* Whether the bounds of the other columns imply the row that pairing row i with the
  * bounds of x_j generates: row i without x_j, its sides moved by -a [l_j, u_j]. The
  * maintained activities judge it here; the primitive judges it exactly. */
-static bool box_pair_implied(const PfWorkspace *ws, int32_t i, int32_t j, double a)
+static bool box_pair_implied(const SpWorkspace *ws, int32_t i, int32_t j, double a)
 {
     const double l = ws->col_lo[j], u = ws->col_hi[j];
     const double lo = ws->row_lo[i] - (a > 0.0 ? a * u : a * l);
     const double hi = ws->row_hi[i] - (a > 0.0 ? a * l : a * u);
-    return (!pf_finite(lo) ||
-            pf_ge(pf_ws_min_activity_without(ws, i, j, a), lo, &ws->nm)) &&
-           (!pf_finite(hi) ||
-            pf_le(pf_ws_max_activity_without(ws, i, j, a), hi, &ws->nm));
+    return (!sp_finite(lo) ||
+            sp_ge(sp_ws_min_activity_without(ws, i, j, a), lo, &ws->nm)) &&
+           (!sp_finite(hi) ||
+            sp_le(sp_ws_max_activity_without(ws, i, j, a), hi, &ws->nm));
 }
 
 /* The pairs with the bounds of x_j of the rows of column j: their number, those the
@@ -89,19 +89,19 @@ typedef struct
     int64_t pairs, kept, fill, work;
 } BoxPairs;
 
-static BoxPairs box_pairs(const PfWorkspace *ws, int32_t j)
+static BoxPairs box_pairs(const SpWorkspace *ws, int32_t j)
 {
-    const bool lower = pf_finite(ws->col_lo[j]), upper = pf_finite(ws->col_hi[j]);
+    const bool lower = sp_finite(ws->col_lo[j]), upper = sp_finite(ws->col_hi[j]);
     BoxPairs box = {0, 0, 0, 0};
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    const double *a = pf_matrix_vals(&ws->AT, j);
-    for (int64_t r = 0; (lower || upper) && r < pf_ws_col_len(ws, j); ++r)
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    const double *a = sp_matrix_vals(&ws->AT, j);
+    for (int64_t r = 0; (lower || upper) && r < sp_ws_col_len(ws, j); ++r)
     {
         const int32_t i = rows[r];
-        const bool above = pf_finite(a[r] > 0.0 ? ws->row_hi[i] : ws->row_lo[i]),
-                   below = pf_finite(a[r] > 0.0 ? ws->row_lo[i] : ws->row_hi[i]);
+        const bool above = sp_finite(a[r] > 0.0 ? ws->row_hi[i] : ws->row_lo[i]),
+                   below = sp_finite(a[r] > 0.0 ? ws->row_lo[i] : ws->row_hi[i]);
         if (!(above && lower) && !(below && upper)) continue;
-        const int64_t length = pf_ws_row_len(ws, i);
+        const int64_t length = sp_ws_row_len(ws, i);
         ++box.pairs;
         box.work += length + 1;
         if (box_pair_implied(ws, i, j, a[r])) continue;
@@ -114,25 +114,25 @@ static BoxPairs box_pairs(const PfWorkspace *ws, int32_t j)
 /* Screens column j: eligible, and within the row policy. One pass over the column
  * classes its rows; the pairs with the bounds of x_j, which take the activities of
  * the rows, are judged only for a column the pairs of rows leave in. */
-static bool screen(const PfWorkspace *ws, int32_t j, double rows_per_row,
+static bool screen(const SpWorkspace *ws, int32_t j, double rows_per_row,
                    Candidate *out)
 {
-    if (!pf_ws_col_live(ws, j) || !pf_col_linear(ws->col_tag[j]) ||
+    if (!sp_ws_col_live(ws, j) || !sp_col_linear(ws->col_tag[j]) ||
         !(fabs(ws->c[j]) <= ws->nm.zero))
         return false;
-    const int64_t k = pf_ws_col_len(ws, j);
+    const int64_t k = sp_ws_col_len(ws, j);
     if (k == 0) return false;
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    const double *a = pf_matrix_vals(&ws->AT, j);
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    const double *a = sp_matrix_vals(&ws->AT, j);
     Classes c = {{0, 0, 0}, {0, 0, 0}};
     int64_t removed = 0;
     for (int64_t r = 0; r < k; ++r)
     {
         const int32_t i = rows[r];
-        if (ws->row_tag[i] & PF_ROW_EQ) return false;
-        const int64_t length = pf_ws_row_len(ws, i);
-        const bool above = pf_finite(a[r] > 0.0 ? ws->row_hi[i] : ws->row_lo[i]),
-                   below = pf_finite(a[r] > 0.0 ? ws->row_lo[i] : ws->row_hi[i]);
+        if (ws->row_tag[i] & SP_ROW_EQ) return false;
+        const int64_t length = sp_ws_row_len(ws, i);
+        const bool above = sp_finite(a[r] > 0.0 ? ws->row_hi[i] : ws->row_lo[i]),
+                   below = sp_finite(a[r] > 0.0 ? ws->row_lo[i] : ws->row_hi[i]);
         removed += length;
         if (!above && !below) continue;
         const int class = above && below ? 2 : above ? 0 : 1;
@@ -186,16 +186,16 @@ static bool seen(uint8_t *mark, int32_t j)
 }
 
 /* Screens column j unless `mark` (when given) has it marked already. */
-static void consider(const PfWorkspace *ws, int32_t j, double rows_per_row,
+static void consider(const SpWorkspace *ws, int32_t j, double rows_per_row,
                      uint8_t *mark, Candidate *list, int64_t *count)
 {
     if (!(mark && seen(mark, j)) && screen(ws, j, rows_per_row, &list[*count]))
         ++*count;
 }
 
-static void find(const PfContext *ctx)
+static void find(const SpContext *ctx)
 {
-    const PfWorkspace *ws = ctx->ws;
+    const SpWorkspace *ws = ctx->ws;
     const double rows_per_row = ctx->options->projection_rows;
     /* The columns of the changed rows, unless every live column that can act is a
      * candidate already: on the first run (design §9), or when every live column
@@ -203,12 +203,12 @@ static void find(const PfContext *ctx)
      * rows' columns. */
     int64_t live = 0;
     for (int64_t k = 0; k < ctx->n_cols && !ctx->first; ++k)
-        live += pf_ws_col_live(ws, ctx->cols[k]);
+        live += sp_ws_col_live(ws, ctx->cols[k]);
     const bool rows = !ctx->first && live < ws->live_cols;
     int64_t entries = ctx->n_cols;
     for (int64_t k = 0; k < ctx->n_rows && rows; ++k)
-        if (pf_ws_row_live(ws, ctx->rows[k]))
-            entries += pf_ws_row_len(ws, ctx->rows[k]);
+        if (sp_ws_row_live(ws, ctx->rows[k]))
+            entries += sp_ws_row_len(ws, ctx->rows[k]);
     if (entries > ws->n) entries = ws->n;
     uint8_t *mark = rows ? calloc((size_t) ws->n / 8 + 1, 1) : NULL;
     Candidate *list =
@@ -226,17 +226,17 @@ static void find(const PfContext *ctx)
     for (int64_t k = 0; k < ctx->n_rows && rows; ++k)
     {
         const int32_t i = ctx->rows[k];
-        if (!pf_ws_row_live(ws, i)) continue;
-        const int32_t *cols = pf_matrix_cols(&ws->A, i);
-        for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q)
+        if (!sp_ws_row_live(ws, i)) continue;
+        const int32_t *cols = sp_matrix_cols(&ws->A, i);
+        for (int64_t q = 0; q < sp_ws_row_len(ws, i); ++q)
             consider(ws, cols[q], rows_per_row, mark, list, &count);
     }
     if (count > 1) qsort(list, (size_t) count, sizeof(Candidate), by_fill);
-    const int64_t budget = PF_PROJECTION_WORK * (ws->A.nnz > 0 ? ws->A.nnz : 1);
+    const int64_t budget = SP_PROJECTION_WORK * (ws->A.nnz > 0 ? ws->A.nnz : 1);
     int64_t work = 0;
     for (int64_t k = 0; k < count && work <= budget; ++k)
     {
-        pf_plan_project(ctx->plans, list[k].j, 0, list[k].max_rows,
+        sp_plan_project(ctx->plans, list[k].j, 0, list[k].max_rows,
                         list[k].max_pairs);
         work += list[k].work;
     }
@@ -244,8 +244,8 @@ static void find(const PfContext *ctx)
     free(list);
 }
 
-const PfRule pf_rule_projection = {
-    "projection", PF_EXHAUSTIVE,
-    PF_CHANGE(PF_COL_SIZE) | PF_CHANGE(PF_COL_COST) | PF_CHANGE(PF_COL_LOCKS) |
-        PF_CHANGE(PF_COL_BOUNDS) | PF_CHANGE(PF_ROW_SIZE) | PF_CHANGE(PF_ROW_SIDES),
+const SpRule sp_rule_projection = {
+    "projection", SP_EXHAUSTIVE,
+    SP_CHANGE(SP_COL_SIZE) | SP_CHANGE(SP_COL_COST) | SP_CHANGE(SP_COL_LOCKS) |
+        SP_CHANGE(SP_COL_BOUNDS) | SP_CHANGE(SP_ROW_SIZE) | SP_CHANGE(SP_ROW_SIDES),
     enabled, find};

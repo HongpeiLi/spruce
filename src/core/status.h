@@ -3,20 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef PF_STATUS_H
-#define PF_STATUS_H
+#ifndef SP_STATUS_H
+#define SP_STATUS_H
 
-/* Outcome of an internal operation. A primitive that returns PF_REJECTED left the
- * workspace unchanged; PF_INFEASIBLE and PF_UNBOUNDED are proofs about the problem.
+/* Outcome of an internal operation. A primitive that returns SP_REJECTED left the
+ * workspace unchanged; SP_INFEASIBLE and SP_UNBOUNDED are proofs about the problem.
  */
 typedef enum
 {
-    PF_OK = 0,
-    PF_REJECTED,
-    PF_INFEASIBLE,
-    PF_UNBOUNDED,
-    PF_INVALID,
-    PF_NO_MEMORY
-} PfStatus;
+    SP_OK = 0,
+    SP_REJECTED,
+    SP_INFEASIBLE,
+    SP_UNBOUNDED,
+    SP_INVALID,
+    SP_NO_MEMORY
+} SpStatus;
 
 #endif

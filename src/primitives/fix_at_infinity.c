@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* fix_at_infinity(j, side): x_j moves to infinity in direction `side` (PF_LOWER:
+/* fix_at_infinity(j, side): x_j moves to infinity in direction `side` (SP_LOWER:
  * towards -inf) and takes its rows with it.
  *
  * Precondition: x_j is linear, its cost is zero, its bound in that direction is
@@ -38,54 +38,54 @@
  *     recession conditions of the removed rows and of the bounds of x_j (infinite in
  *     the direction of movement), and leaves the slope alone since c_j = 0.
  *
- * pf_prove_unbounded_column lives here too: it is the case of a cost that improves
+ * sp_prove_unbounded_column lives here too: it is the case of a cost that improves
  * along the free direction. */
 
 #include "primitives.h"
 
 /* Whether x_j may move without limit towards `side`: a live linear column whose
  * bound there is infinite and which no row blocks in that direction. */
-static bool unblocked(const PfWorkspace *ws, int32_t j, PfSide side)
+static bool unblocked(const SpWorkspace *ws, int32_t j, SpSide side)
 {
-    if (j < 0 || j >= ws->n || !pf_ws_col_live(ws, j) ||
-        !pf_col_linear(ws->col_tag[j]))
+    if (j < 0 || j >= ws->n || !sp_ws_col_live(ws, j) ||
+        !sp_col_linear(ws->col_tag[j]))
         return false;
-    if (side == PF_LOWER) return ws->col_lo[j] == -PF_INF && ws->locks[j].down == 0;
-    return side == PF_UPPER && ws->col_hi[j] == PF_INF && ws->locks[j].up == 0;
+    if (side == SP_LOWER) return ws->col_lo[j] == -SP_INF && ws->locks[j].down == 0;
+    return side == SP_UPPER && ws->col_hi[j] == SP_INF && ws->locks[j].up == 0;
 }
 
-static void record(PfWorkspace *ws, int32_t j, PfSide side)
+static void record(SpWorkspace *ws, int32_t j, SpSide side)
 {
-    PfTape *tape = ws->tape;
-    const int64_t len = pf_ws_col_len(ws, j);
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    const double *coefs = pf_matrix_vals(&ws->AT, j);
-    pf_tape_begin(tape, PF_REC_FIX_AT_INFINITY);
-    pf_tape_push(tape, j, side == PF_LOWER ? ws->col_hi[j] : ws->col_lo[j]);
-    pf_tape_push(tape, (int32_t) side, (double) len);
+    SpTape *tape = ws->tape;
+    const int64_t len = sp_ws_col_len(ws, j);
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    const double *coefs = sp_matrix_vals(&ws->AT, j);
+    sp_tape_begin(tape, SP_REC_FIX_AT_INFINITY);
+    sp_tape_push(tape, j, side == SP_LOWER ? ws->col_hi[j] : ws->col_lo[j]);
+    sp_tape_push(tape, (int32_t) side, (double) len);
     for (int64_t r = 0; r < len; ++r)
     {
         const int32_t i = rows[r];
         const double a = coefs[r];
         /* Moving down lowers the activity when a > 0: it leaves the upper side. */
-        const bool leaves_upper = (a > 0.0) == (side == PF_LOWER);
-        const int64_t row_len = pf_ws_row_len(ws, i);
-        pf_tape_push(tape, i, a);
-        pf_tape_push(tape, (int32_t) (row_len - 1),
+        const bool leaves_upper = (a > 0.0) == (side == SP_LOWER);
+        const int64_t row_len = sp_ws_row_len(ws, i);
+        sp_tape_push(tape, i, a);
+        sp_tape_push(tape, (int32_t) (row_len - 1),
                      leaves_upper ? ws->row_hi[i] : ws->row_lo[i]);
-        const int32_t *cols = pf_matrix_cols(&ws->A, i);
-        const double *vals = pf_matrix_vals(&ws->A, i);
+        const int32_t *cols = sp_matrix_cols(&ws->A, i);
+        const double *vals = sp_matrix_vals(&ws->A, i);
         for (int64_t k = 0; k < row_len; ++k)
-            if (cols[k] != j) pf_tape_push(tape, cols[k], vals[k]);
+            if (cols[k] != j) sp_tape_push(tape, cols[k], vals[k]);
     }
-    pf_tape_end(tape);
+    sp_tape_end(tape);
 }
 
 /* The record as the forward action and the inverses read it. */
 typedef struct
 {
     int32_t j;
-    PfSide side;
+    SpSide side;
     double opposite;
     int64_t rows;
     const int32_t *idx; /* the removed rows, one after another */
@@ -102,12 +102,12 @@ typedef struct
     const double *coef;
 } RemovedRow;
 
-static InfinityRecord decode(const PfRecord *r)
+static InfinityRecord decode(const SpRecord *r)
 {
     InfinityRecord f;
     f.j = r->idx[0];
     f.opposite = r->val[0];
-    f.side = (PfSide) r->idx[1];
+    f.side = (SpSide) r->idx[1];
     f.rows = (int64_t) r->val[1];
     f.idx = r->idx + 2;
     f.val = r->val + 2;
@@ -128,32 +128,32 @@ static RemovedRow next_row(const InfinityRecord *f, int64_t *pos)
     return row;
 }
 
-PfStatus pf_fix_at_infinity(PfWorkspace *ws, int32_t j, PfSide side)
+SpStatus sp_fix_at_infinity(SpWorkspace *ws, int32_t j, SpSide side)
 {
-    /* Costs cancel to exact zero when they change (pf_ws_add_cost), so a zero cost
+    /* Costs cancel to exact zero when they change (sp_ws_add_cost), so a zero cost
      * is a fact here, not a comparison within tolerance. */
-    if (!unblocked(ws, j, side) || ws->c[j] != 0.0) return PF_REJECTED;
+    if (!unblocked(ws, j, side) || ws->c[j] != 0.0) return SP_REJECTED;
     record(ws, j, side);
-    if (ws->tape->failed) return PF_NO_MEMORY;
+    if (ws->tape->failed) return SP_NO_MEMORY;
     /* The column goes first, and its rows, which the record lists in column order,
      * follow one at a time. */
-    pf_ws_remove_col(ws, j, PF_COL_FIXED);
-    const PfRecord last = pf_tape_record(ws->tape, ws->tape->count - 1);
+    sp_ws_remove_col(ws, j, SP_COL_FIXED);
+    const SpRecord last = sp_tape_record(ws->tape, ws->tape->count - 1);
     const InfinityRecord f = decode(&last);
     int64_t pos = 0;
-    for (int64_t r = 0; r < f.rows; ++r) pf_ws_remove_row(ws, next_row(&f, &pos).i);
-    return PF_OK;
+    for (int64_t r = 0; r < f.rows; ++r) sp_ws_remove_row(ws, next_row(&f, &pos).i);
+    return SP_OK;
 }
 
 /* From any feasible point, moving x_j in a direction where its cost improves and
  * nothing stops it lowers the objective without limit. */
-PfStatus pf_prove_unbounded_column(const PfWorkspace *ws, int32_t j)
+SpStatus sp_prove_unbounded_column(const SpWorkspace *ws, int32_t j)
 {
-    if (j < 0 || j >= ws->n) return PF_REJECTED;
+    if (j < 0 || j >= ws->n) return SP_REJECTED;
     const double c = ws->c[j];
-    if (c > 0.0 && unblocked(ws, j, PF_LOWER)) return PF_UNBOUNDED;
-    if (c < 0.0 && unblocked(ws, j, PF_UPPER)) return PF_UNBOUNDED;
-    return PF_REJECTED;
+    if (c > 0.0 && unblocked(ws, j, SP_LOWER)) return SP_UNBOUNDED;
+    if (c < 0.0 && unblocked(ws, j, SP_UPPER)) return SP_UNBOUNDED;
+    return SP_REJECTED;
 }
 
 /* ---- Inverse ------------------------------------------------------------ */
@@ -162,29 +162,29 @@ PfStatus pf_prove_unbounded_column(const PfWorkspace *ws, int32_t j)
  * other columns in x. A ray uses zero sides. */
 static double reach(const InfinityRecord *f, const double *x, double start, bool ray)
 {
-    const bool down = f->side == PF_LOWER;
+    const bool down = f->side == SP_LOWER;
     double value = start;
     int64_t pos = 0;
     for (int64_t r = 0; r < f->rows; ++r)
     {
         const RemovedRow row = next_row(f, &pos);
-        if (!pf_finite(row.side)) continue; /* a free row holds anywhere */
+        if (!sp_finite(row.side)) continue; /* a free row holds anywhere */
         double rest = 0.0;
         for (int64_t k = 0; k < row.others; ++k) rest += row.coef[k] * x[row.col[k]];
         const double limit = ((ray ? 0.0 : row.side) - rest) / row.a;
-        value = down ? pf_min(value, limit) : pf_max(value, limit);
+        value = down ? sp_min(value, limit) : sp_max(value, limit);
     }
     return value;
 }
 
-static void undo_primal(const PfRecord *record, PfRecoverState *s)
+static void undo_primal(const SpRecord *record, SpRecoverState *s)
 {
     const InfinityRecord f = decode(record);
     const double value = reach(&f, s->x, f.opposite, false);
-    s->x[f.j] = pf_finite(value) ? value : 0.0;
+    s->x[f.j] = sp_finite(value) ? value : 0.0;
 }
 
-static void undo_multipliers(const PfRecord *record, PfRecoverState *s)
+static void undo_multipliers(const SpRecord *record, SpRecoverState *s)
 {
     const InfinityRecord f = decode(record);
     int64_t pos = 0;
@@ -192,13 +192,13 @@ static void undo_multipliers(const PfRecord *record, PfRecoverState *s)
     s->z[f.j] = 0.0;
 }
 
-static void undo_ray(const PfRecord *record, PfRecoverState *s)
+static void undo_ray(const SpRecord *record, SpRecoverState *s)
 {
     const InfinityRecord f = decode(record);
     s->x[f.j] = reach(&f, s->x, 0.0, true);
 }
 
-const PfRecordOps pf_fix_at_infinity_ops = {
-    "fix_at_infinity", PF_CAN_PRIMAL | PF_CAN_DUAL | PF_CAN_FARKAS | PF_CAN_RAY,
+const SpRecordOps sp_fix_at_infinity_ops = {
+    "fix_at_infinity", SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
     undo_primal,       undo_multipliers,
     undo_multipliers,  undo_ray};

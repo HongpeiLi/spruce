@@ -20,41 +20,41 @@
 typedef struct
 {
     TestProblem t;
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
     double x[T_MAX], y[T_MAX], z[T_MAX];
     double reduced_kkt; /* of the hand solution on the reduced problem */
 } Fixture;
 
 static int open_fixture(Fixture *f)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static void close_fixture(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* Places a point of the current workspace, in reduced numbering, at its workspace
  * indices, replays the tape and derives z on the original problem. The KKT
  * violation of a primal-dual point on the reduced problem goes to reduced_kkt. */
-static PfStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
+static SpStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
                        const double *y, const double *z)
 {
-    PfModel reduced;
+    SpModel reduced;
     int32_t *col_of, *row_of;
-    if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return PF_NO_MEMORY;
+    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return SP_NO_MEMORY;
     SpruceProblem view;
     SpruceCone cones[1];
-    pf_model_view(&reduced, &view, cones);
+    sp_model_view(&reduced, &view, cones);
     f->reduced_kkt = kind == SPRUCE_PRIMAL_DUAL ? test_kkt(&view, x, y, z) : 0.0;
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
@@ -65,11 +65,11 @@ static PfStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
         if (z) f->z[col_of[k]] = z[k];
     }
     for (int32_t r = 0; y && r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    PfRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
-    const PfStatus status = pf_replay(&f->tape, &state, false);
+    SpRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
+    const SpStatus status = sp_replay(&f->tape, &state, false);
     if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
-        pf_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
-    pf_model_free(&reduced);
+        sp_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
     return status;
@@ -79,7 +79,7 @@ static PfStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
  */
 static double recover(Fixture *f, const double *x, const double *y, const double *z)
 {
-    return replay(f, SPRUCE_PRIMAL_DUAL, x, y, z) == PF_OK
+    return replay(f, SPRUCE_PRIMAL_DUAL, x, y, z) == SP_OK
                ? test_kkt(&f->t.p, f->x, f->y, f->z)
                : INFINITY;
 }
@@ -101,7 +101,7 @@ static Snapshot snapshot(const Fixture *f)
 static bool unchanged(const Fixture *f, Snapshot s)
 {
     const Snapshot now = snapshot(f);
-    return pf_ws_check(f->ws) && now.records == s.records && now.nnz == s.nnz &&
+    return sp_ws_check(f->ws) && now.records == s.records && now.nnz == s.nnz &&
            now.size == s.size && now.rows == s.rows && now.cols == s.cols;
 }
 
@@ -119,11 +119,11 @@ static int free_singleton(void)
     const double c[] = {1, 2, 1};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1 && f.ws->live_cols == 2);
-    CHECK(!pf_ws_row_live(f.ws, 0) && (f.ws->col_tag[2] & PF_COL_SUBSTITUTED));
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 1 && f.ws->live_cols == 2);
+    CHECK(!sp_ws_row_live(f.ws, 0) && (f.ws->col_tag[2] & SP_COL_SUBSTITUTED));
     CHECK(f.ws->c[0] == 0.5 && f.ws->c[1] == 1.5 && f.ws->c0 == 2.0);
-    CHECK(f.tape.count == 1 && f.tape.kind[0] == PF_REC_SUBSTITUTE);
+    CHECK(f.tape.count == 1 && f.tape.kind[0] == SP_REC_SUBSTITUTE);
     /* Reduced: min 0.5 x0 + 1.5 x1 + 2 s.t. x0 - x1 <= 1: x = 0, z = -c. */
     const double x[] = {0, 0}, y[] = {0}, z[] = {-0.5, -1.5};
     CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
@@ -143,11 +143,11 @@ static int singleton_at_bound(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 3}, c[] = {1, 2, 0};
     test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && pf_ws_row_live(f.ws, 0) &&
-          pf_ws_row_len(f.ws, 0) == 2);
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && sp_ws_row_live(f.ws, 0) &&
+          sp_ws_row_len(f.ws, 0) == 2);
     CHECK(f.ws->row_lo[0] == 1.0 && f.ws->row_hi[0] == 4.0);
-    CHECK(!(f.ws->row_tag[0] & PF_ROW_EQ) && f.ws->c0 == 0.0);
+    CHECK(!(f.ws->row_tag[0] & SP_ROW_EQ) && f.ws->c0 == 0.0);
     /* Reduced: min x0 + 2 x1 s.t. 1 <= x0 + x1 <= 4: x = (1, 0) on the lower side,
      * which came from x2 <= 3. */
     const double x[] = {1, 0}, y[] = {-1}, z[] = {0, -1};
@@ -168,8 +168,8 @@ static int singleton_inside(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 3}, c[] = {1, 2, -0.5};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->c[0] == 1.5 && f.ws->c[1] == 2.5);
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->c[0] == 1.5 && f.ws->c[1] == 2.5);
     CHECK(f.ws->c0 == -2.0);
     /* Reduced: min 1.5 x0 + 2.5 x1 - 2 s.t. 1 <= x0 + x1 <= 4, x0 >= 2:
      * x = (2, 0) with row 0 inactive. */
@@ -190,8 +190,8 @@ static int singleton_negative_pivot(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 3}, c[] = {1, 2, 0};
     test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->row_lo[0] == 1.0 && f.ws->row_hi[0] == 4.0);
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->row_lo[0] == 1.0 && f.ws->row_hi[0] == 4.0);
     /* The reduced problem is that of singleton_at_bound; x2 = x0 + x1 - 1 = 0. */
     const double x[] = {1, 0}, y[] = {-1}, z[] = {0, -1};
     CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
@@ -221,10 +221,10 @@ static int doubleton_case(const DoubletonCase *d, double s)
     const double cl[] = {0, d->l1, 0}, cu[] = {3, d->u1, 5}, c[] = {1, d->c1, -1};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && !pf_ws_row_live(f.ws, 0) && f.ws->live_cols == 2);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && !sp_ws_row_live(f.ws, 0) && f.ws->live_cols == 2);
     CHECK(f.ws->col_lo[1] == d->lower && f.ws->col_hi[1] == d->upper);
-    CHECK(pf_ws_coef(f.ws, 1, 1) == 0.5 && pf_ws_coef(f.ws, 1, 2) == 1.0);
+    CHECK(sp_ws_coef(f.ws, 1, 1) == 0.5 && sp_ws_coef(f.ws, 1, 2) == 1.0);
     CHECK(f.ws->row_hi[1] == 2.0 && f.ws->c[1] == d->c1 + 0.5 && f.ws->c0 == 1.0);
     CHECK(recover(&f, d->x, d->y, d->z) < 1e-12 && f.reduced_kkt < 1e-12);
     CHECK(f.x[0] == d->x0 && f.y[0] == s * d->y0);
@@ -266,19 +266,19 @@ static int several_rows(void)
     /* Rows 1 and 2 gain two columns each and lose x0, row 0 loses x0: nnz(A) grows
      * by one, which a fill limit of zero refuses. */
     const Snapshot before = snapshot(&f);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_substitute(f.ws, 0, 0, 1) == PF_OK);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_substitute(f.ws, 0, 0, 1) == SP_OK);
     CHECK(f.ws->A.nnz == 9);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 3 && f.ws->live_cols == 3);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 3 && f.ws->live_cols == 3);
     CHECK(f.ws->row_lo[0] == 2.0 && f.ws->row_hi[0] == 6.0);
     /* row 1 - 2 row 0: -x1 - 2 x2 - 2 x3 <= -4;  row 2 - row 0: -x1 - x2 - 2 x3 >=
      * -6 */
-    CHECK(pf_ws_coef(f.ws, 1, 1) == -1.0 && pf_ws_coef(f.ws, 1, 2) == -2.0);
-    CHECK(pf_ws_coef(f.ws, 1, 3) == -2.0 && f.ws->row_hi[1] == -4.0);
-    CHECK(pf_ws_coef(f.ws, 2, 1) == -1.0 && pf_ws_coef(f.ws, 2, 2) == -1.0);
-    CHECK(pf_ws_coef(f.ws, 2, 3) == -2.0 && f.ws->row_lo[2] == -6.0);
+    CHECK(sp_ws_coef(f.ws, 1, 1) == -1.0 && sp_ws_coef(f.ws, 1, 2) == -2.0);
+    CHECK(sp_ws_coef(f.ws, 1, 3) == -2.0 && f.ws->row_hi[1] == -4.0);
+    CHECK(sp_ws_coef(f.ws, 2, 1) == -1.0 && sp_ws_coef(f.ws, 2, 2) == -1.0);
+    CHECK(sp_ws_coef(f.ws, 2, 3) == -2.0 && f.ws->row_lo[2] == -6.0);
     CHECK(f.ws->c[1] == 2.0 && f.ws->c[2] == 3.0 && f.ws->c[3] == 2.0);
-    CHECK(f.ws->c0 == -6.0 && pf_ws_col_len(f.ws, 1) == 3);
+    CHECK(f.ws->c0 == -6.0 && sp_ws_col_len(f.ws, 1) == 3);
     /* Reduced: min 2 x1 + 3 x2 + 2 x3 - 6: x = (0, 0, 2) with row 0 on its lower
      * side (from x0 <= 4) and row 1 on its upper side. */
     const double x[] = {0, 0, 2}, y[] = {-1, 0.5, 0}, z[] = {-0.5, -1, 0};
@@ -299,8 +299,8 @@ static int row_emptied(void)
     const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {1, 2};
     test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_row_live(f.ws, 1) && pf_ws_row_len(f.ws, 1) == 0);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_row_live(f.ws, 1) && sp_ws_row_len(f.ws, 1) == 0);
     CHECK(f.ws->row_hi[1] == 1.0 && f.ws->col_hi[1] == 2.0 && f.ws->c[1] == 1.0);
     /* Reduced: min x1 + 2 s.t. 0 <= 1 (an empty row), x1 in [0, 2]: x1 = 0. */
     const double x[] = {0}, y[] = {0}, z[] = {-1};
@@ -324,8 +324,8 @@ static int bound_before_kept(void)
     const double cl[] = {0, 0, 0, 1}, cu[] = {10, 10, 10, 5}, c[] = {1, 2, -1, 0};
     test_problem(&f.t, 2, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_bound(f.ws, 2, PF_UPPER, 2.0, 1) == PF_OK);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_bound(f.ws, 2, SP_UPPER, 2.0, 1) == SP_OK);
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(f.ws->row_lo[0] == 2.0 && f.ws->row_hi[1] == -1.0);
     /* Reduced: min 2 x0 + 3 x1 - 4 s.t. 2 <= x0 + x1 <= 4, -x0 - x1 + x3 <= -1. */
     const double x[] = {2, 0, 1}, y[] = {-1.5, 0.5}, z[] = {0, -1, -0.5};
@@ -368,8 +368,8 @@ static int bound_before_moved(void)
         const double cl[] = {b->l0, 0, 3}, cu[] = {2, 10, 5}, c[] = {0, b->c1, 0};
         test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
         CHECK(open_fixture(&f) == 0);
-        CHECK(pf_bound(f.ws, 1, PF_UPPER, 3.0, 1) == PF_OK);
-        CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+        CHECK(sp_bound(f.ws, 1, SP_UPPER, 3.0, 1) == SP_OK);
+        CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
         CHECK(f.ws->col_lo[1] == b->lower && f.ws->col_hi[1] == b->upper);
         /* Reduced: min c1 x1 s.t. x1 + x2 <= 6, x1 in [lower, upper]. */
         const double y[] = {0};
@@ -396,9 +396,9 @@ static int cone_partner(void)
     f.t.p.cones = &soc;
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(pf_substitute(f.ws, 1, 0, 0) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_row_live(f.ws, 0) && pf_ws_row_len(f.ws, 0) == 1);
+    CHECK(sp_substitute(f.ws, 1, 0, 0) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_row_live(f.ws, 0) && sp_ws_row_len(f.ws, 0) == 1);
     CHECK(f.ws->row_lo[0] == 0.0 && f.ws->row_hi[0] == 1.0);
     CHECK(isinf(f.ws->col_lo[1]) && isinf(f.ws->col_hi[1]) && f.ws->c[1] == -1.0);
     close_fixture(&f);
@@ -417,11 +417,11 @@ static int farkas_moved(void)
     const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {1, 1};
     test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->col_lo[1] == 0.0 && f.ws->col_hi[1] == 4.0);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->col_lo[1] == 0.0 && f.ws->col_hi[1] == 4.0);
     /* Reduced: x1 >= 5 and x1 <= 4: y = -1 on the row, z = 1 on the moved bound. */
     const double y[] = {-1}, z[] = {1};
-    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == SP_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5 && f.y[0] == 1.0);
     close_fixture(&f);
@@ -438,10 +438,10 @@ static int farkas_kept(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 1}, c[] = {1, -1, 2};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK);
     /* Reduced: 1 <= x0 + x1 <= 2 and x0 + x1 >= 3. */
     const double y[] = {1, -1}, z[] = {0, 0};
-    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == SP_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5 && f.z[2] == -1.0);
     close_fixture(&f);
@@ -458,12 +458,12 @@ static int farkas_dropped(void)
     const double cl[] = {-INFINITY, 0, 0}, cu[] = {INFINITY, 10, 2}, c[] = {3, 0, 0};
     test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && !pf_ws_row_live(f.ws, 0));
-    CHECK(pf_ws_coef(f.ws, 1, 1) == 1.0 && pf_ws_coef(f.ws, 2, 1) == 1.0);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && !sp_ws_row_live(f.ws, 0));
+    CHECK(sp_ws_coef(f.ws, 1, 1) == 1.0 && sp_ws_coef(f.ws, 2, 1) == 1.0);
     /* Reduced: x1 + x2 >= 4, x1 <= 1, x2 <= 2. */
     const double y[] = {-1, 1}, z[] = {0, 1};
-    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == SP_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5);
     close_fixture(&f);
@@ -481,9 +481,9 @@ static int rays(void)
     const double cu1[] = {INFINITY, INFINITY}, c1[] = {-1, 0};
     test_problem(&f.t, 1, 2, A1, rl1, ru1, cl1, cu1, c1);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 1, 0, 0) == PF_OK);
+    CHECK(sp_substitute(f.ws, 1, 0, 0) == SP_OK);
     const double d1[] = {1};
-    CHECK(replay(&f, SPRUCE_RAY, d1, NULL, NULL) == PF_OK && f.x[1] == 1.0);
+    CHECK(replay(&f, SPRUCE_RAY, d1, NULL, NULL) == SP_OK && f.x[1] == 1.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     /* Kept: min -x0 - x1 s.t. x0 - x1 + x2 = 0, x2 in [0, 1]; the ray (1, 1). */
@@ -492,9 +492,9 @@ static int rays(void)
     const double c2[] = {-1, -1, 0};
     test_problem(&f.t, 1, 3, A2, rl1, ru1, cl2, cu2, c2);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK);
     const double d2[] = {1, 1};
-    CHECK(replay(&f, SPRUCE_RAY, d2, NULL, NULL) == PF_OK && f.x[2] == 0.0);
+    CHECK(replay(&f, SPRUCE_RAY, d2, NULL, NULL) == SP_OK && f.x[2] == 0.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -1.5);
     close_fixture(&f);
     /* Moved: min -x2 s.t. x0 + x1 = 2, x0 - x2 <= 1, x0, x2 >= 0, x1 free: x1 <= 2
@@ -505,9 +505,9 @@ static int rays(void)
     const double c3[] = {0, 0, -1};
     test_problem(&f.t, 2, 3, A3, rl3, ru3, cl3, cu3, c3);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && f.ws->col_hi[1] == 2.0);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && f.ws->col_hi[1] == 2.0);
     const double d3[] = {-1, 1};
-    CHECK(replay(&f, SPRUCE_RAY, d3, NULL, NULL) == PF_OK && f.x[0] == 1.0);
+    CHECK(replay(&f, SPRUCE_RAY, d3, NULL, NULL) == SP_OK && f.x[0] == 1.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     return 0;
@@ -527,8 +527,8 @@ static int inequality_kept(void)
     const double c[] = {1, 1, 2};
     test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute_settles_side(f.ws, 2, 0));
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_substitute_settles_side(f.ws, 2, 0));
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(f.ws->live_rows == 1 && f.ws->row_lo[0] == -2.0 &&
           f.ws->row_hi[0] > 1e300);
     CHECK(f.ws->c[0] == -1.0 && f.ws->c[1] == -1.0 && f.ws->c0 == 2.0);
@@ -551,8 +551,8 @@ static int inequality_dropped(void)
     const double c[] = {0, 1};
     test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 1, 0, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(!pf_ws_row_live(f.ws, 0) && f.ws->c[0] == 1.0 && f.ws->c0 == -3.0);
+    CHECK(sp_substitute(f.ws, 1, 0, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(!sp_ws_row_live(f.ws, 0) && f.ws->c[0] == 1.0 && f.ws->c0 == -3.0);
     /* Reduced: min x0 - 3: x0 = 0, z0 = -1. */
     const double x[] = {0}, y[] = {0}, z[] = {-1};
     CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
@@ -572,8 +572,8 @@ static int inequality_moved(void)
     const double c[] = {0, -1};
     test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(!pf_ws_row_live(f.ws, 0) && f.ws->col_lo[1] == 1.0 &&
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(!sp_ws_row_live(f.ws, 0) && f.ws->col_lo[1] == 1.0 &&
           f.ws->col_hi[1] == 4.0);
     /* Reduced: min -x1, x1 in [1, 4]: x1 = 4 with z1 = 1 on the moved bound. */
     const double x[] = {4}, y[] = {0}, z[] = {1};
@@ -593,10 +593,10 @@ static int inequality_certificates(void)
     const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {0, 0};
     test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && f.ws->col_hi[1] == 4.0);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && f.ws->col_hi[1] == 4.0);
     /* Reduced: x1 >= 5 and x1 <= 4: y = -1 on the row, z = 1 on the moved bound. */
     const double y[] = {-1}, z[] = {1};
-    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == SP_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5 && f.y[0] == 1.0);
     close_fixture(&f);
@@ -605,11 +605,11 @@ static int inequality_certificates(void)
     const double cu2[] = {INFINITY, INFINITY}, c2[] = {-1, 0};
     test_problem(&f.t, 1, 2, A2, rl2, ru2, cl2, cu2, c2);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && f.ws->c[1] == -1.0);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && f.ws->c[1] == -1.0);
     /* Reduced: min -x1, x1 >= 0: the ray d1 = 1. */
     const double d[] = {1};
     double slope = 0.0;
-    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == PF_OK && f.x[0] == 1.0);
+    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == SP_OK && f.x[0] == 1.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     return 0;
@@ -628,7 +628,7 @@ static int free_small_pivot(void)
     const double c[] = {0.001, 0, 0};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && !sp_ws_row_live(f.ws, 0));
     CHECK(f.ws->c[1] == -1.0 && f.ws->c[2] == -1.0 && f.ws->c0 == 1.0);
     /* Reduced: min -x1 - x2 + 1 s.t. x1 + x2 <= 5: x = (5, 0), y = 1. */
     const double x[] = {5, 0}, y[] = {1}, z[] = {0, 0};
@@ -639,7 +639,7 @@ static int free_small_pivot(void)
     const double rl2[] = {1, -INFINITY}, ru2[] = {3, 5};
     test_problem(&f.t, 2, 3, A, rl2, ru2, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && !sp_ws_row_live(f.ws, 0));
     close_fixture(&f);
     return 0;
 }
@@ -659,18 +659,18 @@ static int inequality_rejections(void)
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_REJECTED); /* pushed to the side -inf */
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_REJECTED); /* implies only x0 <= 4 */
-    CHECK(pf_substitute(f.ws, 1, 0, 0) == PF_REJECTED); /* x1 is in two rows */
-    CHECK(pf_substitute(f.ws, 3, 1, 0) == PF_REJECTED); /* x3 >= 0.5 not implied */
-    CHECK(pf_substitute(f.ws, 4, 0, 0) == PF_REJECTED); /* x4 is quadratic */
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_REJECTED); /* pushed to the side -inf */
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_REJECTED); /* implies only x0 <= 4 */
+    CHECK(sp_substitute(f.ws, 1, 0, 0) == SP_REJECTED); /* x1 is in two rows */
+    CHECK(sp_substitute(f.ws, 3, 1, 0) == SP_REJECTED); /* x3 >= 0.5 not implied */
+    CHECK(sp_substitute(f.ws, 4, 0, 0) == SP_REJECTED); /* x4 is quadratic */
     CHECK(unchanged(&f, before));
     for (int32_t j = 0; j < 5; ++j)
-        CHECK(!pf_substitute_settles_side(f.ws, j, j == 3 ? 1 : 0));
+        CHECK(!sp_substitute_settles_side(f.ws, j, j == 3 ? 1 : 0));
     /* Pushed up instead, x2 reaches the upper side before x2 <= 5. */
-    pf_ws_add_cost(f.ws, 2, -2.0);
-    CHECK(pf_substitute_settles_side(f.ws, 2, 0));
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    sp_ws_add_cost(f.ws, 2, -2.0);
+    CHECK(sp_substitute_settles_side(f.ws, 2, 0));
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK && sp_ws_check(f.ws));
     close_fixture(&f);
     return 0;
 }
@@ -691,19 +691,19 @@ static int rejections(void)
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
     Snapshot before = snapshot(&f);
-    CHECK(pf_substitute(f.ws, 0, 1, 0) == PF_REJECTED); /* not an equality */
-    CHECK(pf_substitute(f.ws, 3, 0, 0) == PF_REJECTED); /* x3 is not in row 0 */
-    CHECK(pf_substitute(f.ws, 0, 2, 0) == PF_REJECTED); /* pivot 0.001 against 1 */
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_REJECTED); /* Q gains 3, loses 1 */
-    CHECK(pf_substitute(f.ws, 3, 3, 0) ==
-          PF_REJECTED); /* nothing to substitute in */
-    CHECK(pf_substitute(f.ws, -1, 0, 0) == PF_REJECTED);
-    CHECK(pf_substitute(f.ws, 0, 7, 0) == PF_REJECTED);
+    CHECK(sp_substitute(f.ws, 0, 1, 0) == SP_REJECTED); /* not an equality */
+    CHECK(sp_substitute(f.ws, 3, 0, 0) == SP_REJECTED); /* x3 is not in row 0 */
+    CHECK(sp_substitute(f.ws, 0, 2, 0) == SP_REJECTED); /* pivot 0.001 against 1 */
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_REJECTED); /* Q gains 3, loses 1 */
+    CHECK(sp_substitute(f.ws, 3, 3, 0) ==
+          SP_REJECTED); /* nothing to substitute in */
+    CHECK(sp_substitute(f.ws, -1, 0, 0) == SP_REJECTED);
+    CHECK(sp_substitute(f.ws, 0, 7, 0) == SP_REJECTED);
     CHECK(unchanged(&f, before));
-    CHECK(pf_substitute(f.ws, 1, 2, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_substitute(f.ws, 1, 2, 0) == SP_OK && sp_ws_check(f.ws));
     before = snapshot(&f);
-    CHECK(pf_substitute(f.ws, 1, 2, 0) == PF_REJECTED); /* x1 is gone */
-    CHECK(pf_substitute(f.ws, 3, 2, 0) == PF_REJECTED); /* row 2 is an inequality */
+    CHECK(sp_substitute(f.ws, 1, 2, 0) == SP_REJECTED); /* x1 is gone */
+    CHECK(sp_substitute(f.ws, 3, 2, 0) == SP_REJECTED); /* row 2 is an inequality */
     CHECK(unchanged(&f, before));
     close_fixture(&f);
     /* x0 + 100 x1 = 1, x0 + x1 <= 5: x0 passes the pivot test, but the other row
@@ -713,20 +713,20 @@ static int rejections(void)
     test_problem(&f.t, 2, 2, A2, rl2, ru2, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     before = snapshot(&f);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_substitute(f.ws, 1, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_substitute(f.ws, 1, 0, 0) == SP_OK && sp_ws_check(f.ws));
     close_fixture(&f);
     /* A singleton column has no other rows to grow: the same pivot is accepted. */
     const double A3[] = {1, 100, 100, 0, 1, 1};
     test_problem(&f.t, 2, 3, A3, rl2, ru2, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
     close_fixture(&f);
     /* With nothing to grow, nothing tests 0.001 against 1 (clipped_pivot). */
     const double A4[] = {0.001, 1, 1, 0, 1, 1};
     test_problem(&f.t, 2, 3, A4, rl2, ru2, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
     close_fixture(&f);
     return 0;
 }
@@ -747,12 +747,12 @@ static int clipped_pivot(void)
     const double c[] = {-0x1p-10, 1, -2};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_row_live(f.ws, 0) && f.ws->row_lo[0] == -INFINITY &&
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_row_live(f.ws, 0) && f.ws->row_lo[0] == -INFINITY &&
           f.ws->row_hi[0] == 2.0);
     CHECK(f.ws->c[1] == 2.0 && f.ws->c[2] == -1.0 && f.ws->c0 == -0x1p-9);
     /* the record: 6 entries, the bounds of x0, the row's other 2 entries */
-    CHECK(f.tape.count == 1 && pf_tape_record(&f.tape, 0).len == 10);
+    CHECK(f.tape.count == 1 && sp_tape_record(&f.tape, 0).len == 10);
     /* Reduced: min 2 x1 - x2 - 2^-9 s.t. 1024 (x1 + x2) <= 2, x1 + x2 <= 5:
      * x = (0, 2^-9), y = (2^-10, 0); x0 = 0 at its bound, y0 = y' - c0 / a0. */
     const double x[] = {0, 0x1p-9}, y[] = {0x1p-10, 0}, z[] = {-3, 0};
@@ -761,17 +761,17 @@ static int clipped_pivot(void)
     /* A reduced point beyond the side by 2^-10 would put x0 at -2^-10: it is
      * clipped to 0, and row 0 misses its side by the same 2^-10. */
     const double beyond[] = {0, 0x1p-9 + 0x1p-20};
-    CHECK(replay(&f, SPRUCE_PRIMAL, beyond, NULL, NULL) == PF_OK);
+    CHECK(replay(&f, SPRUCE_PRIMAL, beyond, NULL, NULL) == SP_OK);
     CHECK(f.x[0] == 0.0 && f.x[0] + 1024.0 * (f.x[1] + f.x[2]) - 2.0 == 0x1p-10);
     close_fixture(&f);
     /* A pivot the test accepts keeps the record of before: x0 is not clipped. */
     const double A2[] = {1, 1, 1, 0, 1, 1};
     test_problem(&f.t, 2, 3, A2, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK);
-    CHECK(f.tape.count == 1 && pf_tape_record(&f.tape, 0).len == 8);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK);
+    CHECK(f.tape.count == 1 && sp_tape_record(&f.tape, 0).len == 8);
     const double beyond2[] = {0, 2.5};
-    CHECK(replay(&f, SPRUCE_PRIMAL, beyond2, NULL, NULL) == PF_OK && f.x[0] == -0.5);
+    CHECK(replay(&f, SPRUCE_PRIMAL, beyond2, NULL, NULL) == SP_OK && f.x[0] == -0.5);
     close_fixture(&f);
     /* A ray: min -x1 s.t. x0 - 1024 x1 - 1024 x2 = 0, x >= 0; reduced, -1024 (x1
      * + x2) <= 0 and the ray d = (1, 0), which recovers d0 = 1024. */
@@ -779,10 +779,10 @@ static int clipped_pivot(void)
     const double cu3[] = {INFINITY, INFINITY, INFINITY}, c3[] = {0, -1, 0};
     test_problem(&f.t, 1, 3, A3, rl3, ru3, cl, cu3, c3);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK);
     const double d[] = {1, 0};
     double slope = 0.0;
-    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == PF_OK && f.x[0] == 1024.0);
+    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == SP_OK && f.x[0] == 1024.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     /* Of x0 - 1024 x1 = 0, x0 in [0, 1], x1 takes the bounds of x0, scaled by
@@ -790,17 +790,17 @@ static int clipped_pivot(void)
     const double cu4[] = {1, INFINITY};
     test_problem(&f.t, 1, 2, A3, rl3, ru3, cl, cu4, c3);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && !sp_ws_row_live(f.ws, 0));
     CHECK(f.ws->col_lo[1] == 0.0 && f.ws->col_hi[1] == 0x1p-10);
     const double beyond4[] = {0x1p-10 + 0x1p-30};
-    CHECK(replay(&f, SPRUCE_PRIMAL, beyond4, NULL, NULL) == PF_OK && f.x[0] == 1.0);
+    CHECK(replay(&f, SPRUCE_PRIMAL, beyond4, NULL, NULL) == SP_OK && f.x[0] == 1.0);
     close_fixture(&f);
     return 0;
 }
 
 /* What the objective takes from a pivot below nm.pivot of its row, of a column with
  * a bound, stays within growth times the objective's scale, its largest input cost
- * (pf_unreceived_pivot):
+ * (sp_unreceived_pivot):
  *   min x0 + x1 - 2 x2  s.t.  2^-30 x0 + x1 + x2 = 1,  x1 + x2 <= 5,
  *   x0 >= 0, x1, x2 in [0, 10].
  * Substituting x0 would put entries of 2^30 into an objective of 2, and into the
@@ -821,28 +821,28 @@ static int objective_scale(void)
         test_problem(&f.t, 2, 3, A, rl, k ? ru2 : ru, cl, cu, k ? c2 : c);
         CHECK(open_fixture(&f) == 0);
         CHECK(f.ws->cost_scale == 2.0 &&
-              (k == 0 || pf_substitute_settles_side(f.ws, 0, 0)));
-        CHECK(!pf_substitution_pivot(f.ws, 0, 0x1p-30, 1.0, 2.0) &&
-              !pf_clipped_singleton(f.ws, 0, 0x1p-30, 1.0));
+              (k == 0 || sp_substitute_settles_side(f.ws, 0, 0)));
+        CHECK(!sp_substitution_pivot(f.ws, 0, 0x1p-30, 1.0, 2.0) &&
+              !sp_clipped_singleton(f.ws, 0, 0x1p-30, 1.0));
         const Snapshot before = snapshot(&f);
-        CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_REJECTED && unchanged(&f, before));
+        CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_REJECTED && unchanged(&f, before));
         close_fixture(&f);
     }
     /* A pure slack: the row keeps the bound of x0, x1 + x2 <= 1, the objective is as
      * it was, and the record keeps the bounds of x0 to clip it (10 entries). */
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c3);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_clipped_singleton(f.ws, 0, 0x1p-30, 1.0));
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_clipped_singleton(f.ws, 0, 0x1p-30, 1.0));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(f.ws->row_lo[0] == -INFINITY && f.ws->row_hi[0] == 1.0);
     CHECK(f.ws->c[1] == 1.0 && f.ws->c[2] == -2.0 && f.ws->c0 == 0.0);
-    CHECK(f.tape.count == 1 && pf_tape_record(&f.tape, 0).len == 10);
+    CHECK(f.tape.count == 1 && sp_tape_record(&f.tape, 0).len == 10);
     close_fixture(&f);
     /* A free x0: y0 = -2^30 and z0 = 0 in every dual solution, and the objective
      * takes the reduced costs it leaves. */
     test_problem(&f.t, 2, 3, A, rl, ru, cl2, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && !sp_ws_row_live(f.ws, 0));
     CHECK(f.ws->c[1] == 1.0 - 0x1p30 && f.ws->c[2] == -2.0 - 0x1p30 &&
           f.ws->c0 == 0x1p30);
     close_fixture(&f);
@@ -860,13 +860,13 @@ static int infeasible_transfer(void)
     test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_INFEASIBLE && unchanged(&f, before));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_INFEASIBLE && unchanged(&f, before));
     close_fixture(&f);
     /* Within tolerance the moved lower bound 8 closes x1 at its upper bound. */
     const double cu2[] = {2, 8 - 1e-9};
     test_problem(&f.t, 1, 2, A, rl, ru, cl, cu2, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(f.ws->col_lo[1] == 8 - 1e-9 && f.ws->col_hi[1] == 8 - 1e-9);
     close_fixture(&f);
     /* Further apart, the row decides (design §11): x0 + 1e-9 x1 = 10 with x0 in
@@ -877,7 +877,7 @@ static int infeasible_transfer(void)
     test_problem(&f.t, 1, 2, A3, rl, ru, cl, cu3, c);
     CHECK(open_fixture(&f) == 0);
     const Snapshot same = snapshot(&f);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_REJECTED && unchanged(&f, same));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_REJECTED && unchanged(&f, same));
     close_fixture(&f);
     return 0;
 }

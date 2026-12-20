@@ -17,45 +17,45 @@
 
 #include "schedule/rule.h"
 
-static bool enabled(const PfOptions *o)
+static bool enabled(const SpOptions *o)
 {
     return o->rule_dual_fixing != 0.0;
 }
 
 /* The step for column j, which only its bound stops from moving towards `side`. */
-static void propose(const PfContext *ctx, int32_t j, PfSide side)
+static void propose(const SpContext *ctx, int32_t j, SpSide side)
 {
-    const PfWorkspace *ws = ctx->ws;
-    const double bound = side == PF_LOWER ? ws->col_lo[j] : ws->col_hi[j];
-    const bool improving = side == PF_LOWER ? ws->c[j] > 0.0 : ws->c[j] < 0.0;
-    if (pf_finite(bound))
-        pf_plan_fix(ctx->plans, j, bound, PF_FIX_DUAL);
+    const SpWorkspace *ws = ctx->ws;
+    const double bound = side == SP_LOWER ? ws->col_lo[j] : ws->col_hi[j];
+    const bool improving = side == SP_LOWER ? ws->c[j] > 0.0 : ws->c[j] < 0.0;
+    if (sp_finite(bound))
+        sp_plan_fix(ctx->plans, j, bound, SP_FIX_DUAL);
     else if (improving)
-        pf_plan_unbounded_column(ctx->plans, j);
+        sp_plan_unbounded_column(ctx->plans, j);
     else
-        pf_plan_fix_at_infinity(ctx->plans, j, side);
+        sp_plan_fix_at_infinity(ctx->plans, j, side);
 }
 
-static void find(const PfContext *ctx)
+static void find(const SpContext *ctx)
 {
-    const PfWorkspace *ws = ctx->ws;
+    const SpWorkspace *ws = ctx->ws;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
     {
         const int32_t j = ctx->cols[k];
-        if (!pf_ws_col_live(ws, j) || !pf_col_linear(ws->col_tag[j]) ||
-            pf_ws_col_len(ws, j) == 0)
+        if (!sp_ws_col_live(ws, j) || !sp_col_linear(ws->col_tag[j]) ||
+            sp_ws_col_len(ws, j) == 0)
             continue;
         const double c = ws->c[j];
         if (c >= 0.0 && ws->locks[j].down == 0)
-            propose(ctx, j, PF_LOWER);
+            propose(ctx, j, SP_LOWER);
         else if (c <= 0.0 && ws->locks[j].up == 0)
-            propose(ctx, j, PF_UPPER);
+            propose(ctx, j, SP_UPPER);
     }
 }
 
 /* A column becomes a candidate when its cost or its locks change; leaving Q and
  * gaining entries are reported as lock changes too. Its bounds only choose which
  * step a candidate gets, never whether it gets one, so they are not watched. */
-const PfRule pf_rule_dual_fixing = {"dual_fixing", PF_TRIVIAL,
-                                    PF_CHANGE(PF_COL_COST) | PF_CHANGE(PF_COL_LOCKS),
+const SpRule sp_rule_dual_fixing = {"dual_fixing", SP_TRIVIAL,
+                                    SP_CHANGE(SP_COL_COST) | SP_CHANGE(SP_COL_LOCKS),
                                     enabled, find};

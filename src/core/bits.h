@@ -3,15 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef PF_BITS_H
-#define PF_BITS_H
+#ifndef SP_BITS_H
+#define SP_BITS_H
 
 #include <stdint.h>
 
 /* The place of the lowest bit of a word that has one: a count of trailing zeros,
  * or, without one, its isolated bit times a de Bruijn sequence, which has a
  * different six leading bits for each place. */
-static inline int32_t pf_lowest_bit(uint64_t word)
+static inline int32_t sp_lowest_bit(uint64_t word)
 {
 #if defined(__GNUC__) || defined(__clang__)
     return __builtin_ctzll(word);

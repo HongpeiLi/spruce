@@ -11,33 +11,33 @@
  * cone with no entry in A, Q, R or G, which no rule but a conic one acts on, and a
  * conic rule reads through their cones. Such a coordinate stays so until it leaves
  * its cone, since no primitive gives a column without entries one
- * (design §6.5); leaving, it is reported released (PF_COL_RELEASED), and joins.
+ * (design §6.5); leaving, it is reported released (SP_COL_RELEASED), and joins.
  * The columns may also hold coordinates that became empty since: lines that cannot
  * act are allowed, lines that can are all there. */
 
-#ifndef PF_FIRST_LINES_H
-#define PF_FIRST_LINES_H
+#ifndef SP_FIRST_LINES_H
+#define SP_FIRST_LINES_H
 
 #include "core/workspace.h"
 
 typedef struct
 {
-    PfIntVec rows, cols;             /* in increasing order */
+    SpIntVec rows, cols;             /* in increasing order */
     int32_t rows_seen;               /* the rows looked at, [0, rows_seen) */
     bool cols_made, watching;        /* and the subscriber to releases */
     int32_t releases;                /* that subscriber, while watching */
-    PfIntVec taken_rows, taken_cols; /* scratch: the released columns */
-} PfFirstLines;
+    SpIntVec taken_rows, taken_cols; /* scratch: the released columns */
+} SpFirstLines;
 
 /* The rows of first runs: those removed since leave, the live rows generated since
- * join, after the others as their indices are. A zeroed PfFirstLines has none. */
-PfStatus pf_first_rows(PfFirstLines *lines, const PfWorkspace *ws);
+ * join, after the others as their indices are. A zeroed SpFirstLines has none. */
+SpStatus sp_first_rows(SpFirstLines *lines, const SpWorkspace *ws);
 
 /* The columns of first runs, made or brought up to date: those removed since leave,
  * the live coordinates released since join. Making them subscribes to releases when
  * an empty coordinate is left out. */
-PfStatus pf_first_cols(PfFirstLines *lines, PfWorkspace *ws);
+SpStatus sp_first_cols(SpFirstLines *lines, SpWorkspace *ws);
 
-void pf_first_lines_free(PfFirstLines *lines);
+void sp_first_lines_free(SpFirstLines *lines);
 
 #endif

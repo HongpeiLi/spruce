@@ -20,46 +20,46 @@
  * free dual moves and empty columns); it needs a fix reason with a column proof.
  *
  * Candidates are the columns whose entries, cost or linearity changed: entries
- * through PF_COL_SIZE and PF_COL_LOCKS, which every change of a coefficient emits,
- * linearity through PF_COL_LOCKS when a column leaves Q. Bounds do not matter. */
+ * through SP_COL_SIZE and SP_COL_LOCKS, which every change of a coefficient emits,
+ * linearity through SP_COL_LOCKS when a column leaves Q. Bounds do not matter. */
 
 #include "parallel.h"
 #include "schedule/rule.h"
 
-static bool enabled(const PfOptions *o)
+static bool enabled(const SpOptions *o)
 {
     return o->rule_parallel_columns != 0.0;
 }
 
-static bool column_eligible(const PfWorkspace *ws, int32_t j)
+static bool column_eligible(const SpWorkspace *ws, int32_t j)
 {
-    return pf_ws_col_live(ws, j) && pf_col_linear(ws->col_tag[j]) &&
-           pf_ws_col_len(ws, j) > 0;
+    return sp_ws_col_live(ws, j) && sp_col_linear(ws->col_tag[j]) &&
+           sp_ws_col_len(ws, j) > 0;
 }
 
-/* The leader stays. The grouping compared every member with it exactly as pf_merge
+/* The leader stays. The grouping compared every member with it exactly as sp_merge
  * compares the columns, with this ratio of their pivots, entries and cost alike. */
-static void propose(const PfContext *ctx, const int32_t *cols, const double *pivots,
+static void propose(const SpContext *ctx, const int32_t *cols, const double *pivots,
                     int64_t size)
 {
     for (int64_t t = 1; t < size; ++t)
-        pf_plan_merge(ctx->plans, cols[0], cols[t], pivots[t] / pivots[0]);
+        sp_plan_merge(ctx->plans, cols[0], cols[t], pivots[t] / pivots[0]);
 }
 
-static void find(const PfContext *ctx)
+static void find(const SpContext *ctx)
 {
-    const PfWorkspace *ws = ctx->ws;
-    PfParallelGroups groups;
-    if (pf_parallel_find(ws, &ws->AT, ws->c, ctx->cols, ctx->n_cols, column_eligible,
-                         ctx->state, &groups) != PF_OK)
+    const SpWorkspace *ws = ctx->ws;
+    SpParallelGroups groups;
+    if (sp_parallel_find(ws, &ws->AT, ws->c, ctx->cols, ctx->n_cols, column_eligible,
+                         ctx->state, &groups) != SP_OK)
         ctx->plans->failed = true;
     for (int64_t g = 0; g < groups.count; ++g)
         propose(ctx, groups.member + groups.start[g], groups.pivot + groups.start[g],
                 groups.start[g + 1] - groups.start[g]);
-    pf_parallel_groups_free(&groups);
+    sp_parallel_groups_free(&groups);
 }
 
-const PfRule pf_rule_parallel_columns = {
-    "parallel_columns", PF_MEDIUM,
-    PF_CHANGE(PF_COL_SIZE) | PF_CHANGE(PF_COL_LOCKS) | PF_CHANGE(PF_COL_COST),
+const SpRule sp_rule_parallel_columns = {
+    "parallel_columns", SP_MEDIUM,
+    SP_CHANGE(SP_COL_SIZE) | SP_CHANGE(SP_COL_LOCKS) | SP_CHANGE(SP_COL_COST),
     enabled, find};

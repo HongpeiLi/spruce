@@ -93,9 +93,9 @@ static SpruceCone cone(SpruceConeType type, int32_t dim)
 typedef struct
 {
     Conic t;
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
     /* the recovered point, in the input's numbering (y over every workspace row) */
     double x[C_MAX], y[4 * C_MAX], z[C_MAX], affine_z[C_MAX];
     SpruceResiduals reduced, original; /* the measures of both points */
@@ -103,18 +103,18 @@ typedef struct
 
 static int open_fixture(Fixture *f)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static void close_fixture(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* A point of the reduced problem, in its own numbering. */
@@ -126,18 +126,18 @@ typedef struct
 /* Measures the point on the reduced problem, places it at its workspace indices,
  * replays the tape, derives z on the input and measures the recovered point on the
  * input. */
-static PfStatus replay(Fixture *f, SpruceRecovery kind, Point in)
+static SpStatus replay(Fixture *f, SpruceRecovery kind, Point in)
 {
-    PfModel reduced;
+    SpModel reduced;
     int32_t *col_of, *row_of, *affine_of, g;
-    if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return PF_NO_MEMORY;
-    if (pf_ws_affine_map(f->ws, &affine_of, &g) != PF_OK) return PF_NO_MEMORY;
+    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return SP_NO_MEMORY;
+    if (sp_ws_affine_map(f->ws, &affine_of, &g) != SP_OK) return SP_NO_MEMORY;
     SpruceProblem view;
     SpruceCone cones[16];
-    pf_model_view(&reduced, &view, cones);
+    sp_model_view(&reduced, &view, cones);
     const SprucePointView point = {in.x, in.y, in.z, in.affine_z};
     if (spruce_evaluate(&view, kind, &point, &f->reduced) != SPRUCE_OK)
-        return PF_INVALID;
+        return SP_INVALID;
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
     memset(f->z, 0, sizeof(f->z));
@@ -150,20 +150,20 @@ static PfStatus replay(Fixture *f, SpruceRecovery kind, Point in)
     for (int32_t r = 0; in.y && r < reduced.m; ++r) f->y[row_of[r]] = in.y[r];
     for (int32_t r = 0; in.affine_z && r < g; ++r)
         f->affine_z[affine_of[r]] = in.affine_z[r];
-    PfRecoverState state = {.kind = kind,
+    SpRecoverState state = {.kind = kind,
                             .tolerance = 1e-9,
                             .x = f->x,
                             .y = f->y,
                             .z = f->z,
                             .affine_z = f->affine_z};
-    PfStatus status = pf_replay(&f->tape, &state, false);
+    SpStatus status = sp_replay(&f->tape, &state, false);
     if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
-        pf_derive_z(&f->model, kind, f->x, f->y, f->affine_z, f->z);
+        sp_derive_z(&f->model, kind, f->x, f->y, f->affine_z, f->z);
     const SprucePointView out = {f->x, f->y, f->z, f->affine_z};
-    if (status == PF_OK &&
+    if (status == SP_OK &&
         spruce_evaluate(&f->t.p, kind, &out, &f->original) != SPRUCE_OK)
-        status = PF_INVALID;
-    pf_model_free(&reduced);
+        status = SP_INVALID;
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
     free(affine_of);
@@ -195,7 +195,7 @@ static bool passes(SpruceRecovery kind, const SpruceResiduals *r)
  * input. */
 static bool round_trip(Fixture *f, SpruceRecovery kind, Point in)
 {
-    return replay(f, kind, in) == PF_OK && passes(kind, &f->reduced) &&
+    return replay(f, kind, in) == SP_OK && passes(kind, &f->reduced) &&
            passes(kind, &f->original);
 }
 
@@ -216,7 +216,7 @@ static Snapshot snapshot(const Fixture *f)
 static bool unchanged(const Fixture *f, Snapshot s)
 {
     const Snapshot now = snapshot(f);
-    return pf_ws_check(f->ws) && memcmp(&now, &s, sizeof(s)) == 0;
+    return sp_ws_check(f->ws) && memcmp(&now, &s, sizeof(s)) == 0;
 }
 
 /* ---- fix: h += v g ------------------------------------------------------ */
@@ -251,9 +251,9 @@ static int fix_column_of_g(void)
         Fixture f;
         fix_model(&f.t, kind);
         CHECK(open_fixture(&f) == 0);
-        CHECK(pf_fix(f.ws, 2, 1.0, PF_FIX_BOUNDS) == PF_OK && pf_ws_check(f.ws));
+        CHECK(sp_fix(f.ws, 2, 1.0, SP_FIX_BOUNDS) == SP_OK && sp_ws_check(f.ws));
         CHECK(f.ws->h[0] == 2.0 && f.ws->h[1] == -1.0 && f.ws->h[2] == 2.0);
-        CHECK(f.ws->G.nnz == 2 && pf_ws_col_affine_len(f.ws, 2) == 0);
+        CHECK(f.ws->G.nnz == 2 && sp_ws_col_affine_len(f.ws, 2) == 0);
         if (kind == OPTIMAL)
         {
             const double x[] = {0, 1}, y[] = {0}, z[] = {0, 0}, az[] = {-1, 0, 1};
@@ -302,19 +302,19 @@ static void sub_model(Conic *t, Case kind, bool bounded)
     conic_affine(t, 3, G, h, 1, &soc);
 }
 
-typedef PfStatus (*Substitution)(PfWorkspace *, int32_t, int32_t, int32_t);
+typedef SpStatus (*Substitution)(SpWorkspace *, int32_t, int32_t, int32_t);
 
 static int substitute_case(Substitution substitute, Case kind, bool bounded)
 {
     Fixture f;
     sub_model(&f.t, kind, bounded);
     CHECK(open_fixture(&f) == 0);
-    CHECK(substitute(f.ws, 2, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(substitute(f.ws, 2, 0, 0) == SP_OK && sp_ws_check(f.ws));
     /* x2 = 2 - x1: G becomes (x0 + 2, 2 x1 - 2, -x1 + 3), one entry fewer. */
     CHECK(f.ws->G.nnz == 3 && f.ws->h[1] == -2.0 && f.ws->h[2] == 3.0);
-    CHECK(pf_ws_affine_len(f.ws, 2) == 1 &&
+    CHECK(sp_ws_affine_len(f.ws, 2) == 1 &&
           f.ws->G.val[f.ws->G.span[2].start] == -1.0);
-    CHECK(!pf_ws_row_live(f.ws, 0) && pf_ws_col_affine_len(f.ws, 2) == 0);
+    CHECK(!sp_ws_row_live(f.ws, 0) && sp_ws_col_affine_len(f.ws, 2) == 0);
     /* Bounded, x2's bounds move to x1: 2 - x1 in [-5, 5] leaves x1 in [0, 7]. */
     CHECK(f.ws->col_hi[1] == (kind == UNBOUNDED ? INFINITY : bounded ? 7.0 : 10.0));
     if (kind == OPTIMAL)
@@ -345,11 +345,11 @@ static int substitute_column_of_g(void)
 {
     for (Case kind = OPTIMAL; kind <= UNBOUNDED; ++kind)
     {
-        CHECK(substitute_case(pf_substitute, kind, false) == 0);
-        CHECK(substitute_case(pf_eliminate, kind, false) == 0);
+        CHECK(substitute_case(sp_substitute, kind, false) == 0);
+        CHECK(substitute_case(sp_eliminate, kind, false) == 0);
     }
-    CHECK(substitute_case(pf_substitute, OPTIMAL, true) == 0);
-    CHECK(substitute_case(pf_substitute, INFEASIBLE, true) == 0);
+    CHECK(substitute_case(sp_substitute, OPTIMAL, true) == 0);
+    CHECK(substitute_case(sp_substitute, INFEASIBLE, true) == 0);
     return 0;
 }
 
@@ -380,7 +380,7 @@ static int orthant_round_trip(void)
         orthant_model(&f.t, kind);
         CHECK(open_fixture(&f) == 0);
         const int32_t m = f.ws->m;
-        CHECK(pf_restrict_orthants(f.ws) == PF_OK && pf_ws_check(f.ws));
+        CHECK(sp_restrict_orthants(f.ws) == SP_OK && sp_ws_check(f.ws));
         CHECK(f.ws->m == m + 4 && f.ws->live_g_rows == 0 && f.ws->cones.live == 0);
         CHECK(f.ws->row_lo[m] == 1.0 && f.ws->row_lo[m + 1] == -1.0);
         if (kind == OPTIMAL)
@@ -424,9 +424,9 @@ static int orthant_then_substitute(void)
     conic_linear(&f.t, 1, 4, A, rl, ru, cl, cu, c);
     conic_affine(&f.t, 4, G, h, 2, affine);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_restrict_orthants(f.ws) == PF_OK);
-    CHECK(pf_fix(f.ws, 3, 0.0, PF_FIX_BOUNDS) == PF_OK);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_restrict_orthants(f.ws) == SP_OK);
+    CHECK(sp_fix(f.ws, 3, 0.0, SP_FIX_BOUNDS) == SP_OK);
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK && sp_ws_check(f.ws));
     /* Reduced: the SOC as before, and the row x0 + x1 >= -1 (slack at x). */
     const double x[] = {0, 1}, y[] = {0}, z[] = {0, 0}, az[] = {-1, 0, 1};
     CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, az}));
@@ -466,17 +466,17 @@ static int fill_counts_g(void)
         CHECK(open_fixture(&f) == 0);
         const int64_t before = f.ws->A.nnz + f.ws->G.nnz;
         const Snapshot s = snapshot(&f);
-        const PfStatus status = pf_substitute(f.ws, 2, 0, 0);
+        const SpStatus status = sp_substitute(f.ws, 2, 0, 0);
         if (rows == 6)
         {
-            CHECK(status == PF_REJECTED && unchanged(&f, s));
-            CHECK(pf_substitute(f.ws, 2, 0, 1) == PF_OK);
+            CHECK(status == SP_REJECTED && unchanged(&f, s));
+            CHECK(sp_substitute(f.ws, 2, 0, 1) == SP_OK);
         }
         else
-            CHECK(status == PF_OK);
-        CHECK(pf_ws_check(f.ws));
+            CHECK(status == SP_OK);
+        CHECK(sp_ws_check(f.ws));
         CHECK(f.ws->A.nnz + f.ws->G.nnz - before == rows - 5);
-        CHECK(pf_matrix_find(&f.ws->G, &f.ws->GT, 0, 1) < 0); /* cancelled */
+        CHECK(sp_matrix_find(&f.ws->G, &f.ws->GT, 0, 1) < 0); /* cancelled */
         close_fixture(&f);
     }
     return 0;
@@ -501,17 +501,17 @@ static int growth_in_g(void)
             conic_affine(&f.t, 2, G0, h, 1, &soc);
         }
         CHECK(open_fixture(&f) == 0);
-        CHECK(pf_unreceived_singleton(f.ws, 2) == !in_g);
+        CHECK(sp_unreceived_singleton(f.ws, 2) == !in_g);
         const Snapshot s = snapshot(&f);
-        const PfStatus status = pf_substitute(f.ws, 2, 0, 1);
-        CHECK(in_g ? status == PF_REJECTED && unchanged(&f, s) : status == PF_OK);
+        const SpStatus status = sp_substitute(f.ws, 2, 0, 1);
+        CHECK(in_g ? status == SP_REJECTED && unchanged(&f, s) : status == SP_OK);
         close_fixture(&f);
     }
     return 0;
 }
 
-/* pf_eliminate refuses to write into a row of G an entry below tiny times its
- * largest; pf_substitute, which has no such guard for rows of A either, takes it. */
+/* sp_eliminate refuses to write into a row of G an entry below tiny times its
+ * largest; sp_substitute, which has no such guard for rows of A either, takes it. */
 static int tiny_in_g(void)
 {
     for (int eliminate = 0; eliminate <= 1; ++eliminate)
@@ -527,9 +527,9 @@ static int tiny_in_g(void)
         CHECK(open_fixture(&f) == 0);
         const Snapshot s = snapshot(&f);
         if (eliminate)
-            CHECK(pf_eliminate(f.ws, 2, 0, 10) == PF_REJECTED && unchanged(&f, s));
+            CHECK(sp_eliminate(f.ws, 2, 0, 10) == SP_REJECTED && unchanged(&f, s));
         else
-            CHECK(pf_substitute(f.ws, 2, 0, 10) == PF_OK && pf_ws_check(f.ws));
+            CHECK(sp_substitute(f.ws, 2, 0, 10) == SP_OK && sp_ws_check(f.ws));
         close_fixture(&f);
     }
     return 0;
@@ -569,15 +569,15 @@ static int block_over_g(void)
         CHECK(open_fixture(&f) == 0);
         const Snapshot s = snapshot(&f);
         const int64_t g = f.ws->G.nnz;
-        const PfStatus status = pf_eliminate_block(f.ws, 2, cols, rows, 100);
+        const SpStatus status = sp_eliminate_block(f.ws, 2, cols, rows, 100);
         if (shared)
-            CHECK(status == PF_REJECTED && unchanged(&f, s));
+            CHECK(status == SP_REJECTED && unchanged(&f, s));
         else
         {
             /* Each row of G loses its pivot column and gains two. */
-            CHECK(status == PF_OK && pf_ws_check(f.ws) && f.ws->G.nnz == g + 2);
+            CHECK(status == SP_OK && sp_ws_check(f.ws) && f.ws->G.nnz == g + 2);
             CHECK(f.tape.count == 2 && f.ws->live_rows == 0);
-            CHECK(pf_ws_col_affine_len(f.ws, 2) == 2 && f.ws->h[0] == 1.0);
+            CHECK(sp_ws_col_affine_len(f.ws, 2) == 2 && f.ws->h[0] == 1.0);
         }
         close_fixture(&f);
     }
@@ -588,9 +588,9 @@ static int block_over_g(void)
     block_model(&f.t, false);
     CHECK(open_fixture(&f) == 0);
     const Snapshot s = snapshot(&f);
-    CHECK(pf_eliminate_block(f.ws, 2, cols, rows, -1) == PF_REJECTED &&
+    CHECK(sp_eliminate_block(f.ws, 2, cols, rows, -1) == SP_REJECTED &&
           unchanged(&f, s));
-    CHECK(pf_eliminate_block(f.ws, 2, cols, rows, 0) == PF_OK);
+    CHECK(sp_eliminate_block(f.ws, 2, cols, rows, 0) == SP_OK);
     close_fixture(&f);
     return 0;
 }

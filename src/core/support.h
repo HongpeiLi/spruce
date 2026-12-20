@@ -23,40 +23,40 @@
  * primitives alike. Every support test goes through cone_geometry.h, on the
  * slice's own coordinates (a PSD slice on the matrix indices it touches); a row
  * whose cone entries all weigh zero in the interior vectors of their cones
- * (pf_geometry_probe, PfConeEntries) is refuted both ways without one, when a side
+ * (sp_geometry_probe, SpConeEntries) is refuted both ways without one, when a side
  * is first asked.
  *
  * Readers ask for slices only when they can decide (design §6.8): the extent
  * readers below test a row's slices only when its box part is finite on the side
  * they read, and the rules check what the box part alone settles before that. */
 
-#ifndef PF_SUPPORT_H
-#define PF_SUPPORT_H
+#ifndef SP_SUPPORT_H
+#define SP_SUPPORT_H
 
 #include "cone_geometry.h"
 #include "workspace.h"
 
-/* The supports of a slice: PF_SUPPORT_BELOW, PF_SUPPORT_ABOVE and
- * PF_SUPPORT_INTERIOR (cone_geometry.h), and, once pf_support_slices was asked for
- * faces, PF_SUPPORT_FACE when the side it is supported on exposes a coordinate face
+/* The supports of a slice: SP_SUPPORT_BELOW, SP_SUPPORT_ABOVE and
+ * SP_SUPPORT_INTERIOR (cone_geometry.h), and, once sp_support_slices was asked for
+ * faces, SP_SUPPORT_FACE when the side it is supported on exposes a coordinate face
  * of its cone (design §7, restrict_cone). */
 enum
 {
-    PF_SUPPORT_FACE = 8
+    SP_SUPPORT_FACE = 8
 };
 
 typedef struct
 {
     int32_t cone;   /* the slice's cone */
     int32_t len;    /* its entries in the row */
-    uint32_t flags; /* PF_SUPPORT_* */
-} PfSliceInfo;
+    uint32_t flags; /* SP_SUPPORT_* */
+} SpSliceInfo;
 
 /* The cache of a workspace with direct cones (ws->support; NULL without). */
-struct PfSupport;
+struct SpSupport;
 
-struct PfSupport *pf_support_create(void);
-void pf_support_free(struct PfSupport *support);
+struct SpSupport *sp_support_create(void);
+void sp_support_free(struct SpSupport *support);
 
 /* What the cache did: the rows whose slices it grouped (once per epoch) and the
  * slices it tested. It keeps no time: a clock read costs about as much as a small
@@ -64,15 +64,15 @@ void pf_support_free(struct PfSupport *support);
 typedef struct
 {
     int64_t fills, tests;
-} PfSupportStats;
+} SpSupportStats;
 
-PfSupportStats pf_support_stats(const PfWorkspace *ws);
+SpSupportStats sp_support_stats(const SpWorkspace *ws);
 
 /* ---- The cache ---------------------------------------------------------- */
 
 /* The cone entries of row i of A, or of row i of G when `affine`, as the
- * workspace maintains them (PfConeEntries). Zero without direct cones. */
-static inline int32_t pf_support_entries(const PfWorkspace *ws, bool affine,
+ * workspace maintains them (SpConeEntries). Zero without direct cones. */
+static inline int32_t sp_support_entries(const SpWorkspace *ws, bool affine,
                                          int32_t i)
 {
     if (!ws->cone_entries) return 0;
@@ -80,41 +80,41 @@ static inline int32_t pf_support_entries(const PfWorkspace *ws, bool affine,
 }
 
 /* What the questions asked about row i of A, or of G, at its epoch settled, without
- * a test: bit PF_LOWER set when a slice is not supported below, bit PF_UPPER when
+ * a test: bit SP_LOWER set when a slice is not supported below, bit SP_UPPER when
  * one is not supported above. A side so refuted cannot decide anything about the
  * row until its epoch moves. */
-unsigned pf_support_refuted(const PfWorkspace *ws, bool affine, int32_t i);
+unsigned sp_support_refuted(const SpWorkspace *ws, bool affine, int32_t i);
 
 /* The slices of row i of A, or of G, at its epoch, tested when stale: their number,
  * and *slices pointing to them, in the order of their first entry in the row, valid
  * until the next call that fills a row. With `faces`, each supported slice also
- * carries PF_SUPPORT_FACE when it exposes a coordinate face (classified once per
- * epoch, with pf_geometry_face). Zero, and *slices NULL, without cone entries. */
-int32_t pf_support_slices(const PfWorkspace *ws, bool affine, int32_t i, bool faces,
-                          const PfSliceInfo **slices);
+ * carries SP_SUPPORT_FACE when it exposes a coordinate face (classified once per
+ * epoch, with sp_geometry_face). Zero, and *slices NULL, without cone entries. */
+int32_t sp_support_slices(const SpWorkspace *ws, bool affine, int32_t i, bool faces,
+                          const SpSliceInfo **slices);
 
 /* Whether every slice of row i of A, or of G, is supported below (`toward`
- * PF_LOWER: its least activity on the cone is zero) or above (PF_UPPER), testing
+ * SP_LOWER: its least activity on the cone is zero) or above (SP_UPPER), testing
  * them when stale; true without cone entries. The caller asks only when the answer
  * can decide (design §6.8). */
-bool pf_support_supported(const PfWorkspace *ws, bool affine, int32_t i,
-                          PfSide toward);
+bool sp_support_supported(const SpWorkspace *ws, bool affine, int32_t i,
+                          SpSide toward);
 
-/* Whether `infinite` infinite contributions to the least (`toward` PF_LOWER) or
- * the greatest (PF_UPPER) activity of row i of A, or of G, are exactly its cone
+/* Whether `infinite` infinite contributions to the least (`toward` SP_LOWER) or
+ * the greatest (SP_UPPER) activity of row i of A, or of G, are exactly its cone
  * entries and each of its slices is supported that way: then the extent on that
  * side is the finite part of the activity. The slices are tested only when the
  * count settles the rest, that is when the box part is finite. */
-bool pf_support_covers(const PfWorkspace *ws, bool affine, int32_t i,
-                       int32_t infinite, PfSide toward);
+bool sp_support_covers(const SpWorkspace *ws, bool affine, int32_t i,
+                       int32_t infinite, SpSide toward);
 
 /* Whether coordinate r of G has e_r in K_k*, k its affine cone (certified by
- * cone_geometry, in closed form: pf_geometry_unit_dual): the row g_r'x >= -h_r is
+ * cone_geometry, in closed form: sp_geometry_unit_dual): the row g_r'x >= -h_r is
  * then valid on its own, the proof (k, e_r) of design §7 (SOC t, RSOC u and v, a
  * PSD diagonal, EXP y and z, POW x and y). False for a row of G that left its cone.
  * Computed each time from its slot: a change of the cone reports the cone, not its
  * rows (design §6.5). */
-bool pf_support_unit(const PfWorkspace *ws, int32_t r);
+bool sp_support_unit(const SpWorkspace *ws, int32_t r);
 
 /* ---- Extents ------------------------------------------------------------ */
 
@@ -122,76 +122,76 @@ bool pf_support_unit(const PfWorkspace *ws, int32_t r);
  * infinite contributions and the finite part `finite`: the finite part when there
  * are none, or when they are the row's cone entries, each slice supported that
  * way; infinite otherwise. Without direct cones it is the activity's. */
-static inline double pf_extent_side(const PfWorkspace *ws, bool affine, int32_t i,
-                                    int32_t infinite, double finite, PfSide toward)
+static inline double sp_extent_side(const SpWorkspace *ws, bool affine, int32_t i,
+                                    int32_t infinite, double finite, SpSide toward)
 {
     if (infinite == 0 ||
-        (ws->support && pf_support_covers(ws, affine, i, infinite, toward)))
+        (ws->support && sp_support_covers(ws, affine, i, infinite, toward)))
         return finite;
-    return toward == PF_LOWER ? -PF_INF : PF_INF;
+    return toward == SP_LOWER ? -SP_INF : SP_INF;
 }
 
-/* The least and greatest extent of row i of A (pf_ws_min_activity, with the
+/* The least and greatest extent of row i of A (sp_ws_min_activity, with the
  * slices). */
-static inline double pf_extent_min(const PfWorkspace *ws, int32_t i)
+static inline double sp_extent_min(const SpWorkspace *ws, int32_t i)
 {
-    const PfActivity *act = &ws->act[i];
-    return pf_extent_side(ws, false, i, act->inf_min, act->min, PF_LOWER);
+    const SpActivity *act = &ws->act[i];
+    return sp_extent_side(ws, false, i, act->inf_min, act->min, SP_LOWER);
 }
 
-static inline double pf_extent_max(const PfWorkspace *ws, int32_t i)
+static inline double sp_extent_max(const SpWorkspace *ws, int32_t i)
 {
-    const PfActivity *act = &ws->act[i];
-    return pf_extent_side(ws, false, i, act->inf_max, act->max, PF_UPPER);
+    const SpActivity *act = &ws->act[i];
+    return sp_extent_side(ws, false, i, act->inf_max, act->max, SP_UPPER);
 }
 
 /* The extent of row i of A, or of G, over every column but j, whose coefficient is
- * a (pf_ws_min_activity_without, with the slices). Column j is not a coordinate of
+ * a (sp_ws_min_activity_without, with the slices). Column j is not a coordinate of
  * a direct cone. */
-static inline double pf_line_extent_min_without(const PfWorkspace *ws, bool affine,
+static inline double sp_line_extent_min_without(const SpWorkspace *ws, bool affine,
                                                 int32_t i, int32_t j, double a)
 {
-    const PfContribution part =
-        pf_contribution(a, ws->col_lo[j], ws->col_hi[j], ws->col_tag[j]);
-    const PfActivity *act = affine ? &ws->g_act[i] : &ws->act[i];
-    return pf_extent_side(ws, affine, i, act->inf_min - part.min_inf,
-                          part.min_inf ? act->min : act->min - part.min, PF_LOWER);
+    const SpContribution part =
+        sp_contribution(a, ws->col_lo[j], ws->col_hi[j], ws->col_tag[j]);
+    const SpActivity *act = affine ? &ws->g_act[i] : &ws->act[i];
+    return sp_extent_side(ws, affine, i, act->inf_min - part.min_inf,
+                          part.min_inf ? act->min : act->min - part.min, SP_LOWER);
 }
 
-static inline double pf_line_extent_max_without(const PfWorkspace *ws, bool affine,
+static inline double sp_line_extent_max_without(const SpWorkspace *ws, bool affine,
                                                 int32_t i, int32_t j, double a)
 {
-    const PfContribution part =
-        pf_contribution(a, ws->col_lo[j], ws->col_hi[j], ws->col_tag[j]);
-    const PfActivity *act = affine ? &ws->g_act[i] : &ws->act[i];
-    return pf_extent_side(ws, affine, i, act->inf_max - part.max_inf,
-                          part.max_inf ? act->max : act->max - part.max, PF_UPPER);
+    const SpContribution part =
+        sp_contribution(a, ws->col_lo[j], ws->col_hi[j], ws->col_tag[j]);
+    const SpActivity *act = affine ? &ws->g_act[i] : &ws->act[i];
+    return sp_extent_side(ws, affine, i, act->inf_max - part.max_inf,
+                          part.max_inf ? act->max : act->max - part.max, SP_UPPER);
 }
 
-static inline double pf_extent_min_without(const PfWorkspace *ws, int32_t i,
+static inline double sp_extent_min_without(const SpWorkspace *ws, int32_t i,
                                            int32_t j, double a)
 {
-    return pf_line_extent_min_without(ws, false, i, j, a);
+    return sp_line_extent_min_without(ws, false, i, j, a);
 }
 
-static inline double pf_extent_max_without(const PfWorkspace *ws, int32_t i,
+static inline double sp_extent_max_without(const SpWorkspace *ws, int32_t i,
                                            int32_t j, double a)
 {
-    return pf_line_extent_max_without(ws, false, i, j, a);
+    return sp_line_extent_max_without(ws, false, i, j, a);
 }
 
 /* -h_r, the side of row r of G as the row g_r'x >= -h_r (0 - h_r: a zero offset
  * gives the side +0). */
-static inline double pf_affine_side(const PfWorkspace *ws, int32_t r)
+static inline double sp_affine_side(const SpWorkspace *ws, int32_t r)
 {
     return 0.0 - ws->h[r];
 }
 
 /* The greatest extent of g_r'x, row r of G (its offset h_r apart). */
-static inline double pf_affine_extent_max(const PfWorkspace *ws, int32_t r)
+static inline double sp_affine_extent_max(const SpWorkspace *ws, int32_t r)
 {
-    const PfActivity *act = &ws->g_act[r];
-    return pf_extent_side(ws, true, r, act->inf_max, act->max, PF_UPPER);
+    const SpActivity *act = &ws->g_act[r];
+    return sp_extent_side(ws, true, r, act->inf_max, act->max, SP_UPPER);
 }
 
 #endif

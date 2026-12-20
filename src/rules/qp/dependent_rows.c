@@ -188,7 +188,7 @@ static inline int32_t set_pop(Set *s)
     int64_t at = s->top;
     for (int32_t l = s->levels - 1;; --l)
     {
-        k = k << 6 | pf_lowest_bit(s->word[at + k]);
+        k = k << 6 | sp_lowest_bit(s->word[at + k]);
         if (l == 0) break;
         at -= level_words(s->size, l - 1);
     }
@@ -219,10 +219,10 @@ typedef struct
     int32_t *holder;
 } Remaining;
 
-static bool equality(const PfWorkspace *ws, int32_t i)
+static bool equality(const SpWorkspace *ws, int32_t i)
 {
-    return pf_ws_row_live(ws, i) && (ws->row_tag[i] & PF_ROW_EQ) &&
-           pf_finite(ws->row_lo[i]) && pf_ws_row_len(ws, i) > 0;
+    return sp_ws_row_live(ws, i) && (ws->row_tag[i] & SP_ROW_EQ) &&
+           sp_finite(ws->row_lo[i]) && sp_ws_row_len(ws, i) > 0;
 }
 
 /* Per column of the workspace, the remaining equality rows that hold it: their
@@ -234,10 +234,10 @@ typedef struct
 } Tally;
 
 /* Whether row i holds a column that no other remaining equality row holds. */
-static bool private_column(const PfWorkspace *ws, const Tally *tally, int32_t i)
+static bool private_column(const SpWorkspace *ws, const Tally *tally, int32_t i)
 {
-    const int32_t *cols = pf_matrix_cols(&ws->A, i);
-    const int64_t len = pf_ws_row_len(ws, i);
+    const int32_t *cols = sp_matrix_cols(&ws->A, i);
+    const int64_t len = sp_ws_row_len(ws, i);
     for (int64_t k = 0; k < len; ++k)
         if (tally[cols[k]].count == 1) return true;
     return false;
@@ -254,7 +254,7 @@ static bool private_column(const PfWorkspace *ws, const Tally *tally, int32_t i)
  * What remains does not depend on the order: it is the largest set of the rows in
  * which no row holds a column alone. Returns the number of rows that remain, listed
  * in model order at the front of row. */
-static int32_t peel(const PfWorkspace *ws, int32_t *row, int32_t rows, Tally *tally,
+static int32_t peel(const SpWorkspace *ws, int32_t *row, int32_t rows, Tally *tally,
                     uint8_t *peeled, int32_t *stack)
 {
     for (int32_t q = 0; q < rows; ++q)
@@ -267,8 +267,8 @@ static int32_t peel(const PfWorkspace *ws, int32_t *row, int32_t rows, Tally *ta
         while (top > 0)
         {
             const int32_t r = stack[--top];
-            const int32_t *cols = pf_matrix_cols(&ws->A, r);
-            const int64_t len = pf_ws_row_len(ws, r);
+            const int32_t *cols = sp_matrix_cols(&ws->A, r);
+            const int64_t len = sp_ws_row_len(ws, r);
             for (int64_t k = 0; k < len; ++k)
             {
                 Tally *t = &tally[cols[k]];
@@ -289,11 +289,11 @@ static int32_t peel(const PfWorkspace *ws, int32_t *row, int32_t rows, Tally *ta
 
 /* Copies the rows row[0, rows), whose columns hold tally[j].count of them, into s;
  * the tallies' held, nonnegative, are scratch. */
-static bool copy(const PfWorkspace *ws, const int32_t *row, int32_t rows,
+static bool copy(const SpWorkspace *ws, const int32_t *row, int32_t rows,
                  Tally *tally, Remaining *s)
 {
     int64_t entries = 0;
-    for (int32_t r = 0; r < rows; ++r) entries += pf_ws_row_len(ws, row[r]);
+    for (int32_t r = 0; r < rows; ++r) entries += sp_ws_row_len(ws, row[r]);
     s->m = rows;
     s->start = malloc(sizeof(int64_t) * (size_t) (rows + 1));
     s->col = malloc(sizeof(int32_t) * (size_t) entries);
@@ -308,9 +308,9 @@ static bool copy(const PfWorkspace *ws, const int32_t *row, int32_t rows,
     s->start[0] = 0;
     for (int32_t r = 0; r < rows; ++r)
     {
-        const int32_t *cols = pf_matrix_cols(&ws->A, row[r]);
-        const double *vals = pf_matrix_vals(&ws->A, row[r]);
-        const int64_t len = pf_ws_row_len(ws, row[r]);
+        const int32_t *cols = sp_matrix_cols(&ws->A, row[r]);
+        const double *vals = sp_matrix_vals(&ws->A, row[r]);
+        const int64_t len = sp_ws_row_len(ws, row[r]);
         for (int64_t k = 0; k < len; ++k, ++q)
         {
             /* place is the number of column j once column[place] is j. */
@@ -344,7 +344,7 @@ static bool copy(const PfWorkspace *ws, const int32_t *row, int32_t rows,
 
 /* Peels the equality rows and copies those that remain into s; s->m = 0 when none
  * remains. Returns false when out of memory. */
-static bool remaining(const PfWorkspace *ws, Remaining *s)
+static bool remaining(const SpWorkspace *ws, Remaining *s)
 {
     /* Zeroed and never swept: only the pages of the columns the rows hold are
      * touched. */
@@ -359,8 +359,8 @@ static bool remaining(const PfWorkspace *ws, Remaining *s)
     {
         if (!equality(ws, i)) continue;
         row[rows++] = i;
-        const int32_t *cols = pf_matrix_cols(&ws->A, i);
-        const int64_t len = pf_ws_row_len(ws, i);
+        const int32_t *cols = sp_matrix_cols(&ws->A, i);
+        const int64_t len = sp_ws_row_len(ws, i);
         for (int64_t k = 0; k < len; ++k)
         {
             Tally *t = &tally[cols[k]];
@@ -486,15 +486,15 @@ typedef struct
     int32_t *source, *pivot;
     double *scale;
     int64_t *entry, *step;
-    PfIntVec col, by;
-    PfDblVec val, factor;
+    SpIntVec col, by;
+    SpDblVec val, factor;
 } Basis;
 
 typedef struct
 {
-    const PfWorkspace *ws;
+    const SpWorkspace *ws;
     const Remaining *s;
-    PfPlans *plans;
+    SpPlans *plans;
     Column *column;
     int32_t *touched; /* the columns touched */
     int64_t n_touched;
@@ -504,8 +504,8 @@ typedef struct
      * one next, or, in the backward solve, those with a coefficient, last one next:
      * basis row b is member s->m - 1 - b. */
     Set pending;
-    PfIntVec proof_row;
-    PfDblVec proof_weight;
+    SpIntVec proof_row;
+    SpDblVec proof_weight;
     int64_t work;
     bool failed;
 } Elimination;
@@ -541,14 +541,14 @@ static void elimination_free(Elimination *e)
     free(b->scale);
     free(b->entry);
     free(b->step);
-    pf_int_free(&b->col);
-    pf_int_free(&b->by);
-    pf_dbl_free(&b->val);
-    pf_dbl_free(&b->factor);
+    sp_int_free(&b->col);
+    sp_int_free(&b->by);
+    sp_dbl_free(&b->val);
+    sp_dbl_free(&b->factor);
     free(e->g);
     set_free(&e->pending);
-    pf_int_free(&e->proof_row);
-    pf_dbl_free(&e->proof_weight);
+    sp_int_free(&e->proof_row);
+    sp_dbl_free(&e->proof_weight);
 }
 
 /* The hot loops. A loop over terms that kept a counter, a pointer or a size in
@@ -593,8 +593,8 @@ static double reduce(Elimination *e, int32_t r, double *largest)
     const Remaining *s = e->s;
     Basis *b = &e->basis;
     *largest = 0.0;
-    if (pf_int_reserve(&b->by, b->by.count + b->count) != PF_OK ||
-        pf_dbl_reserve(&b->factor, b->factor.count + b->count) != PF_OK)
+    if (sp_int_reserve(&b->by, b->by.count + b->count) != SP_OK ||
+        sp_dbl_reserve(&b->factor, b->factor.count + b->count) != SP_OK)
     {
         e->failed = true;
         return 0.0;
@@ -618,7 +618,7 @@ static double reduce(Elimination *e, int32_t r, double *largest)
     {
         column[col[q]].rows -= LATER_WEIGHT;
         add(column, touched, &n_touched, &pending, col[q], val[q]);
-        most = pf_max(most, fabs(val[q]));
+        most = sp_max(most, fabs(val[q]));
     }
     work += start[r + 1] - start[r];
     while (!set_empty(&pending))
@@ -645,7 +645,7 @@ static double reduce(Elimination *e, int32_t r, double *largest)
             clear(column, c);
         else
         {
-            remainder = pf_max(remainder, v);
+            remainder = sp_max(remainder, v);
             touched[left++] = c;
         }
     }
@@ -673,8 +673,8 @@ static void propose(Elimination *e, int32_t r)
 {
     const Remaining *s = e->s;
     const Basis *b = &e->basis;
-    if (pf_int_reserve(&e->proof_row, b->count) != PF_OK ||
-        pf_dbl_reserve(&e->proof_weight, b->count) != PF_OK)
+    if (sp_int_reserve(&e->proof_row, b->count) != SP_OK ||
+        sp_dbl_reserve(&e->proof_weight, b->count) != SP_OK)
     {
         e->failed = true;
         return;
@@ -711,8 +711,8 @@ static void propose(Elimination *e, int32_t r)
     }
     e->work = work;
     e->proof_row.count = e->proof_weight.count = proofs;
-    const PfCombination proof = {(int32_t) proofs, proof_row, proof_weight};
-    pf_plan_drop_row(e->plans, row[r], PF_DROP_DEPENDENT, &proof);
+    const SpCombination proof = {(int32_t) proofs, proof_row, proof_weight};
+    sp_plan_drop_row(e->plans, row[r], SP_DROP_DEPENDENT, &proof);
 }
 
 /* Whether column c makes a better pivot than column p (-1: none); number gives
@@ -746,8 +746,8 @@ static bool keep(Elimination *e, int32_t r, double remainder, int64_t limit)
             better(column, number, c, p))
             p = c;
     }
-    if (pf_int_reserve(&b->col, entries) != PF_OK ||
-        pf_dbl_reserve(&b->val, entries) != PF_OK)
+    if (sp_int_reserve(&b->col, entries) != SP_OK ||
+        sp_dbl_reserve(&b->val, entries) != SP_OK)
     {
         e->failed = true;
         return false;
@@ -816,12 +816,12 @@ static void component(Elimination *e, const int32_t *row, int32_t count)
 
 /* ---- The rule ------------------------------------------------------------ */
 
-static bool enabled(const PfOptions *o)
+static bool enabled(const SpOptions *o)
 {
     return o->remove_dependent_rows != 0.0;
 }
 
-static void find(const PfContext *ctx)
+static void find(const SpContext *ctx)
 {
     Remaining s = {0};
     bool ok = remaining(ctx->ws, &s);
@@ -842,6 +842,6 @@ static void find(const PfContext *ctx)
     remaining_free(&s);
 }
 
-const PfRule pf_rule_dependent_rows = {
-    "dependent_rows", PF_FINAL, PF_CHANGE(PF_ROW_COEFS) | PF_CHANGE(PF_ROW_SIDES),
+const SpRule sp_rule_dependent_rows = {
+    "dependent_rows", SP_FINAL, SP_CHANGE(SP_ROW_COEFS) | SP_CHANGE(SP_ROW_SIDES),
     enabled, find};

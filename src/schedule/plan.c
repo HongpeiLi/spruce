@@ -7,65 +7,65 @@
 
 #include <string.h>
 
-void pf_plan_begin(PfPlans *plans)
+void sp_plan_begin(SpPlans *plans)
 {
-    if (pf_grow((void **) &plans->plans, &plans->plan_capacity, plans->n_plans + 1,
-                sizeof(PfPlan)) != PF_OK)
+    if (sp_grow((void **) &plans->plans, &plans->plan_capacity, plans->n_plans + 1,
+                sizeof(SpPlan)) != SP_OK)
     {
         plans->failed = true;
         return;
     }
-    plans->plans[plans->n_plans] = (PfPlan) {plans->n_steps, 0};
+    plans->plans[plans->n_plans] = (SpPlan) {plans->n_steps, 0};
     plans->open = true;
 }
 
-void pf_plan_end(PfPlans *plans)
+void sp_plan_end(SpPlans *plans)
 {
     if (!plans->open) return;
-    PfPlan *plan = &plans->plans[plans->n_plans];
+    SpPlan *plan = &plans->plans[plans->n_plans];
     plan->count = plans->n_steps - plan->first;
     plans->n_plans += plan->count > 0;
     plans->open = false;
 }
 
-static void add(PfPlans *plans, PfStep step)
+static void add(SpPlans *plans, SpStep step)
 {
     const bool alone = !plans->open;
-    if (alone) pf_plan_begin(plans);
-    if (plans->failed || pf_grow((void **) &plans->steps, &plans->step_capacity,
-                                 plans->n_steps + 1, sizeof(PfStep)) != PF_OK)
+    if (alone) sp_plan_begin(plans);
+    if (plans->failed || sp_grow((void **) &plans->steps, &plans->step_capacity,
+                                 plans->n_steps + 1, sizeof(SpStep)) != SP_OK)
     {
         plans->failed = true;
         return;
     }
     plans->steps[plans->n_steps++] = step;
-    if (alone) pf_plan_end(plans);
+    if (alone) sp_plan_end(plans);
 }
 
-void pf_plan_fix(PfPlans *plans, int32_t j, double value, PfFixReason why)
+void sp_plan_fix(SpPlans *plans, int32_t j, double value, SpFixReason why)
 {
-    add(plans, (PfStep) {PF_STEP_FIX, j, (int32_t) why, 0, value, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_FIX, j, (int32_t) why, 0, value, 0.0, 0});
 }
 
-void pf_plan_bound(PfPlans *plans, int32_t j, PfSide side, double value,
+void sp_plan_bound(SpPlans *plans, int32_t j, SpSide side, double value,
                    int32_t proof)
 {
-    add(plans, (PfStep) {PF_STEP_BOUND, j, (int32_t) side, proof, value, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_BOUND, j, (int32_t) side, proof, value, 0.0, 0});
 }
 
-void pf_plan_side(PfPlans *plans, int32_t i, PfSide side, double value,
+void sp_plan_side(SpPlans *plans, int32_t i, SpSide side, double value,
                   int32_t proof, double ratio)
 {
-    add(plans, (PfStep) {PF_STEP_SIDE, i, (int32_t) side, proof, value, ratio, 0});
+    add(plans, (SpStep) {SP_STEP_SIDE, i, (int32_t) side, proof, value, ratio, 0});
 }
 
-void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why,
-                      const PfCombination *proof)
+void sp_plan_drop_row(SpPlans *plans, int32_t i, SpDropReason why,
+                      const SpCombination *proof)
 {
     const int32_t count = proof ? proof->count : 0;
     const int64_t data = plans->payload_idx.count;
-    if (pf_int_reserve(&plans->payload_idx, data + count) != PF_OK ||
-        pf_dbl_reserve(&plans->payload_val, data + count) != PF_OK)
+    if (sp_int_reserve(&plans->payload_idx, data + count) != SP_OK ||
+        sp_dbl_reserve(&plans->payload_val, data + count) != SP_OK)
     {
         plans->failed = true;
         return;
@@ -76,25 +76,25 @@ void pf_plan_drop_row(PfPlans *plans, int32_t i, PfDropReason why,
         plans->payload_val.data[data + k] = proof->weight[k];
     }
     plans->payload_idx.count = plans->payload_val.count = data + count;
-    add(plans, (PfStep) {PF_STEP_DROP_ROW, i, (int32_t) why, count, 0.0, 0.0, data});
+    add(plans, (SpStep) {SP_STEP_DROP_ROW, i, (int32_t) why, count, 0.0, 0.0, data});
 }
 
-void pf_plan_substitute(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limit)
+void sp_plan_substitute(SpPlans *plans, int32_t j, int32_t row, int32_t fill_limit)
 {
-    add(plans, (PfStep) {PF_STEP_SUBSTITUTE, j, row, fill_limit, 0.0, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_SUBSTITUTE, j, row, fill_limit, 0.0, 0.0, 0});
 }
 
-void pf_plan_eliminate(PfPlans *plans, int32_t j, int32_t row, int32_t fill_limit)
+void sp_plan_eliminate(SpPlans *plans, int32_t j, int32_t row, int32_t fill_limit)
 {
-    add(plans, (PfStep) {PF_STEP_ELIMINATE, j, row, fill_limit, 0.0, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_ELIMINATE, j, row, fill_limit, 0.0, 0.0, 0});
 }
 
-void pf_plan_eliminate_block(PfPlans *plans, int32_t count, const int32_t *cols,
+void sp_plan_eliminate_block(SpPlans *plans, int32_t count, const int32_t *cols,
                              const int32_t *rows, int32_t fill_limit)
 {
     const int64_t data = plans->payload_idx.count, end = data + 2 * (int64_t) count;
-    if (pf_int_reserve(&plans->payload_idx, end) != PF_OK ||
-        pf_dbl_reserve(&plans->payload_val, end) != PF_OK)
+    if (sp_int_reserve(&plans->payload_idx, end) != SP_OK ||
+        sp_dbl_reserve(&plans->payload_val, end) != SP_OK)
     {
         plans->failed = true;
         return;
@@ -107,14 +107,14 @@ void pf_plan_eliminate_block(PfPlans *plans, int32_t count, const int32_t *cols,
     for (int64_t k = data; k < end; ++k) plans->payload_val.data[k] = 0.0;
     plans->payload_idx.count = plans->payload_val.count = end;
     add(plans,
-        (PfStep) {PF_STEP_ELIMINATE_BLOCK, count, fill_limit, 0, 0.0, 0.0, data});
+        (SpStep) {SP_STEP_ELIMINATE_BLOCK, count, fill_limit, 0, 0.0, 0.0, data});
 }
 
-void pf_plan_relax_bounds(PfPlans *plans, int64_t count, const int32_t *cols)
+void sp_plan_relax_bounds(SpPlans *plans, int64_t count, const int32_t *cols)
 {
     const int64_t data = plans->payload_idx.count, end = data + count;
-    if (count > INT32_MAX || pf_int_reserve(&plans->payload_idx, end) != PF_OK ||
-        pf_dbl_reserve(&plans->payload_val, end) != PF_OK)
+    if (count > INT32_MAX || sp_int_reserve(&plans->payload_idx, end) != SP_OK ||
+        sp_dbl_reserve(&plans->payload_val, end) != SP_OK)
     {
         plans->failed = true;
         return;
@@ -123,42 +123,42 @@ void pf_plan_relax_bounds(PfPlans *plans, int64_t count, const int32_t *cols)
     for (int64_t k = data; k < end; ++k) plans->payload_val.data[k] = 0.0;
     plans->payload_idx.count = plans->payload_val.count = end;
     add(plans,
-        (PfStep){PF_STEP_RELAX_BOUNDS, (int32_t) count, 0, 0, 0.0, 0.0, data});
+        (SpStep){SP_STEP_RELAX_BOUNDS, (int32_t) count, 0, 0, 0.0, 0.0, data});
 }
 
-void pf_plan_merge(PfPlans *plans, int32_t keep, int32_t drop, double scale)
+void sp_plan_merge(SpPlans *plans, int32_t keep, int32_t drop, double scale)
 {
-    add(plans, (PfStep) {PF_STEP_MERGE, keep, drop, 0, scale, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_MERGE, keep, drop, 0, scale, 0.0, 0});
 }
 
-void pf_plan_fix_at_infinity(PfPlans *plans, int32_t j, PfSide side)
+void sp_plan_fix_at_infinity(SpPlans *plans, int32_t j, SpSide side)
 {
-    add(plans, (PfStep) {PF_STEP_FIX_AT_INFINITY, j, (int32_t) side, 0, 0.0, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_FIX_AT_INFINITY, j, (int32_t) side, 0, 0.0, 0.0, 0});
 }
 
-void pf_plan_infeasible_row(PfPlans *plans, int32_t i)
+void sp_plan_infeasible_row(SpPlans *plans, int32_t i)
 {
-    add(plans, (PfStep) {PF_STEP_INFEASIBLE_ROW, i, 0, 0, 0.0, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_INFEASIBLE_ROW, i, 0, 0, 0.0, 0.0, 0});
 }
 
-void pf_plan_unbounded_column(PfPlans *plans, int32_t j)
+void sp_plan_unbounded_column(SpPlans *plans, int32_t j)
 {
-    add(plans, (PfStep) {PF_STEP_UNBOUNDED_COLUMN, j, 0, 0, 0.0, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_UNBOUNDED_COLUMN, j, 0, 0, 0.0, 0.0, 0});
 }
 
-void pf_plan_project(PfPlans *plans, int32_t j, int64_t max_fill, int32_t max_rows,
+void sp_plan_project(SpPlans *plans, int32_t j, int64_t max_fill, int32_t max_rows,
                      int32_t max_pairs)
 {
-    add(plans, (PfStep) {PF_STEP_PROJECT, j, max_rows, max_pairs, (double) max_fill,
+    add(plans, (SpStep) {SP_STEP_PROJECT, j, max_rows, max_pairs, (double) max_fill,
                          0.0, 0});
 }
 
-void pf_plan_restrict_cone(PfPlans *plans, int32_t k, const PfConeProof *proof)
+void sp_plan_restrict_cone(SpPlans *plans, int32_t k, const SpConeProof *proof)
 {
     const int32_t count = proof->count;
     const int64_t data = plans->payload_idx.count;
-    if (pf_int_reserve(&plans->payload_idx, data + count) != PF_OK ||
-        pf_dbl_reserve(&plans->payload_val, data + count) != PF_OK)
+    if (sp_int_reserve(&plans->payload_idx, data + count) != SP_OK ||
+        sp_dbl_reserve(&plans->payload_val, data + count) != SP_OK)
     {
         plans->failed = true;
         return;
@@ -170,101 +170,101 @@ void pf_plan_restrict_cone(PfPlans *plans, int32_t k, const PfConeProof *proof)
     }
     plans->payload_idx.count = plans->payload_val.count = data + count;
     /* the form and the side share b; the list is c entries from data */
-    add(plans, (PfStep){PF_STEP_RESTRICT_CONE, k,
+    add(plans, (SpStep){SP_STEP_RESTRICT_CONE, k,
                         (int32_t) proof->form | (int32_t) proof->side << 8, count,
                         (double) proof->row, 0.0, data});
 }
 
-void pf_plan_split_cone(PfPlans *plans, int32_t k)
+void sp_plan_split_cone(SpPlans *plans, int32_t k)
 {
-    add(plans, (PfStep){PF_STEP_SPLIT_CONE, k, 0, 0, 0.0, 0.0, 0});
+    add(plans, (SpStep){SP_STEP_SPLIT_CONE, k, 0, 0, 0.0, 0.0, 0});
 }
 
-void pf_plan_unbounded_cone(PfPlans *plans, int32_t k)
+void sp_plan_unbounded_cone(SpPlans *plans, int32_t k)
 {
-    add(plans, (PfStep){PF_STEP_UNBOUNDED_CONE, k, 0, 0, 0.0, 0.0, 0});
+    add(plans, (SpStep){SP_STEP_UNBOUNDED_CONE, k, 0, 0, 0.0, 0.0, 0});
 }
 
-void pf_plan_infeasible_affine(PfPlans *plans, int32_t r)
+void sp_plan_infeasible_affine(SpPlans *plans, int32_t r)
 {
-    add(plans, (PfStep){PF_STEP_INFEASIBLE_AFFINE, r, 0, 0, 0.0, 0.0, 0});
+    add(plans, (SpStep){SP_STEP_INFEASIBLE_AFFINE, r, 0, 0, 0.0, 0.0, 0});
 }
 
-void pf_plans_clear(PfPlans *plans)
+void sp_plans_clear(SpPlans *plans)
 {
     plans->n_steps = plans->n_plans = 0;
     plans->payload_idx.count = plans->payload_val.count = 0;
     plans->open = plans->failed = false;
 }
 
-void pf_plans_free(PfPlans *plans)
+void sp_plans_free(SpPlans *plans)
 {
     free(plans->steps);
     free(plans->plans);
-    pf_int_free(&plans->payload_idx);
-    pf_dbl_free(&plans->payload_val);
+    sp_int_free(&plans->payload_idx);
+    sp_dbl_free(&plans->payload_val);
     memset(plans, 0, sizeof(*plans));
 }
 
 /* The combination a drop_row step carries in the payload, or none. */
-static PfCombination combination(const PfPlans *plans, const PfStep *s)
+static SpCombination combination(const SpPlans *plans, const SpStep *s)
 {
-    if (s->c == 0) return (PfCombination) {0, NULL, NULL};
-    return (PfCombination) {s->c, plans->payload_idx.data + s->data,
+    if (s->c == 0) return (SpCombination) {0, NULL, NULL};
+    return (SpCombination) {s->c, plans->payload_idx.data + s->data,
                             plans->payload_val.data + s->data};
 }
 
-PfStatus pf_step_apply(PfWorkspace *ws, const PfPlans *plans, int64_t step)
+SpStatus sp_step_apply(SpWorkspace *ws, const SpPlans *plans, int64_t step)
 {
-    const PfStep *s = &plans->steps[step];
-    switch ((PfStepKind) s->kind)
+    const SpStep *s = &plans->steps[step];
+    switch ((SpStepKind) s->kind)
     {
-        case PF_STEP_FIX:
-            return pf_fix(ws, s->a, s->x, (PfFixReason) s->b);
-        case PF_STEP_BOUND:
-            return pf_bound(ws, s->a, (PfSide) s->b, s->x, s->c);
-        case PF_STEP_SIDE:
-            return pf_side(ws, s->a, (PfSide) s->b, s->x, s->c, s->y);
-        case PF_STEP_DROP_ROW:
+        case SP_STEP_FIX:
+            return sp_fix(ws, s->a, s->x, (SpFixReason) s->b);
+        case SP_STEP_BOUND:
+            return sp_bound(ws, s->a, (SpSide) s->b, s->x, s->c);
+        case SP_STEP_SIDE:
+            return sp_side(ws, s->a, (SpSide) s->b, s->x, s->c, s->y);
+        case SP_STEP_DROP_ROW:
         {
-            const PfCombination proof = combination(plans, s);
-            return pf_drop_row(ws, s->a, (PfDropReason) s->b,
+            const SpCombination proof = combination(plans, s);
+            return sp_drop_row(ws, s->a, (SpDropReason) s->b,
                                proof.count > 0 ? &proof : NULL);
         }
-        case PF_STEP_SUBSTITUTE:
-            return pf_substitute(ws, s->a, s->b, s->c);
-        case PF_STEP_MERGE:
-            return pf_merge(ws, s->a, s->b, s->x);
-        case PF_STEP_FIX_AT_INFINITY:
-            return pf_fix_at_infinity(ws, s->a, (PfSide) s->b);
-        case PF_STEP_INFEASIBLE_ROW:
-            return pf_prove_infeasible_row(ws, s->a);
-        case PF_STEP_UNBOUNDED_COLUMN:
-            return pf_prove_unbounded_column(ws, s->a);
-        case PF_STEP_PROJECT:
-            return pf_project(ws, s->a, (int64_t) s->x, s->b, s->c);
-        case PF_STEP_ELIMINATE:
-            return pf_eliminate(ws, s->a, s->b, s->c);
-        case PF_STEP_ELIMINATE_BLOCK:
+        case SP_STEP_SUBSTITUTE:
+            return sp_substitute(ws, s->a, s->b, s->c);
+        case SP_STEP_MERGE:
+            return sp_merge(ws, s->a, s->b, s->x);
+        case SP_STEP_FIX_AT_INFINITY:
+            return sp_fix_at_infinity(ws, s->a, (SpSide) s->b);
+        case SP_STEP_INFEASIBLE_ROW:
+            return sp_prove_infeasible_row(ws, s->a);
+        case SP_STEP_UNBOUNDED_COLUMN:
+            return sp_prove_unbounded_column(ws, s->a);
+        case SP_STEP_PROJECT:
+            return sp_project(ws, s->a, (int64_t) s->x, s->b, s->c);
+        case SP_STEP_ELIMINATE:
+            return sp_eliminate(ws, s->a, s->b, s->c);
+        case SP_STEP_ELIMINATE_BLOCK:
         {
             const int32_t *cols = plans->payload_idx.data + s->data;
-            return pf_eliminate_block(ws, s->a, cols, cols + s->a, s->b);
+            return sp_eliminate_block(ws, s->a, cols, cols + s->a, s->b);
         }
-        case PF_STEP_RESTRICT_CONE:
+        case SP_STEP_RESTRICT_CONE:
         {
-            const PfConeProof proof = {
-                (PfRestrictForm) (s->b & 0xff), (int32_t) s->x, (PfSide) (s->b >> 8),
+            const SpConeProof proof = {
+                (SpRestrictForm) (s->b & 0xff), (int32_t) s->x, (SpSide) (s->b >> 8),
                 s->c, s->c > 0 ? plans->payload_idx.data + s->data : NULL};
-            return pf_restrict_cone(ws, s->a, &proof);
+            return sp_restrict_cone(ws, s->a, &proof);
         }
-        case PF_STEP_SPLIT_CONE:
-            return pf_split_cone(ws, s->a);
-        case PF_STEP_UNBOUNDED_CONE:
-            return pf_prove_unbounded_cone(ws, s->a);
-        case PF_STEP_INFEASIBLE_AFFINE:
-            return pf_prove_infeasible_affine(ws, s->a);
-        case PF_STEP_RELAX_BOUNDS:
-            return pf_relax_bounds(ws, s->a, plans->payload_idx.data + s->data);
+        case SP_STEP_SPLIT_CONE:
+            return sp_split_cone(ws, s->a);
+        case SP_STEP_UNBOUNDED_CONE:
+            return sp_prove_unbounded_cone(ws, s->a);
+        case SP_STEP_INFEASIBLE_AFFINE:
+            return sp_prove_infeasible_affine(ws, s->a);
+        case SP_STEP_RELAX_BOUNDS:
+            return sp_relax_bounds(ws, s->a, plans->payload_idx.data + s->data);
     }
-    return PF_REJECTED;
+    return SP_REJECTED;
 }

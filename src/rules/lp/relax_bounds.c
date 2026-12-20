@@ -9,7 +9,7 @@
  *
  * Removals interact: a removed bound leaves its column's rows with an infinite
  * activity on one side, and those rows can then no longer prove bounds of their
- * other columns. The rule only orders the candidates; pf_relax_bounds takes them in
+ * other columns. The rule only orders the candidates; sp_relax_bounds takes them in
  * that order and proves each removal against the workspace as the removals before it
  * left it, then commits it, so the activities are computed once, by the primitive
  * that guarantees the removals (design §7, §8). The choices aim at removing many
@@ -38,15 +38,15 @@
 
 #include <stdlib.h>
 
-static bool relaxable(const PfWorkspace *ws, int32_t j)
+static bool relaxable(const SpWorkspace *ws, int32_t j)
 {
     const double lo = ws->col_lo[j], hi = ws->col_hi[j];
-    return pf_ws_col_live(ws, j) && !(ws->col_tag[j] & PF_COL_IN_CONE) &&
-           pf_ws_col_len(ws, j) > 0 && (pf_finite(lo) || pf_finite(hi)) &&
-           !pf_closed(lo, hi, &ws->nm);
+    return sp_ws_col_live(ws, j) && !(ws->col_tag[j] & SP_COL_IN_CONE) &&
+           sp_ws_col_len(ws, j) > 0 && (sp_finite(lo) || sp_finite(hi)) &&
+           !sp_closed(lo, hi, &ws->nm);
 }
 
-static bool enabled(const PfOptions *o)
+static bool enabled(const SpOptions *o)
 {
     return o->relax_bounds != 0.0;
 }
@@ -56,12 +56,12 @@ static bool enabled(const PfOptions *o)
  * run), then a stable counting sort by length, over the lengths up to the longest
  * candidate's. Returns their number, in *order, which the caller frees, or -1
  * without memory. The run so costs the columns it is given, not the rows. */
-static int64_t shortest_first(const PfContext *ctx, int32_t **order)
+static int64_t shortest_first(const SpContext *ctx, int32_t **order)
 {
-    const PfWorkspace *ws = ctx->ws;
-    PfIntVec relax = {0};
+    const SpWorkspace *ws = ctx->ws;
+    SpIntVec relax = {0};
     *order = NULL;
-    if (pf_int_reserve(&relax, ctx->n_cols) != PF_OK) return -1;
+    if (sp_int_reserve(&relax, ctx->n_cols) != SP_OK) return -1;
     bool increasing = true;
     int64_t longest = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
@@ -71,11 +71,11 @@ static int64_t shortest_first(const PfContext *ctx, int32_t **order)
         increasing =
             increasing && (relax.count == 0 || relax.data[relax.count - 1] < j);
         relax.data[relax.count++] = j;
-        if (pf_ws_col_len(ws, j) > longest) longest = pf_ws_col_len(ws, j);
+        if (sp_ws_col_len(ws, j) > longest) longest = sp_ws_col_len(ws, j);
     }
-    if (!increasing && pf_sort_ids(&relax, ws->n) != PF_OK)
+    if (!increasing && sp_sort_ids(&relax, ws->n) != SP_OK)
     {
-        pf_int_free(&relax);
+        sp_int_free(&relax);
         return -1;
     }
     const int64_t count = relax.count;
@@ -87,31 +87,31 @@ static int64_t shortest_first(const PfContext *ctx, int32_t **order)
         free(start);
         free(*order);
         *order = NULL;
-        pf_int_free(&relax);
+        sp_int_free(&relax);
         return -1;
     }
     for (int64_t k = 0; k < count; ++k)
-        ++start[pf_ws_col_len(ws, relax.data[k]) + 1];
+        ++start[sp_ws_col_len(ws, relax.data[k]) + 1];
     for (int64_t len = 0; count > 0 && len <= longest; ++len)
         start[len + 1] += start[len];
     for (int64_t k = 0; k < count; ++k)
     {
         const int32_t j = relax.data[k];
-        (*order)[start[pf_ws_col_len(ws, j)]++] = j;
+        (*order)[start[sp_ws_col_len(ws, j)]++] = j;
     }
     free(start);
-    pf_int_free(&relax);
+    sp_int_free(&relax);
     return count;
 }
 
-static void find(const PfContext *ctx)
+static void find(const SpContext *ctx)
 {
     int32_t *order;
     const int64_t count = shortest_first(ctx, &order);
     if (count < 0) ctx->plans->failed = true;
-    if (count > 0) pf_plan_relax_bounds(ctx->plans, count, order);
+    if (count > 0) sp_plan_relax_bounds(ctx->plans, count, order);
     free(order);
 }
 
-const PfRule pf_rule_relax_bounds = {"relax_bounds", PF_FINAL,
-                                     PF_CHANGE(PF_COL_BOUNDS), enabled, find};
+const SpRule sp_rule_relax_bounds = {"relax_bounds", SP_FINAL,
+                                     SP_CHANGE(SP_COL_BOUNDS), enabled, find};

@@ -12,32 +12,32 @@
 #include "certificates.h"
 #include "parallel_fixture.h"
 
-extern const PfRule pf_rule_dependent_rows;
+extern const SpRule sp_rule_dependent_rows;
 
 /* ---- Running the rule ---------------------------------------------------- */
 
 /* Runs the rule with every live row a candidate, as on its first run, and keeps its
  * plans for inspection. */
-static void propose(Fixture *f, PfPlans *plans)
+static void propose(Fixture *f, SpPlans *plans)
 {
-    PfOptions options;
-    pf_options_preset(&options, SPRUCE_PRESET_IPM);
+    SpOptions options;
+    sp_options_preset(&options, SPRUCE_PRESET_IPM);
     int32_t rows[T_MAX];
     int64_t n_rows = 0;
     for (int32_t i = 0; i < f->ws->m; ++i)
-        if (pf_ws_row_live(f->ws, i)) rows[n_rows++] = i;
-    const PfContext ctx = {f->ws, &options, rows, NULL, n_rows, 0, plans};
-    pf_rule_dependent_rows.find(&ctx);
+        if (sp_ws_row_live(f->ws, i)) rows[n_rows++] = i;
+    const SpContext ctx = {f->ws, &options, rows, NULL, n_rows, 0, plans};
+    sp_rule_dependent_rows.find(&ctx);
 }
 
 /* Whether step s drops row `row` with the proof (rows[k], weights[k]), k < count,
  * in this order, the weights exact up to rounding. */
-static bool drops(const PfPlans *plans, int64_t s, int32_t row, int32_t count,
+static bool drops(const SpPlans *plans, int64_t s, int32_t row, int32_t count,
                   const int32_t *rows, const double *weights)
 {
-    const PfStep *step = &plans->steps[s];
-    if (step->kind != PF_STEP_DROP_ROW || step->a != row ||
-        step->b != PF_DROP_DEPENDENT || step->c != count)
+    const SpStep *step = &plans->steps[s];
+    if (step->kind != SP_STEP_DROP_ROW || step->a != row ||
+        step->b != SP_DROP_DEPENDENT || step->c != count)
         return false;
     for (int32_t k = 0; k < count; ++k)
         if (plans->payload_idx.data[step->data + k] != rows[k] ||
@@ -48,11 +48,11 @@ static bool drops(const PfPlans *plans, int64_t s, int32_t row, int32_t count,
 }
 
 /* Applies every step of the plans as the schedule does. */
-static int commit(Fixture *f, const PfPlans *plans, PfStatus expect)
+static int commit(Fixture *f, const SpPlans *plans, SpStatus expect)
 {
     for (int64_t s = 0; s < plans->n_steps; ++s)
-        CHECK(pf_step_apply(f->ws, plans, s) == expect);
-    CHECK(pf_ws_check(f->ws));
+        CHECK(sp_step_apply(f->ws, plans, s) == expect);
+    CHECK(sp_ws_check(f->ws));
     return 0;
 }
 
@@ -77,13 +77,13 @@ static int duplicated_row(void)
     const double cl[] = {0, 0, 0, 0}, cu[] = {10, 10, 10, 10}, c[] = {1, 2, 3, 1};
     test_problem(&f.t, 4, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
     CHECK(drops(&plans, 0, 2, 1, (int32_t[]) {0}, (double[]) {1.0}));
-    CHECK(commit(&f, &plans, PF_OK) == 0);
-    pf_plans_free(&plans);
-    CHECK(f.ws->live_rows == 3 && !pf_ws_row_live(f.ws, 2) && f.tape.count == 1);
+    CHECK(commit(&f, &plans, SP_OK) == 0);
+    sp_plans_free(&plans);
+    CHECK(f.ws->live_rows == 3 && !sp_ws_row_live(f.ws, 2) && f.tape.count == 1);
     /* Reduced rows 0, 1, 3: x0 = x1 = t, x2 = 3 - 2t, x3 = 1 - t cost 10 - 4t, so
      * t = 1: x = (1, 1, 1, 0), y = (-3, 3, 2) and z3 = -4 at the lower bound. */
     const double x[] = {1, 1, 1, 0}, y[] = {-3, 3, 2}, z[] = {0, 0, 0, -4};
@@ -105,18 +105,18 @@ static int sum_of_rows(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
     test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
     CHECK(drops(&plans, 0, 2, 2, (int32_t[]) {1, 0}, (double[]) {1.0, 1.0}));
-    CHECK(commit(&f, &plans, PF_OK) == 0);
-    pf_plans_free(&plans);
+    CHECK(commit(&f, &plans, SP_OK) == 0);
+    sp_plans_free(&plans);
     /* Reduced: x = (0, 2, 1), y = (0, -1), z0 = -1 at the lower bound of x0. The
      * inverse sets the multiplier of row 2 to zero, whatever it held. */
     const double x[] = {0, 2, 1}, y[] = {0, -1}, z[] = {-1, 0, 0};
     CHECK(scatter(&f, x, y, z));
     f.y[2] = 7.0;
-    CHECK(replay(&f, SPRUCE_PRIMAL_DUAL) == PF_OK && f.y[2] == 0.0);
+    CHECK(replay(&f, SPRUCE_PRIMAL_DUAL) == SP_OK && f.y[2] == 0.0);
     CHECK(test_kkt(&f.t.p, f.x, f.y, f.z) < 1e-12);
     close_fixture(&f);
     return 0;
@@ -137,12 +137,12 @@ static int chain(void)
     const double cl[] = {0, 0, 0, 0}, cu[] = {10, 10, 10, 10}, c[] = {1, 1, 0, 1};
     test_problem(&f.t, 4, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
     CHECK(drops(&plans, 0, 3, 3, (int32_t[]) {2, 1, 0}, (double[]) {1, 1, -1}));
-    CHECK(commit(&f, &plans, PF_OK) == 0);
-    pf_plans_free(&plans);
+    CHECK(commit(&f, &plans, SP_OK) == 0);
+    sp_plans_free(&plans);
     /* Reduced: x = (0, 0, 1, 1), y = (0, 1, -1), z = (-2, -1, 0, 0). */
     const double x[] = {0, 0, 1, 1}, y[] = {0, 1, -1}, z[] = {-2, -1, 0, 0};
     CHECK(recover(&f, x, y, z) < 1e-12 && f.y[3] == 0.0);
@@ -166,13 +166,13 @@ static int two_components(void)
     const double cl[] = {0, 0, 0, 0}, cu[] = {10, 10, 10, 10}, c[] = {1, 2, 1, 0};
     test_problem(&f.t, 5, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 2);
     CHECK(drops(&plans, 0, 2, 1, (int32_t[]) {0}, (double[]) {2.0}));
     CHECK(drops(&plans, 1, 4, 2, (int32_t[]) {3, 1}, (double[]) {1.0, 2.0}));
-    CHECK(commit(&f, &plans, PF_OK) == 0);
-    pf_plans_free(&plans);
+    CHECK(commit(&f, &plans, SP_OK) == 0);
+    sp_plans_free(&plans);
     CHECK(f.ws->live_rows == 3 && f.tape.count == 2);
     /* Reduced rows 0, 1, 3: x = (2, 0, 2, 1); y0 = -1 and z1 = -1 for x0 + 2 x1;
      * x2 - x3 = 1, x2 + x3 = 3 with costs (1, 0): y1 = y3 = -1/2. */
@@ -198,13 +198,13 @@ static int removal_policy(void)
     const double cl[] = {0, 0, 0, 0}, cu[] = {10, 10, 10, 10}, c[] = {1, 1, 1, 1};
     test_problem(&f.t, 5, 4, A, side, side, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
     CHECK(drops(&plans, 0, 3, 2, (int32_t[]){2, 1}, (double[]){1, -1}));
-    CHECK(commit(&f, &plans, PF_OK) == 0);
-    pf_plans_free(&plans);
-    CHECK(f.ws->live_rows == 4 && !pf_ws_row_live(f.ws, 3));
+    CHECK(commit(&f, &plans, SP_OK) == 0);
+    sp_plans_free(&plans);
+    CHECK(f.ws->live_rows == 4 && !sp_ws_row_live(f.ws, 3));
     close_fixture(&f);
     return 0;
 }
@@ -230,15 +230,15 @@ static int peeling_cascade(void)
         Fixture f;
         test_problem(&f.t, m, 6, A, side, side, cl, cu, c);
         CHECK(open_fixture(&f) == 0);
-        PfPlans plans = {0};
+        SpPlans plans = {0};
         propose(&f, &plans);
         CHECK(!plans.failed && plans.n_plans == (m == 6));
         if (m == 6)
         {
             CHECK(drops(&plans, 0, 5, 2, (int32_t[]){3, 1}, (double[]){1, 1}));
-            CHECK(commit(&f, &plans, PF_OK) == 0);
+            CHECK(commit(&f, &plans, SP_OK) == 0);
         }
-        pf_plans_free(&plans);
+        sp_plans_free(&plans);
         close_fixture(&f);
     }
     return 0;
@@ -257,15 +257,15 @@ static int large_weights(void)
     const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {1, 1};
     test_problem(&f.t, 3, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1 && plans.steps[0].a == 2);
     CHECK(plans.steps[0].c == 2 && fabs(plans.payload_val.data[0]) > 9.99e3);
-    CHECK(commit(&f, &plans, PF_REJECTED) == 0);
+    CHECK(commit(&f, &plans, SP_REJECTED) == 0);
     CHECK(f.ws->live_rows == 3 && f.tape.count == 0);
     f.ws->nm.weight = 1e5;
-    CHECK(commit(&f, &plans, PF_OK) == 0);
-    pf_plans_free(&plans);
+    CHECK(commit(&f, &plans, SP_OK) == 0);
+    sp_plans_free(&plans);
     CHECK(f.ws->live_rows == 2 && f.tape.count == 1);
     close_fixture(&f);
     return 0;
@@ -288,11 +288,11 @@ static int threshold_pivoting(void)
     const double cl[] = {0, 0, 0, 0}, cu[] = {10, 10, 10, 10}, c[] = {1, 1, 1, 1};
     test_problem(&f.t, 5, 4, A, rl, rl, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
     CHECK(drops(&plans, 0, 4, 2, (int32_t[]) {1, 0}, (double[]) {1, 1}));
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     close_fixture(&f);
     return 0;
 }
@@ -310,10 +310,10 @@ static int inconsistent(void)
         const double rl[] = {2, 3, sides[k]}, ru[] = {2, 3, sides[k]};
         test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
         CHECK(open_fixture(&f) == 0);
-        const Outcome out = run_rule(&f, &pf_rule_dependent_rows);
-        CHECK(out.status == PF_OK && out.plans == 1);
+        const Outcome out = run_rule(&f, &sp_rule_dependent_rows);
+        CHECK(out.status == SP_OK && out.plans == 1);
         CHECK(out.steps == (k == 0) && out.rejected == (k == 1));
-        CHECK(pf_ws_row_live(f.ws, 2) == (k == 1) && pf_ws_check(f.ws));
+        CHECK(sp_ws_row_live(f.ws, 2) == (k == 1) && sp_ws_check(f.ws));
         close_fixture(&f);
     }
     return 0;
@@ -339,7 +339,7 @@ static int rejections(void)
     const int32_t outside[] = {0, 7}, negative[] = {-1, 1};
     const double ones[] = {1, 1}, three[] = {3}, wrong[] = {1, 1.001};
     const double nan[] = {1, NAN};
-    const PfCombination cases[] = {
+    const SpCombination cases[] = {
         {0, rows, ones},       /* no rows */
         {1, rows, three},      /* 3 row 0: the sides agree, the coefficients not */
         {2, rows, wrong},      /* the sides disagree */
@@ -349,18 +349,18 @@ static int rejections(void)
         {2, negative, ones},   {2, rows, nan},
     };
     for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); ++k)
-        CHECK(pf_drop_row(f.ws, 2, PF_DROP_DEPENDENT, &cases[k]) == PF_REJECTED);
-    CHECK(pf_drop_row(f.ws, 2, PF_DROP_DEPENDENT, NULL) == PF_REJECTED);
-    CHECK(pf_drop_row(f.ws, 2, PF_DROP_PARALLEL, &cases[0]) == PF_REJECTED);
-    CHECK(f.tape.count == 0 && f.ws->A.nnz == nnz && pf_ws_check(f.ws));
+        CHECK(sp_drop_row(f.ws, 2, SP_DROP_DEPENDENT, &cases[k]) == SP_REJECTED);
+    CHECK(sp_drop_row(f.ws, 2, SP_DROP_DEPENDENT, NULL) == SP_REJECTED);
+    CHECK(sp_drop_row(f.ws, 2, SP_DROP_PARALLEL, &cases[0]) == SP_REJECTED);
+    CHECK(f.tape.count == 0 && f.ws->A.nnz == nnz && sp_ws_check(f.ws));
     /* Once row 2 is gone, neither it nor a proof through it can be dropped: row 0
      * = row 2 - row 1. */
-    const PfCombination proof = {2, rows, ones};
-    const PfCombination through = {2, (int32_t[]) {2, 1}, (double[]) {1, -1}};
-    CHECK(pf_drop_row(f.ws, 2, PF_DROP_DEPENDENT, &proof) == PF_OK);
-    CHECK(pf_drop_row(f.ws, 2, PF_DROP_DEPENDENT, &proof) == PF_REJECTED);
-    CHECK(pf_drop_row(f.ws, 0, PF_DROP_DEPENDENT, &through) == PF_REJECTED);
-    CHECK(f.tape.count == 1 && pf_ws_check(f.ws));
+    const SpCombination proof = {2, rows, ones};
+    const SpCombination through = {2, (int32_t[]) {2, 1}, (double[]) {1, -1}};
+    CHECK(sp_drop_row(f.ws, 2, SP_DROP_DEPENDENT, &proof) == SP_OK);
+    CHECK(sp_drop_row(f.ws, 2, SP_DROP_DEPENDENT, &proof) == SP_REJECTED);
+    CHECK(sp_drop_row(f.ws, 0, SP_DROP_DEPENDENT, &through) == SP_REJECTED);
+    CHECK(f.tape.count == 1 && sp_ws_check(f.ws));
     close_fixture(&f);
     return 0;
 }
@@ -371,7 +371,7 @@ static int inequality_implied(void)
 {
     const double A[] = {1, 1, 0, 0, 1, 1, 1, 2, 1};
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
-    const PfCombination proof = {2, (int32_t[]) {0, 1}, (double[]) {1, 1}};
+    const SpCombination proof = {2, (int32_t[]) {0, 1}, (double[]) {1, 1}};
     const double lower[] = {2.0, 3.5};
     for (int k = 0; k < 2; ++k)
     {
@@ -379,9 +379,9 @@ static int inequality_implied(void)
         const double rl[] = {1, 2, lower[k]}, ru[] = {1, 2, 4};
         test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
         CHECK(open_fixture(&f) == 0);
-        CHECK(pf_drop_row(f.ws, 2, PF_DROP_DEPENDENT, &proof) ==
-              (k == 0 ? PF_OK : PF_REJECTED));
-        CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 3 - (k == 0));
+        CHECK(sp_drop_row(f.ws, 2, SP_DROP_DEPENDENT, &proof) ==
+              (k == 0 ? SP_OK : SP_REJECTED));
+        CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 3 - (k == 0));
         close_fixture(&f);
     }
     return 0;
@@ -400,11 +400,11 @@ static int farkas_round_trip(void)
     const double cl[] = {2, 2}, cu[] = {INFINITY, INFINITY}, c[] = {1, 1};
     test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    const Outcome out = run_rule(&f, &pf_rule_dependent_rows);
-    CHECK(out.status == PF_OK && out.steps == 1 && !pf_ws_row_live(f.ws, 1));
+    const Outcome out = run_rule(&f, &sp_rule_dependent_rows);
+    CHECK(out.status == SP_OK && out.steps == 1 && !sp_ws_row_live(f.ws, 1));
     /* y0 = 1 at the side 1 and z = (-1, -1) at the bounds 2: 1 - 4 < 0. */
     const double y[] = {1}, z[] = {-1, -1};
-    CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == PF_OK);
+    CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == SP_OK);
     CHECK(f.y[0] == 1.0 && f.y[1] == 0.0);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) == 0.0);
     CHECK(test_support(&f.t.p, f.y, f.z) == -3.0);
@@ -422,10 +422,10 @@ static int ray_round_trip(void)
     const double cl[] = {0, 0}, cu[] = {INFINITY, INFINITY}, c[] = {-1, -1};
     test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    const Outcome out = run_rule(&f, &pf_rule_dependent_rows);
-    CHECK(out.status == PF_OK && out.steps == 1);
+    const Outcome out = run_rule(&f, &sp_rule_dependent_rows);
+    CHECK(out.status == SP_OK && out.steps == 1);
     const double d[] = {1, 1};
-    CHECK(scatter(&f, d, NULL, NULL) && replay(&f, SPRUCE_RAY) == PF_OK);
+    CHECK(scatter(&f, d, NULL, NULL) && replay(&f, SPRUCE_RAY) == SP_OK);
     double slope = 0.0;
     CHECK(test_ray(&f.t.p, f.x, &slope) == 0.0 && slope == -2.0);
     close_fixture(&f);
@@ -439,28 +439,28 @@ static int ray_round_trip(void)
  * proof to the primitive. */
 static int payload(void)
 {
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     const int32_t three[] = {4, 5, 6}, one[] = {9};
     const double w3[] = {0.5, -1, 2}, w1[] = {3};
-    pf_plan_fix(&plans, 0, 1.0, PF_FIX_BOUNDS);
-    pf_plan_drop_row(&plans, 7, PF_DROP_DEPENDENT, &(PfCombination) {3, three, w3});
-    pf_plan_drop_row(&plans, 8, PF_DROP_REDUNDANT, NULL);
-    pf_plan_begin(&plans);
-    pf_plan_bound(&plans, 1, PF_UPPER, 2.0, 3);
-    pf_plan_drop_row(&plans, 2, PF_DROP_PARALLEL, &(PfCombination) {1, one, w1});
-    pf_plan_end(&plans);
+    sp_plan_fix(&plans, 0, 1.0, SP_FIX_BOUNDS);
+    sp_plan_drop_row(&plans, 7, SP_DROP_DEPENDENT, &(SpCombination) {3, three, w3});
+    sp_plan_drop_row(&plans, 8, SP_DROP_REDUNDANT, NULL);
+    sp_plan_begin(&plans);
+    sp_plan_bound(&plans, 1, SP_UPPER, 2.0, 3);
+    sp_plan_drop_row(&plans, 2, SP_DROP_PARALLEL, &(SpCombination) {1, one, w1});
+    sp_plan_end(&plans);
     CHECK(!plans.failed && plans.n_plans == 4 && plans.n_steps == 5);
     CHECK(plans.payload_idx.count == 4 && plans.payload_val.count == 4);
-    const PfStep *s = plans.steps;
+    const SpStep *s = plans.steps;
     CHECK(s[1].c == 3 && s[1].data == 0 && s[2].c == 0 && s[4].c == 1);
     CHECK(s[4].data == 3 && plans.payload_idx.data[3] == 9);
     for (int k = 0; k < 3; ++k)
         CHECK(plans.payload_idx.data[k] == three[k] &&
               plans.payload_val.data[k] == w3[k]);
-    pf_plans_clear(&plans);
+    sp_plans_clear(&plans);
     CHECK(plans.n_steps == 0 && plans.payload_idx.count == 0 &&
           plans.payload_val.count == 0);
-    /* Through pf_step_apply: row 1 = 2 row 0 by a parallel proof, row 2 = row 0 +
+    /* Through sp_step_apply: row 1 = 2 row 0 by a parallel proof, row 2 = row 0 +
      * row 1 by a dependent one, after a step that carries nothing. */
     Fixture f;
     const double A[] = {1, 1, 2, 2, 3, 3};
@@ -468,17 +468,17 @@ static int payload(void)
     const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {1, 1};
     test_problem(&f.t, 3, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    pf_plan_drop_row(&plans, 0, PF_DROP_REDUNDANT, NULL);
-    pf_plan_drop_row(&plans, 2, PF_DROP_DEPENDENT,
-                     &(PfCombination) {2, (int32_t[]) {0, 1}, (double[]) {1, 1}});
-    pf_plan_drop_row(&plans, 1, PF_DROP_PARALLEL,
-                     &(PfCombination) {1, (int32_t[]) {0}, (double[]) {2}});
+    sp_plan_drop_row(&plans, 0, SP_DROP_REDUNDANT, NULL);
+    sp_plan_drop_row(&plans, 2, SP_DROP_DEPENDENT,
+                     &(SpCombination) {2, (int32_t[]) {0, 1}, (double[]) {1, 1}});
+    sp_plan_drop_row(&plans, 1, SP_DROP_PARALLEL,
+                     &(SpCombination) {1, (int32_t[]) {0}, (double[]) {2}});
     CHECK(!plans.failed && plans.payload_idx.count == 3);
-    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_REJECTED);
-    CHECK(pf_step_apply(f.ws, &plans, 1) == PF_OK);
-    CHECK(pf_step_apply(f.ws, &plans, 2) == PF_OK);
-    CHECK(f.ws->live_rows == 1 && pf_ws_check(f.ws));
-    pf_plans_free(&plans);
+    CHECK(sp_step_apply(f.ws, &plans, 0) == SP_REJECTED);
+    CHECK(sp_step_apply(f.ws, &plans, 1) == SP_OK);
+    CHECK(sp_step_apply(f.ws, &plans, 2) == SP_OK);
+    CHECK(f.ws->live_rows == 1 && sp_ws_check(f.ws));
+    sp_plans_free(&plans);
     close_fixture(&f);
     return 0;
 }
@@ -678,7 +678,7 @@ static int random_systems(void)
 
 /* Shuffles the entries of every row of A in place. The rule reads a row's columns
  * and values, not the links to the transpose, which no longer match. */
-static void shuffle_entries(PfMatrix *A, uint64_t seed)
+static void shuffle_entries(SpMatrix *A, uint64_t seed)
 {
     uint64_t s = seed;
     for (int32_t i = 0; i < A->rows; ++i)
@@ -696,39 +696,39 @@ static void shuffle_entries(PfMatrix *A, uint64_t seed)
 /* The rule's plans on problem p, every row a candidate, in a workspace of its own
  * whose rows hold their entries in increasing column order or, with a seed, in a
  * random one. */
-static int plans_of(const SpruceProblem *p, uint64_t seed, PfPlans *plans)
+static int plans_of(const SpruceProblem *p, uint64_t seed, SpPlans *plans)
 {
-    const PfNumerics nm = pf_numerics_default();
-    PfModel model;
-    PfTape tape = {0};
-    PfWorkspace *ws = NULL;
-    CHECK(pf_model_copy(&model, p) == PF_OK);
-    CHECK(pf_ws_create(&ws, &model, &nm, &tape) == PF_OK && pf_ws_check(ws));
+    const SpNumerics nm = sp_numerics_default();
+    SpModel model;
+    SpTape tape = {0};
+    SpWorkspace *ws = NULL;
+    CHECK(sp_model_copy(&model, p) == SP_OK);
+    CHECK(sp_ws_create(&ws, &model, &nm, &tape) == SP_OK && sp_ws_check(ws));
     int32_t *rows = malloc((size_t) ws->m * sizeof(int32_t));
     CHECK(rows);
     for (int32_t i = 0; i < ws->m; ++i) rows[i] = i;
-    PfOptions options;
-    pf_options_preset(&options, SPRUCE_PRESET_IPM);
-    const PfContext ctx = {ws, &options, rows, NULL, ws->m, 0, plans};
+    SpOptions options;
+    sp_options_preset(&options, SPRUCE_PRESET_IPM);
+    const SpContext ctx = {ws, &options, rows, NULL, ws->m, 0, plans};
     if (seed) shuffle_entries(&ws->A, seed);
-    pf_rule_dependent_rows.find(&ctx);
+    sp_rule_dependent_rows.find(&ctx);
     CHECK(!plans->failed);
     free(rows);
-    pf_ws_destroy(ws);
-    pf_tape_free(&tape);
-    pf_model_free(&model);
+    sp_ws_destroy(ws);
+    sp_tape_free(&tape);
+    sp_model_free(&model);
     return 0;
 }
 
 /* Whether two runs planned the same steps with the same proofs, bit for bit. */
-static bool same_plans(const PfPlans *a, const PfPlans *b)
+static bool same_plans(const SpPlans *a, const SpPlans *b)
 {
     if (a->n_plans != b->n_plans || a->n_steps != b->n_steps ||
         a->payload_idx.count != b->payload_idx.count)
         return false;
     for (int64_t s = 0; s < a->n_steps; ++s)
     {
-        const PfStep *p = &a->steps[s], *q = &b->steps[s];
+        const SpStep *p = &a->steps[s], *q = &b->steps[s];
         if (p->kind != q->kind || p->a != q->a || p->b != q->b || p->c != q->c ||
             p->data != q->data)
             return false;
@@ -743,14 +743,14 @@ static bool same_plans(const PfPlans *a, const PfPlans *b)
 
 /* Whether the plans of problem p, which are `plans`, stay the same, weights bit for
  * bit, however the entries of its rows are ordered. */
-static int any_entry_order(const SpruceProblem *p, const PfPlans *plans)
+static int any_entry_order(const SpruceProblem *p, const SpPlans *plans)
 {
     for (uint64_t seed = 1; seed <= 4; ++seed)
     {
-        PfPlans shuffled = {0};
+        SpPlans shuffled = {0};
         CHECK(plans_of(p, seed, &shuffled) == 0);
         CHECK(same_plans(plans, &shuffled));
-        pf_plans_free(&shuffled);
+        sp_plans_free(&shuffled);
     }
     return 0;
 }
@@ -766,11 +766,11 @@ static int entry_order(void)
         for (int level = 0; level < 2; ++level)
         {
             random_system(&r, seed, false, level);
-            PfPlans plans = {0};
+            SpPlans plans = {0};
             CHECK(plans_of(&r.p, 0, &plans) == 0);
             CHECK(plans.n_plans == R_ROWS / 4);
             CHECK(any_entry_order(&r.p, &plans) == 0);
-            pf_plans_free(&plans);
+            sp_plans_free(&plans);
         }
     return 0;
 }
@@ -798,12 +798,12 @@ static int distant_columns(void)
     p.A = (SpruceSparse){6, N, 12, start, col, val};
     p.row_lower = p.row_upper = side;
     p.col_lower = lo, p.col_upper = hi, p.c = c;
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     CHECK(plans_of(&p, 0, &plans) == 0);
     CHECK(plans.n_plans == 2);
     CHECK(drops(&plans, 0, 2, 1, (int32_t[]){0}, (double[]){2.0}));
     CHECK(drops(&plans, 1, 4, 2, (int32_t[]){3, 1}, (double[]){1.0, 2.0}));
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     free(lo), free(hi), free(c);
     return 0;
 }
@@ -877,7 +877,7 @@ static int path_like(void)
         entry(&s, q < next ? next : q, q < next ? -1.0 : 1.0);
         end_row(&s);
     }
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     CHECK(plans_of(&s.p, 0, &plans) == 0);
     CHECK(plans.n_plans == 1 && plans.steps[0].a == N - 1);
     CHECK(plans.steps[0].c == N - 1);
@@ -889,7 +889,7 @@ static int path_like(void)
         named[i] = true;
     }
     CHECK(any_entry_order(&s.p, &plans) == 0);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     system_close(&s);
     return 0;
 }
@@ -921,13 +921,13 @@ static int network(void)
         if (y < H - 1) entry(&s, y * L + 2 * x + (x < W - 1), 1.0);
         end_row(&s);
     }
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     CHECK(plans_of(&s.p, 0, &plans) == 0);
     CHECK(plans.n_plans == 1 && plans.steps[0].a == N - 1);
     CHECK(plans.steps[0].c == N - 1);
     for (int32_t k = 0; k < N - 1; ++k) CHECK(plans.payload_val.data[k] == -1.0);
     CHECK(any_entry_order(&s.p, &plans) == 0);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     system_close(&s);
     return 0;
 }
@@ -952,14 +952,14 @@ static int many_components(void)
         entry(&s, 3 * c, 1), entry(&s, 3 * c + 1, 2), entry(&s, 3 * c + 2, 1);
         end_row(&s);
     }
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     CHECK(plans_of(&s.p, 0, &plans) == 0);
     CHECK(plans.n_plans == C);
     for (int32_t c = 0; c < C; ++c)
         CHECK(drops(&plans, c, 2 * C + c, 2, (int32_t[]){C + c, c},
                     (double[]){1.0, 1.0}));
     CHECK(any_entry_order(&s.p, &plans) == 0);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     system_close(&s);
     return 0;
 }
@@ -1003,11 +1003,11 @@ static int shuffled_stages(void)
             if (sum || a == k % S) entry(&s, S * (t + 1) + a, -1.0);
         end_row(&s);
     }
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     CHECK(plans_of(&s.p, 0, &plans) == 0);
     CHECK(plans.n_plans == T / 10);
     CHECK(any_entry_order(&s.p, &plans) == 0);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     system_close(&s);
     return 0;
 }
@@ -1016,7 +1016,7 @@ static int shuffled_stages(void)
  * followed by the sum of its first two rows or, with `copies`, each followed by a
  * copy of itself; plans holds the rows found dependent. */
 static int dense_blocks(const int32_t *k, int32_t blocks, bool copies,
-                        PfPlans *plans)
+                        SpPlans *plans)
 {
     int32_t rows = 0, cols = 0;
     int64_t entries = 0;
@@ -1062,23 +1062,23 @@ static int dense_blocks(const int32_t *k, int32_t blocks, bool copies,
  *  - Per component: a block that runs out leaves the next one its own budgets. */
 static int budget(void)
 {
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     CHECK(dense_blocks((int32_t[]){120}, 1, false, &plans) == 0);
     CHECK(plans.n_plans == 1 && plans.steps[0].a == 120);
-    pf_plans_clear(&plans);
+    sp_plans_clear(&plans);
     CHECK(dense_blocks((int32_t[]){240}, 1, false, &plans) == 0);
     CHECK(plans.n_plans == 0);
-    pf_plans_clear(&plans);
+    sp_plans_clear(&plans);
     CHECK(dense_blocks((int32_t[]){200}, 1, true, &plans) == 0);
     CHECK(plans.n_plans == 200);
-    pf_plans_clear(&plans);
+    sp_plans_clear(&plans);
     CHECK(dense_blocks((int32_t[]){400}, 1, true, &plans) == 0);
     CHECK(plans.n_plans > 200 && plans.n_plans < 400);
     for (int64_t q = 0; q < plans.n_plans; ++q) CHECK(plans.steps[q].a == 2 * q + 1);
-    pf_plans_clear(&plans);
+    sp_plans_clear(&plans);
     CHECK(dense_blocks((int32_t[]){240, 20}, 2, false, &plans) == 0);
     CHECK(plans.n_plans == 1 && plans.steps[0].a == 261);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     return 0;
 }
 

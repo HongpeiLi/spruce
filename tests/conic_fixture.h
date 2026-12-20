@@ -13,8 +13,8 @@
  * input and measures the recovered point, with spruce_evaluate, which shares no
  * code with recovery. */
 
-#ifndef PF_TEST_CONIC_FIXTURE_H
-#define PF_TEST_CONIC_FIXTURE_H
+#ifndef SP_TEST_CONIC_FIXTURE_H
+#define SP_TEST_CONIC_FIXTURE_H
 
 #include "core/maintain.h"
 #include "primitives/primitives.h"
@@ -148,9 +148,9 @@ static inline void conic_plant_costs(Conic *t, const Point *p)
 typedef struct
 {
     Conic t;
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
     Point out;                         /* the recovered point, input numbering */
     SpruceResiduals reduced, original; /* the measures of both points */
     bool failed;                       /* the replay's repair failed */
@@ -158,18 +158,18 @@ typedef struct
 
 static inline int fixture_open(Fixture *f)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static inline void fixture_close(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* The coordinate of G of the input that generated row i of the workspace came
@@ -177,16 +177,16 @@ static inline void fixture_close(Fixture *f)
  * G; -1 for none (a coordinate without a row of G, moved as 0 >= 0). */
 static inline int32_t origin_of(const Fixture *f, int32_t i)
 {
-    const PfWorkspace *ws = f->ws;
+    const SpWorkspace *ws = f->ws;
     const int32_t n = f->t.p.n;
     double dense[C_MAX] = {0};
-    for (int64_t p = 0; p < pf_ws_row_len(ws, i); ++p)
-        dense[pf_matrix_cols(&ws->A, i)[p]] = pf_matrix_vals(&ws->A, i)[p];
-    const double side = pf_finite(ws->row_lo[i]) ? ws->row_lo[i] : ws->row_hi[i];
+    for (int64_t p = 0; p < sp_ws_row_len(ws, i); ++p)
+        dense[sp_matrix_cols(&ws->A, i)[p]] = sp_matrix_vals(&ws->A, i)[p];
+    const double side = sp_finite(ws->row_lo[i]) ? ws->row_lo[i] : ws->row_hi[i];
     for (int32_t t = 0; t < ws->G.rows; ++t)
     {
         const int32_t r = ws->g_coord[t];
-        if (pf_ws_affine_live(ws, t) || !(ws->g_tag[t] & PF_AFF_MOVED) ||
+        if (sp_ws_affine_live(ws, t) || !(ws->g_tag[t] & SP_AFF_MOVED) ||
             side != (f->t.h[r] == 0.0 ? 0.0 : -f->t.h[r]))
             continue;
         bool same = true;
@@ -199,24 +199,24 @@ static inline int32_t origin_of(const Fixture *f, int32_t i)
 /* The reduced problem and the maps of its indices. */
 typedef struct
 {
-    PfModel model;
+    SpModel model;
     SpruceProblem view;
     SpruceCone cones[16];
     int32_t *col_of, *row_of, *affine_of, g;
 } Reduced;
 
-static inline PfStatus reduced_open(const Fixture *f, Reduced *r)
+static inline SpStatus reduced_open(const Fixture *f, Reduced *r)
 {
-    if (pf_ws_emit(f->ws, &r->model, &r->col_of, &r->row_of) != PF_OK)
-        return PF_NO_MEMORY;
-    if (pf_ws_affine_map(f->ws, &r->affine_of, &r->g) != PF_OK) return PF_NO_MEMORY;
-    pf_model_view(&r->model, &r->view, r->cones);
-    return PF_OK;
+    if (sp_ws_emit(f->ws, &r->model, &r->col_of, &r->row_of) != SP_OK)
+        return SP_NO_MEMORY;
+    if (sp_ws_affine_map(f->ws, &r->affine_of, &r->g) != SP_OK) return SP_NO_MEMORY;
+    sp_model_view(&r->model, &r->view, r->cones);
+    return SP_OK;
 }
 
 static inline void reduced_close(Reduced *r)
 {
-    pf_model_free(&r->model);
+    sp_model_free(&r->model);
     free(r->col_of);
     free(r->row_of);
     free(r->affine_of);
@@ -252,7 +252,7 @@ static inline void restrict_point(const Fixture *f, const Reduced *r,
  * columns after a multiplier moved (gradient), or z = -(A'y + G'affine_z) (none). */
 static inline void restationary(const Reduced *r, Point *p, bool gradient)
 {
-    const PfModel *m = &r->model;
+    const SpModel *m = &r->model;
     for (int32_t j = 0; j < m->n; ++j) p->z[j] = gradient ? m->c[j] : 0.0;
     for (int32_t i = 0; gradient && i < m->Q.rows; ++i)
         for (int64_t k = m->Q.row_start[i]; k < m->Q.row_start[i + 1]; ++k)
@@ -280,7 +280,7 @@ static inline int32_t reduced_row(const Reduced *r, int32_t i)
 
 /* Places a reduced point at its workspace indices, replays the tape and derives z
  * on the input. */
-static inline PfStatus replay_point(Fixture *f, const Reduced *r,
+static inline SpStatus replay_point(Fixture *f, const Reduced *r,
                                     SpruceRecovery kind, const Point *in,
                                     bool face_normals)
 {
@@ -292,21 +292,21 @@ static inline PfStatus replay_point(Fixture *f, const Reduced *r,
     }
     for (int32_t k = 0; k < r->model.m; ++k) f->out.y[r->row_of[k]] = in->y[k];
     for (int32_t k = 0; k < r->g; ++k) f->out.az[r->affine_of[k]] = in->az[k];
-    PfRecoverState state = {.kind = kind,
+    SpRecoverState state = {.kind = kind,
                             .tolerance = 1e-9,
                             .x = f->out.x,
                             .y = f->out.y,
                             .z = f->out.z,
                             .affine_z = f->out.az};
-    const PfStatus status = pf_replay(&f->tape, &state, face_normals);
+    const SpStatus status = sp_replay(&f->tape, &state, face_normals);
     f->failed = state.failed;
-    if (status != PF_OK || state.failed) return status;
+    if (status != SP_OK || state.failed) return status;
     if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
-        pf_derive_z(&f->model, kind, f->out.x, f->out.y, f->out.az, f->out.z);
+        sp_derive_z(&f->model, kind, f->out.x, f->out.y, f->out.az, f->out.z);
     const SprucePointView view = {f->out.x, f->out.y, f->out.z, f->out.az};
     return spruce_evaluate(&f->t.p, kind, &view, &f->original) == SPRUCE_OK
-               ? PF_OK
-               : PF_INVALID;
+               ? SP_OK
+               : SP_INVALID;
 }
 
 /* Whether the measures of a kind vanish: a solution, or a certificate. */
@@ -346,7 +346,7 @@ static inline int round_trip(Fixture *f, SpruceRecovery kind, const Point *plant
 {
     CHECK(point_passes(&f->t.p, kind, planted, &f->original));
     Reduced r;
-    CHECK(reduced_open(f, &r) == PF_OK);
+    CHECK(reduced_open(f, &r) == SP_OK);
     Point in;
     restrict_point(f, &r, planted, &in);
     const int32_t k = move >= 0 ? reduced_row(&r, move) : -1;
@@ -357,10 +357,10 @@ static inline int round_trip(Fixture *f, SpruceRecovery kind, const Point *plant
             restationary(&r, &in, kind == SPRUCE_PRIMAL_DUAL);
     }
     const bool reduced_ok = point_passes(&r.view, kind, &in, &f->reduced);
-    const PfStatus status = replay_point(f, &r, kind, &in, face_normals);
+    const SpStatus status = replay_point(f, &r, kind, &in, face_normals);
     reduced_close(&r);
     CHECK(reduced_ok);
-    CHECK(status == PF_OK);
+    CHECK(status == SP_OK);
     if (f->failed) return 0;
     CHECK(conic_passes(kind, &f->original) || face_normals);
     return 0;

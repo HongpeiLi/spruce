@@ -19,26 +19,26 @@
 typedef struct
 {
     TestProblem t;
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
     double x[T_MAX], y[T_MAX], z[T_MAX];
 } Fixture;
 
 static int open_fixture(Fixture *f)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static void close_fixture(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* Places a primal-dual point of the current workspace, in reduced numbering, at its
@@ -47,9 +47,9 @@ static void close_fixture(Fixture *f)
  * problem. */
 static double recover(Fixture *f, const double *x, const double *y, const double *z)
 {
-    PfModel reduced;
+    SpModel reduced;
     int32_t *col_of, *row_of;
-    if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return INFINITY;
+    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return INFINITY;
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
     memset(f->z, 0, sizeof(f->z));
@@ -61,22 +61,22 @@ static double recover(Fixture *f, const double *x, const double *y, const double
     for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
     double w[T_MAX];
     if (reduced.R.rows > 0)
-        pf_factor_point(&reduced.R, f->model.D, f->ws->h_R, x, w);
-    PfRecoverState state = {SPRUCE_PRIMAL_DUAL,           1e-9, f->x, f->y, f->z,
+        sp_factor_point(&reduced.R, f->model.D, f->ws->h_R, x, w);
+    SpRecoverState state = {SPRUCE_PRIMAL_DUAL,           1e-9, f->x, f->y, f->z,
                             reduced.R.rows > 0 ? w : NULL};
-    const PfStatus status = pf_replay(&f->tape, &state, false);
-    pf_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
-    pf_model_free(&reduced);
+    const SpStatus status = sp_replay(&f->tape, &state, false);
+    sp_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
-    return status == PF_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
+    return status == SP_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
 }
 
 /* nnz(A) + nnz(upper triangle of Q): what a fill limit bounds. */
-static int64_t size_of(const PfWorkspace *ws)
+static int64_t size_of(const SpWorkspace *ws)
 {
     int64_t diagonal = 0;
-    for (int32_t j = 0; j < ws->Q.rows; ++j) diagonal += pf_ws_quad(ws, j, j) != 0.0;
+    for (int32_t j = 0; j < ws->Q.rows; ++j) diagonal += sp_ws_quad(ws, j, j) != 0.0;
     return ws->A.nnz + (ws->Q.nnz + diagonal) / 2;
 }
 
@@ -108,25 +108,25 @@ static int hs51_by_hand(void)
     Fixture f;
     hs51(&f.t);
     CHECK(open_fixture(&f) == 0);
-    PfWorkspace *ws = f.ws;
+    SpWorkspace *ws = f.ws;
     /* x0 = 4 - 3 x1: Q11 += 2 (-3)(-2) + 2 (-3)^2 = 30, c1 += (c0 + 2 * 4)(-3) + 4
      * (-2), c0 += c0 * 4 + 2 * 4^2 / 2. Q loses (0,0) and (0,1), A the row. */
     int64_t size = size_of(ws);
-    CHECK(pf_substitute(ws, 0, 0, 0) == PF_OK && pf_ws_check(ws));
-    CHECK(size_of(ws) == size - 4 && pf_ws_quad(ws, 1, 1) == 34.0);
+    CHECK(sp_substitute(ws, 0, 0, 0) == SP_OK && sp_ws_check(ws));
+    CHECK(size_of(ws) == size - 4 && sp_ws_quad(ws, 1, 1) == 34.0);
     CHECK(ws->c[1] == -7.5 + (-1.0 + 8.0) * -3.0 - 8.0 &&
           ws->c0 == 6.0 - 4.0 + 16.0);
     /* x1 = x4: Q44 += 34, Q24 = 2 is new, Q loses (1,1) and (1,2). */
     size = size_of(ws);
-    CHECK(pf_substitute(ws, 1, 2, 0) == PF_OK && pf_ws_check(ws));
-    CHECK(size_of(ws) == size - 3 && pf_ws_quad(ws, 4, 4) == 36.0);
-    CHECK(pf_ws_quad(ws, 2, 4) == 2.0 && pf_ws_quad(ws, 4, 2) == 2.0);
+    CHECK(sp_substitute(ws, 1, 2, 0) == SP_OK && sp_ws_check(ws));
+    CHECK(size_of(ws) == size - 3 && sp_ws_quad(ws, 4, 4) == 36.0);
+    CHECK(sp_ws_quad(ws, 2, 4) == 2.0 && sp_ws_quad(ws, 4, 2) == 2.0);
     /* x3 = 2 x4 - x2: the block of e = (-1, 2) over (x2, x4) times Q33 = 2. */
     size = size_of(ws);
-    CHECK(pf_substitute(ws, 3, 1, 0) == PF_OK && pf_ws_check(ws));
+    CHECK(sp_substitute(ws, 3, 1, 0) == SP_OK && sp_ws_check(ws));
     CHECK(size_of(ws) == size - 4 && ws->live_rows == 0 && ws->live_cols == 2);
-    CHECK(pf_ws_quad(ws, 2, 2) == 4.0 && pf_ws_quad(ws, 2, 4) == -2.0 &&
-          pf_ws_quad(ws, 4, 4) == 44.0);
+    CHECK(sp_ws_quad(ws, 2, 2) == 4.0 && sp_ws_quad(ws, 2, 4) == -2.0 &&
+          sp_ws_quad(ws, 4, 4) == 44.0);
     /* Reduced: min [x2 x4] [[4, -2], [-2, 44]] [x2 x4]' / 2 + c'x: at x = 1 the
      * gradient vanishes. */
     CHECK(fabs(4.0 - 2.0 + ws->c[2]) < 1e-12 &&
@@ -156,12 +156,12 @@ static int fill_limit(void)
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
     const int64_t size = size_of(f.ws), records = f.tape.count;
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_REJECTED && pf_ws_check(f.ws));
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_REJECTED && sp_ws_check(f.ws));
     CHECK(size_of(f.ws) == size && f.tape.count == records && f.ws->live_cols == 3);
-    CHECK(pf_substitute(f.ws, 2, 0, 1) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_substitute(f.ws, 2, 0, 1) == SP_OK && sp_ws_check(f.ws));
     CHECK(size_of(f.ws) == size + 1 && f.ws->Q.nnz == 4);
-    CHECK(pf_ws_quad(f.ws, 0, 1) == 1.0 && pf_ws_quad(f.ws, 1, 1) == 1.0);
-    CHECK((f.ws->col_tag[0] & PF_COL_IN_Q) && !pf_col_linear(f.ws->col_tag[1]));
+    CHECK(sp_ws_quad(f.ws, 0, 1) == 1.0 && sp_ws_quad(f.ws, 1, 1) == 1.0);
+    CHECK((f.ws->col_tag[0] & SP_COL_IN_Q) && !sp_col_linear(f.ws->col_tag[1]));
     /* e_0 = 1: c_k += (1 + 1 * 1)(-1) = -2 for k = 0, 1; c0 += 1 + 1/2. */
     CHECK(f.ws->c[0] == -1.0 && f.ws->c[1] == -1.0 && f.ws->c0 == 1.5);
     close_fixture(&f);
@@ -183,9 +183,9 @@ static int hessian_growth(void)
     const double Q[] = {1, 0, 0, 0};
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, INT32_MAX) == PF_REJECTED && f.tape.count == 0);
-    CHECK(pf_substitute(f.ws, 1, 0, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_quad(f.ws, 0, 0) == 1.0 && f.ws->c[0] == -0.125);
+    CHECK(sp_substitute(f.ws, 0, 0, INT32_MAX) == SP_REJECTED && f.tape.count == 0);
+    CHECK(sp_substitute(f.ws, 1, 0, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_quad(f.ws, 0, 0) == 1.0 && f.ws->c[0] == -0.125);
     close_fixture(&f);
     return 0;
 }
@@ -254,22 +254,22 @@ static int fill_exact(void)
                 random_problem(&f.t, seed);
                 CHECK(open_fixture(&f) == 0);
                 const int64_t before = size_of(f.ws);
-                const PfStatus status = pf_substitute(f.ws, j, row, INT32_MAX);
+                const SpStatus status = sp_substitute(f.ws, j, row, INT32_MAX);
                 const int64_t fill = size_of(f.ws) - before;
-                CHECK(pf_ws_check(f.ws));
+                CHECK(sp_ws_check(f.ws));
                 close_fixture(&f);
-                if (status != PF_OK) continue;
+                if (status != SP_OK) continue;
                 ++tried;
                 grew += fill > 0;
                 shrank += fill < 0;
                 random_problem(&f.t, seed);
                 CHECK(open_fixture(&f) == 0);
-                CHECK(pf_substitute(f.ws, j, row, (int32_t) fill - 1) ==
-                      PF_REJECTED);
+                CHECK(sp_substitute(f.ws, j, row, (int32_t) fill - 1) ==
+                      SP_REJECTED);
                 CHECK(size_of(f.ws) == before && f.tape.count == 0 &&
-                      pf_ws_check(f.ws));
-                CHECK(pf_substitute(f.ws, j, row, (int32_t) fill) == PF_OK);
-                CHECK(size_of(f.ws) == before + fill && pf_ws_check(f.ws));
+                      sp_ws_check(f.ws));
+                CHECK(sp_substitute(f.ws, j, row, (int32_t) fill) == SP_OK);
+                CHECK(size_of(f.ws) == before + fill && sp_ws_check(f.ws));
                 close_fixture(&f);
             }
     CHECK(tried > 400 && grew > 50 && shrank > 200);
@@ -293,19 +293,19 @@ static int cancellation(void)
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
     const int32_t locks =
-        pf_changes_subscribe(&f.ws->changes, PF_CHANGE(PF_COL_LOCKS));
-    CHECK(locks >= 0 && !pf_col_linear(f.ws->col_tag[1]));
-    PfIntVec rows = {0}, cols = {0};
-    pf_changes_take(&f.ws->changes, locks, &rows, &cols);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(f.ws->Q.nnz == 0 && pf_col_linear(f.ws->col_tag[1]));
-    pf_changes_take(&f.ws->changes, locks, &rows, &cols);
+        sp_changes_subscribe(&f.ws->changes, SP_CHANGE(SP_COL_LOCKS));
+    CHECK(locks >= 0 && !sp_col_linear(f.ws->col_tag[1]));
+    SpIntVec rows = {0}, cols = {0};
+    sp_changes_take(&f.ws->changes, locks, &rows, &cols);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(f.ws->Q.nnz == 0 && sp_col_linear(f.ws->col_tag[1]));
+    sp_changes_take(&f.ws->changes, locks, &rows, &cols);
     bool reported = false;
     for (int64_t k = 0; k < cols.count; ++k)
         reported = reported || cols.data[k] == 1;
     CHECK(reported);
-    pf_int_free(&rows);
-    pf_int_free(&cols);
+    sp_int_free(&rows);
+    sp_int_free(&cols);
     /* Reduced: min x2 s.t. x1 + x2 >= 1, x2 >= 0, with x1 free and costless: x =
      * (1, 0), y = 0, z = (0, -1). */
     const double x[] = {1, 0}, y[] = {0}, z[] = {0, -1};
@@ -330,8 +330,8 @@ static int gradient_dual(void)
     const double Q[] = {2, 1, 1, 2};
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_quad(f.ws, 1, 1) == 6.0 && f.ws->c[1] == 0.0 && f.ws->c0 == -2.0);
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_quad(f.ws, 1, 1) == 6.0 && f.ws->c[1] == 0.0 && f.ws->c0 == -2.0);
     CHECK(f.ws->col_lo[1] == -1.0 && f.ws->col_hi[1] == 0.5);
     const double x[] = {0}, y[] = {0}, z[] = {0};
     CHECK(recover(&f, x, y, z) < 1e-12);
@@ -630,18 +630,18 @@ static int factor_offset(void)
     const double R[] = {1, 1, 0, 0, 1, 2}, D[] = {2, 1};
     test_factor(&f.t, 2, R, D);
     CHECK(open_fixture(&f) == 0);
-    CHECK((f.ws->col_tag[1] & PF_COL_IN_R) && !pf_col_linear(f.ws->col_tag[0]));
-    CHECK(pf_fix(f.ws, 1, 3.0, PF_FIX_BOUNDS) == PF_OK && pf_ws_check(f.ws));
+    CHECK((f.ws->col_tag[1] & SP_COL_IN_R) && !sp_col_linear(f.ws->col_tag[0]));
+    CHECK(sp_fix(f.ws, 1, 3.0, SP_FIX_BOUNDS) == SP_OK && sp_ws_check(f.ws));
     CHECK(f.ws->h_R[0] == 3.0 && f.ws->h_R[1] == 3.0 && f.ws->R.nnz == 2);
-    PfModel reduced;
+    SpModel reduced;
     int32_t *col_of, *row_of;
-    CHECK(pf_ws_emit(f.ws, &reduced, &col_of, &row_of) == PF_OK);
+    CHECK(sp_ws_emit(f.ws, &reduced, &col_of, &row_of) == SP_OK);
     CHECK(reduced.n == 2 && reduced.R.rows == 2 && reduced.R.nnz == 2);
     CHECK(reduced.R.val[0] == 1.0 && reduced.R.col[1] == 1 &&
           reduced.R.val[1] == 2.0);
     CHECK(reduced.c[0] == 7.0 && reduced.c[1] == 7.0 && reduced.c0 == 16.5);
     CHECK(reduced.D[0] == 2.0 && reduced.D[1] == 1.0);
-    pf_model_free(&reduced);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
     /* The free row is kept; its multiplier is zero. z1 = -(1 + r'w), with w = D(Rx
@@ -669,12 +669,12 @@ static int factor_substitution(void)
     const double R[] = {1, 0, 1, 2, 1, 0}, D[] = {1, 1};
     test_factor(&f.t, 2, R, D);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(f.ws->R.nnz == 3 && f.ws->h_R[0] == 1.0 && f.ws->h_R[1] == 2.0);
-    const PfMatrix *Rw = &f.ws->R;
-    CHECK(pf_matrix_find(Rw, &f.ws->RT, 0, 1) >= 0 && pf_matrix_len(Rw, 1) == 1);
-    CHECK(Rw->val[pf_matrix_find(Rw, &f.ws->RT, 1, 1)] == 3.0);
-    CHECK((f.ws->col_tag[1] & PF_COL_IN_R) && f.ws->c0 == 0.0);
+    const SpMatrix *Rw = &f.ws->R;
+    CHECK(sp_matrix_find(Rw, &f.ws->RT, 0, 1) >= 0 && sp_matrix_len(Rw, 1) == 1);
+    CHECK(Rw->val[sp_matrix_find(Rw, &f.ws->RT, 1, 1)] == 3.0);
+    CHECK((f.ws->col_tag[1] & SP_COL_IN_R) && f.ws->c0 == 0.0);
     const double x[] = {-5.0 / 9.0, -13.0 / 9.0}, none[] = {0, 0};
     CHECK(recover(&f, x, none, none) < 1e-12);
     CHECK(fabs(f.x[0] - 4.0 / 9.0) < 1e-15 && fabs(f.y[0] - 1.0 / 3.0) < 1e-12);
@@ -716,7 +716,7 @@ static int planted_factor(enum PlantedForm form)
             eliminated += steps;
         }
     CHECK(reduced >= 40);
-    if (getenv("PF_TEST_VERBOSE"))
+    if (getenv("SP_TEST_VERBOSE"))
         printf("  planted form %d: %g eliminations\n", (int) form, eliminated);
     CHECK(eliminated > 0.0); /* the Q + R'DR form reaches EXHAUSTIVE elimination */
     return 0;

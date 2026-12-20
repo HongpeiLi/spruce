@@ -25,7 +25,7 @@
  *   the largest row magnitude of Q d + R'D(R d) for H d;
  * - spruce_evaluate_faces measures the multiplier of a cone with a face against the
  *   dual of the face, K ∩ {x_zero = 0}, exactly for the faces restrict_cone makes
- *   (pf_verify_face_distance); the face list is data the presolver hands over,
+ *   (sp_verify_face_distance); the face list is data the presolver hands over,
  *   and nothing of recovery is read. */
 
 #include "check.h"
@@ -51,19 +51,19 @@ typedef struct
     double *x, *y, *z, *affine_z; /* a certificate scaled to unit length */
     double *block, *work;         /* one cone block; cone scratch */
     double *storage;
-    PfAcc *acc; /* one accumulator per column */
+    SpAcc *acc; /* one accumulator per column */
     /* Faces (spruce_evaluate_faces): per direct and per affine cone, the offset of
      * its mask of zero slots in `zero`, or -1 for a cone measured whole. NULL
      * without faces. */
     int64_t *direct_face, *affine_face;
     unsigned char *zero;
-} PfVerifyWork;
+} SpVerifyWork;
 
 /* ---- Arithmetic
  * --------------------------------------------------------------------- */
 
 /* The compensated value as it is: no cancellation threshold. */
-static double acc_total(const PfAcc *acc)
+static double acc_total(const SpAcc *acc)
 {
     return acc->sum + acc->compensation;
 }
@@ -104,9 +104,9 @@ static void multiply(const SpruceSparse *M, const double *v, const double *shift
 {
     for (int32_t i = 0; i < M->rows; ++i)
     {
-        PfAcc acc = pf_acc(shift ? shift[i] : 0.0);
+        SpAcc acc = sp_acc(shift ? shift[i] : 0.0);
         for (int64_t q = M->row_start[i]; q < M->row_start[i + 1]; ++q)
-            pf_acc_axpy(&acc, M->val[q], v[M->col[q]]);
+            sp_acc_axpy(&acc, M->val[q], v[M->col[q]]);
         out[i] = acc_total(&acc);
         if (mag) mag[i] = acc.magnitude;
     }
@@ -114,41 +114,41 @@ static void multiply(const SpruceSparse *M, const double *v, const double *shift
 
 /* out = M' v over n columns. */
 static void multiply_transpose(const SpruceSparse *M, const double *v, int32_t n,
-                               PfAcc *acc, double *out)
+                               SpAcc *acc, double *out)
 {
-    for (int32_t j = 0; j < n; ++j) acc[j] = pf_acc(0.0);
+    for (int32_t j = 0; j < n; ++j) acc[j] = sp_acc(0.0);
     for (int32_t i = 0; i < M->rows; ++i)
         for (int64_t q = M->row_start[i]; q < M->row_start[i + 1]; ++q)
-            pf_acc_axpy(&acc[M->col[q]], M->val[q], v[i]);
+            sp_acc_axpy(&acc[M->col[q]], M->val[q], v[i]);
     for (int32_t j = 0; j < n; ++j) out[j] = acc_total(&acc[j]);
 }
 
 /* out = Q v + R'D(R v) + c (c may be NULL), given rv = R v. Q holds its upper
  * triangle, so an off-diagonal entry acts on both of its rows. */
-static void hessian_multiply(PfVerifyWork *w, const double *v, const double *rv,
+static void hessian_multiply(SpVerifyWork *w, const double *v, const double *rv,
                              const double *c, double *out)
 {
     const SpruceProblem *p = w->p;
-    for (int32_t j = 0; j < p->n; ++j) w->acc[j] = pf_acc(c ? c[j] : 0.0);
+    for (int32_t j = 0; j < p->n; ++j) w->acc[j] = sp_acc(c ? c[j] : 0.0);
     for (int32_t i = 0; i < p->Q.rows; ++i)
         for (int64_t q = p->Q.row_start[i]; q < p->Q.row_start[i + 1]; ++q)
         {
             const int32_t j = p->Q.col[q];
-            pf_acc_axpy(&w->acc[i], p->Q.val[q], v[j]);
-            if (j != i) pf_acc_axpy(&w->acc[j], p->Q.val[q], v[i]);
+            sp_acc_axpy(&w->acc[i], p->Q.val[q], v[j]);
+            if (j != i) sp_acc_axpy(&w->acc[j], p->Q.val[q], v[i]);
         }
     for (int32_t i = 0; i < p->R.rows; ++i)
     {
         const double weighted = p->D[i] * rv[i];
         for (int64_t q = p->R.row_start[i]; q < p->R.row_start[i + 1]; ++q)
-            pf_acc_axpy(&w->acc[p->R.col[q]], p->R.val[q], weighted);
+            sp_acc_axpy(&w->acc[p->R.col[q]], p->R.val[q], weighted);
     }
     for (int32_t j = 0; j < p->n; ++j) out[j] = acc_total(&w->acc[j]);
 }
 
 /* The magnitude of the terms of (H v)_j through both products:
  * sum_k |Q_jk v_k| + sum_i |R_ij| |D_i| sum_k |R_ik v_k|, given the inner sums. */
-static void hessian_magnitude(const PfVerifyWork *w, const double *v,
+static void hessian_magnitude(const SpVerifyWork *w, const double *v,
                               const double *rv_mag, double *out)
 {
     const SpruceProblem *p = w->p;
@@ -166,19 +166,19 @@ static void hessian_magnitude(const PfVerifyWork *w, const double *v,
 }
 
 /* x'Hx = x'Qx + (Rx)'D(Rx) from the upper triangle of Q, given rx = R x. */
-static double quadratic(const PfVerifyWork *w, const double *x, const double *rx)
+static double quadratic(const SpVerifyWork *w, const double *x, const double *rx)
 {
     const SpruceProblem *p = w->p;
-    PfAcc acc = pf_acc(0.0);
+    SpAcc acc = sp_acc(0.0);
     for (int32_t i = 0; i < p->Q.rows; ++i)
         for (int64_t q = p->Q.row_start[i]; q < p->Q.row_start[i + 1]; ++q)
         {
             const int32_t j = p->Q.col[q];
             const double twice = j == i ? 1.0 : 2.0;
-            pf_acc_add(&acc, twice * p->Q.val[q] * x[i] * x[j]);
+            sp_acc_add(&acc, twice * p->Q.val[q] * x[i] * x[j]);
         }
     for (int32_t i = 0; i < p->R.rows; ++i)
-        pf_acc_add(&acc, p->D[i] * rx[i] * rx[i]);
+        sp_acc_add(&acc, p->D[i] * rx[i] * rx[i]);
     return acc_total(&acc);
 }
 
@@ -236,18 +236,18 @@ static double slack_product(double s, double v, double l, double u)
 
 /* The distance of w->block to cone k, or to its dual when dual is set: to the dual
  * of its face when `face` (an offset into w->zero) is not -1. */
-static double block_distance(PfVerifyWork *w, const SpruceCone *cone, bool dual,
+static double block_distance(SpVerifyWork *w, const SpruceCone *cone, bool dual,
                              const int64_t *face, int32_t k)
 {
     if (dual && face && face[k] >= 0)
-        return pf_verify_face_distance(cone, w->block, w->zero + face[k], w->work);
-    return pf_verify_cone_distance(cone, w->block, dual, w->work);
+        return sp_verify_face_distance(cone, w->block, w->zero + face[k], w->work);
+    return sp_verify_cone_distance(cone, w->block, dual, w->work);
 }
 
 /* The largest distance from sign * v_k to K_k, or to K_k* when dual is set, over the
  * direct cones other than the orthant, each divided by 1 + ||v_k||_2 when relative
  * is set. */
-static double direct_cone_violation(PfVerifyWork *w, const double *v, double sign,
+static double direct_cone_violation(SpVerifyWork *w, const double *v, double sign,
                                     bool dual, bool relative)
 {
     const SpruceProblem *p = w->p;
@@ -259,7 +259,7 @@ static double direct_cone_violation(PfVerifyWork *w, const double *v, double sig
         for (int32_t t = 0; t < cone->dim; ++t)
             w->block[t] = sign * v[cone->index[t]];
         double violation = block_distance(w, cone, dual, w->direct_face, k);
-        if (relative) violation /= 1.0 + pf_verify_norm2(w->block, cone->dim);
+        if (relative) violation /= 1.0 + sp_verify_norm2(w->block, cone->dim);
         worst = vmax(worst, violation);
     }
     return worst;
@@ -267,7 +267,7 @@ static double direct_cone_violation(PfVerifyWork *w, const double *v, double sig
 
 /* The same over the affine blocks of v, stored block after block, each divided by
  * 1 + ||scale_k||_2 when scale is not NULL. */
-static double affine_cone_violation(PfVerifyWork *w, const double *v, double sign,
+static double affine_cone_violation(SpVerifyWork *w, const double *v, double sign,
                                     const double *scale, bool dual)
 {
     const SpruceProblem *p = w->p;
@@ -278,7 +278,7 @@ static double affine_cone_violation(PfVerifyWork *w, const double *v, double sig
         const SpruceCone *cone = &p->affine[k];
         for (int32_t t = 0; t < cone->dim; ++t) w->block[t] = sign * v[row + t];
         double violation = block_distance(w, cone, dual, w->affine_face, k);
-        if (scale) violation /= 1.0 + pf_verify_norm2(scale + row, cone->dim);
+        if (scale) violation /= 1.0 + sp_verify_norm2(scale + row, cone->dim);
         worst = vmax(worst, violation);
         row += cone->dim;
     }
@@ -288,7 +288,7 @@ static double affine_cone_violation(PfVerifyWork *w, const double *v, double sig
 /* ---- Primal measures
  * ---------------------------------------------------------------- */
 
-static double primal_residual(PfVerifyWork *w, const double *x)
+static double primal_residual(SpVerifyWork *w, const double *x)
 {
     const SpruceProblem *p = w->p;
     double worst = 0.0;
@@ -303,16 +303,16 @@ static double primal_residual(PfVerifyWork *w, const double *x)
 
 /* Objective and primal residual of x; leaves A x, G x + h and R x in the work and
  * returns x'Hx. */
-static double evaluate_primal(PfVerifyWork *w, const double *x, SpruceResiduals *r)
+static double evaluate_primal(SpVerifyWork *w, const double *x, SpruceResiduals *r)
 {
     const SpruceProblem *p = w->p;
     multiply(&p->A, x, NULL, w->ax, NULL);
     multiply(&p->G, x, p->h, w->gx, NULL);
     multiply(&p->R, x, NULL, w->rx, NULL);
     const double xhx = quadratic(w, x, w->rx);
-    PfAcc objective = pf_acc(p->c0);
-    pf_acc_add(&objective, 0.5 * xhx);
-    for (int32_t j = 0; j < p->n; ++j) pf_acc_axpy(&objective, p->c[j], x[j]);
+    SpAcc objective = sp_acc(p->c0);
+    sp_acc_add(&objective, 0.5 * xhx);
+    for (int32_t j = 0; j < p->n; ++j) sp_acc_axpy(&objective, p->c[j], x[j]);
     r->primal_objective = acc_total(&objective);
     r->primal_residual = primal_residual(w, x);
     return xhx;
@@ -329,9 +329,9 @@ typedef struct
     double size;         /* max(||y||, ||z||, ||affine_z||), infinity norms */
     double support;      /* sum sigma(y_i) + sum over box columns sigma(z_j)
                             - affine_z'h */
-} PfVerifyDual;
+} SpVerifyDual;
 
-static double dual_cone_violation(PfVerifyWork *w, const SprucePointView *pt)
+static double dual_cone_violation(SpVerifyWork *w, const SprucePointView *pt)
 {
     const SpruceProblem *p = w->p;
     double worst = 0.0;
@@ -345,24 +345,24 @@ static double dual_cone_violation(PfVerifyWork *w, const SprucePointView *pt)
     return vmax(worst, affine_cone_violation(w, pt->affine_z, -1.0, NULL, true));
 }
 
-static double support_value(const PfVerifyWork *w, const SprucePointView *pt)
+static double support_value(const SpVerifyWork *w, const SprucePointView *pt)
 {
     const SpruceProblem *p = w->p;
-    PfAcc acc = pf_acc(0.0);
+    SpAcc acc = sp_acc(0.0);
     for (int32_t i = 0; i < p->A.rows; ++i)
-        pf_acc_add(&acc, support(pt->y[i], p->row_lower[i], p->row_upper[i]));
+        sp_acc_add(&acc, support(pt->y[i], p->row_lower[i], p->row_upper[i]));
     for (int32_t j = 0; j < p->n; ++j)
         if (!w->conic[j])
-            pf_acc_add(&acc, support(pt->z[j], w->lower[j], w->upper[j]));
+            sp_acc_add(&acc, support(pt->z[j], w->lower[j], w->upper[j]));
     for (int32_t i = 0; i < p->G.rows; ++i)
-        pf_acc_axpy(&acc, -pt->affine_z[i], p->h[i]);
+        sp_acc_axpy(&acc, -pt->affine_z[i], p->h[i]);
     return acc_total(&acc);
 }
 
 /* grad is the gradient of the objective for a solution and NULL for a Farkas
  * certificate. */
-static void dual_measures(PfVerifyWork *w, const SprucePointView *pt,
-                          const double *grad, PfVerifyDual *out)
+static void dual_measures(SpVerifyWork *w, const SprucePointView *pt,
+                          const double *grad, SpVerifyDual *out)
 {
     const SpruceProblem *p = w->p;
     const int32_t n = p->n;
@@ -371,10 +371,10 @@ static void dual_measures(PfVerifyWork *w, const SprucePointView *pt,
     out->stationarity = 0.0;
     for (int32_t j = 0; j < n; ++j)
     {
-        PfAcc acc = pf_acc(grad ? grad[j] : 0.0);
-        pf_acc_add(&acc, w->aty[j]);
-        pf_acc_add(&acc, pt->z[j]);
-        pf_acc_add(&acc, w->gtz[j]);
+        SpAcc acc = sp_acc(grad ? grad[j] : 0.0);
+        sp_acc_add(&acc, w->aty[j]);
+        sp_acc_add(&acc, pt->z[j]);
+        sp_acc_add(&acc, w->gtz[j]);
         out->stationarity = vmax(out->stationarity, fabs(acc_total(&acc)));
     }
     out->scale = vmax(vmax(grad ? norm_inf(grad, n) : 0.0, norm_inf(w->aty, n)),
@@ -385,33 +385,33 @@ static void dual_measures(PfVerifyWork *w, const SprucePointView *pt,
     out->support = support_value(w, pt);
 }
 
-static double complementarity_sum(const PfVerifyWork *w, const SprucePointView *pt)
+static double complementarity_sum(const SpVerifyWork *w, const SprucePointView *pt)
 {
     const SpruceProblem *p = w->p;
-    PfAcc acc = pf_acc(0.0);
+    SpAcc acc = sp_acc(0.0);
     for (int32_t i = 0; i < p->A.rows; ++i)
-        pf_acc_add(&acc, slack_product(pt->y[i], w->ax[i], p->row_lower[i],
+        sp_acc_add(&acc, slack_product(pt->y[i], w->ax[i], p->row_lower[i],
                                        p->row_upper[i]));
     for (int32_t j = 0; j < p->n; ++j)
         if (!w->conic[j])
-            pf_acc_add(&acc,
+            sp_acc_add(&acc,
                        slack_product(pt->z[j], pt->x[j], w->lower[j], w->upper[j]));
     for (int32_t k = 0; k < p->n_cones; ++k)
     {
         const SpruceCone *cone = &p->cones[k];
         if (cone->type == SPRUCE_NONNEGATIVE) continue;
-        PfAcc dot = pf_acc(0.0);
+        SpAcc dot = sp_acc(0.0);
         for (int32_t t = 0; t < cone->dim; ++t)
-            pf_acc_axpy(&dot, pt->x[cone->index[t]], pt->z[cone->index[t]]);
-        pf_acc_add(&acc, fabs(acc_total(&dot)));
+            sp_acc_axpy(&dot, pt->x[cone->index[t]], pt->z[cone->index[t]]);
+        sp_acc_add(&acc, fabs(acc_total(&dot)));
     }
     int64_t row = 0;
     for (int32_t k = 0; k < p->n_affine; ++k)
     {
-        PfAcc dot = pf_acc(0.0);
+        SpAcc dot = sp_acc(0.0);
         for (int32_t t = 0; t < p->affine[k].dim; ++t, ++row)
-            pf_acc_axpy(&dot, w->gx[row], pt->affine_z[row]);
-        pf_acc_add(&acc, fabs(acc_total(&dot)));
+            sp_acc_axpy(&dot, w->gx[row], pt->affine_z[row]);
+        sp_acc_add(&acc, fabs(acc_total(&dot)));
     }
     return acc_total(&acc);
 }
@@ -419,13 +419,13 @@ static double complementarity_sum(const PfVerifyWork *w, const SprucePointView *
 /* ---- Kinds
  * -------------------------------------------------------------------------- */
 
-static void evaluate_primal_dual(PfVerifyWork *w, const SprucePointView *pt,
+static void evaluate_primal_dual(SpVerifyWork *w, const SprucePointView *pt,
                                  SpruceResiduals *r)
 {
     const SpruceProblem *p = w->p;
     const double xhx = evaluate_primal(w, pt->x, r);
     hessian_multiply(w, pt->x, w->rx, p->c, w->hx);
-    PfVerifyDual dual;
+    SpVerifyDual dual;
     dual_measures(w, pt, w->hx, &dual);
     r->dual_residual = dual.stationarity / (1.0 + dual.scale);
     r->dual_cone_residual = dual.cone / (1.0 + dual.size);
@@ -433,9 +433,9 @@ static void evaluate_primal_dual(PfVerifyWork *w, const SprucePointView *pt,
         complementarity_sum(w, pt) / (1.0 + fabs(r->primal_objective));
     /* The Wolfe dual: min_x f(x) + (A'y + z + G'affine_z)'x is attained where the
      * stationarity holds, at c0 - x'Hx / 2. */
-    PfAcc objective = pf_acc(p->c0);
-    pf_acc_add(&objective, -0.5 * xhx);
-    pf_acc_add(&objective, -dual.support);
+    SpAcc objective = sp_acc(p->c0);
+    sp_acc_add(&objective, -0.5 * xhx);
+    sp_acc_add(&objective, -dual.support);
     r->dual_objective = acc_total(&objective);
     r->objective_gap = fabs(r->primal_objective - r->dual_objective) /
                        (1.0 + fabs(r->primal_objective) + fabs(r->dual_objective));
@@ -443,7 +443,7 @@ static void evaluate_primal_dual(PfVerifyWork *w, const SprucePointView *pt,
 
 /* For feasible x, 0 = y'Ax + z'x + affine_z'Gx <= support, so a negative support
  * value proves infeasibility once the dual residuals vanish. */
-static void evaluate_farkas(PfVerifyWork *w, const SprucePointView *pt,
+static void evaluate_farkas(SpVerifyWork *w, const SprucePointView *pt,
                             SpruceResiduals *r)
 {
     const SpruceProblem *p = w->p;
@@ -459,7 +459,7 @@ static void evaluate_farkas(PfVerifyWork *w, const SprucePointView *pt,
     scaled.y = w->y;
     scaled.z = w->z;
     scaled.affine_z = w->affine_z;
-    PfVerifyDual dual;
+    SpVerifyDual dual;
     dual_measures(w, &scaled, NULL, &dual);
     r->dual_residual = dual.stationarity / (1.0 + dual.scale);
     r->dual_cone_residual = dual.cone / (1.0 + dual.size);
@@ -468,7 +468,7 @@ static void evaluate_farkas(PfVerifyWork *w, const SprucePointView *pt,
     r->certificate_value = dual.support / fmax(1e-300, scaled_length);
 }
 
-static double ray_residual(PfVerifyWork *w, const double *d)
+static double ray_residual(SpVerifyWork *w, const double *d)
 {
     const SpruceProblem *p = w->p;
     double worst = 0.0;
@@ -485,7 +485,7 @@ static double ray_residual(PfVerifyWork *w, const double *d)
 
 /* d proves unboundedness (of a feasible problem) when it is a recession direction
  * with H d = 0 and c'd < 0. */
-static void evaluate_ray(PfVerifyWork *w, const double *direction,
+static void evaluate_ray(SpVerifyWork *w, const double *direction,
                          SpruceResiduals *r)
 {
     const SpruceProblem *p = w->p;
@@ -501,8 +501,8 @@ static void evaluate_ray(PfVerifyWork *w, const double *direction,
     hessian_multiply(w, d, w->rx, NULL, w->hx);
     hessian_magnitude(w, d, w->rx_mag, w->hx_mag);
     r->dual_residual = norm_inf(w->hx, n) / (1.0 + norm_inf(w->hx_mag, n));
-    PfAcc slope = pf_acc(0.0);
-    for (int32_t j = 0; j < n; ++j) pf_acc_axpy(&slope, p->c[j], d[j]);
+    SpAcc slope = sp_acc(0.0);
+    for (int32_t j = 0; j < n; ++j) sp_acc_axpy(&slope, p->c[j], d[j]);
     r->certificate_value =
         acc_total(&slope) / fmax(1e-300, norm_inf(p->c, n) * norm_inf(d, n));
 }
@@ -520,10 +520,10 @@ static double *carve(double **next, int64_t count)
 static void cone_needs(const SpruceCone *cone, int64_t *block, int64_t *work)
 {
     if (cone->dim > *block) *block = cone->dim;
-    if (pf_verify_cone_work(cone) > *work) *work = pf_verify_cone_work(cone);
+    if (sp_verify_cone_work(cone) > *work) *work = sp_verify_cone_work(cone);
 }
 
-static SpruceStatus work_create(PfVerifyWork *w, const SpruceProblem *p)
+static SpruceStatus work_create(SpVerifyWork *w, const SpruceProblem *p)
 {
     memset(w, 0, sizeof(*w));
     w->p = p;
@@ -535,7 +535,7 @@ static SpruceStatus work_create(PfVerifyWork *w, const SpruceProblem *p)
     const int64_t count = 8 * n + 3 * m + 3 * g + 2 * k + block + work + 1;
     if ((uint64_t) count > SIZE_MAX / sizeof(double)) return SPRUCE_NO_MEMORY;
     w->storage = calloc((size_t) count, sizeof(double));
-    w->acc = calloc((size_t) n + 1, sizeof(PfAcc));
+    w->acc = calloc((size_t) n + 1, sizeof(SpAcc));
     w->conic = calloc((size_t) n + 1, 1);
     if (!w->storage || !w->acc || !w->conic) return SPRUCE_NO_MEMORY;
     double *next = w->storage;
@@ -574,7 +574,7 @@ static SpruceStatus work_create(PfVerifyWork *w, const SpruceProblem *p)
     return SPRUCE_OK;
 }
 
-static void work_destroy(PfVerifyWork *w)
+static void work_destroy(SpVerifyWork *w)
 {
     free(w->storage);
     free(w->acc);
@@ -606,7 +606,7 @@ static bool faces_valid(const SpruceProblem *p, int32_t n_faces,
 
 /* One offset per cone into a mask of zero slots for the cones the faces name, the
  * union of their slots. */
-static SpruceStatus faces_create(PfVerifyWork *w, int32_t n_faces,
+static SpruceStatus faces_create(SpVerifyWork *w, int32_t n_faces,
                                  const SpruceFace *faces)
 {
     const SpruceProblem *p = w->p;
@@ -640,7 +640,7 @@ static SpruceStatus faces_create(PfVerifyWork *w, int32_t n_faces,
 /* ---- Entry
  * -------------------------------------------------------------------------- */
 
-static void evaluate(PfVerifyWork *w, SpruceRecovery kind, const SprucePointView *pt,
+static void evaluate(SpVerifyWork *w, SpruceRecovery kind, const SprucePointView *pt,
                      SpruceResiduals *r)
 {
     memset(r, 0, sizeof(*r));
@@ -676,15 +676,15 @@ SPRUCE_API SpruceStatus spruce_evaluate_faces(
     if (!problem || !point || problem->n < 0) return SPRUCE_INVALID;
     int32_t *mark = malloc(((size_t) problem->n + 1) * sizeof(int32_t));
     if (!mark) return SPRUCE_NO_MEMORY;
-    const bool valid = pf_verify_check_problem(problem, mark) &&
-                       pf_verify_check_point(problem, kind, point) &&
+    const bool valid = sp_verify_check_problem(problem, mark) &&
+                       sp_verify_check_point(problem, kind, point) &&
                        faces_valid(problem, n_faces, faces);
     free(mark);
     if (!valid) return SPRUCE_INVALID;
     /* A point with a NaN or an infinite entry is not a point of the problem: its
      * measures stay at their failure values. */
-    if (!pf_verify_point_finite(problem, kind, point)) return SPRUCE_OK;
-    PfVerifyWork w;
+    if (!sp_verify_point_finite(problem, kind, point)) return SPRUCE_OK;
+    SpVerifyWork w;
     SpruceStatus status = work_create(&w, problem);
     if (status == SPRUCE_OK) status = faces_create(&w, n_faces, faces);
     if (status == SPRUCE_OK) evaluate(&w, kind, point, residuals);

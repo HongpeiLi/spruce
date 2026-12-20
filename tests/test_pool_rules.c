@@ -24,8 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern const PfRule pf_rule_elimination, pf_rule_elimination_with_fill,
-    pf_rule_propagation, pf_rule_parallel_rows, pf_rule_parallel_columns;
+extern const SpRule sp_rule_elimination, sp_rule_elimination_with_fill,
+    sp_rule_propagation, sp_rule_parallel_rows, sp_rule_parallel_columns;
 
 /* ---- Problems ----------------------------------------------------------- */
 
@@ -118,7 +118,7 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
             if (a == 0.0) continue;
             t->col[t->start[i + 1]] = j;
             t->val[t->start[i + 1]++] = a;
-            activity += a * (pf_finite(t->col_lo[j]) ? t->col_lo[j] : 0.0);
+            activity += a * (sp_finite(t->col_lo[j]) ? t->col_lo[j] : 0.0);
         }
         const int64_t kind = below(&state, 10);
         t->row_lo[i] = kind < 7 ? activity : kind == 7 ? -INFINITY : activity - 3.0;
@@ -129,11 +129,11 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
     {
         bool held = false;
         for (int32_t i = 0; i < R_ROWS && !held; ++i)
-            held = t->dense[i * R_COLS + j] != 0.0 && pf_finite(t->row_lo[i]) &&
-                   pf_finite(t->row_hi[i]);
+            held = t->dense[i * R_COLS + j] != 0.0 && sp_finite(t->row_lo[i]) &&
+                   sp_finite(t->row_hi[i]);
         if (held) continue;
-        t->col_lo[j] = pf_finite(t->col_lo[j]) ? t->col_lo[j] : -2.0;
-        t->col_hi[j] = pf_finite(t->col_hi[j]) ? t->col_hi[j] : t->col_lo[j] + 6.0;
+        t->col_lo[j] = sp_finite(t->col_lo[j]) ? t->col_lo[j] : -2.0;
+        t->col_hi[j] = sp_finite(t->col_hi[j]) ? t->col_hi[j] : t->col_lo[j] + 6.0;
     }
     if (infeasible)
     {
@@ -216,11 +216,11 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
  * coarsely (64) and by default. */
 #define CONFIGS 24
 
-static PfStatus open_config(PfPool **pool, int config)
+static SpStatus open_config(SpPool **pool, int config)
 {
-    const PfStatus status = pf_pool_create(pool, 1 + config / 3);
+    const SpStatus status = sp_pool_create(pool, 1 + config / 3);
     const int64_t grains[] = {1, 64, 32768};
-    pf_pool_set_grain(*pool, grains[config % 3]);
+    sp_pool_set_grain(*pool, grains[config % 3]);
     return status;
 }
 
@@ -232,7 +232,7 @@ static bool same_doubles(double a, double b)
 }
 
 /* The same plans, step for step, and the same payload, bit for bit. */
-static bool same_plans(const PfPlans *a, const PfPlans *b)
+static bool same_plans(const SpPlans *a, const SpPlans *b)
 {
     if (a->failed != b->failed || a->n_plans != b->n_plans ||
         a->n_steps != b->n_steps || a->payload_idx.count != b->payload_idx.count ||
@@ -244,7 +244,7 @@ static bool same_plans(const PfPlans *a, const PfPlans *b)
             return false;
     for (int64_t k = 0; k < a->n_steps; ++k)
     {
-        const PfStep *x = &a->steps[k], *y = &b->steps[k];
+        const SpStep *x = &a->steps[k], *y = &b->steps[k];
         if (x->kind != y->kind || x->a != y->a || x->b != y->b || x->c != y->c ||
             !same_doubles(x->x, y->x) || !same_doubles(x->y, y->y) ||
             x->data != y->data)
@@ -263,28 +263,28 @@ static bool same_plans(const PfPlans *a, const PfPlans *b)
  * run handed every other live line, its plans kept in *plans. */
 typedef struct
 {
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
-    PfOptions options;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
+    SpOptions options;
     uint8_t *memo;
-    PfRuleState *state;
+    SpRuleState *state;
     int32_t rows[R_ROWS + R_AFFINE], cols[R_COLS], cones[4];
 } Run;
 
-static PfStatus run_rule(Run *r, const PfRule *rule, bool first, int32_t every,
-                         PfPlans *plans)
+static SpStatus run_rule(Run *r, const SpRule *rule, bool first, int32_t every,
+                         SpPlans *plans)
 {
     int64_t n_rows = 0, n_cols = 0;
     for (int32_t i = 0; i < r->ws->m; i += every)
-        if (pf_ws_row_live(r->ws, i)) r->rows[n_rows++] = i;
+        if (sp_ws_row_live(r->ws, i)) r->rows[n_rows++] = i;
     for (int32_t j = 0; j < r->ws->n; j += every)
-        if (pf_ws_col_live(r->ws, j)) r->cols[n_cols++] = j;
+        if (sp_ws_col_live(r->ws, j)) r->cols[n_cols++] = j;
     int64_t n_cones = 0;
     for (int32_t k = 0; first && k < r->ws->cones.count && k < 4; ++k)
         if (r->ws->cones.cone[k].live) r->cones[n_cones++] = k;
-    pf_plans_clear(plans);
-    const PfContext ctx = {r->ws,
+    sp_plans_clear(plans);
+    const SpContext ctx = {r->ws,
                            &r->options,
                            r->rows,
                            r->cols,
@@ -295,7 +295,7 @@ static PfStatus run_rule(Run *r, const PfRule *rule, bool first, int32_t every,
                            r->cols,
                            first ? 0 : n_rows,
                            first ? 0 : n_cols,
-                           pf_rule_alters(rule) ? &r->memo : NULL,
+                           sp_rule_alters(rule) ? &r->memo : NULL,
                            &r->state,
                            r->cones,
                            NULL,
@@ -305,43 +305,43 @@ static PfStatus run_rule(Run *r, const PfRule *rule, bool first, int32_t every,
                            0,
                            first};
     rule->find(&ctx);
-    return plans->failed ? PF_NO_MEMORY : PF_OK;
+    return plans->failed ? SP_NO_MEMORY : SP_OK;
 }
 
-static PfStatus commit(Run *r, const PfPlans *plans)
+static SpStatus commit(Run *r, const SpPlans *plans)
 {
     for (int64_t p = 0; p < plans->n_plans; ++p)
         for (int64_t s = 0; s < plans->plans[p].count; ++s)
         {
-            const PfStatus status =
-                pf_step_apply(r->ws, plans, plans->plans[p].first + s);
-            if (status == PF_REJECTED) break;
-            if (status != PF_OK) return status;
+            const SpStatus status =
+                sp_step_apply(r->ws, plans, plans->plans[p].first + s);
+            if (status == SP_REJECTED) break;
+            if (status != SP_OK) return status;
         }
-    return PF_OK;
+    return SP_OK;
 }
 
 /* The plans of a rule's two runs on the problem, with a pool or without (NULL). */
-static int rule_plans(const Problem *t, SprucePreset preset, const PfRule *rule,
-                      PfPool *pool, PfPlans *first, PfPlans *second)
+static int rule_plans(const Problem *t, SprucePreset preset, const SpRule *rule,
+                      SpPool *pool, SpPlans *first, SpPlans *second)
 {
     static Run r;
     memset(&r, 0, sizeof(r));
-    pf_options_preset(&r.options, preset);
-    const PfNumerics nm = pf_options_numerics(&r.options);
-    CHECK(pf_model_copy(&r.model, &t->p) == PF_OK);
-    CHECK(pf_ws_create_on(&r.ws, &r.model, &nm, &r.tape, pool) == PF_OK);
-    CHECK(pf_restrict_orthants(r.ws) == PF_OK);
-    CHECK(run_rule(&r, rule, true, 1, first) == PF_OK);
-    const PfStatus committed = commit(&r, first);
-    CHECK(committed == PF_OK || committed == PF_INFEASIBLE ||
-          committed == PF_UNBOUNDED);
-    if (committed == PF_OK) CHECK(run_rule(&r, rule, false, 2, second) == PF_OK);
+    sp_options_preset(&r.options, preset);
+    const SpNumerics nm = sp_options_numerics(&r.options);
+    CHECK(sp_model_copy(&r.model, &t->p) == SP_OK);
+    CHECK(sp_ws_create_on(&r.ws, &r.model, &nm, &r.tape, pool) == SP_OK);
+    CHECK(sp_restrict_orthants(r.ws) == SP_OK);
+    CHECK(run_rule(&r, rule, true, 1, first) == SP_OK);
+    const SpStatus committed = commit(&r, first);
+    CHECK(committed == SP_OK || committed == SP_INFEASIBLE ||
+          committed == SP_UNBOUNDED);
+    if (committed == SP_OK) CHECK(run_rule(&r, rule, false, 2, second) == SP_OK);
     if (r.state) r.state->release(r.state);
     free(r.memo);
-    pf_ws_destroy(r.ws);
-    pf_tape_free(&r.tape);
-    pf_model_free(&r.model);
+    sp_ws_destroy(r.ws);
+    sp_tape_free(&r.tape);
+    sp_model_free(&r.model);
     return 0;
 }
 
@@ -349,9 +349,9 @@ static int rule_plans(const Problem *t, SprucePreset preset, const PfRule *rule,
  * problems with and without a Hessian and direct cones. */
 static int plans(void)
 {
-    const PfRule *rules[] = {&pf_rule_elimination, &pf_rule_elimination_with_fill,
-                             &pf_rule_propagation, &pf_rule_parallel_rows,
-                             &pf_rule_parallel_columns};
+    const SpRule *rules[] = {&sp_rule_elimination, &sp_rule_elimination_with_fill,
+                             &sp_rule_propagation, &sp_rule_parallel_rows,
+                             &sp_rule_parallel_columns};
     static Problem t;
     int64_t proposed = 0;
     for (int variant = 0; variant < 4; ++variant)
@@ -361,18 +361,18 @@ static int plans(void)
         for (int preset = 0; preset < 2; ++preset)
             for (size_t k = 0; k < sizeof(rules) / sizeof(rules[0]); ++k)
             {
-                PfOptions options;
-                pf_options_preset(&options, (SprucePreset) preset);
+                SpOptions options;
+                sp_options_preset(&options, (SprucePreset) preset);
                 if (!rules[k]->enabled(&options)) continue;
-                PfPlans first = {0}, second = {0};
+                SpPlans first = {0}, second = {0};
                 CHECK(rule_plans(&t, (SprucePreset) preset, rules[k], NULL, &first,
                                  &second) == 0);
                 proposed += first.n_plans + second.n_plans;
                 for (int config = 0; config < CONFIGS; ++config)
                 {
-                    PfPool *pool;
-                    CHECK(open_config(&pool, config) == PF_OK);
-                    PfPlans on_first = {0}, on_second = {0};
+                    SpPool *pool;
+                    CHECK(open_config(&pool, config) == SP_OK);
+                    SpPlans on_first = {0}, on_second = {0};
                     CHECK(rule_plans(&t, (SprucePreset) preset, rules[k], pool,
                                      &on_first, &on_second) == 0);
                     if (!same_plans(&first, &on_first) ||
@@ -382,12 +382,12 @@ static int plans(void)
                                 rules[k]->name, variant, preset, config);
                         CHECK(false);
                     }
-                    pf_plans_free(&on_first);
-                    pf_plans_free(&on_second);
-                    pf_pool_destroy(pool);
+                    sp_plans_free(&on_first);
+                    sp_plans_free(&on_second);
+                    sp_pool_destroy(pool);
                 }
-                pf_plans_free(&first);
-                pf_plans_free(&second);
+                sp_plans_free(&first);
+                sp_plans_free(&second);
             }
     }
     CHECK(proposed > 200);
@@ -401,22 +401,22 @@ static int plans(void)
  * every run are the same. */
 #define REPEATS 12
 
-static int repeated_plans(const Problem *t, SprucePreset preset, PfPool *pool,
-                          PfPlans *plans)
+static int repeated_plans(const Problem *t, SprucePreset preset, SpPool *pool,
+                          SpPlans *plans)
 {
     static Run r;
     memset(&r, 0, sizeof(r));
-    pf_options_preset(&r.options, preset);
-    const PfNumerics nm = pf_options_numerics(&r.options);
-    CHECK(pf_model_copy(&r.model, &t->p) == PF_OK);
-    CHECK(pf_ws_create_on(&r.ws, &r.model, &nm, &r.tape, pool) == PF_OK);
+    sp_options_preset(&r.options, preset);
+    const SpNumerics nm = sp_options_numerics(&r.options);
+    CHECK(sp_model_copy(&r.model, &t->p) == SP_OK);
+    CHECK(sp_ws_create_on(&r.ws, &r.model, &nm, &r.tape, pool) == SP_OK);
     for (int k = 0; k < REPEATS; ++k)
-        CHECK(run_rule(&r, &pf_rule_elimination, k == 0, 1, &plans[k]) == PF_OK);
+        CHECK(run_rule(&r, &sp_rule_elimination, k == 0, 1, &plans[k]) == SP_OK);
     if (r.state) r.state->release(r.state);
     free(r.memo);
-    pf_ws_destroy(r.ws);
-    pf_tape_free(&r.tape);
-    pf_model_free(&r.model);
+    sp_ws_destroy(r.ws);
+    sp_tape_free(&r.tape);
+    sp_model_free(&r.model);
     return 0;
 }
 
@@ -426,22 +426,22 @@ static int repeats(void)
     make_problem(&t, 0x6a09e667f3bcc909ull, true, false, false);
     for (int preset = 0; preset < 2; ++preset)
     {
-        PfPlans serial[REPEATS] = {{0}}, run[REPEATS] = {{0}};
+        SpPlans serial[REPEATS] = {{0}}, run[REPEATS] = {{0}};
         CHECK(repeated_plans(&t, (SprucePreset) preset, NULL, serial) == 0);
         CHECK(serial[REPEATS - 1].n_plans > 0);
         for (int config = 0; config < CONFIGS; ++config)
         {
-            PfPool *pool;
-            CHECK(open_config(&pool, config) == PF_OK);
+            SpPool *pool;
+            CHECK(open_config(&pool, config) == SP_OK);
             CHECK(repeated_plans(&t, (SprucePreset) preset, pool, run) == 0);
             for (int k = 0; k < REPEATS; ++k)
             {
                 CHECK(same_plans(&serial[k], &run[k]));
-                pf_plans_free(&run[k]);
+                sp_plans_free(&run[k]);
             }
-            pf_pool_destroy(pool);
+            sp_pool_destroy(pool);
         }
-        for (int k = 0; k < REPEATS; ++k) pf_plans_free(&serial[k]);
+        for (int k = 0; k < REPEATS; ++k) sp_plans_free(&serial[k]);
     }
     return 0;
 }
@@ -453,7 +453,7 @@ static bool same_bytes(const void *a, const void *b, int64_t count, size_t size)
     return count <= 0 || memcmp(a, b, (size_t) count * size) == 0;
 }
 
-static bool same_csr(const PfCsr *a, const PfCsr *b)
+static bool same_csr(const SpCsr *a, const SpCsr *b)
 {
     if (a->rows != b->rows || a->cols != b->cols || a->nnz != b->nnz) return false;
     if (!a->row_start || !b->row_start) return a->row_start == b->row_start;
@@ -462,7 +462,7 @@ static bool same_csr(const PfCsr *a, const PfCsr *b)
            same_bytes(a->val, b->val, a->nnz, sizeof(double));
 }
 
-static bool same_tape(const PfTape *a, const PfTape *b)
+static bool same_tape(const SpTape *a, const SpTape *b)
 {
     return a->count == b->count && a->size == b->size &&
            same_bytes(a->kind, b->kind, a->count, 1) &&
@@ -482,39 +482,39 @@ static bool same_tape(const PfTape *a, const PfTape *b)
  * its status, tape and reduced problem. */
 typedef struct
 {
-    PfModel model, reduced;
-    PfTape tape;
-    PfStatus status;
+    SpModel model, reduced;
+    SpTape tape;
+    SpStatus status;
     int32_t *col_of, *row_of;
 } Presolve;
 
-static int presolve_on(const Problem *t, SprucePreset preset, PfPool *pool,
+static int presolve_on(const Problem *t, SprucePreset preset, SpPool *pool,
                        Presolve *out)
 {
     memset(out, 0, sizeof(*out));
-    PfOptions options;
-    pf_options_preset(&options, preset);
-    const PfNumerics nm = pf_options_numerics(&options);
-    CHECK(pf_model_copy(&out->model, &t->p) == PF_OK);
-    PfWorkspace *ws = NULL;
-    CHECK(pf_ws_create_on(&ws, &out->model, &nm, &out->tape, pool) == PF_OK);
-    out->status = pf_restrict_orthants(ws);
-    PfScheduleStats stats = {0};
-    if (out->status == PF_OK) out->status = pf_schedule(ws, &options, &stats);
-    if (out->status == PF_OK)
-        CHECK(pf_ws_emit(ws, &out->reduced, &out->col_of, &out->row_of) == PF_OK);
-    pf_schedule_stats_free(&stats);
-    pf_ws_destroy(ws);
+    SpOptions options;
+    sp_options_preset(&options, preset);
+    const SpNumerics nm = sp_options_numerics(&options);
+    CHECK(sp_model_copy(&out->model, &t->p) == SP_OK);
+    SpWorkspace *ws = NULL;
+    CHECK(sp_ws_create_on(&ws, &out->model, &nm, &out->tape, pool) == SP_OK);
+    out->status = sp_restrict_orthants(ws);
+    SpScheduleStats stats = {0};
+    if (out->status == SP_OK) out->status = sp_schedule(ws, &options, &stats);
+    if (out->status == SP_OK)
+        CHECK(sp_ws_emit(ws, &out->reduced, &out->col_of, &out->row_of) == SP_OK);
+    sp_schedule_stats_free(&stats);
+    sp_ws_destroy(ws);
     return 0;
 }
 
 static void presolve_free(Presolve *p)
 {
-    if (p->status == PF_OK) pf_model_free(&p->reduced);
+    if (p->status == SP_OK) sp_model_free(&p->reduced);
     free(p->col_of);
     free(p->row_of);
-    pf_tape_free(&p->tape);
-    pf_model_free(&p->model);
+    sp_tape_free(&p->tape);
+    sp_model_free(&p->model);
 }
 
 /* Whole presolves on a pool write the tape and the reduced problem of the serial
@@ -532,18 +532,18 @@ static int presolves(void)
         {
             static Presolve serial, run;
             CHECK(presolve_on(&t, (SprucePreset) preset, NULL, &serial) == 0);
-            if (variant == 4) CHECK(serial.status == PF_INFEASIBLE);
+            if (variant == 4) CHECK(serial.status == SP_INFEASIBLE);
             records += serial.tape.count;
             for (int config = 0; config < CONFIGS; ++config)
             {
-                PfPool *pool;
-                CHECK(open_config(&pool, config) == PF_OK);
+                SpPool *pool;
+                CHECK(open_config(&pool, config) == SP_OK);
                 CHECK(presolve_on(&t, (SprucePreset) preset, pool, &run) == 0);
                 CHECK(run.status == serial.status &&
                       same_tape(&serial.tape, &run.tape));
-                if (serial.status == PF_OK)
+                if (serial.status == SP_OK)
                 {
-                    const PfModel *a = &serial.reduced, *b = &run.reduced;
+                    const SpModel *a = &serial.reduced, *b = &run.reduced;
                     CHECK(a->n == b->n && a->m == b->m && same_csr(&a->A, &b->A) &&
                           same_csr(&a->Q, &b->Q) && same_csr(&a->G, &b->G) &&
                           same_bytes(a->row_lo, b->row_lo, a->m, 8) &&
@@ -556,7 +556,7 @@ static int presolves(void)
                           same_bytes(serial.row_of, run.row_of, a->m, 4));
                 }
                 presolve_free(&run);
-                pf_pool_destroy(pool);
+                sp_pool_destroy(pool);
             }
             presolve_free(&serial);
         }

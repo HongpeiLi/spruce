@@ -7,14 +7,14 @@
  *
  * P is the set of components of the graph on the cone's matrix indices whose edges
  * are its off-diagonal coordinates that are not structurally zero
- * (pf_psd_blocks): a coordinate of G without a row of G or with one identically
+ * (sp_psd_blocks): a coordinate of G without a row of G or with one identically
  * zero, or a column held at 0 by a row of one entry with sides exactly 0. The
  * primitive computes P itself, so no other partition can be proposed, and rejects
  * one block. A matrix whose cross entries are zero is PSD exactly when each diagonal
  * block is.
  *
  * Forward. Each block of order two or more becomes a PSD cone appended after the
- * others, on its indices in increasing order (pf_ws_cone_split); a block of order
+ * others, on its indices in increasing order (sp_ws_cone_split); a block of order
  * one is an orthant coordinate: a box column with the lower bound 0, or a row
  * g_r'x >= -h_r of A (0 >= 0 without a row of G); the cross coordinates leave, a
  * row of G removed, a column at value 0 with the row of one entry that held it;
@@ -31,9 +31,9 @@
  *                    is not listed (its ẑ is 0). The coordinates that stay keep
  *                    their columns and rows of G, and need nothing.
  *   (Z, 0) Z columns the direct cross coordinates, each with its row of one entry
- *                    (pf_record_zero_column)
+ *                    (sp_record_zero_column)
  *
- * The work is one pass over the slots of a direct cone, which pf_ws_cone_split
+ * The work is one pass over the slots of a direct cone, which sp_ws_cone_split
  * needs anyway, or over the rows of G and indices of an affine one (design §6.7),
  * and the rest in the coordinates that leave.
  *
@@ -88,16 +88,16 @@ static void release(Split *p)
 }
 
 /* The coordinates of a direct cone that leave: a pass over its slots. */
-static void direct_out(const PfWorkspace *ws, int32_t k, Split *p)
+static void direct_out(const SpWorkspace *ws, int32_t k, Split *p)
 {
-    const int32_t *coords = pf_cone_coords(&ws->cones, k);
+    const int32_t *coords = sp_cone_coords(&ws->cones, k);
     for (int32_t i = 0, s = 0; i < p->order; ++i)
     {
         const int32_t b = p->block[i];
         for (int32_t j = 0; j <= i; ++j, ++s)
             if (b != p->block[j])
                 p->out[p->n_out++] =
-                    (Out){s, CROSS, coords[s], pf_zero_singleton(ws, coords[s])};
+                    (Out){s, CROSS, coords[s], sp_zero_singleton(ws, coords[s])};
             else if (p->number[b] < 0)
                 p->out[p->n_out++] = (Out){s, SCALAR, coords[s], -1};
     }
@@ -106,13 +106,13 @@ static void direct_out(const PfWorkspace *ws, int32_t k, Split *p)
 /* The coordinates of an affine cone that leave, by rows of the triangle as for a
  * direct cone: the rows of G of row i that do, then its diagonal if it leaves
  * without a row. */
-static void affine_out(const PfWorkspace *ws, int32_t k, Split *p)
+static void affine_out(const SpWorkspace *ws, int32_t k, Split *p)
 {
-    const PfCones *c = &ws->cones;
-    const int32_t *rows = pf_cone_rows(c, k), n_rows = c->cone[k].n_rows;
+    const SpCones *c = &ws->cones;
+    const int32_t *rows = sp_cone_rows(c, k), n_rows = c->cone[k].n_rows;
     for (int32_t i = 0, t = 0; i < p->order; ++i)
     {
-        const int32_t from = pf_geometry_psd_slot(i, 0), b = p->block[i];
+        const int32_t from = sp_geometry_psd_slot(i, 0), b = p->block[i];
         bool held = false; /* the diagonal has a row of G */
         for (; t < n_rows && c->row_slot[rows[t]] <= from + i; ++t)
         {
@@ -129,21 +129,21 @@ static void affine_out(const PfWorkspace *ws, int32_t k, Split *p)
 }
 
 /* The blocks of cone k, the indices each big one keeps (increasing) and the
- * coordinates that leave; PF_REJECTED for one block. */
-static PfStatus partition(const PfWorkspace *ws, int32_t k, Split *p)
+ * coordinates that leave; SP_REJECTED for one block. */
+static SpStatus partition(const SpWorkspace *ws, int32_t k, Split *p)
 {
     memset(p, 0, sizeof(*p));
-    const PfConeInfo *cone = &ws->cones.cone[k];
-    if (cone->type != SPRUCE_PSD || cone->order < 2) return PF_REJECTED;
+    const SpConeInfo *cone = &ws->cones.cone[k];
+    if (cone->type != SPRUCE_PSD || cone->order < 2) return SP_REJECTED;
     p->order = cone->order;
     p->dim = cone->dim;
     const size_t order = (size_t) p->order;
     p->block = malloc(order * sizeof(int32_t));
     p->size = calloc(order, sizeof(int32_t));
     p->number = malloc(order * sizeof(int32_t));
-    if (!p->block || !p->size || !p->number) return PF_NO_MEMORY;
-    p->blocks = pf_psd_blocks(ws, k, p->block);
-    if (p->blocks < 2) return PF_REJECTED;
+    if (!p->block || !p->size || !p->number) return SP_NO_MEMORY;
+    p->blocks = sp_psd_blocks(ws, k, p->block);
+    if (p->blocks < 2) return SP_REJECTED;
     for (int32_t i = 0; i < p->order; ++i) ++p->size[p->block[i]];
     int32_t scalars = 0;
     for (int32_t b = 0; b < p->blocks; ++b)
@@ -162,8 +162,8 @@ static PfStatus partition(const PfWorkspace *ws, int32_t k, Split *p)
     p->start = calloc(big, sizeof(int32_t));
     p->keep = malloc(order * sizeof(int32_t));
     p->out = malloc((size_t) (most > 0 ? most : 1) * sizeof(Out));
-    if (!p->start || !p->keep || !p->out) return PF_NO_MEMORY;
-    /* the kept indices, as pf_ws_cone_split takes them */
+    if (!p->start || !p->keep || !p->out) return SP_NO_MEMORY;
+    /* the kept indices, as sp_ws_cone_split takes them */
     for (int32_t b = 0; b < p->blocks; ++b)
         if (p->number[b] >= 0) p->start[p->number[b] + 1] = p->size[b];
     for (int32_t c = 0; c < p->big; ++c) p->start[c + 1] += p->start[c];
@@ -178,72 +178,72 @@ static PfStatus partition(const PfWorkspace *ws, int32_t k, Split *p)
         affine_out(ws, k, p);
     else
         direct_out(ws, k, p);
-    return PF_OK;
+    return SP_OK;
 }
 
-static void record(PfWorkspace *ws, int32_t k, const Split *p)
+static void record(SpWorkspace *ws, int32_t k, const Split *p)
 {
-    PfTape *tape = ws->tape;
-    const PfConeInfo *cone = &ws->cones.cone[k];
+    SpTape *tape = ws->tape;
+    const SpConeInfo *cone = &ws->cones.cone[k];
     const bool affine = cone->affine;
-    pf_tape_begin(tape, PF_REC_SPLIT_CONE);
-    pf_tape_push(tape, k, cone->alpha);
-    pf_tape_push(tape, p->order, (double) p->big);
-    pf_tape_push(tape, p->dim, affine ? 1.0 : 0.0);
-    pf_tape_push(tape, ws->m, (double) p->n_out);
+    sp_tape_begin(tape, SP_REC_SPLIT_CONE);
+    sp_tape_push(tape, k, cone->alpha);
+    sp_tape_push(tape, p->order, (double) p->big);
+    sp_tape_push(tape, p->dim, affine ? 1.0 : 0.0);
+    sp_tape_push(tape, ws->m, (double) p->n_out);
     int32_t cross = 0;
     for (int64_t t = 0; t < p->n_out; ++t)
     {
         const int32_t x =
-            affine ? pf_affine_coord(&ws->cones, k, p->out[t].slot) : p->out[t].x;
-        pf_tape_push(tape, x, (double) p->out[t].fate);
+            affine ? sp_affine_coord(&ws->cones, k, p->out[t].slot) : p->out[t].x;
+        sp_tape_push(tape, x, (double) p->out[t].fate);
         cross += p->out[t].fate == CROSS;
     }
-    pf_tape_push(tape, affine ? 0 : cross, 0.0);
+    sp_tape_push(tape, affine ? 0 : cross, 0.0);
     for (int64_t t = 0; !affine && t < p->n_out; ++t)
         if (p->out[t].fate == CROSS)
-            pf_record_zero_column(tape, ws, p->out[t].x, p->out[t].single);
-    pf_tape_end(tape);
+            sp_record_zero_column(tape, ws, p->out[t].x, p->out[t].single);
+    sp_tape_end(tape);
 }
 
-PfStatus pf_split_cone(PfWorkspace *ws, int32_t k)
+SpStatus sp_split_cone(SpWorkspace *ws, int32_t k)
 {
-    if (k < 0 || k >= ws->cones.count || !ws->cones.cone[k].live) return PF_REJECTED;
-    if (ws->tape->failed) return PF_NO_MEMORY;
+    if (k < 0 || k >= ws->cones.count || !ws->cones.cone[k].live) return SP_REJECTED;
+    if (ws->tape->failed) return SP_NO_MEMORY;
     Split p;
-    PfStatus status = partition(ws, k, &p);
-    if (status != PF_OK)
+    SpStatus status = partition(ws, k, &p);
+    if (status != SP_OK)
     {
         release(&p);
         return status;
     }
     const bool affine = ws->cones.cone[k].affine;
     record(ws, k, &p);
-    status = ws->tape->failed ? PF_NO_MEMORY : PF_OK;
-    for (int64_t t = 0; status == PF_OK && affine && t < p.n_out; ++t)
+    status = ws->tape->failed ? SP_NO_MEMORY : SP_OK;
+    for (int64_t t = 0; status == SP_OK && affine && t < p.n_out; ++t)
         if (p.out[t].fate == SCALAR)
-            pf_ws_move_affine(ws, p.out[t].x, PF_AFFINE_AT_LEAST);
+            sp_ws_move_affine(ws, p.out[t].x, SP_AFFINE_AT_LEAST);
         else
-            pf_ws_remove_affine(ws, p.out[t].x);
-    if (status == PF_OK && !ws->failed)
+            sp_ws_remove_affine(ws, p.out[t].x);
+    if (status == SP_OK && !ws->failed)
     {
         /* the blocks of order two or more; none, and the cone goes */
         if (p.big > 0)
-            pf_ws_cone_split(ws, k, p.big, p.start, p.keep);
+            sp_ws_cone_split(ws, k, p.big, p.start, p.keep);
         else
-            pf_ws_cone_restrict(ws, k, 0, NULL);
+            sp_ws_cone_restrict(ws, k, 0, NULL);
     }
-    for (int64_t t = 0; status == PF_OK && !ws->failed && !affine && t < p.n_out;
+    for (int64_t t = 0; status == SP_OK && !ws->failed && !affine && t < p.n_out;
          ++t)
         if (p.out[t].fate == SCALAR)
-            pf_ws_set_bound(ws, p.out[t].x, PF_LOWER, 0.0);
+            sp_ws_set_bound(ws, p.out[t].x, SP_LOWER, 0.0);
         else
         {
-            pf_ws_remove_col(ws, p.out[t].x, PF_COL_FIXED);
-            pf_ws_remove_row(ws, p.out[t].single);
+            sp_ws_remove_col(ws, p.out[t].x, SP_COL_FIXED);
+            sp_ws_remove_row(ws, p.out[t].single);
         }
     release(&p);
-    return status == PF_OK && ws->failed ? PF_NO_MEMORY : status;
+    return status == SP_OK && ws->failed ? SP_NO_MEMORY : status;
 }
 
 /* ---- Inverse ------------------------------------------------------------ */
@@ -258,7 +258,7 @@ typedef struct
     int64_t columns;
 } SplitRecord;
 
-static SplitRecord decode(const PfRecord *r)
+static SplitRecord decode(const SpRecord *r)
 {
     SplitRecord d;
     d.affine = r->val[2] != 0.0;
@@ -272,19 +272,19 @@ static SplitRecord decode(const PfRecord *r)
     return d;
 }
 
-static void undo_primal(const PfRecord *record, PfRecoverState *s)
+static void undo_primal(const SpRecord *record, SpRecoverState *s)
 {
     const SplitRecord d = decode(record);
     int64_t at = d.columns;
     for (int32_t t = 0; t < d.zero; ++t)
     {
-        PfZeroColumn c;
-        at = pf_decode_zero_column(record, at, &c);
+        SpZeroColumn c;
+        at = sp_decode_zero_column(record, at, &c);
         s->x[c.j] = 0.0;
     }
 }
 
-static void multipliers(const PfRecord *record, PfRecoverState *s, bool gradient)
+static void multipliers(const SpRecord *record, SpRecoverState *s, bool gradient)
 {
     const SplitRecord d = decode(record);
     /* a moved row of G takes the multiplier of its row of A, a cross row 0 */
@@ -294,23 +294,23 @@ static void multipliers(const PfRecord *record, PfRecoverState *s, bool gradient
     int64_t at = d.columns;
     for (int32_t t = 0; t < d.zero; ++t)
     {
-        PfZeroColumn c;
-        at = pf_decode_zero_column(record, at, &c);
-        pf_zero_column_dual(&c, s, gradient);
+        SpZeroColumn c;
+        at = sp_decode_zero_column(record, at, &c);
+        sp_zero_column_dual(&c, s, gradient);
     }
 }
 
-static void undo_dual(const PfRecord *record, PfRecoverState *s)
+static void undo_dual(const SpRecord *record, SpRecoverState *s)
 {
     multipliers(record, s, true);
 }
 
-static void undo_farkas(const PfRecord *record, PfRecoverState *s)
+static void undo_farkas(const SpRecord *record, SpRecoverState *s)
 {
     multipliers(record, s, false);
 }
 
-const PfRecordOps pf_split_cone_ops = {
-    "split_cone", PF_CAN_PRIMAL | PF_CAN_DUAL | PF_CAN_FARKAS | PF_CAN_RAY,
+const SpRecordOps sp_split_cone_ops = {
+    "split_cone", SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
     undo_primal,  undo_dual,
     undo_farkas,  undo_primal};

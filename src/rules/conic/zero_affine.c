@@ -10,7 +10,7 @@
  * face of σ = Σ e_r: restrict_cone (STRUCTURAL); an SOC or RSOC tail coordinate or
  * POW z gives a SECTION; a PSD off-diagonal is the split rule's. With h_r < 0 beyond
  * the tolerance and e_r in K*, the coordinate is a constant outside the cone, and
- * the problem is infeasible (pf_prove_infeasible_affine). One plan per cone: the
+ * the problem is infeasible (sp_prove_infeasible_affine). One plan per cone: the
  * STRUCTURAL coordinates, or else its SECTION ones, named by their slots; the face
  * moves the cone's other coordinates that it makes zero or orthant to A, where every
  * rule of A takes them (v1 reduces such faces only when every coupled row is zero).
@@ -27,7 +27,7 @@
 
 #include <stdlib.h>
 
-static bool enabled(const PfOptions *o)
+static bool enabled(const SpOptions *o)
 {
     return o->rule_zero_affine != 0.0;
 }
@@ -47,71 +47,71 @@ static int compare(const void *a, const void *b)
 
 /* Whether the face of the STRUCTURAL slots[0 .. count) may be taken: always a
  * collapse, a proper face with proper_faces. */
-static bool allowed(const PfContext *ctx, int32_t k, const int32_t *slots,
+static bool allowed(const SpContext *ctx, int32_t k, const int32_t *slots,
                     int32_t count)
 {
     if (ctx->options->proper_faces != 0.0) return true;
-    const PfWorkspace *ws = ctx->ws;
-    const PfConeShape shape = pf_cone_shape(ws, k);
+    const SpWorkspace *ws = ctx->ws;
+    const SpConeShape shape = sp_cone_shape(ws, k);
     double *one = malloc((size_t) count * sizeof(double));
     int32_t *index = malloc((size_t) (shape.order + 1) * sizeof(int32_t));
-    PfRowSlices scratch = {0};
-    const PfGeometryWork work = pf_row_slices_work(&scratch, &shape, count);
+    SpRowSlices scratch = {0};
+    const SpGeometryWork work = sp_row_slices_work(&scratch, &shape, count);
     bool collapse = false;
     if (one && index && work.ints)
     {
         for (int32_t t = 0; t < count; ++t) one[t] = 1.0;
-        const PfSlice sigma = {count, slots, one};
-        collapse = pf_geometry_face(&shape, sigma, 1.0, index, work).kind ==
-                   PF_FACE_COLLAPSE;
+        const SpSlice sigma = {count, slots, one};
+        collapse = sp_geometry_face(&shape, sigma, 1.0, index, work).kind ==
+                   SP_FACE_COLLAPSE;
     }
     free(one);
     free(index);
-    pf_row_slices_free(&scratch);
+    sp_row_slices_free(&scratch);
     return collapse;
 }
 
 /* The plan of one form over the slots zero[0 .. count), all of cone k; false when
  * proper_faces forbids its face. */
-static bool propose(const PfContext *ctx, const Zero *zero, int64_t count,
-                    PfIntVec *slots)
+static bool propose(const SpContext *ctx, const Zero *zero, int64_t count,
+                    SpIntVec *slots)
 {
     const int32_t k = zero[0].cone, section = zero[0].section;
     slots->count = 0;
     for (int64_t t = 0; t < count; ++t)
-        if (pf_int_push(slots, zero[t].slot) != PF_OK)
+        if (sp_int_push(slots, zero[t].slot) != SP_OK)
         {
             ctx->plans->failed = true;
             return true;
         }
     if (!section && !allowed(ctx, k, slots->data, (int32_t) slots->count))
         return false;
-    const PfConeProof proof = {section ? PF_RESTRICT_SECTION
-                                       : PF_RESTRICT_STRUCTURAL,
-                               -1, PF_LOWER, (int32_t) slots->count, slots->data};
-    pf_plan_restrict_cone(ctx->plans, k, &proof);
+    const SpConeProof proof = {section ? SP_RESTRICT_SECTION
+                                       : SP_RESTRICT_STRUCTURAL,
+                               -1, SP_LOWER, (int32_t) slots->count, slots->data};
+    sp_plan_restrict_cone(ctx->plans, k, &proof);
     return true;
 }
 
 typedef struct
 {
-    PfRuleState base;
-    PfConeSet psd;   /* PSD cones read through their diagonals */
-    PfConeSet whole; /* other cones read row by row */
+    SpRuleState base;
+    SpConeSet psd;   /* PSD cones read through their diagonals */
+    SpConeSet whole; /* other cones read row by row */
     Zero *zero;      /* this run's zero coordinates */
     int64_t count, capacity;
 } State;
 
-static void release(PfRuleState *state)
+static void release(SpRuleState *state)
 {
     State *s = (State *) state;
-    pf_cone_set_free(&s->psd);
-    pf_cone_set_free(&s->whole);
+    sp_cone_set_free(&s->psd);
+    sp_cone_set_free(&s->whole);
     free(s->zero);
     free(s);
 }
 
-static State *state_of(const PfContext *ctx)
+static State *state_of(const SpContext *ctx)
 {
     if (!*ctx->state)
     {
@@ -125,19 +125,19 @@ static State *state_of(const PfContext *ctx)
 
 /* Slot `slot` of cone k, with its row of G r (-1: none), empty: a zero to
  * restrict, or a constant that proves infeasibility. */
-static void classify(const PfContext *ctx, State *s, int32_t k, int32_t slot,
+static void classify(const SpContext *ctx, State *s, int32_t k, int32_t slot,
                      int32_t r, bool dual, bool section)
 {
-    const PfWorkspace *ws = ctx->ws;
-    if (r >= 0 && !pf_exact_zero(ws->h[r]))
+    const SpWorkspace *ws = ctx->ws;
+    if (r >= 0 && !sp_exact_zero(ws->h[r]))
     {
-        if (dual && pf_lt(ws->h[r], 0.0, &ws->nm))
-            pf_plan_infeasible_affine(ctx->plans, r);
+        if (dual && sp_lt(ws->h[r], 0.0, &ws->nm))
+            sp_plan_infeasible_affine(ctx->plans, r);
     }
     else if (dual || section)
     {
-        if (pf_grow((void **) &s->zero, &s->capacity, s->count + 1, sizeof(Zero)) !=
-            PF_OK)
+        if (sp_grow((void **) &s->zero, &s->capacity, s->count + 1, sizeof(Zero)) !=
+            SP_OK)
         {
             ctx->plans->failed = true;
             return;
@@ -148,32 +148,32 @@ static void classify(const PfContext *ctx, State *s, int32_t k, int32_t slot,
 
 /* Slot `slot` of cone k, with its row of G r (-1: none), unless the row has
  * entries. */
-static void consider(const PfContext *ctx, State *s, int32_t k, int32_t slot,
+static void consider(const SpContext *ctx, State *s, int32_t k, int32_t slot,
                      int32_t r)
 {
-    if (r >= 0 && pf_ws_affine_len(ctx->ws, r) > 0) return;
-    const PfConeShape shape = pf_cone_shape(ctx->ws, k);
-    classify(ctx, s, k, slot, r, pf_geometry_unit_dual(&shape, slot),
-             pf_section_slot(&shape, slot));
+    if (r >= 0 && sp_ws_affine_len(ctx->ws, r) > 0) return;
+    const SpConeShape shape = sp_cone_shape(ctx->ws, k);
+    classify(ctx, s, k, slot, r, sp_geometry_unit_dual(&shape, slot),
+             sp_section_slot(&shape, slot));
 }
 
 /* Adds cone k to the cones read whole, a PSD one to those read through their
  * diagonals. */
-static void read_whole(const PfContext *ctx, State *s, int32_t k)
+static void read_whole(const SpContext *ctx, State *s, int32_t k)
 {
-    const PfWorkspace *ws = ctx->ws;
-    PfConeSet *set = ws->cones.cone[k].type == SPRUCE_PSD ? &s->psd : &s->whole;
-    if (!pf_cone_set_has(set, k) && !pf_cone_set_add(set, ws->cones.count, k))
+    const SpWorkspace *ws = ctx->ws;
+    SpConeSet *set = ws->cones.cone[k].type == SPRUCE_PSD ? &s->psd : &s->whole;
+    if (!sp_cone_set_has(set, k) && !sp_cone_set_add(set, ws->cones.count, k))
         ctx->plans->failed = true;
 }
 
 /* The candidate coordinates that are empty: those of the candidate rows, and of the
  * candidate cones every one; a PSD cone's are its diagonals, read once per cone (its
  * off-diagonal zero coordinates are the split rule's). */
-static void gather(const PfContext *ctx, State *s)
+static void gather(const SpContext *ctx, State *s)
 {
-    const PfWorkspace *ws = ctx->ws;
-    const PfCones *c = &ws->cones;
+    const SpWorkspace *ws = ctx->ws;
+    const SpCones *c = &ws->cones;
     s->count = 0;
     for (int64_t t = 0; t < ctx->n_cones; ++t)
     {
@@ -183,9 +183,9 @@ static void gather(const PfContext *ctx, State *s)
     for (int64_t t = 0; t < ctx->n_affine_rows; ++t)
     {
         const int32_t r = ctx->affine_rows[t];
-        const int32_t k = pf_cone_of_row(c, r);
-        if (k < 0 || pf_cone_set_has(&s->psd, k) || pf_cone_set_has(&s->whole, k) ||
-            !pf_ws_affine_live(ws, r) || pf_ws_affine_len(ws, r) > 0)
+        const int32_t k = sp_cone_of_row(c, r);
+        if (k < 0 || sp_cone_set_has(&s->psd, k) || sp_cone_set_has(&s->whole, k) ||
+            !sp_ws_affine_live(ws, r) || sp_ws_affine_len(ws, r) > 0)
             continue;
         if (c->cone[k].type == SPRUCE_PSD)
             read_whole(ctx, s, k);
@@ -196,27 +196,27 @@ static void gather(const PfContext *ctx, State *s)
     {
         /* every slot, with its row of G if it has one */
         const int32_t k = s->whole.list.data[t];
-        const int32_t *rows = pf_cone_rows(c, k), n_rows = c->cone[k].n_rows;
+        const int32_t *rows = sp_cone_rows(c, k), n_rows = c->cone[k].n_rows;
         for (int32_t slot = 0, u = 0; slot < c->cone[k].dim; ++slot)
             consider(ctx, s, k, slot,
                      u < n_rows && c->row_slot[rows[u]] == slot ? rows[u++] : -1);
     }
-    pf_cone_set_clear(&s->whole);
+    sp_cone_set_clear(&s->whole);
     for (int64_t t = 0; t < s->psd.list.count; ++t)
     {
         const int32_t k = s->psd.list.data[t];
         for (int32_t i = 0, from = 0; i < c->cone[k].order; ++i)
         {
-            const int32_t slot = pf_geometry_psd_slot(i, i);
-            const int32_t r = pf_cone_row_at(c, k, slot, &from);
-            if (r < 0 || pf_ws_affine_len(ws, r) == 0)
+            const int32_t slot = sp_geometry_psd_slot(i, i);
+            const int32_t r = sp_cone_row_at(c, k, slot, &from);
+            if (r < 0 || sp_ws_affine_len(ws, r) == 0)
                 classify(ctx, s, k, slot, r, true, false);
         }
     }
-    pf_cone_set_clear(&s->psd);
+    sp_cone_set_clear(&s->psd);
 }
 
-static void find(const PfContext *ctx)
+static void find(const SpContext *ctx)
 {
     State *s = state_of(ctx);
     if (!s)
@@ -228,7 +228,7 @@ static void find(const PfContext *ctx)
     Zero *zero = s->zero;
     const int64_t n = s->count;
     if (n > 1) qsort(zero, (size_t) n, sizeof(Zero), compare);
-    PfIntVec slots = {0};
+    SpIntVec slots = {0};
     for (int64_t t = 0; t < n;)
     {
         int64_t mid = t, end = t;
@@ -241,9 +241,9 @@ static void find(const PfContext *ctx)
             propose(ctx, zero + mid, end - mid, &slots);
         t = end;
     }
-    pf_int_free(&slots);
+    sp_int_free(&slots);
 }
 
-const PfRule pf_rule_zero_affine = {
-    "zero_affine", PF_TRIVIAL,
-    PF_CHANGE(PF_AFFINE_COEFS) | PF_CHANGE(PF_CONE_COORDS), enabled, find};
+const SpRule sp_rule_zero_affine = {
+    "zero_affine", SP_TRIVIAL,
+    SP_CHANGE(SP_AFFINE_COEFS) | SP_CHANGE(SP_CONE_COORDS), enabled, find};

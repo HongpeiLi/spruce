@@ -10,11 +10,11 @@
 
 /* Cyclic Jacobi converges quadratically and needs about ten sweeps in practice; the
  * cap only guards against an unforeseen stall. */
-#define PF_VERIFY_JACOBI_SWEEPS 64
+#define SP_VERIFY_JACOBI_SWEEPS 64
 
 /* The off-diagonal mass at which the diagonal is accepted: by Weyl's inequality
  * each eigenvalue is then within eps^1.5 * ||a||_F of a diagonal entry. */
-#define PF_VERIFY_JACOBI_OFF (DBL_EPSILON * DBL_EPSILON * DBL_EPSILON)
+#define SP_VERIFY_JACOBI_OFF (DBL_EPSILON * DBL_EPSILON * DBL_EPSILON)
 
 /* Rotates rows and columns p < q of a so that a[p][q] becomes zero. */
 static void rotate(int32_t n, double *a, int32_t p, int32_t q)
@@ -45,18 +45,18 @@ static void rotate(int32_t n, double *a, int32_t p, int32_t q)
     }
 }
 
-void pf_verify_eigenvalues(int32_t order, double *a, double *w)
+void sp_verify_eigenvalues(int32_t order, double *a, double *w)
 {
     const int32_t n = order;
     double norm = 0.0;
     for (int64_t k = 0; k < (int64_t) n * n; ++k) norm += a[k] * a[k];
-    for (int sweep = 0; sweep < PF_VERIFY_JACOBI_SWEEPS; ++sweep)
+    for (int sweep = 0; sweep < SP_VERIFY_JACOBI_SWEEPS; ++sweep)
     {
         double off = 0.0;
         for (int32_t p = 0; p < n; ++p)
             for (int32_t q = p + 1; q < n; ++q)
                 off += a[(int64_t) p * n + q] * a[(int64_t) p * n + q];
-        if (!(off > PF_VERIFY_JACOBI_OFF * norm)) break;
+        if (!(off > SP_VERIFY_JACOBI_OFF * norm)) break;
         for (int32_t p = 0; p < n; ++p)
             for (int32_t q = p + 1; q < n; ++q)
             {

@@ -6,7 +6,7 @@
 /* The write path of a substitution (design §6.1, §6.5, §7): combinations planned
  * and then written, the room of the lines they add to reserved once, and the update
  * of Q reserved from its count. Each is compared, line for line and in the order of
- * the entries, with the same changes made entry by entry (pf_matrix_insert, which
+ * the entries, with the same changes made entry by entry (sp_matrix_insert, which
  * reserves one entry at a time), as the path before it made them. */
 
 #include "core/maintain.h"
@@ -45,23 +45,23 @@ static double random_value(uint64_t *state)
 }
 
 /* Both matrices are valid storage, and their entries pair one to one. */
-static bool pair_valid(const PfMatrix *M, const PfMatrix *T)
+static bool pair_valid(const SpMatrix *M, const SpMatrix *T)
 {
-    return pf_matrix_check(M) && pf_matrix_check(T) && pf_matrix_twins(M, T) &&
-           pf_matrix_twins(T, M);
+    return sp_matrix_check(M) && sp_matrix_check(T) && sp_matrix_twins(M, T) &&
+           sp_matrix_twins(T, M);
 }
 
 /* The same lines, entry for entry in the same order, wherever they are stored. */
-static bool same_lines(const PfMatrix *a, const PfMatrix *b)
+static bool same_lines(const SpMatrix *a, const SpMatrix *b)
 {
     if (a->rows != b->rows || a->nnz != b->nnz) return false;
     for (int32_t i = 0; i < a->rows; ++i)
     {
-        const size_t len = (size_t) pf_matrix_len(a, i);
-        if (pf_matrix_len(b, i) != (int64_t) len) return false;
-        if (len > 0 && (memcmp(pf_matrix_cols(a, i), pf_matrix_cols(b, i),
+        const size_t len = (size_t) sp_matrix_len(a, i);
+        if (sp_matrix_len(b, i) != (int64_t) len) return false;
+        if (len > 0 && (memcmp(sp_matrix_cols(a, i), sp_matrix_cols(b, i),
                                len * sizeof(int32_t)) != 0 ||
-                        memcmp(pf_matrix_vals(a, i), pf_matrix_vals(b, i),
+                        memcmp(sp_matrix_vals(a, i), sp_matrix_vals(b, i),
                                len * sizeof(double)) != 0))
             return false;
     }
@@ -87,8 +87,8 @@ enum
 
 /* A random pair M (PC_ROWS x PC_COLS, rows of 1 to 12 entries) and T = M', twice:
  * one for the planned path, one for the reference. */
-static int random_pairs(uint64_t *state, PfMatrix *M, PfMatrix *T, PfMatrix *M2,
-                        PfMatrix *T2)
+static int random_pairs(uint64_t *state, SpMatrix *M, SpMatrix *T, SpMatrix *M2,
+                        SpMatrix *T2)
 {
     int64_t start[PC_ROWS + 1] = {0};
     int32_t col[PC_ROWS * PC_COLS];
@@ -107,45 +107,45 @@ static int random_pairs(uint64_t *state, PfMatrix *M, PfMatrix *T, PfMatrix *M2,
             val[start[i + 1]++] = random_value(state);
         }
     }
-    CHECK(pf_matrix_from_csr(M, PC_ROWS, PC_COLS, start, col, val) == PF_OK &&
-          pf_matrix_transpose(M, T) == PF_OK);
-    CHECK(pf_matrix_from_csr(M2, PC_ROWS, PC_COLS, start, col, val) == PF_OK &&
-          pf_matrix_transpose(M2, T2) == PF_OK);
+    CHECK(sp_matrix_from_csr(M, PC_ROWS, PC_COLS, start, col, val) == SP_OK &&
+          sp_matrix_transpose(M, T) == SP_OK);
+    CHECK(sp_matrix_from_csr(M2, PC_ROWS, PC_COLS, start, col, val) == SP_OK &&
+          sp_matrix_transpose(M2, T2) == SP_OK);
     return 0;
 }
 
 /* The combination target += scale * source made entry by entry, as before plans:
- * the source's entries in order but `skip`, each found, combined (pf_combine) and
+ * the source's entries in order but `skip`, each found, combined (sp_combine) and
  * updated, removed or inserted; then `zero` removed if the source lacked it or
  * skipped it. Returns the change of the target's length. */
-static int64_t entry_by_entry(PfMatrix *M, PfMatrix *T, int32_t target, double scale,
-                              const PfSource *s, const PfNumerics *nm)
+static int64_t entry_by_entry(SpMatrix *M, SpMatrix *T, int32_t target, double scale,
+                              const SpSource *s, const SpNumerics *nm)
 {
-    const int64_t before = pf_matrix_len(M, target);
+    const int64_t before = sp_matrix_len(M, target);
     bool zeroed = false;
     for (int64_t q = 0; q < s->len; ++q)
     {
         const int32_t c = s->cols[q];
         if (c == s->skip) continue;
-        const int64_t p = pf_matrix_find(M, T, target, c);
+        const int64_t p = sp_matrix_find(M, T, target, c);
         const double old = p >= 0 ? M->val[p] : 0.0;
         zeroed = zeroed || c == s->zero;
         const double value =
-            c == s->zero ? 0.0 : pf_combine(old, scale, s->vals[q], nm);
+            c == s->zero ? 0.0 : sp_combine(old, scale, s->vals[q], nm);
         if (value == old) continue;
         if (value == 0.0)
-            pf_matrix_remove(M, T, target, p);
+            sp_matrix_remove(M, T, target, p);
         else if (p >= 0)
-            pf_matrix_update(M, T, p, value);
-        else if (pf_matrix_insert(M, T, target, c, value) != PF_OK)
+            sp_matrix_update(M, T, p, value);
+        else if (sp_matrix_insert(M, T, target, c, value) != SP_OK)
             return INT64_MIN;
     }
     if (s->zero >= 0 && !zeroed)
     {
-        const int64_t p = pf_matrix_find(M, T, target, s->zero);
-        if (p >= 0) pf_matrix_remove(M, T, target, p);
+        const int64_t p = sp_matrix_find(M, T, target, s->zero);
+        if (p >= 0) sp_matrix_remove(M, T, target, p);
     }
-    return pf_matrix_len(M, target) - before;
+    return sp_matrix_len(M, target) - before;
 }
 
 typedef struct
@@ -159,21 +159,21 @@ typedef struct
  * in the source and removed after it), one of R (x_j skipped and kept), and plain
  * sums, some with a column the source lacks removed. Planned and written on (M, T),
  * entry by entry on (M2, T2): the lines must agree, entry for entry and in order. */
-static int one_plan(uint64_t *state, PfMatrix *M, PfMatrix *T, PfMatrix *M2,
-                    PfMatrix *T2, PfCombinationPlan *plan, int32_t *map, Seen *seen)
+static int one_plan(uint64_t *state, SpMatrix *M, SpMatrix *T, SpMatrix *M2,
+                    SpMatrix *T2, SpCombinationPlan *plan, int32_t *map, Seen *seen)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     const int32_t source = random_below(state, PC_ROWS);
-    const int64_t ls = pf_matrix_len(M, source);
+    const int64_t ls = sp_matrix_len(M, source);
     if (ls == 0) return 0;
     /* The source is read from a copy: the writes may move the row. */
     int32_t cols[PC_COLS];
     double vals[PC_COLS];
-    memcpy(cols, pf_matrix_cols(M, source), (size_t) ls * sizeof(int32_t));
-    memcpy(vals, pf_matrix_vals(M, source), (size_t) ls * sizeof(double));
+    memcpy(cols, sp_matrix_cols(M, source), (size_t) ls * sizeof(int32_t));
+    memcpy(vals, sp_matrix_vals(M, source), (size_t) ls * sizeof(double));
     const int32_t form = random_below(state, 4);
     const int32_t at = random_below(state, (int32_t) ls), j = cols[at];
-    PfSource s = {cols, vals, ls, -1, -1};
+    SpSource s = {cols, vals, ls, -1, -1};
     if (form == 0) s.zero = j;
     if (form == 1) s.skip = s.zero = j;
     if (form == 2) s.skip = j;
@@ -185,9 +185,9 @@ static int one_plan(uint64_t *state, PfMatrix *M, PfMatrix *T, PfMatrix *M2,
     if (form != 3)
     {
         /* the other rows of x_j, the scales those of a substitution */
-        const int32_t *rows = pf_matrix_cols(T, j);
-        const double *a = pf_matrix_vals(T, j);
-        for (int64_t p = 0; p < pf_matrix_len(T, j) && n < PC_TARGETS; ++p)
+        const int32_t *rows = sp_matrix_cols(T, j);
+        const double *a = sp_matrix_vals(T, j);
+        for (int64_t p = 0; p < sp_matrix_len(T, j) && n < PC_TARGETS; ++p)
             if (rows[p] != source)
             {
                 targets[n] = rows[p];
@@ -212,12 +212,12 @@ static int one_plan(uint64_t *state, PfMatrix *M, PfMatrix *T, PfMatrix *M2,
      * source goes into the map for the first pass over a target: a plan without
      * targets, or whose targets are all found through the shorter lines, writes
      * nothing to the map. */
-    pf_combination_begin(plan, &s, map);
+    sp_combination_begin(plan, &s, map);
     if (n == 0)
     {
-        pf_combination_end(plan);
+        sp_combination_end(plan);
         CHECK(plan->n_rows == 0 && plan->n_edits == 0 && plan->cross.count == 0);
-        CHECK(pf_combination_reserve(T, plan) == PF_OK);
+        CHECK(sp_combination_reserve(T, plan) == SP_OK);
         return 0;
     }
     int64_t fills[PC_TARGETS];
@@ -226,19 +226,19 @@ static int one_plan(uint64_t *state, PfMatrix *M, PfMatrix *T, PfMatrix *M2,
     {
         const int way = random_below(state, 3) - 1;
         passes = passes || way != 0;
-        CHECK(pf_combination_plan(plan, M, T, targets[k], scales[k], way, &nm, NULL,
-                                  &fills[k]) == PF_OK);
+        CHECK(sp_combination_plan(plan, M, T, targets[k], scales[k], way, &nm, NULL,
+                                  &fills[k]) == SP_OK);
         CHECK(passes || all_unset(map, PC_ROWS > PC_COLS ? PC_ROWS : PC_COLS));
     }
     seen->finds += !passes;
-    pf_combination_end(plan);
+    sp_combination_end(plan);
     CHECK(all_unset(map, PC_ROWS > PC_COLS ? PC_ROWS : PC_COLS));
     for (int64_t k = 0; k < plan->cross.count; ++k)
         seen->crowded += plan->more.data[k] >= 2;
     int64_t starts[PC_COLS];
     for (int32_t c = 0; c < PC_COLS; ++c) starts[c] = T->span[c].start;
     const int64_t capacity = T->capacity;
-    CHECK(pf_combination_reserve(T, plan) == PF_OK);
+    CHECK(sp_combination_reserve(T, plan) == SP_OK);
     seen->grown += T->capacity != capacity;
     /* The reserve is the only move of a line of T. */
     for (int32_t c = 0; c < PC_COLS; ++c)
@@ -248,18 +248,18 @@ static int one_plan(uint64_t *state, PfMatrix *M, PfMatrix *T, PfMatrix *M2,
     }
     for (int32_t k = 0; k < n; ++k)
     {
-        const int64_t before = pf_matrix_len(M, targets[k]);
-        const PfPlannedRow row = plan->rows[k];
+        const int64_t before = sp_matrix_len(M, targets[k]);
+        const SpPlannedRow row = plan->rows[k];
         for (int64_t e = 0; e < row.count; ++e)
         {
-            const PfEdit edit = plan->edits[row.first + e];
+            const SpEdit edit = plan->edits[row.first + e];
             seen->gains += edit.old == 0.0;
             seen->removals += edit.value == 0.0;
             seen->cancellations += edit.value == 0.0 && edit.col != s.zero;
         }
         CHECK(row.row == targets[k]);
-        CHECK(pf_combination_write(M, T, plan, k, map) == PF_OK);
-        CHECK(pf_matrix_len(M, targets[k]) - before == fills[k]);
+        CHECK(sp_combination_write(M, T, plan, k, map) == SP_OK);
+        CHECK(sp_matrix_len(M, targets[k]) - before == fills[k]);
     }
     CHECK(all_unset(map, PC_ROWS > PC_COLS ? PC_ROWS : PC_COLS));
     for (int32_t c = 0; c < PC_COLS; ++c) CHECK(T->span[c].start == starts[c]);
@@ -276,23 +276,23 @@ static int one_plan(uint64_t *state, PfMatrix *M, PfMatrix *T, PfMatrix *M2,
 static int planned_combinations(void)
 {
     uint64_t state = 0x2545f4914f6cdd1dull;
-    PfMatrix M, T, M2, T2;
+    SpMatrix M, T, M2, T2;
     CHECK(random_pairs(&state, &M, &T, &M2, &T2) == 0);
     int32_t map[PC_ROWS > PC_COLS ? PC_ROWS : PC_COLS];
     for (int32_t k = 0; k < (int32_t) (sizeof(map) / sizeof(map[0])); ++k)
         map[k] = -1;
-    PfCombinationPlan plan = {0};
+    SpCombinationPlan plan = {0};
     Seen seen = {0};
     /* A plan without targets (the substitution of a singleton column) reads nothing
      * of its source and leaves nothing to write. */
-    const PfSource none = {pf_matrix_cols(&M, 0), pf_matrix_vals(&M, 0),
-                           pf_matrix_len(&M, 0), -1, -1};
-    pf_combination_begin(&plan, &none, map);
-    pf_combination_end(&plan);
+    const SpSource none = {sp_matrix_cols(&M, 0), sp_matrix_vals(&M, 0),
+                           sp_matrix_len(&M, 0), -1, -1};
+    sp_combination_begin(&plan, &none, map);
+    sp_combination_end(&plan);
     CHECK(!plan.measured && !plan.scattered && plan.n_rows == 0 &&
           plan.cross.count == 0);
     CHECK(all_unset(map, PC_ROWS > PC_COLS ? PC_ROWS : PC_COLS));
-    CHECK(pf_combination_reserve(&T, &plan) == PF_OK);
+    CHECK(sp_combination_reserve(&T, &plan) == SP_OK);
     for (int step = 0; step < PC_STEPS; ++step)
     {
         CHECK(one_plan(&state, &M, &T, &M2, &T2, &plan, map, &seen) == 0);
@@ -301,15 +301,15 @@ static int planned_combinations(void)
         {
             const int32_t i = random_below(&state, PC_ROWS);
             for (int32_t c = 0; c < PC_COLS; ++c)
-                if (pf_matrix_find(&M, &T, i, c) < 0)
+                if (sp_matrix_find(&M, &T, i, c) < 0)
                 {
                     const double v = random_value(&state);
-                    CHECK(pf_matrix_insert(&M, &T, i, c, v) == PF_OK &&
-                          pf_matrix_insert(&M2, &T2, i, c, v) == PF_OK);
+                    CHECK(sp_matrix_insert(&M, &T, i, c, v) == SP_OK &&
+                          sp_matrix_insert(&M2, &T2, i, c, v) == SP_OK);
                 }
         }
     }
-    if (getenv("PF_TEST_VERBOSE"))
+    if (getenv("SP_TEST_VERBOSE"))
         printf(
             "  gains %lld removals %lld cancellations %lld crowded %lld moved %lld "
             "grown %lld finds only %lld\n",
@@ -318,17 +318,17 @@ static int planned_combinations(void)
             (long long) seen.moved, (long long) seen.grown, (long long) seen.finds);
     CHECK(seen.gains > 0 && seen.removals > 0 && seen.cancellations > 0 &&
           seen.crowded > 0 && seen.moved > 0 && seen.grown > 0 && seen.finds > 0);
-    pf_combination_free(&plan);
-    pf_matrix_destroy(&M);
-    pf_matrix_destroy(&T);
-    pf_matrix_destroy(&M2);
-    pf_matrix_destroy(&T2);
+    sp_combination_free(&plan);
+    sp_matrix_destroy(&M);
+    sp_matrix_destroy(&T);
+    sp_matrix_destroy(&M2);
+    sp_matrix_destroy(&T2);
     return 0;
 }
 
 /* ---- Reserving lines ---------------------------------------------------- */
 
-/* pf_matrix_reserve_lines gives every listed line the room it is asked for at
+/* sp_matrix_reserve_lines gives every listed line the room it is asked for at
  * once: appending the entries then moves no line and grows no storage, and the
  * lines keep their entries in order. Both ways the storage makes room are taken:
  * growing it, and, once lines that moved have left more room behind than the lines
@@ -336,7 +336,7 @@ static int planned_combinations(void)
 static int reserve_lines(void)
 {
     uint64_t state = 0x9e3779b97f4a7c15ull;
-    PfMatrix M, T, M2, T2;
+    SpMatrix M, T, M2, T2;
     CHECK(random_pairs(&state, &M, &T, &M2, &T2) == 0);
     bool grew = false, relaid = false;
     for (int round = 0; round < 200 && !(grew && relaid); ++round)
@@ -346,8 +346,8 @@ static int reserve_lines(void)
         for (int32_t k = 0; k < movers; ++k)
         {
             const int32_t i = random_below(&state, PC_ROWS);
-            CHECK(pf_matrix_reserve(&M, i, M.span[i].limit - M.span[i].start + 1) ==
-                  PF_OK);
+            CHECK(sp_matrix_reserve(&M, i, M.span[i].limit - M.span[i].start + 1) ==
+                  SP_OK);
         }
         int32_t lines[PC_COLS], more[PC_COLS];
         int64_t count = 0;
@@ -361,12 +361,12 @@ static int reserve_lines(void)
             more[count++] = random_below(&state, 3) * (1 + random_below(&state, 10));
         }
         const int64_t capacity = M.capacity, used = M.used;
-        CHECK(pf_matrix_reserve_lines(&M, count, lines, more) == PF_OK);
+        CHECK(sp_matrix_reserve_lines(&M, count, lines, more) == SP_OK);
         grew = grew || (M.capacity > capacity && M.used >= used);
         relaid = relaid || M.used < used;
         for (int64_t k = 0; k < count; ++k)
             CHECK(M.span[lines[k]].limit - M.span[lines[k]].start >=
-                  pf_matrix_len(&M, lines[k]) + more[k]);
+                  sp_matrix_len(&M, lines[k]) + more[k]);
         int64_t starts[PC_ROWS];
         for (int32_t i = 0; i < PC_ROWS; ++i) starts[i] = M.span[i].start;
         const int64_t reserved = M.capacity;
@@ -377,10 +377,10 @@ static int reserve_lines(void)
             int32_t added = 0;
             for (int32_t c = 0; c < PC_COLS && added < more[k]; ++c)
             {
-                if (pf_matrix_find(&M, &T, lines[k], c) >= 0) continue;
-                CHECK(pf_matrix_reserve(&T, c, pf_matrix_len(&T, c) + 1) == PF_OK);
-                pf_matrix_append(&M, &T, lines[k], c, 1.0 + c);
-                CHECK(pf_matrix_insert(&M2, &T2, lines[k], c, 1.0 + c) == PF_OK);
+                if (sp_matrix_find(&M, &T, lines[k], c) >= 0) continue;
+                CHECK(sp_matrix_reserve(&T, c, sp_matrix_len(&T, c) + 1) == SP_OK);
+                sp_matrix_append(&M, &T, lines[k], c, 1.0 + c);
+                CHECK(sp_matrix_insert(&M2, &T2, lines[k], c, 1.0 + c) == SP_OK);
                 ++added;
             }
         }
@@ -389,21 +389,21 @@ static int reserve_lines(void)
         CHECK(pair_valid(&M, &T) && same_lines(&M, &M2) && same_lines(&T, &T2));
         /* Keep the rows short: clear the fullest. */
         for (int32_t i = 0; i < PC_ROWS; ++i)
-            if (pf_matrix_len(&M, i) > PC_COLS / 2)
+            if (sp_matrix_len(&M, i) > PC_COLS / 2)
             {
-                while (pf_matrix_len(&M, i) > 2)
+                while (sp_matrix_len(&M, i) > 2)
                 {
-                    pf_matrix_remove(&M, &T, i, M.span[i].end - 1);
-                    pf_matrix_remove(&M2, &T2, i, M2.span[i].end - 1);
+                    sp_matrix_remove(&M, &T, i, M.span[i].end - 1);
+                    sp_matrix_remove(&M2, &T2, i, M2.span[i].end - 1);
                 }
             }
         CHECK(pair_valid(&M, &T) && same_lines(&M, &M2));
     }
     CHECK(grew && relaid);
-    pf_matrix_destroy(&M);
-    pf_matrix_destroy(&T);
-    pf_matrix_destroy(&M2);
-    pf_matrix_destroy(&T2);
+    sp_matrix_destroy(&M);
+    sp_matrix_destroy(&T);
+    sp_matrix_destroy(&M2);
+    sp_matrix_destroy(&T2);
     return 0;
 }
 
@@ -411,55 +411,55 @@ static int reserve_lines(void)
 
 typedef struct
 {
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
 } Fixture;
 
 static int open_fixture(Fixture *f, const SpruceProblem *p)
 {
     memset(f, 0, sizeof(*f));
-    const PfNumerics nm = pf_numerics_default();
-    CHECK(pf_model_copy(&f->model, p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    const SpNumerics nm = sp_numerics_default();
+    CHECK(sp_model_copy(&f->model, p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static void close_fixture(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* Pair (k, l) of the update of Q entry by entry: the entry changes by t1 + t2 + t3,
- * is removed when the sum cancels, inserted when new (pf_matrix_insert). */
-static void reference_pair(PfMatrix *Q, int32_t k, int32_t l, double t1, double t2,
-                           double t3, const PfNumerics *nm)
+ * is removed when the sum cancels, inserted when new (sp_matrix_insert). */
+static void reference_pair(SpMatrix *Q, int32_t k, int32_t l, double t1, double t2,
+                           double t3, const SpNumerics *nm)
 {
     if (t1 == 0.0 && t2 == 0.0 && t3 == 0.0) return;
-    const int64_t p = pf_matrix_find(Q, Q, k, l);
+    const int64_t p = sp_matrix_find(Q, Q, k, l);
     const double old = p >= 0 ? Q->val[p] : 0.0;
-    PfAcc acc = pf_acc(old);
-    pf_acc_add(&acc, t1);
-    pf_acc_add(&acc, t2);
-    pf_acc_add(&acc, t3);
-    const double value = pf_acc_value(&acc, nm);
+    SpAcc acc = sp_acc(old);
+    sp_acc_add(&acc, t1);
+    sp_acc_add(&acc, t2);
+    sp_acc_add(&acc, t3);
+    const double value = sp_acc_value(&acc, nm);
     if (value == old) return;
     if (value == 0.0)
-        pf_matrix_remove(Q, Q, k, p);
+        sp_matrix_remove(Q, Q, k, p);
     else if (p >= 0)
-        pf_matrix_update(Q, Q, p, value);
+        sp_matrix_update(Q, Q, p, value);
     else
-        pf_matrix_insert(Q, Q, k, l, value);
+        sp_matrix_insert(Q, Q, k, l, value);
 }
 
 /* Q += e q' + q e' + q_jj e e' entry by entry, the pairs of the walk of quadratic.c
  * in its order: for each column k of e, the columns of e from k on (only those with
  * an entry of q when neither q_jj nor q_k contributes), then the columns of q that
  * e lacks. */
-static void reference_quad(PfMatrix *Q, const PfSubstitution *u,
-                           const PfNumerics *nm)
+static void reference_quad(SpMatrix *Q, const SpSubstitution *u,
+                           const SpNumerics *nm)
 {
     double qe[T_MAX];
     int32_t eq[T_MAX], only[T_MAX];
@@ -506,12 +506,12 @@ static void reference_quad(PfMatrix *Q, const PfSubstitution *u,
 }
 
 /* The entries of the upper triangle of Q, the diagonal included. */
-static int64_t upper_entries(const PfMatrix *Q)
+static int64_t upper_entries(const SpMatrix *Q)
 {
     int64_t count = 0;
     for (int32_t k = 0; k < Q->rows; ++k)
-        for (int64_t p = 0; p < pf_matrix_len(Q, k); ++p)
-            count += pf_matrix_cols(Q, k)[p] >= k;
+        for (int64_t p = 0; p < sp_matrix_len(Q, k); ++p)
+            count += sp_matrix_cols(Q, k)[p] >= k;
     return count;
 }
 
@@ -549,7 +549,7 @@ static void quadratic_problem(TestProblem *t, uint64_t *state)
 static int quadratic_update(void)
 {
     uint64_t state = 0xbf58476d1ce4e5b9ull;
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     int64_t updates = 0, crowded = 0, moved = 0;
     for (int seed = 0; seed < 60; ++seed)
     {
@@ -563,34 +563,34 @@ static int quadratic_update(void)
                 CHECK(open_fixture(&a, &t.p) == 0 && open_fixture(&b, &t.p) == 0 &&
                       open_fixture(&c, &t.p) == 0);
                 /* The substitution from copies: the update moves the lines. */
-                const PfSubstitution live =
-                    pf_live_substitution(a.ws, j, row, t.p.A.val[p]);
+                const SpSubstitution live =
+                    sp_live_substitution(a.ws, j, row, t.p.A.val[p]);
                 int32_t col_e[T_MAX], col_q[T_MAX];
                 double e[T_MAX], q[T_MAX];
                 memcpy(col_e, live.col_e, (size_t) live.ne * sizeof(int32_t));
                 memcpy(e, live.a, (size_t) live.ne * sizeof(double));
                 memcpy(col_q, live.col_q, (size_t) live.nq * sizeof(int32_t));
                 memcpy(q, live.q, (size_t) live.nq * sizeof(double));
-                PfSubstitution u = live;
+                SpSubstitution u = live;
                 u.col_e = col_e;
                 u.a = e;
                 u.col_q = col_q;
                 u.q = q;
                 const int64_t upper = upper_entries(&a.ws->Q);
-                const int64_t fill = pf_ws_quad_fill(a.ws, &u, INT64_MAX);
+                const int64_t fill = sp_ws_quad_fill(a.ws, &u, INT64_MAX);
                 for (int64_t k = 0; k < a.ws->quad.grow.count; ++k)
                     crowded += a.ws->quad.more.data[k] >= 2;
                 int64_t starts[T_MAX];
                 for (int32_t k = 0; k < t.p.n; ++k)
                     starts[k] = a.ws->Q.span[k].start;
-                pf_ws_update_quad(a.ws, &u, true);
-                pf_ws_update_quad(b.ws, &u, false);
+                sp_ws_update_quad(a.ws, &u, true);
+                sp_ws_update_quad(b.ws, &u, false);
                 reference_quad(&c.ws->Q, &u, &nm);
                 for (int32_t k = 0; k < t.p.n; ++k)
                     moved += a.ws->Q.span[k].start != starts[k];
                 CHECK(!a.ws->failed && !b.ws->failed);
-                CHECK(pf_matrix_check(&a.ws->Q) &&
-                      pf_matrix_twins(&a.ws->Q, &a.ws->Q));
+                CHECK(sp_matrix_check(&a.ws->Q) &&
+                      sp_matrix_twins(&a.ws->Q, &a.ws->Q));
                 CHECK(same_lines(&a.ws->Q, &c.ws->Q) &&
                       same_lines(&b.ws->Q, &c.ws->Q));
                 CHECK(upper_entries(&a.ws->Q) - upper == fill);
@@ -601,7 +601,7 @@ static int quadratic_update(void)
                 close_fixture(&c);
             }
     }
-    if (getenv("PF_TEST_VERBOSE"))
+    if (getenv("SP_TEST_VERBOSE"))
         printf("  updates %lld crowded %lld moved %lld\n", (long long) updates,
                (long long) crowded, (long long) moved);
     CHECK(updates > 100 && crowded > 0 && moved > 0);
@@ -670,19 +670,19 @@ static void linear_problem(LinearProblem *r, uint64_t *state)
 
 /* What a substitution of x_j through `row` does to the storage of A, made the way
  * the path before plans made it: each other row of x_j, in the order of its column,
- * combined with the row entry by entry (pf_ws_set_coef inserts one entry at a
+ * combined with the row entry by entry (sp_ws_set_coef inserts one entry at a
  * time), x_j cancelled at its place; then the row, if it went, and the column. */
-static void substitute_entry_by_entry(PfWorkspace *ws, int32_t j, int32_t row,
+static void substitute_entry_by_entry(SpWorkspace *ws, int32_t j, int32_t row,
                                       bool row_goes)
 {
-    const PfNumerics *nm = &ws->nm;
+    const SpNumerics *nm = &ws->nm;
     int32_t cols[SP_COLS], rows[SP_ROWS];
     double vals[SP_COLS], a[SP_ROWS];
-    const int64_t len = pf_ws_row_len(ws, row), count = pf_ws_col_len(ws, j);
-    memcpy(cols, pf_matrix_cols(&ws->A, row), (size_t) len * sizeof(int32_t));
-    memcpy(vals, pf_matrix_vals(&ws->A, row), (size_t) len * sizeof(double));
-    memcpy(rows, pf_matrix_cols(&ws->AT, j), (size_t) count * sizeof(int32_t));
-    memcpy(a, pf_matrix_vals(&ws->AT, j), (size_t) count * sizeof(double));
+    const int64_t len = sp_ws_row_len(ws, row), count = sp_ws_col_len(ws, j);
+    memcpy(cols, sp_matrix_cols(&ws->A, row), (size_t) len * sizeof(int32_t));
+    memcpy(vals, sp_matrix_vals(&ws->A, row), (size_t) len * sizeof(double));
+    memcpy(rows, sp_matrix_cols(&ws->AT, j), (size_t) count * sizeof(int32_t));
+    memcpy(a, sp_matrix_vals(&ws->AT, j), (size_t) count * sizeof(double));
     double pivot = 0.0;
     for (int64_t q = 0; q < len; ++q)
         if (cols[q] == j) pivot = vals[q];
@@ -692,14 +692,14 @@ static void substitute_entry_by_entry(PfWorkspace *ws, int32_t j, int32_t row,
         const double scale = -a[p] / pivot;
         for (int64_t q = 0; q < len; ++q)
         {
-            const double old = pf_ws_coef(ws, rows[p], cols[q]);
+            const double old = sp_ws_coef(ws, rows[p], cols[q]);
             const double value =
-                cols[q] == j ? 0.0 : pf_combine(old, scale, vals[q], nm);
-            if (value != old) pf_ws_set_coef(ws, rows[p], cols[q], value);
+                cols[q] == j ? 0.0 : sp_combine(old, scale, vals[q], nm);
+            if (value != old) sp_ws_set_coef(ws, rows[p], cols[q], value);
         }
     }
-    if (row_goes) pf_ws_remove_row(ws, row);
-    pf_ws_remove_col(ws, j, PF_COL_SUBSTITUTED);
+    if (row_goes) sp_ws_remove_row(ws, row);
+    sp_ws_remove_col(ws, j, SP_COL_SUBSTITUTED);
 }
 
 /* Chains of substitutions and eliminations on random problems leave A and A' as
@@ -720,19 +720,19 @@ static int substitution_chains(void)
         for (int attempt = 0; attempt < 200; ++attempt)
         {
             const int32_t row = random_below(&state, SP_ROWS);
-            if (!pf_ws_row_live(a.ws, row) || pf_ws_row_len(a.ws, row) < 2) continue;
-            const int32_t j = pf_matrix_cols(
+            if (!sp_ws_row_live(a.ws, row) || sp_ws_row_len(a.ws, row) < 2) continue;
+            const int32_t j = sp_matrix_cols(
                 &a.ws->A,
-                row)[random_below(&state, (int32_t) pf_ws_row_len(a.ws, row))];
+                row)[random_below(&state, (int32_t) sp_ws_row_len(a.ws, row))];
             const bool eliminate = random_below(&state, 2) == 0;
-            const PfStatus status = eliminate
-                                        ? pf_eliminate(a.ws, j, row, INT32_MAX)
-                                        : pf_substitute(a.ws, j, row, INT32_MAX);
-            CHECK(status == PF_OK || status == PF_REJECTED);
-            CHECK(pf_ws_check(a.ws));
-            if (status != PF_OK) continue;
+            const SpStatus status = eliminate
+                                        ? sp_eliminate(a.ws, j, row, INT32_MAX)
+                                        : sp_substitute(a.ws, j, row, INT32_MAX);
+            CHECK(status == SP_OK || status == SP_REJECTED);
+            CHECK(sp_ws_check(a.ws));
+            if (status != SP_OK) continue;
             ++accepted;
-            const bool row_goes = !pf_ws_row_live(a.ws, row);
+            const bool row_goes = !sp_ws_row_live(a.ws, row);
             kept += !row_goes;
             substitute_entry_by_entry(b.ws, j, row, row_goes);
             CHECK(same_lines(&a.ws->A, &b.ws->A) &&
@@ -740,15 +740,15 @@ static int substitution_chains(void)
         }
         double x[SP_COLS], y[SP_ROWS] = {0}, z[SP_COLS] = {0};
         for (int32_t j = 0; j < SP_COLS; ++j)
-            x[j] = pf_ws_col_live(a.ws, j) ? r.x_star[j] : NAN;
-        PfRecoverState rs = {SPRUCE_PRIMAL, 1e-9, x, y, z, NULL, NULL, false, false};
-        CHECK(pf_replay(&a.tape, &rs, false) == PF_OK && !rs.failed);
+            x[j] = sp_ws_col_live(a.ws, j) ? r.x_star[j] : NAN;
+        SpRecoverState rs = {SPRUCE_PRIMAL, 1e-9, x, y, z, NULL, NULL, false, false};
+        CHECK(sp_replay(&a.tape, &rs, false) == SP_OK && !rs.failed);
         for (int32_t j = 0; j < SP_COLS; ++j)
             CHECK(fabs(x[j] - r.x_star[j]) <= 1e-9 * (1.0 + fabs(r.x_star[j])));
         close_fixture(&a);
         close_fixture(&b);
     }
-    if (getenv("PF_TEST_VERBOSE"))
+    if (getenv("SP_TEST_VERBOSE"))
         printf("  accepted %lld kept %lld\n", (long long) accepted,
                (long long) kept);
     CHECK(accepted > 200 && kept > 0);

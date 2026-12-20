@@ -28,10 +28,10 @@ static int rows_positive_ratio(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {-1, -2, 1};
     test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 3 &&
+    const Outcome out = run_rule(&f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_OK && out.plans == 1 && out.steps == 3 &&
           out.rejected == 0);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 2 && !pf_ws_row_live(f.ws, 1));
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 2 && !sp_ws_row_live(f.ws, 1));
     CHECK(f.ws->row_lo[0] == -5.0 && f.ws->row_hi[0] == 3.0);
     /* Reduced: x = (0, 3, 0) with row 0 at its upper side, y0 = 2; the multiplier
      * returns to row 1, whose side it was: y1 = 0.5 * 2. */
@@ -53,9 +53,9 @@ static int rows_negative_ratio(void)
     const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {-1, 1};
     test_problem(&f.t, 2, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 2);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1);
+    const Outcome out = run_rule(&f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_OK && out.plans == 1 && out.steps == 2);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 1);
     CHECK(f.ws->row_lo[0] == -1.0 && fabs(f.ws->row_hi[0] - 2.0) < 1e-15);
     /* Reduced: x = (2, 0), y0 = 1 at the upper side, which belongs to the lower
      * side of row 1: y1 = -1/3. */
@@ -80,9 +80,9 @@ static int rows_equality_kept(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 2, 3};
     test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 1);
-    CHECK(pf_ws_check(f.ws) && !pf_ws_row_live(f.ws, 0) && pf_ws_row_live(f.ws, 1));
+    const Outcome out = run_rule(&f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_OK && out.plans == 1 && out.steps == 1);
+    CHECK(sp_ws_check(f.ws) && !sp_ws_row_live(f.ws, 0) && sp_ws_row_live(f.ws, 1));
     CHECK(f.ws->row_lo[1] == 4.0 && f.ws->row_hi[1] == 4.0 && f.tape.count == 1);
     /* Reduced rows 1, 2: x = (2, 0, 0), y1 = -1/2. */
     const double x[] = {2, 0, 0}, y[] = {-0.5, 0}, z[] = {0, -1, -2};
@@ -106,9 +106,9 @@ static int build_four_rows(Fixture *f, const double *c)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10};
     test_problem(&f->t, 4, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(f) == 0);
-    const Outcome out = run_rule(f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 3 && out.steps == 5);
-    CHECK(pf_ws_check(f->ws) && f->ws->live_rows == 1);
+    const Outcome out = run_rule(f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_OK && out.plans == 3 && out.steps == 5);
+    CHECK(sp_ws_check(f->ws) && f->ws->live_rows == 1);
     CHECK(f->ws->row_lo[0] == -2.0 && f->ws->row_hi[0] == 6.0);
     return 0;
 }
@@ -144,9 +144,9 @@ static int rows_equalities(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    Outcome out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 1);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1 && pf_ws_row_live(f.ws, 0));
+    Outcome out = run_rule(&f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_OK && out.plans == 1 && out.steps == 1);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 1 && sp_ws_row_live(f.ws, 0));
     /* Reduced: min x0 + x1 + x2 s.t. x0 + 2 x1 + x2 = 3: x1 = 1.5, y0 = -1/2. */
     const double x[] = {0, 1.5, 0}, y[] = {-0.5}, z[] = {-0.5, 0, -0.5};
     CHECK(recover(&f, x, y, z) < 1e-12);
@@ -155,8 +155,8 @@ static int rows_equalities(void)
     const double ru2[] = {3, -5};
     test_problem(&f.t, 2, 3, A, ru2, ru2, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_INFEASIBLE);
+    out = run_rule(&f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_INFEASIBLE);
     close_fixture(&f);
     return 0;
 }
@@ -171,16 +171,16 @@ static int rows_not_parallel(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
     test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 0 && f.tape.count == 0);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 3);
+    const Outcome out = run_rule(&f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_OK && out.plans == 0 && f.tape.count == 0);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 3);
     close_fixture(&f);
     return 0;
 }
 
 /* The primitives check the plans; the rule does not compare the rows again. Rows
  * 1 and 2 are each a multiple of row 0, the leader, within the tolerance of
- * pf_proportional (a relative 64 eps), but not of each other: their coefficients of
+ * sp_proportional (a relative 64 eps), but not of each other: their coefficients of
  * x2 differ by a relative 2e-14. The equality, row 1, stays: row 0 goes, and
  * drop_row refuses row 2, whose comparison with row 1 fails, so that it stays too.
  *   row 0:  x0 + x1 +           x2 <= 10
@@ -194,15 +194,15 @@ static int rows_checked_at_commit(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
     test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    const PfNumerics *nm = &f.ws->nm;
-    CHECK(pf_matrix_multiple(&f.ws->A, 1, 0, 1.0, f.ws->scatter, nm) &&
-          pf_matrix_multiple(&f.ws->A, 2, 0, 1.0, f.ws->scatter, nm) &&
-          !pf_matrix_multiple(&f.ws->A, 2, 1, 1.0, f.ws->scatter, nm));
-    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 2 && out.steps == 1 &&
+    const SpNumerics *nm = &f.ws->nm;
+    CHECK(sp_matrix_multiple(&f.ws->A, 1, 0, 1.0, f.ws->scatter, nm) &&
+          sp_matrix_multiple(&f.ws->A, 2, 0, 1.0, f.ws->scatter, nm) &&
+          !sp_matrix_multiple(&f.ws->A, 2, 1, 1.0, f.ws->scatter, nm));
+    const Outcome out = run_rule(&f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_OK && out.plans == 2 && out.steps == 1 &&
           out.rejected == 1);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 2 && !pf_ws_row_live(f.ws, 0));
-    CHECK(pf_ws_row_live(f.ws, 2) && f.ws->row_hi[2] == 10.0 && f.tape.count == 1);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 2 && !sp_ws_row_live(f.ws, 0));
+    CHECK(sp_ws_row_live(f.ws, 2) && f.ws->row_hi[2] == 10.0 && f.tape.count == 1);
     close_fixture(&f);
     return 0;
 }
@@ -224,25 +224,25 @@ static int rows_candidates(void)
     /* Row 2 alone: all four rows are hashed, only the group of row 2 acts; row 3
      * >= -1 gives row 2 <= 0.5. */
     const int32_t third[] = {2};
-    Outcome out = run_on(&f, &pf_rule_parallel_rows, third, 1, NULL, 0);
-    CHECK(out.status == PF_OK && out.plans == 1 && f.ws->live_rows == 3);
-    CHECK(!pf_ws_row_live(f.ws, 3) && f.ws->row_hi[2] == 0.5);
-    CHECK(f.ws->row_hi[0] == 4.0 && pf_ws_row_live(f.ws, 1));
+    Outcome out = run_on(&f, &sp_rule_parallel_rows, third, 1, NULL, 0);
+    CHECK(out.status == SP_OK && out.plans == 1 && f.ws->live_rows == 3);
+    CHECK(!sp_ws_row_live(f.ws, 3) && f.ws->row_hi[2] == 0.5);
+    CHECK(f.ws->row_hi[0] == 4.0 && sp_ws_row_live(f.ws, 1));
     const int32_t second[] = {1};
-    out = run_on(&f, &pf_rule_parallel_rows, second, 1, NULL, 0);
-    CHECK(out.status == PF_OK && out.plans == 1 && f.ws->live_rows == 2);
-    CHECK(!pf_ws_row_live(f.ws, 1) && fabs(f.ws->row_hi[0] - 2.0) < 1e-15);
+    out = run_on(&f, &sp_rule_parallel_rows, second, 1, NULL, 0);
+    CHECK(out.status == SP_OK && out.plans == 1 && f.ws->live_rows == 2);
+    CHECK(!sp_ws_row_live(f.ws, 1) && fabs(f.ws->row_hi[0] - 2.0) < 1e-15);
     const int32_t gone[] = {1, 0}; /* a removed candidate, and a lone row */
-    out = run_on(&f, &pf_rule_parallel_rows, gone, 2, NULL, 0);
-    CHECK(out.status == PF_OK && out.plans == 0 && pf_ws_check(f.ws));
+    out = run_on(&f, &sp_rule_parallel_rows, gone, 2, NULL, 0);
+    CHECK(out.status == SP_OK && out.plans == 0 && sp_ws_check(f.ws));
     const int32_t removed[] = {3, 1};
-    out = run_on(&f, &pf_rule_parallel_rows, removed, 2, NULL, 0);
-    CHECK(out.status == PF_OK && out.plans == 0 && f.ws->live_rows == 2);
+    out = run_on(&f, &sp_rule_parallel_rows, removed, 2, NULL, 0);
+    CHECK(out.status == SP_OK && out.plans == 0 && f.ws->live_rows == 2);
     close_fixture(&f);
     return 0;
 }
 
-/* Sides close to each other. pf_side makes a row an equality when a new side
+/* Sides close to each other. sp_side makes a row an equality when a new side
  * coincides with the other one up to rounding, or crosses it within tolerance; one
  * within tolerance but short of the other leaves a range (design §11). The rule
  * follows it, so that later rows of the group meet the sides the kept row really
@@ -261,12 +261,12 @@ static int rows_snapping(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
     test_problem(&f.t, 5, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 3 && out.steps == 5 &&
+    const Outcome out = run_rule(&f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_OK && out.plans == 3 && out.steps == 5 &&
           out.rejected == 0);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 2 && f.tape.count == 5);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 2 && f.tape.count == 5);
     CHECK(f.ws->row_lo[0] == 5.0 && f.ws->row_hi[0] == 5.0 &&
-          (f.ws->row_tag[0] & PF_ROW_EQ));
+          (f.ws->row_tag[0] & SP_ROW_EQ));
     CHECK(f.ws->row_lo[3] == 1.0 && f.ws->row_hi[3] == 1.0);
     close_fixture(&f);
     return 0;
@@ -288,14 +288,14 @@ static int rows_unsorted(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {1, 1, 1};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    pf_ws_set_coef(f.ws, 1, 0, 0.0);
-    pf_ws_set_coef(f.ws, 1, 0, 2.0);
-    const int32_t *cols = pf_matrix_cols(&f.ws->A, 1);
-    CHECK(pf_ws_check(f.ws) && cols[0] == 2 && cols[1] == 1 && cols[2] == 0);
-    const Outcome out = run_rule(&f, &pf_rule_parallel_rows);
-    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 2 &&
+    sp_ws_set_coef(f.ws, 1, 0, 0.0);
+    sp_ws_set_coef(f.ws, 1, 0, 2.0);
+    const int32_t *cols = sp_matrix_cols(&f.ws->A, 1);
+    CHECK(sp_ws_check(f.ws) && cols[0] == 2 && cols[1] == 1 && cols[2] == 0);
+    const Outcome out = run_rule(&f, &sp_rule_parallel_rows);
+    CHECK(out.status == SP_OK && out.plans == 1 && out.steps == 2 &&
           out.rejected == 0);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1 && f.ws->row_lo[0] == 2.0);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 1 && f.ws->row_lo[0] == 2.0);
     /* Reduced: x = (0, 0, 2/3) with row 0 at its lower side, y0 = -1/3; the side
      * came from row 1: y1 = -1/6. */
     const double x[] = {0, 0, 2.0 / 3.0}, y[] = {-1.0 / 3.0},
@@ -320,13 +320,13 @@ static int columns_unsorted(void)
     const double cl[] = {0, 0, 0}, cu[] = {2, 2, 5}, c[] = {-1, -2, 1};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    pf_ws_set_coef(f.ws, 0, 1, 0.0);
-    pf_ws_set_coef(f.ws, 0, 1, 2.0);
-    const int32_t *rows = pf_matrix_cols(&f.ws->AT, 1);
-    CHECK(pf_ws_check(f.ws) && rows[0] == 1 && rows[1] == 0);
-    const Outcome out = run_rule(&f, &pf_rule_parallel_columns);
-    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 1);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_cols == 2 && !pf_ws_col_live(f.ws, 1));
+    sp_ws_set_coef(f.ws, 0, 1, 0.0);
+    sp_ws_set_coef(f.ws, 0, 1, 2.0);
+    const int32_t *rows = sp_matrix_cols(&f.ws->AT, 1);
+    CHECK(sp_ws_check(f.ws) && rows[0] == 1 && rows[1] == 0);
+    const Outcome out = run_rule(&f, &sp_rule_parallel_columns);
+    CHECK(out.status == SP_OK && out.plans == 1 && out.steps == 1);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_cols == 2 && !sp_ws_col_live(f.ws, 1));
     CHECK(f.ws->col_hi[0] == 6.0);
     close_fixture(&f);
     return 0;
@@ -406,17 +406,17 @@ static void many_lines(ManyLines *g)
     }
 }
 
-/* The groups of pf_parallel_groups are exactly the classes that comparing every
+/* The groups of sp_parallel_groups are exactly the classes that comparing every
  * pair of lines finds, in increasing order of their leaders, each member with the
  * pivot it has. */
 static int groups_many_lines(void)
 {
     static ManyLines g;
     many_lines(&g);
-    const PfNumerics nm = pf_numerics_default();
-    PfMatrix M;
-    CHECK(pf_matrix_from_csr(&M, MANY_LINES, MANY_COLS, g.start, g.col, g.val) ==
-          PF_OK);
+    const SpNumerics nm = sp_numerics_default();
+    SpMatrix M;
+    CHECK(sp_matrix_from_csr(&M, MANY_LINES, MANY_COLS, g.start, g.col, g.val) ==
+          SP_OK);
     int32_t lines[MANY_LINES], cls[MANY_LINES], size[MANY_LINES] = {0};
     int32_t map[MANY_COLS];
     for (int32_t c = 0; c < MANY_COLS; ++c) map[c] = -1;
@@ -425,9 +425,9 @@ static int groups_many_lines(void)
         lines[i] = cls[i] = i;
         for (int32_t j = 0; j < i && cls[i] == i; ++j)
         {
-            const double ratio = pf_parallel_pivot(&M, i) / pf_parallel_pivot(&M, j);
-            if (pf_matrix_multiple(&M, i, j, ratio, map, &nm) &&
-                pf_proportional(g.extra[i], ratio, g.extra[j], &nm))
+            const double ratio = sp_parallel_pivot(&M, i) / sp_parallel_pivot(&M, j);
+            if (sp_matrix_multiple(&M, i, j, ratio, map, &nm) &&
+                sp_proportional(g.extra[i], ratio, g.extra[j], &nm))
                 cls[i] = cls[j];
         }
         ++size[cls[i]];
@@ -439,9 +439,9 @@ static int groups_many_lines(void)
             ++classes;
             members += size[c];
         }
-    PfParallelGroups groups;
-    CHECK(pf_parallel_groups(&M, g.extra, lines, MANY_LINES, NULL, &nm, &groups) ==
-          PF_OK);
+    SpParallelGroups groups;
+    CHECK(sp_parallel_groups(&M, g.extra, lines, MANY_LINES, NULL, &nm, &groups) ==
+          SP_OK);
     /* Each group lies in one class and covers members once; with as many groups
      * and members as the classes have, every class is exactly one group. */
     CHECK(classes >= 30 && groups.count == classes &&
@@ -456,12 +456,12 @@ static int groups_many_lines(void)
             CHECK(cls[member[t]] == cls[member[0]] && member[t] > member[t - 1]);
         for (int64_t t = 0; t < count; ++t)
             CHECK(groups.pivot[groups.start[k] + t] ==
-                  pf_parallel_pivot(&M, member[t]));
+                  sp_parallel_pivot(&M, member[t]));
     }
     /* Perturbed lines found their own classes: line 50 with line 51. */
     CHECK(cls[51] == cls[50] && cls[50] == 50);
-    pf_parallel_groups_free(&groups);
-    pf_matrix_destroy(&M);
+    sp_parallel_groups_free(&groups);
+    sp_matrix_destroy(&M);
     return 0;
 }
 
@@ -471,10 +471,10 @@ static int groups_marked(void)
 {
     static ManyLines g;
     many_lines(&g);
-    const PfNumerics nm = pf_numerics_default();
-    PfMatrix M;
-    CHECK(pf_matrix_from_csr(&M, MANY_LINES, MANY_COLS, g.start, g.col, g.val) ==
-          PF_OK);
+    const SpNumerics nm = sp_numerics_default();
+    SpMatrix M;
+    CHECK(sp_matrix_from_csr(&M, MANY_LINES, MANY_COLS, g.start, g.col, g.val) ==
+          SP_OK);
     int32_t lines[MANY_LINES];
     uint8_t marked[MANY_LINES];
     for (int32_t i = 0; i < MANY_LINES; ++i)
@@ -482,11 +482,11 @@ static int groups_marked(void)
         lines[i] = i;
         marked[i] = i % 7 == 3;
     }
-    PfParallelGroups all, some;
-    CHECK(pf_parallel_groups(&M, g.extra, lines, MANY_LINES, NULL, &nm, &all) ==
-          PF_OK);
-    CHECK(pf_parallel_groups(&M, g.extra, lines, MANY_LINES, marked, &nm, &some) ==
-          PF_OK);
+    SpParallelGroups all, some;
+    CHECK(sp_parallel_groups(&M, g.extra, lines, MANY_LINES, NULL, &nm, &all) ==
+          SP_OK);
+    CHECK(sp_parallel_groups(&M, g.extra, lines, MANY_LINES, marked, &nm, &some) ==
+          SP_OK);
     int64_t s = 0;
     for (int64_t k = 0; k < all.count; ++k)
     {
@@ -501,9 +501,9 @@ static int groups_marked(void)
         ++s;
     }
     CHECK(s == some.count && s > 0 && s < all.count);
-    pf_parallel_groups_free(&all);
-    pf_parallel_groups_free(&some);
-    pf_matrix_destroy(&M);
+    sp_parallel_groups_free(&all);
+    sp_parallel_groups_free(&some);
+    sp_matrix_destroy(&M);
     return 0;
 }
 
@@ -514,18 +514,18 @@ static int groups_entry_order(void)
 {
     static ManyLines g;
     many_lines(&g);
-    const PfNumerics nm = pf_numerics_default();
-    PfMatrix sorted, shuffled;
-    CHECK(pf_matrix_from_csr(&sorted, MANY_LINES, MANY_COLS, g.start, g.col,
-                             g.val) == PF_OK);
-    CHECK(pf_matrix_from_csr(&shuffled, MANY_LINES, MANY_COLS, g.start, g.col,
-                             g.val) == PF_OK);
+    const SpNumerics nm = sp_numerics_default();
+    SpMatrix sorted, shuffled;
+    CHECK(sp_matrix_from_csr(&sorted, MANY_LINES, MANY_COLS, g.start, g.col,
+                             g.val) == SP_OK);
+    CHECK(sp_matrix_from_csr(&shuffled, MANY_LINES, MANY_COLS, g.start, g.col,
+                             g.val) == SP_OK);
     int64_t moved = 0;
     for (int32_t i = 0; i < MANY_LINES; ++i)
     {
         int32_t *col = shuffled.col + shuffled.span[i].start;
         double *val = shuffled.val + shuffled.span[i].start;
-        const int64_t len = pf_matrix_len(&shuffled, i);
+        const int64_t len = sp_matrix_len(&shuffled, i);
         for (int64_t a = 0, b = len - 1; i % 2 == 1 && a < b; ++a, --b)
         {
             const int32_t c = col[a];
@@ -544,20 +544,20 @@ static int groups_entry_order(void)
     }
     int32_t lines[MANY_LINES];
     for (int32_t i = 0; i < MANY_LINES; ++i) lines[i] = i;
-    PfParallelGroups a, b;
-    CHECK(pf_parallel_groups(&sorted, g.extra, lines, MANY_LINES, NULL, &nm, &a) ==
-          PF_OK);
-    CHECK(pf_parallel_groups(&shuffled, g.extra, lines, MANY_LINES, NULL, &nm, &b) ==
-          PF_OK);
+    SpParallelGroups a, b;
+    CHECK(sp_parallel_groups(&sorted, g.extra, lines, MANY_LINES, NULL, &nm, &a) ==
+          SP_OK);
+    CHECK(sp_parallel_groups(&shuffled, g.extra, lines, MANY_LINES, NULL, &nm, &b) ==
+          SP_OK);
     CHECK(moved > 100 && a.count >= 30 && a.count == b.count);
     for (int64_t k = 0; k <= a.count; ++k) CHECK(a.start[k] == b.start[k]);
     for (int64_t k = 0; k < a.start[a.count]; ++k) CHECK(a.member[k] == b.member[k]);
     for (int32_t i = 0; i < MANY_LINES; ++i)
-        CHECK(pf_parallel_pivot(&sorted, i) == pf_parallel_pivot(&shuffled, i));
-    pf_parallel_groups_free(&a);
-    pf_parallel_groups_free(&b);
-    pf_matrix_destroy(&sorted);
-    pf_matrix_destroy(&shuffled);
+        CHECK(sp_parallel_pivot(&sorted, i) == sp_parallel_pivot(&shuffled, i));
+    sp_parallel_groups_free(&a);
+    sp_parallel_groups_free(&b);
+    sp_matrix_destroy(&sorted);
+    sp_matrix_destroy(&shuffled);
     return 0;
 }
 
@@ -568,7 +568,7 @@ static int groups_tolerance_chain(void)
 {
     const double ends[][3] = {{0.0, 2e-14, 1e-14}, {0.0, 1e-14, 2e-14}};
     const int32_t expect[][2] = {{0, 2}, {0, 1}};
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     for (int k = 0; k < 2; ++k)
     {
         const int64_t start[] = {0, 2, 4, 6};
@@ -576,14 +576,14 @@ static int groups_tolerance_chain(void)
         const double val[] = {1, 1 + ends[k][0], 1, 1 + ends[k][1],
                               1, 1 + ends[k][2]};
         const int32_t lines[] = {0, 1, 2};
-        PfMatrix M;
-        PfParallelGroups groups;
-        CHECK(pf_matrix_from_csr(&M, 3, 2, start, col, val) == PF_OK);
-        CHECK(pf_parallel_groups(&M, NULL, lines, 3, NULL, &nm, &groups) == PF_OK);
+        SpMatrix M;
+        SpParallelGroups groups;
+        CHECK(sp_matrix_from_csr(&M, 3, 2, start, col, val) == SP_OK);
+        CHECK(sp_parallel_groups(&M, NULL, lines, 3, NULL, &nm, &groups) == SP_OK);
         CHECK(groups.count == 1 && groups.start[1] == 2);
         CHECK(groups.member[0] == expect[k][0] && groups.member[1] == expect[k][1]);
-        pf_parallel_groups_free(&groups);
-        pf_matrix_destroy(&M);
+        sp_parallel_groups_free(&groups);
+        sp_matrix_destroy(&M);
     }
     return 0;
 }
@@ -664,27 +664,27 @@ static int presolve_infeasible(void)
 
 /* ---- The index kept from run to run --------------------------------------- */
 
-static bool test_row_eligible(const PfWorkspace *ws, int32_t i)
+static bool test_row_eligible(const SpWorkspace *ws, int32_t i)
 {
-    return pf_ws_row_live(ws, i) && pf_ws_row_len(ws, i) > 0;
+    return sp_ws_row_live(ws, i) && sp_ws_row_len(ws, i) > 0;
 }
 
-static bool test_column_eligible(const PfWorkspace *ws, int32_t j)
+static bool test_column_eligible(const SpWorkspace *ws, int32_t j)
 {
-    return pf_ws_col_live(ws, j) && pf_ws_col_len(ws, j) > 0;
+    return sp_ws_col_live(ws, j) && sp_ws_col_len(ws, j) > 0;
 }
 
 /* The same groups, each member with the pivot it has in M: the index's pivots of
  * lines it did not hash again are current. */
-static bool same_groups(const PfMatrix *M, const PfParallelGroups *a,
-                        const PfParallelGroups *b)
+static bool same_groups(const SpMatrix *M, const SpParallelGroups *a,
+                        const SpParallelGroups *b)
 {
     if (a->count != b->count) return false;
     for (int64_t g = 0; g <= a->count && a->count > 0; ++g)
         if (a->start[g] != b->start[g]) return false;
     for (int64_t k = 0; a->count > 0 && k < a->start[a->count]; ++k)
         if (a->member[k] != b->member[k] || a->pivot[k] != b->pivot[k] ||
-            a->pivot[k] != pf_parallel_pivot(M, a->member[k]))
+            a->pivot[k] != sp_parallel_pivot(M, a->member[k]))
             return false;
     return true;
 }
@@ -735,13 +735,13 @@ static int index_incremental(void)
     problem.A = (SpruceSparse) {BIG_ROWS, BIG_COLS, start[BIG_ROWS], start, col, val};
     problem.row_lower = rl, problem.row_upper = ru;
     problem.col_lower = cl, problem.col_upper = cu, problem.c = c;
-    PfModel model;
-    PfTape tape = {0};
-    PfWorkspace *ws = NULL;
-    const PfNumerics nm = pf_numerics_default();
-    CHECK(pf_model_copy(&model, &problem) == PF_OK);
-    CHECK(pf_ws_create(&ws, &model, &nm, &tape) == PF_OK);
-    PfRuleState *rows_state = NULL, *cols_state = NULL;
+    SpModel model;
+    SpTape tape = {0};
+    SpWorkspace *ws = NULL;
+    const SpNumerics nm = sp_numerics_default();
+    CHECK(sp_model_copy(&model, &problem) == SP_OK);
+    CHECK(sp_ws_create(&ws, &model, &nm, &tape) == SP_OK);
+    SpRuleState *rows_state = NULL, *cols_state = NULL;
     static int32_t all[BIG_ROWS];
     for (int32_t k = 0; k < BIG_ROWS; ++k) all[k] = k;
     int64_t found = 0;
@@ -764,9 +764,9 @@ static int index_incremental(void)
             const double times = scale[next_state(&seed) % 3];
             for (int32_t j = 0; j < BIG_COLS && i != k; ++j)
             {
-                const double v = times * pf_ws_coef(ws, k, j);
-                if (v == pf_ws_coef(ws, i, j)) continue;
-                pf_ws_set_coef(ws, i, j, v);
+                const double v = times * sp_ws_coef(ws, k, j);
+                if (v == sp_ws_coef(ws, i, j)) continue;
+                sp_ws_set_coef(ws, i, j, v);
                 cols[n_cols++] = j;
             }
             rows[n_rows++] = i;
@@ -776,33 +776,33 @@ static int index_incremental(void)
             /* one entry changes */
             const int32_t i = (int32_t) (next_state(&seed) % BIG_ROWS);
             const int32_t j = (int32_t) (next_state(&seed) % BIG_COLS);
-            pf_ws_set_coef(ws, i, j, (double) ((int) (next_state(&seed) % 5) - 2));
+            sp_ws_set_coef(ws, i, j, (double) ((int) (next_state(&seed) % 5) - 2));
             rows[n_rows++] = i;
             cols[n_cols++] = j;
         }
-        PfParallelGroups kept, fresh;
-        CHECK(pf_parallel_find(ws, &ws->A, NULL, row_list, n_rows, test_row_eligible,
-                               &rows_state, &kept) == PF_OK);
-        CHECK(pf_parallel_find(ws, &ws->A, NULL, row_list, n_rows, test_row_eligible,
-                               NULL, &fresh) == PF_OK);
+        SpParallelGroups kept, fresh;
+        CHECK(sp_parallel_find(ws, &ws->A, NULL, row_list, n_rows, test_row_eligible,
+                               &rows_state, &kept) == SP_OK);
+        CHECK(sp_parallel_find(ws, &ws->A, NULL, row_list, n_rows, test_row_eligible,
+                               NULL, &fresh) == SP_OK);
         CHECK(same_groups(&ws->A, &kept, &fresh));
         found += kept.count;
-        pf_parallel_groups_free(&kept);
-        pf_parallel_groups_free(&fresh);
-        CHECK(pf_parallel_find(ws, &ws->AT, ws->c, col_list, n_cols,
-                               test_column_eligible, &cols_state, &kept) == PF_OK);
-        CHECK(pf_parallel_find(ws, &ws->AT, ws->c, col_list, n_cols,
-                               test_column_eligible, NULL, &fresh) == PF_OK);
+        sp_parallel_groups_free(&kept);
+        sp_parallel_groups_free(&fresh);
+        CHECK(sp_parallel_find(ws, &ws->AT, ws->c, col_list, n_cols,
+                               test_column_eligible, &cols_state, &kept) == SP_OK);
+        CHECK(sp_parallel_find(ws, &ws->AT, ws->c, col_list, n_cols,
+                               test_column_eligible, NULL, &fresh) == SP_OK);
         CHECK(same_groups(&ws->AT, &kept, &fresh));
-        pf_parallel_groups_free(&kept);
-        pf_parallel_groups_free(&fresh);
+        sp_parallel_groups_free(&kept);
+        sp_parallel_groups_free(&fresh);
     }
     CHECK(found > 100);
     rows_state->release(rows_state);
     cols_state->release(cols_state);
-    pf_ws_destroy(ws);
-    pf_tape_free(&tape);
-    pf_model_free(&model);
+    sp_ws_destroy(ws);
+    sp_tape_free(&tape);
+    sp_model_free(&model);
     return 0;
 }
 
@@ -819,19 +819,19 @@ static int index_lazy(void)
     const double cl[] = {0, 0}, cu[] = {10, 10}, c[] = {1, 1};
     test_problem(&f.t, 4, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    PfRuleState *state = NULL;
-    PfParallelGroups kept, fresh;
-    CHECK(pf_parallel_find(f.ws, &f.ws->A, NULL, NULL, 0, test_row_eligible, &state,
-                           &kept) == PF_OK);
+    SpRuleState *state = NULL;
+    SpParallelGroups kept, fresh;
+    CHECK(sp_parallel_find(f.ws, &f.ws->A, NULL, NULL, 0, test_row_eligible, &state,
+                           &kept) == SP_OK);
     CHECK(kept.count == 0 && state == NULL);
     const int32_t third[] = {2};
-    CHECK(pf_parallel_find(f.ws, &f.ws->A, NULL, third, 1, test_row_eligible, &state,
-                           &kept) == PF_OK);
-    CHECK(pf_parallel_find(f.ws, &f.ws->A, NULL, third, 1, test_row_eligible, NULL,
-                           &fresh) == PF_OK);
+    CHECK(sp_parallel_find(f.ws, &f.ws->A, NULL, third, 1, test_row_eligible, &state,
+                           &kept) == SP_OK);
+    CHECK(sp_parallel_find(f.ws, &f.ws->A, NULL, third, 1, test_row_eligible, NULL,
+                           &fresh) == SP_OK);
     CHECK(state != NULL && kept.count == 1 && same_groups(&f.ws->A, &kept, &fresh));
-    pf_parallel_groups_free(&kept);
-    pf_parallel_groups_free(&fresh);
+    sp_parallel_groups_free(&kept);
+    sp_parallel_groups_free(&fresh);
     state->release(state);
     close_fixture(&f);
     return 0;

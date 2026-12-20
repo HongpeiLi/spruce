@@ -64,7 +64,7 @@ static bool direct_cones_valid(const SpruceProblem *p, int32_t *mark)
     for (int32_t k = 0; k < p->n_cones; ++k)
     {
         const SpruceCone *cone = &p->cones[k];
-        if (!pf_verify_cone_valid(cone) || (cone->dim > 0 && !cone->index))
+        if (!sp_verify_cone_valid(cone) || (cone->dim > 0 && !cone->index))
             return false;
         for (int32_t t = 0; t < cone->dim; ++t)
         {
@@ -85,14 +85,14 @@ static bool affine_cones_valid(const SpruceProblem *p)
     int64_t rows = 0;
     for (int32_t k = 0; k < p->n_affine; ++k)
     {
-        if (!pf_verify_cone_valid(&p->affine[k])) return false;
+        if (!sp_verify_cone_valid(&p->affine[k])) return false;
         rows += p->affine[k].dim;
     }
     if (rows != p->G.rows) return false;
     return p->G.rows == 0 || (p->h && all_finite(p->h, p->G.rows));
 }
 
-bool pf_verify_check_problem(const SpruceProblem *p, int32_t *mark)
+bool sp_verify_check_problem(const SpruceProblem *p, int32_t *mark)
 {
     const int32_t n = p->n;
     if (n < 0 || p->n_cones < 0 || p->n_affine < 0 || !isfinite(p->c0)) return false;
@@ -117,30 +117,30 @@ bool pf_verify_check_problem(const SpruceProblem *p, int32_t *mark)
 typedef struct
 {
     bool x, y, z, affine_z;
-} PfVerifyNeeds;
+} SpVerifyNeeds;
 
-static bool needs_of(SpruceRecovery kind, PfVerifyNeeds *needs)
+static bool needs_of(SpruceRecovery kind, SpVerifyNeeds *needs)
 {
     switch (kind)
     {
         case SPRUCE_PRIMAL:
         case SPRUCE_RAY:
-            *needs = (PfVerifyNeeds) {true, false, false, false};
+            *needs = (SpVerifyNeeds) {true, false, false, false};
             return true;
         case SPRUCE_PRIMAL_DUAL:
-            *needs = (PfVerifyNeeds) {true, true, true, true};
+            *needs = (SpVerifyNeeds) {true, true, true, true};
             return true;
         case SPRUCE_FARKAS:
-            *needs = (PfVerifyNeeds) {false, true, true, true};
+            *needs = (SpVerifyNeeds) {false, true, true, true};
             return true;
     }
     return false;
 }
 
-bool pf_verify_check_point(const SpruceProblem *p, SpruceRecovery kind,
+bool sp_verify_check_point(const SpruceProblem *p, SpruceRecovery kind,
                            const SprucePointView *point)
 {
-    PfVerifyNeeds needs;
+    SpVerifyNeeds needs;
     if (!needs_of(kind, &needs)) return false;
     return !(needs.x && p->n > 0 && !point->x) &&
            !(needs.y && p->A.rows > 0 && !point->y) &&
@@ -148,10 +148,10 @@ bool pf_verify_check_point(const SpruceProblem *p, SpruceRecovery kind,
            !(needs.affine_z && p->G.rows > 0 && !point->affine_z);
 }
 
-bool pf_verify_point_finite(const SpruceProblem *p, SpruceRecovery kind,
+bool sp_verify_point_finite(const SpruceProblem *p, SpruceRecovery kind,
                             const SprucePointView *point)
 {
-    PfVerifyNeeds needs;
+    SpVerifyNeeds needs;
     if (!needs_of(kind, &needs)) return false;
     return (!needs.x || all_finite(point->x, p->n)) &&
            (!needs.y || all_finite(point->y, p->A.rows)) &&

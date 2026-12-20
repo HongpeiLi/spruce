@@ -17,7 +17,7 @@
 
 #define R2 1.4142135623730951
 
-extern const PfRule pf_rule_empty_cones;
+extern const SpRule sp_rule_empty_cones;
 
 /* ---- split_cone ---------------------------------------------------------- */
 
@@ -151,7 +151,7 @@ static int split_case(const SplitCase *c, bool affine, SpruceRecovery kind)
     Point planted;
     split_model(&f.t, c, affine, kind, &planted);
     CHECK(fixture_open(&f) == 0);
-    CHECK(pf_split_cone(f.ws, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_split_cone(f.ws, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(!f.ws->cones.cone[0].live && f.ws->cones.live == c->blocks);
     int32_t dim = 0;
     for (int32_t k = 0; k < f.ws->cones.count; ++k)
@@ -196,8 +196,8 @@ static int no_split(void)
         const int32_t index[] = {0, 1, 2};
         conic_direct(&f.t, 1, &cone, index);
         CHECK(fixture_open(&f) == 0);
-        CHECK((pf_split_cone(f.ws, 0) == PF_OK) == (t == 0));
-        CHECK(pf_ws_check(f.ws) && f.tape.count == (t == 0));
+        CHECK((sp_split_cone(f.ws, 0) == SP_OK) == (t == 0));
+        CHECK(sp_ws_check(f.ws) && f.tape.count == (t == 0));
         fixture_close(&f);
     }
     Fixture f;
@@ -206,13 +206,13 @@ static int no_split(void)
     const SpruceCone psd = conic_cone(SPRUCE_PSD, 3, 2, 0);
     conic_affine(&f.t, 3, G, h, 1, &psd);
     CHECK(fixture_open(&f) == 0);
-    CHECK(pf_split_cone(f.ws, 0) == PF_REJECTED && f.tape.count == 0);
+    CHECK(sp_split_cone(f.ws, 0) == SP_REJECTED && f.tape.count == 0);
     fixture_close(&f);
     const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
     conic_init(&f.t, 0, 3, NULL, NULL, NULL);
     conic_affine(&f.t, 3, G, (const double[]){0, 0, 0}, 1, &soc);
     CHECK(fixture_open(&f) == 0);
-    CHECK(pf_split_cone(f.ws, 0) == PF_REJECTED);
+    CHECK(sp_split_cone(f.ws, 0) == SP_REJECTED);
     fixture_close(&f);
     return 0;
 }
@@ -462,7 +462,7 @@ static int lp_untouched(void)
 
 /* ---- First runs ---------------------------------------------------------- */
 
-static bool listed_ids(const PfIntVec *v, const int32_t *ids, int64_t count)
+static bool listed_ids(const SpIntVec *v, const int32_t *ids, int64_t count)
 {
     if (v->count != count) return false;
     for (int64_t k = 0; k < count; ++k)
@@ -485,22 +485,22 @@ static int first_lines(void)
     const int32_t index[] = {0, 1, 2};
     conic_direct(&f.t, 1, &cone, index);
     CHECK(fixture_open(&f) == 0);
-    PfFirstLines lines;
+    SpFirstLines lines;
     memset(&lines, 0, sizeof(lines));
-    CHECK(pf_first_rows(&lines, f.ws) == PF_OK &&
-          pf_first_cols(&lines, f.ws) == PF_OK);
+    CHECK(sp_first_rows(&lines, f.ws) == SP_OK &&
+          sp_first_cols(&lines, f.ws) == SP_OK);
     const int32_t rows[] = {0, 1}, cols[] = {0, 1, 3, 4};
     CHECK(listed_ids(&lines.rows, rows, 2) && listed_ids(&lines.cols, cols, 4));
-    CHECK(pf_split_cone(f.ws, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(!f.ws->cones.cone[0].live && !pf_ws_col_live(f.ws, 1));
-    CHECK(pf_first_rows(&lines, f.ws) == PF_OK &&
-          pf_first_cols(&lines, f.ws) == PF_OK);
+    CHECK(sp_split_cone(f.ws, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(!f.ws->cones.cone[0].live && !sp_ws_col_live(f.ws, 1));
+    CHECK(sp_first_rows(&lines, f.ws) == SP_OK &&
+          sp_first_cols(&lines, f.ws) == SP_OK);
     const int32_t rows_after[] = {0}, cols_after[] = {0, 2, 3, 4};
     CHECK(listed_ids(&lines.rows, rows_after, 1) &&
           listed_ids(&lines.cols, cols_after, 4));
-    CHECK(pf_first_cols(&lines, f.ws) == PF_OK &&
+    CHECK(sp_first_cols(&lines, f.ws) == SP_OK &&
           listed_ids(&lines.cols, cols_after, 4));
-    pf_first_lines_free(&lines);
+    sp_first_lines_free(&lines);
     fixture_close(&f);
     return 0;
 }
@@ -510,11 +510,11 @@ static int64_t empty_cone_steps(Fixture *f, bool first, const int32_t *cols,
                                 int64_t n_cols, const int32_t *cones,
                                 int64_t n_cones, int32_t *steps)
 {
-    PfOptions options;
-    pf_options_preset(&options, SPRUCE_PRESET_IPM);
-    PfPlans plans = {0};
-    PfRuleState *state = NULL;
-    const PfContext ctx = {.ws = f->ws,
+    SpOptions options;
+    sp_options_preset(&options, SPRUCE_PRESET_IPM);
+    SpPlans plans = {0};
+    SpRuleState *state = NULL;
+    const SpContext ctx = {.ws = f->ws,
                            .options = &options,
                            .cols = cols,
                            .n_cols = n_cols,
@@ -523,7 +523,7 @@ static int64_t empty_cone_steps(Fixture *f, bool first, const int32_t *cols,
                            .cones = cones,
                            .n_cones = n_cones,
                            .first = first};
-    pf_rule_empty_cones.find(&ctx);
+    sp_rule_empty_cones.find(&ctx);
     int64_t count = plans.failed ? -1 : plans.n_steps;
     for (int64_t s = 0; s < count; ++s)
     {
@@ -531,7 +531,7 @@ static int64_t empty_cone_steps(Fixture *f, bool first, const int32_t *cols,
         steps[2 * s + 1] = plans.steps[s].a;
     }
     if (state) state->release(state);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     return count;
 }
 
@@ -554,9 +554,9 @@ static int empty_cones_first(void)
     const int32_t index[] = {4, 5, 6, 0, 1, 2, 7, 8, 9};
     conic_direct(&f.t, 3, cones, index);
     CHECK(fixture_open(&f) == 0);
-    PfFirstLines lines;
+    SpFirstLines lines;
     memset(&lines, 0, sizeof(lines));
-    CHECK(pf_first_cols(&lines, f.ws) == PF_OK);
+    CHECK(sp_first_cols(&lines, f.ws) == SP_OK);
     const int32_t handed[] = {0, 1, 3, 7, 8, 9};
     CHECK(listed_ids(&lines.cols, handed, 6));
     const int32_t every[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, all_cones[] = {0, 1, 2};
@@ -565,9 +565,9 @@ static int empty_cones_first(void)
                                            lines.cols.count, all_cones, 3, first);
     CHECK(count == 2 && empty_cone_steps(&f, false, every, 10, NULL, 0, later) == 2);
     CHECK(memcmp(first, later, sizeof(int32_t) * 4) == 0);
-    CHECK(first[0] == PF_STEP_RESTRICT_CONE && first[1] == 1);
-    CHECK(first[2] == PF_STEP_RESTRICT_CONE && first[3] == 0);
-    pf_first_lines_free(&lines);
+    CHECK(first[0] == SP_STEP_RESTRICT_CONE && first[1] == 1);
+    CHECK(first[2] == SP_STEP_RESTRICT_CONE && first[3] == 0);
+    sp_first_lines_free(&lines);
     fixture_close(&f);
     return 0;
 }

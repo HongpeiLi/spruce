@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Block elimination (design §8): the primitive pf_eliminate_block and the rule
+/* Block elimination (design §8): the primitive sp_eliminate_block and the rule
  * that proposes it. Primitive: its refusals (dependent members, a positive change,
  * the Hessian bounds in Q and in R, tiny entries, a member that is not admitted),
  * each leaving the workspace as it was; the exact count of the composition,
@@ -29,32 +29,32 @@
 typedef struct
 {
     TestProblem t;
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
 } Fixture;
 
 static int open_fixture(Fixture *f)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static void close_fixture(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* nnz(A) + nnz(upper triangle of Q). */
-static int64_t size_of(const PfWorkspace *ws)
+static int64_t size_of(const SpWorkspace *ws)
 {
     int64_t diagonal = 0;
-    for (int32_t j = 0; j < ws->Q.rows; ++j) diagonal += pf_ws_quad(ws, j, j) != 0.0;
+    for (int32_t j = 0; j < ws->Q.rows; ++j) diagonal += sp_ws_quad(ws, j, j) != 0.0;
     return ws->A.nnz + (ws->Q.nnz + diagonal) / 2;
 }
 
@@ -78,15 +78,15 @@ static bool unchanged(const Fixture *f, Snapshot s)
     bool scratch = true; /* the position map is clear between uses */
     for (int32_t k = 0; k < f->ws->n || k < f->ws->m; ++k)
         scratch = scratch && f->ws->scatter[k] == -1;
-    return scratch && pf_ws_check(f->ws) && now.records == s.records &&
+    return scratch && sp_ws_check(f->ws) && now.records == s.records &&
            now.size == s.size && now.tape == s.tape && now.rows == s.rows &&
            now.cols == s.cols;
 }
 
-static PfStatus block(Fixture *f, int32_t count, const int32_t *cols,
+static SpStatus block(Fixture *f, int32_t count, const int32_t *cols,
                       const int32_t *rows, int64_t limit)
 {
-    return pf_eliminate_block(f->ws, count, cols, rows, limit);
+    return sp_eliminate_block(f->ws, count, cols, rows, limit);
 }
 
 static void free_columns(double *cl, double *cu, int32_t n)
@@ -130,28 +130,28 @@ static int dependent_members(void)
     const int32_t twice_cols[] = {1, 1}, twice_rows[] = {1, 1};
     const int32_t row_cols[] = {2, 0}, row_rows[] = {0, 0};
     const int32_t ineq_cols[] = {5, 1}, ineq_rows[] = {2, 1};
-    CHECK(block(&f, 2, third_cols, third_rows, ANY) == PF_REJECTED);
-    CHECK(block(&f, 2, inside_cols, inside_rows, ANY) == PF_REJECTED);
-    CHECK(block(&f, 2, twice_cols, twice_rows, ANY) == PF_REJECTED);
-    CHECK(block(&f, 2, row_cols, row_rows, ANY) == PF_REJECTED);
-    CHECK(block(&f, 2, ineq_cols, ineq_rows, ANY) == PF_REJECTED);
-    CHECK(block(&f, 0, third_cols, third_rows, ANY) == PF_REJECTED);
+    CHECK(block(&f, 2, third_cols, third_rows, ANY) == SP_REJECTED);
+    CHECK(block(&f, 2, inside_cols, inside_rows, ANY) == SP_REJECTED);
+    CHECK(block(&f, 2, twice_cols, twice_rows, ANY) == SP_REJECTED);
+    CHECK(block(&f, 2, row_cols, row_rows, ANY) == SP_REJECTED);
+    CHECK(block(&f, 2, ineq_cols, ineq_rows, ANY) == SP_REJECTED);
+    CHECK(block(&f, 0, third_cols, third_rows, ANY) == SP_REJECTED);
     CHECK(unchanged(&f, before));
     /* Each member alone is admitted. */
-    CHECK(pf_eliminate(f.ws, 0, 0, ANY) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_eliminate(f.ws, 0, 0, ANY) == SP_OK && sp_ws_check(f.ws));
     close_fixture(&f);
 
     const int32_t cols[] = {1, 6}, rows[] = {1, 3};
     dependent_problem(&f.t, true);
     CHECK(open_fixture(&f) == 0);
     const Snapshot coupled = snapshot(&f);
-    CHECK(block(&f, 2, cols, rows, ANY) == PF_REJECTED && unchanged(&f, coupled));
+    CHECK(block(&f, 2, cols, rows, ANY) == SP_REJECTED && unchanged(&f, coupled));
     close_fixture(&f);
     dependent_problem(&f.t, false);
     CHECK(open_fixture(&f) == 0);
-    CHECK(block(&f, 2, cols, rows, ANY) == PF_OK && pf_ws_check(f.ws));
-    CHECK(f.tape.count == 2 && !pf_ws_row_live(f.ws, 1) && !pf_ws_row_live(f.ws, 3));
-    CHECK(!pf_ws_col_live(f.ws, 1) && !pf_ws_col_live(f.ws, 6));
+    CHECK(block(&f, 2, cols, rows, ANY) == SP_OK && sp_ws_check(f.ws));
+    CHECK(f.tape.count == 2 && !sp_ws_row_live(f.ws, 1) && !sp_ws_row_live(f.ws, 3));
+    CHECK(!sp_ws_col_live(f.ws, 1) && !sp_ws_col_live(f.ws, 6));
     close_fixture(&f);
     return 0;
 }
@@ -182,11 +182,11 @@ static int hessian_bound(void)
     spread_problem(&f.t);
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(block(&f, 3, cols, rows, ANY) == PF_REJECTED && unchanged(&f, before));
-    CHECK(block(&f, 2, cols, rows, ANY) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_quad(f.ws, 3, 3) == 50.0);
+    CHECK(block(&f, 3, cols, rows, ANY) == SP_REJECTED && unchanged(&f, before));
+    CHECK(block(&f, 2, cols, rows, ANY) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_quad(f.ws, 3, 3) == 50.0);
     /* One step at a time, the third one is measured against the 50 it finds. */
-    CHECK(pf_eliminate(f.ws, 2, 2, ANY) == PF_OK && pf_ws_quad(f.ws, 3, 3) == 75.0);
+    CHECK(sp_eliminate(f.ws, 2, 2, ANY) == SP_OK && sp_ws_quad(f.ws, 3, 3) == 75.0);
     close_fixture(&f);
     return 0;
 }
@@ -212,10 +212,10 @@ static int hessian_option(void)
 {
     for (int preset = 0; preset < 2; ++preset)
     {
-        PfOptions options;
-        pf_options_preset(&options,
+        SpOptions options;
+        sp_options_preset(&options,
                           preset ? SPRUCE_PRESET_FIRST_ORDER : SPRUCE_PRESET_IPM);
-        const PfNumerics nm = pf_options_numerics(&options);
+        const SpNumerics nm = sp_options_numerics(&options);
         CHECK(nm.hessian_growth == (preset ? 64.0 : 400.0) && nm.growth == 64.0);
         SpruceOptions *o = spruce_options_create(preset ? SPRUCE_PRESET_FIRST_ORDER
                                                         : SPRUCE_PRESET_IPM);
@@ -231,12 +231,12 @@ static int hessian_option(void)
         pivot_problem(&f.t, 12, 1);
         CHECK(open_fixture(&f) == 0);
         f.ws->nm.hessian_growth = limits[k];
-        CHECK(pf_eliminate(f.ws, 0, 0, ANY) == (k == 0 ? PF_REJECTED : PF_OK));
+        CHECK(sp_eliminate(f.ws, 0, 0, ANY) == (k == 0 ? SP_REJECTED : SP_OK));
         close_fixture(&f);
         pivot_problem(&f.t, 40, 40);
         CHECK(open_fixture(&f) == 0);
         f.ws->nm.hessian_growth = limits[k];
-        CHECK(pf_eliminate(f.ws, 0, 0, ANY) == PF_REJECTED);
+        CHECK(sp_eliminate(f.ws, 0, 0, ANY) == SP_REJECTED);
         close_fixture(&f);
     }
     Fixture f;
@@ -245,9 +245,9 @@ static int hessian_option(void)
     CHECK(open_fixture(&f) == 0);
     f.ws->nm.hessian_growth = 74.0;
     const Snapshot before = snapshot(&f);
-    CHECK(block(&f, 3, cols, rows, ANY) == PF_REJECTED && unchanged(&f, before));
+    CHECK(block(&f, 3, cols, rows, ANY) == SP_REJECTED && unchanged(&f, before));
     f.ws->nm.hessian_growth = 75.0;
-    CHECK(block(&f, 3, cols, rows, ANY) == PF_OK && pf_ws_quad(f.ws, 3, 3) == 75.0);
+    CHECK(block(&f, 3, cols, rows, ANY) == SP_OK && sp_ws_quad(f.ws, 3, 3) == 75.0);
     close_fixture(&f);
     return 0;
 }
@@ -283,13 +283,13 @@ static int factor_bound(void)
         factor_problem(&f.t, true, d);
         CHECK(open_fixture(&f) == 0);
         const Snapshot before = snapshot(&f);
-        CHECK(block(&f, 2, cols, rows, ANY) == PF_REJECTED && unchanged(&f, before));
-        CHECK(pf_eliminate(f.ws, 0, 0, ANY) == PF_OK); /* one step at a time */
+        CHECK(block(&f, 2, cols, rows, ANY) == SP_REJECTED && unchanged(&f, before));
+        CHECK(sp_eliminate(f.ws, 0, 0, ANY) == SP_OK); /* one step at a time */
         close_fixture(&f);
         factor_problem(&f.t, false, d);
         CHECK(open_fixture(&f) == 0);
-        CHECK(block(&f, 2, cols, rows, ANY) == PF_OK && pf_ws_check(f.ws));
-        CHECK(f.ws->R.nnz == 2 && pf_matrix_len(&f.ws->R, 0) == 1);
+        CHECK(block(&f, 2, cols, rows, ANY) == SP_OK && sp_ws_check(f.ws));
+        CHECK(f.ws->R.nnz == 2 && sp_matrix_len(&f.ws->R, 0) == 1);
         close_fixture(&f);
     }
     return 0;
@@ -315,10 +315,10 @@ static int tiny_entries(void)
     CHECK(open_fixture(&f) == 0);
     const int32_t cols[] = {0, 1}, rows[] = {0, 1};
     const Snapshot before = snapshot(&f);
-    CHECK(block(&f, 2, cols, rows, ANY) == PF_REJECTED && unchanged(&f, before));
+    CHECK(block(&f, 2, cols, rows, ANY) == SP_REJECTED && unchanged(&f, before));
     f.ws->nm.tiny = 1e-8;
-    CHECK(block(&f, 2, cols, rows, ANY) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_coef(f.ws, 2, 4) == -1e-7);
+    CHECK(block(&f, 2, cols, rows, ANY) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_coef(f.ws, 2, 4) == -1e-7);
     close_fixture(&f);
     return 0;
 }
@@ -357,12 +357,12 @@ static int exact_count(void)
         count_problem(&f.t, scale[k]);
         CHECK(open_fixture(&f) == 0);
         const Snapshot before = snapshot(&f);
-        CHECK(block(&f, 2, cols, rows, change[k] - 1) == PF_REJECTED);
+        CHECK(block(&f, 2, cols, rows, change[k] - 1) == SP_REJECTED);
         CHECK(unchanged(&f, before));
-        CHECK(block(&f, 2, cols, rows, change[k]) == PF_OK && pf_ws_check(f.ws));
+        CHECK(block(&f, 2, cols, rows, change[k]) == SP_OK && sp_ws_check(f.ws));
         CHECK(size_of(f.ws) == before.size + change[k]);
-        CHECK(pf_ws_quad(f.ws, 2, 3) == 0.0 && f.ws->Q.nnz == 2);
-        CHECK(pf_ws_quad(f.ws, 2, 2) == (k ? 6.0 : 2.0));
+        CHECK(sp_ws_quad(f.ws, 2, 3) == 0.0 && f.ws->Q.nnz == 2);
+        CHECK(sp_ws_quad(f.ws, 2, 2) == (k ? 6.0 : 2.0));
         close_fixture(&f);
     }
     return 0;
@@ -414,15 +414,15 @@ static int no_single_step(void)
     const Snapshot before = snapshot(&f);
     for (int32_t r = 0; r < 4; ++r)
     {
-        CHECK(pf_eliminate(f.ws, r, r, 0) == PF_REJECTED);
-        CHECK(pf_substitute(f.ws, r, r, 0) == PF_REJECTED);
-        CHECK(pf_eliminate(f.ws, r, r, 4) == PF_OK); /* +4, then back */
+        CHECK(sp_eliminate(f.ws, r, r, 0) == SP_REJECTED);
+        CHECK(sp_substitute(f.ws, r, r, 0) == SP_REJECTED);
+        CHECK(sp_eliminate(f.ws, r, r, 4) == SP_OK); /* +4, then back */
         close_fixture(&f);
         CHECK(open_fixture(&f) == 0);
     }
     const int32_t cols[] = {0, 1, 2, 3}, rows[] = {0, 1, 2, 3};
-    CHECK(block(&f, 4, cols, rows, -15) == PF_REJECTED && unchanged(&f, before));
-    CHECK(block(&f, 4, cols, rows, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(block(&f, 4, cols, rows, -15) == SP_REJECTED && unchanged(&f, before));
+    CHECK(block(&f, 4, cols, rows, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(size_of(f.ws) == before.size - 14 && f.ws->live_rows == 0);
     CHECK(f.ws->Q.nnz == 16 && f.tape.count == 4);
     close_fixture(&f);
@@ -431,7 +431,7 @@ static int no_single_step(void)
 
 /* ---- The rule ----------------------------------------------------------- */
 
-extern const PfRule pf_rule_block_elimination;
+extern const SpRule sp_rule_block_elimination;
 
 /* The blocks the rule proposes on its first run: their members, in order, as
  * (column, row), and the number of members of each; -1 if a block allows the
@@ -439,21 +439,21 @@ extern const PfRule pf_rule_block_elimination;
 static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows,
                         int32_t *sizes)
 {
-    PfOptions options;
-    pf_options_preset(&options, SPRUCE_PRESET_IPM);
+    SpOptions options;
+    sp_options_preset(&options, SPRUCE_PRESET_IPM);
     int32_t all_rows[T_MAX], all_cols[T_MAX];
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
-    PfPlans plans = {0};
-    const PfContext ctx = {f->ws,    &options, all_rows, all_cols,
+    SpPlans plans = {0};
+    const SpContext ctx = {f->ws,    &options, all_rows, all_cols,
                            f->ws->m, f->ws->n, &plans};
-    pf_rule_block_elimination.find(&ctx);
+    sp_rule_block_elimination.find(&ctx);
     int64_t blocks = 0, members = 0;
     bool loose = false;
     for (int64_t s = 0; s < plans.n_steps; ++s)
     {
-        const PfStep *step = &plans.steps[s];
-        if (step->kind != PF_STEP_ELIMINATE_BLOCK) continue;
+        const SpStep *step = &plans.steps[s];
+        if (step->kind != SP_STEP_ELIMINATE_BLOCK) continue;
         loose = loose || step->b != -1;
         const int32_t *payload = plans.payload_idx.data + step->data;
         for (int32_t k = 0; k < step->a; ++k)
@@ -464,7 +464,7 @@ static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows,
         sizes[blocks++] = step->a;
     }
     const bool failed = plans.failed;
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     return failed || loose ? -1 : blocks;
 }
 
@@ -515,7 +515,7 @@ static int rule_left_out(void)
     CHECK(proposed(&f, cols, rows, sizes) == 0);
     const int32_t pair_cols[] = {0, 1}, pair_rows[] = {0, 1};
     const Snapshot grows = snapshot(&f);
-    CHECK(block(&f, 2, pair_cols, pair_rows, 0) == PF_REJECTED);
+    CHECK(block(&f, 2, pair_cols, pair_rows, 0) == SP_REJECTED);
     CHECK(unchanged(&f, grows));
     close_fixture(&f);
     left_out_problem(&f.t, true);
@@ -523,7 +523,7 @@ static int rule_left_out(void)
     CHECK(proposed(&f, cols, rows, sizes) == 1 && sizes[0] == 2);
     CHECK(cols[0] == 0 && cols[1] == 1 && rows[0] == 0 && rows[1] == 1);
     const Snapshot before = snapshot(&f);
-    CHECK(block(&f, 2, cols, rows, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(block(&f, 2, cols, rows, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(size_of(f.ws) == before.size - 10);
     close_fixture(&f);
     return 0;
@@ -555,9 +555,9 @@ static int rule_strict(void)
     CHECK(proposed(&f, cols, rows, sizes) == 0);
     const int32_t pair_cols[] = {0, 1}, pair_rows[] = {0, 1};
     const Snapshot before = snapshot(&f);
-    CHECK(block(&f, 2, pair_cols, pair_rows, -1) == PF_REJECTED);
+    CHECK(block(&f, 2, pair_cols, pair_rows, -1) == SP_REJECTED);
     CHECK(unchanged(&f, before));
-    CHECK(block(&f, 2, pair_cols, pair_rows, 0) == PF_OK);
+    CHECK(block(&f, 2, pair_cols, pair_rows, 0) == SP_OK);
     CHECK(size_of(f.ws) == before.size);
     close_fixture(&f);
     return 0;
@@ -710,14 +710,14 @@ static double audit(const SpruceProblem *p, const double *x, const double *y,
 static int eliminate_block(Fixture *f)
 {
     const int32_t cols[] = {7, 8, 9}, rows[] = {0, 1, 2};
-    CHECK(block(f, 3, cols, rows, ANY) == PF_OK && pf_ws_check(f->ws));
+    CHECK(block(f, 3, cols, rows, ANY) == SP_OK && sp_ws_check(f->ws));
     CHECK(f->tape.count == 3 && f->ws->live_cols == 7);
     return 0;
 }
 
 /* The gradient of the reduced objective at x without its costs: Q x + R'D(R x),
  * the offsets of R being folded into the costs. */
-static void reduced_curvature(const PfModel *reduced, const double *x, double *g)
+static void reduced_curvature(const SpModel *reduced, const double *x, double *g)
 {
     for (int32_t k = 0; k < reduced->n; ++k) g[k] = 0.0;
     for (int32_t i = 0; i < reduced->Q.rows; ++i)
@@ -753,19 +753,19 @@ static int planted_case(uint64_t seed, enum Form form, double noise, double *rat
     double xs[T_MAX], shift[T_MAX];
     planted_problem(&f.t, &seed, form, xs);
     CHECK(open_fixture(&f) == 0 && eliminate_block(&f) == 0);
-    PfModel reduced;
+    SpModel reduced;
     int32_t *col_of, *row_of;
-    CHECK(pf_ws_emit(f.ws, &reduced, &col_of, &row_of) == PF_OK);
+    CHECK(sp_ws_emit(f.ws, &reduced, &col_of, &row_of) == SP_OK);
     for (int32_t k = 0; k < reduced.n; ++k) shift[k] = reduced.c[k];
     CHECK(reduced.n == 7 && reduced.m == 4 && col_of[0] == 0);
-    pf_model_free(&reduced);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
     close_fixture(&f);
     double x[T_MAX], y[T_MAX] = {0}, z[T_MAX] = {0}, g[T_MAX];
     for (int32_t k = 0; k < 7; ++k) x[k] = xs[k];
     CHECK(open_fixture(&f) == 0 && eliminate_block(&f) == 0);
-    CHECK(pf_ws_emit(f.ws, &reduced, &col_of, &row_of) == PF_OK);
+    CHECK(sp_ws_emit(f.ws, &reduced, &col_of, &row_of) == SP_OK);
     for (int32_t r = 0; r < reduced.m; ++r)
     {
         double v = 0.0;
@@ -790,29 +790,29 @@ static int planted_case(uint64_t seed, enum Form form, double noise, double *rat
     for (int32_t r = 0; noise > 0.0 && r < reduced.m; ++r)
         y[r] += noise * uniform(&seed, -1.0, 1.0);
     double zd[T_MAX], w[T_MAX];
-    pf_derive_z(&reduced, SPRUCE_PRIMAL_DUAL, x, y, NULL, zd);
+    sp_derive_z(&reduced, SPRUCE_PRIMAL_DUAL, x, y, NULL, zd);
     SpruceProblem view;
     SpruceCone cones[1];
-    pf_model_view(&reduced, &view, cones);
+    sp_model_view(&reduced, &view, cones);
     const double before = audit(&view, x, y, zd);
     double xo[T_MAX] = {0}, yo[T_MAX] = {0}, zo[T_MAX] = {0};
     for (int32_t k = 0; k < reduced.n; ++k) xo[col_of[k]] = x[k];
     for (int32_t r = 0; r < reduced.m; ++r) yo[row_of[r]] = y[r];
-    if (reduced.R.rows > 0) pf_factor_point(&reduced.R, f.model.D, f.ws->h_R, x, w);
-    PfRecoverState state = {SPRUCE_PRIMAL_DUAL,           1e-9, xo, yo, zo,
+    if (reduced.R.rows > 0) sp_factor_point(&reduced.R, f.model.D, f.ws->h_R, x, w);
+    SpRecoverState state = {SPRUCE_PRIMAL_DUAL,           1e-9, xo, yo, zo,
                             reduced.R.rows > 0 ? w : NULL};
-    CHECK(pf_replay(&f.tape, &state, false) == PF_OK);
-    pf_derive_z(&f.model, SPRUCE_PRIMAL_DUAL, xo, yo, NULL, zo);
+    CHECK(sp_replay(&f.tape, &state, false) == SP_OK);
+    sp_derive_z(&f.model, SPRUCE_PRIMAL_DUAL, xo, yo, NULL, zo);
     const double after = audit(&f.t.p, xo, yo, zo);
     *ratio = noise > 0.0 ? after / fmax(before, 1e-300) : 0.0;
-    if (getenv("PF_TEST_VERBOSE"))
+    if (getenv("SP_TEST_VERBOSE"))
         printf("  seed %llu form %d noise %g: before %.3g after %.3g\n",
                (unsigned long long) seed, (int) form, noise, before, after);
     if (noise > 0.0)
         CHECK(after <= 8.0 * before + 1e-15);
     else
         CHECK(before < 1e-12 && after < 1e-11);
-    pf_model_free(&reduced);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
     close_fixture(&f);

@@ -27,41 +27,41 @@
 typedef struct
 {
     TestProblem t;
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
     double x[T_MAX], y[ROWS], z[T_MAX];
     double reduced_kkt; /* of the hand solution on the reduced problem */
 } Fixture;
 
 static int open_fixture(Fixture *f)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static void close_fixture(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* Places a point of the reduced problem, in reduced numbering, at its workspace
  * indices, replays the tape and derives z on the original problem. The KKT
  * violation of a primal-dual point on the reduced problem goes to reduced_kkt. */
-static PfStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
+static SpStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
                        const double *y, const double *z)
 {
-    PfModel reduced;
+    SpModel reduced;
     int32_t *col_of, *row_of;
-    if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return PF_NO_MEMORY;
+    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return SP_NO_MEMORY;
     SpruceProblem view;
     SpruceCone cones[1];
-    pf_model_view(&reduced, &view, cones);
+    sp_model_view(&reduced, &view, cones);
     f->reduced_kkt = kind == SPRUCE_PRIMAL_DUAL ? test_kkt(&view, x, y, z) : 0.0;
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
@@ -72,11 +72,11 @@ static PfStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
         if (z) f->z[col_of[k]] = z[k];
     }
     for (int32_t r = 0; y && r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    PfRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
-    const PfStatus status = pf_replay(&f->tape, &state, false);
+    SpRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
+    const SpStatus status = sp_replay(&f->tape, &state, false);
     if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
-        pf_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
-    pf_model_free(&reduced);
+        sp_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
     return status;
@@ -84,7 +84,7 @@ static PfStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
 
 static double recover(Fixture *f, const double *x, const double *y, const double *z)
 {
-    return replay(f, SPRUCE_PRIMAL_DUAL, x, y, z) == PF_OK
+    return replay(f, SPRUCE_PRIMAL_DUAL, x, y, z) == SP_OK
                ? test_kkt(&f->t.p, f->x, f->y, f->z)
                : INFINITY;
 }
@@ -105,7 +105,7 @@ static Snapshot snapshot(const Fixture *f)
 static bool unchanged(const Fixture *f, Snapshot s)
 {
     const Snapshot now = snapshot(f);
-    return pf_ws_check(f->ws) && now.records == s.records && now.nnz == s.nnz &&
+    return sp_ws_check(f->ws) && now.records == s.records && now.nnz == s.nnz &&
            now.size == s.size && now.rows == s.rows && now.cols == s.cols &&
            now.m == s.m;
 }
@@ -113,7 +113,7 @@ static bool unchanged(const Fixture *f, Snapshot s)
 /* Entry k of row i of the workspace, by column: the coefficient of column c. */
 static double coef(const Fixture *f, int32_t i, int32_t c)
 {
-    return pf_ws_coef(f->ws, i, c);
+    return sp_ws_coef(f->ws, i, c);
 }
 
 /* ---- Hand cases --------------------------------------------------------- */
@@ -129,24 +129,24 @@ static int two_rows(void)
     const double c[] = {-1, -2, 0};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_project(f.ws, 2, 0, 0, 1) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->m == 3 && f.ws->live_rows == 1);
-    CHECK(!pf_ws_row_live(f.ws, 0) && !pf_ws_row_live(f.ws, 1) &&
-          !pf_ws_col_live(f.ws, 2));
-    CHECK((f.ws->row_tag[2] & PF_ROW_GENERATED) && pf_ws_row_len(f.ws, 2) == 2);
+    CHECK(sp_project(f.ws, 2, 0, 0, 1) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->m == 3 && f.ws->live_rows == 1);
+    CHECK(!sp_ws_row_live(f.ws, 0) && !sp_ws_row_live(f.ws, 1) &&
+          !sp_ws_col_live(f.ws, 2));
+    CHECK((f.ws->row_tag[2] & SP_ROW_GENERATED) && sp_ws_row_len(f.ws, 2) == 2);
     CHECK(coef(&f, 2, 0) == 1.0 && coef(&f, 2, 1) == 1.0);
     CHECK(f.ws->row_lo[2] == -INFINITY && f.ws->row_hi[2] == 5.0);
-    CHECK(f.ws->A.nnz == 2 && f.tape.count == 1 && f.tape.kind[0] == PF_REC_PROJECT);
+    CHECK(f.ws->A.nnz == 2 && f.tape.count == 1 && f.tape.kind[0] == SP_REC_PROJECT);
     /* Reduced: x0 + x1 <= 5: x = (0, 5), y = 2, z = (-1, 0). */
     const double x[] = {0, 5}, y[] = {2}, z[] = {-1, 0};
     CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
     CHECK(f.x[2] == 4.0 && f.y[0] == 2.0 && f.y[1] == 2.0 && f.z[2] == 0.0);
     /* Primal alone: the point of [4, 4] nearest zero. */
-    CHECK(replay(&f, SPRUCE_PRIMAL, x, NULL, NULL) == PF_OK && f.x[2] == 4.0);
+    CHECK(replay(&f, SPRUCE_PRIMAL, x, NULL, NULL) == SP_OK && f.x[2] == 4.0);
     /* A reduced point 1e-7 outside the generated row crosses the interval, [4 +
      * 1e-7, 4]; x2 balances the two rows. */
     const double off[] = {0, 5 + 1e-7};
-    CHECK(replay(&f, SPRUCE_PRIMAL, off, NULL, NULL) == PF_OK);
+    CHECK(replay(&f, SPRUCE_PRIMAL, off, NULL, NULL) == SP_OK);
     CHECK(fabs(f.x[2] - (4.0 + 0.5e-7)) < 1e-14);
     close_fixture(&f);
     return 0;
@@ -165,8 +165,8 @@ static int ranged_rows(void)
     const double c[] = {-1, 1, 0};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_project(f.ws, 2, 0, 0, 1) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->m == 3 && f.ws->live_rows == 1);
+    CHECK(sp_project(f.ws, 2, 0, 0, 1) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->m == 3 && f.ws->live_rows == 1);
     CHECK(coef(&f, 2, 0) == 1.0 && coef(&f, 2, 1) == -0.5);
     CHECK(f.ws->row_lo[2] == 0.0 && f.ws->row_hi[2] == 4.0);
     /* Reduced: 0 <= x0 - x1 / 2 <= 4: x = (4, 0) at the upper side. */
@@ -192,13 +192,13 @@ static int bounds_as_rows(void)
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     /* Three pairs; two rows kept for two removed, 3 entries for 4. */
-    CHECK(pf_project(f.ws, 2, 0, 0, 2) == PF_REJECTED);
-    CHECK(pf_project(f.ws, 2, 0, 0, 3) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->m == 4 && f.ws->live_rows == 2);
+    CHECK(sp_project(f.ws, 2, 0, 0, 2) == SP_REJECTED);
+    CHECK(sp_project(f.ws, 2, 0, 0, 3) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->m == 4 && f.ws->live_rows == 2);
     CHECK(f.ws->A.nnz == 3);
     CHECK(coef(&f, 2, 0) == 1.0 && coef(&f, 2, 1) == -1.0);
     CHECK(f.ws->row_lo[2] == -2.0 && f.ws->row_hi[2] == INFINITY);
-    CHECK(pf_ws_row_len(f.ws, 3) == 1 && coef(&f, 3, 1) == 1.0);
+    CHECK(sp_ws_row_len(f.ws, 3) == 1 && coef(&f, 3, 1) == 1.0);
     CHECK(f.ws->row_lo[3] == -INFINITY && f.ws->row_hi[3] == 4.0);
     /* Reduced: x = (2, 4), y = (-1, 1), z = 0. x2 recovers at its lower bound,
      * where its normal -1 sits. */
@@ -227,10 +227,10 @@ static int fill_counting(void)
     test_problem(&f.t, 3, 6, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(pf_project(f.ws, 5, -2, 0, 2) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_project(f.ws, 5, -1, 0, 2) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->A.nnz == 9 && f.ws->live_rows == 2);
-    CHECK(pf_ws_row_len(f.ws, 3) == 5 && pf_ws_row_len(f.ws, 4) == 4);
+    CHECK(sp_project(f.ws, 5, -2, 0, 2) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_project(f.ws, 5, -1, 0, 2) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->A.nnz == 9 && f.ws->live_rows == 2);
+    CHECK(sp_ws_row_len(f.ws, 3) == 5 && sp_ws_row_len(f.ws, 4) == 4);
     CHECK(coef(&f, 4, 0) == 0.0 && f.ws->row_hi[4] == 6.0);
     close_fixture(&f);
     return 0;
@@ -251,10 +251,10 @@ static int row_limit(void)
     test_problem(&f.t, 5, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(pf_project(f.ws, 3, ANY, 0, ANY) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_project(f.ws, 3, ANY, 1, 5) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_project(f.ws, 3, ANY, 1, 6) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 6 && f.ws->m == 11);
+    CHECK(sp_project(f.ws, 3, ANY, 0, ANY) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_project(f.ws, 3, ANY, 1, 5) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_project(f.ws, 3, ANY, 1, 6) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 6 && f.ws->m == 11);
     close_fixture(&f);
     return 0;
 }
@@ -272,10 +272,10 @@ static int empty_rows(void)
         const double cl[] = {0, -INFINITY}, cu[] = {9, INFINITY}, c[] = {0, 0};
         test_problem(&f.t, 3, 2, A, rl, ru, cl, cu, c);
         CHECK(open_fixture(&f) == 0);
-        CHECK(pf_project(f.ws, 1, 0, 0, 1) == PF_OK && pf_ws_check(f.ws));
+        CHECK(sp_project(f.ws, 1, 0, 0, 1) == SP_OK && sp_ws_check(f.ws));
         CHECK(f.ws->live_rows == 1 + infeasible && f.ws->m == 3 + infeasible);
         if (infeasible)
-            CHECK(pf_drop_row(f.ws, 3, PF_DROP_EMPTY, NULL) == PF_INFEASIBLE);
+            CHECK(sp_drop_row(f.ws, 3, SP_DROP_EMPTY, NULL) == SP_INFEASIBLE);
         close_fixture(&f);
     }
     return 0;
@@ -297,17 +297,17 @@ static int rejections(void)
     const Snapshot before = snapshot(&f);
     /* x0 and x2 in an equality row, x1 in Q, x3 with a cost. */
     for (int32_t j = 0; j < 4; ++j)
-        CHECK(pf_project(f.ws, j, ANY, ANY, ANY) == PF_REJECTED &&
+        CHECK(sp_project(f.ws, j, ANY, ANY, ANY) == SP_REJECTED &&
               unchanged(&f, before));
-    CHECK(pf_project(f.ws, -1, ANY, ANY, ANY) == PF_REJECTED);
-    CHECK(pf_project(f.ws, 4, ANY, ANY, ANY) == PF_REJECTED);
+    CHECK(sp_project(f.ws, -1, ANY, ANY, ANY) == SP_REJECTED);
+    CHECK(sp_project(f.ws, 4, ANY, ANY, ANY) == SP_REJECTED);
     /* A cost within nm.zero counts as zero; a negative row limit refuses. x3 bounds
      * itself on one side only: its row goes, and no row comes. */
     f.ws->c[3] = 1e-14;
-    CHECK(pf_project(f.ws, 3, ANY, -1, ANY) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_project(f.ws, 3, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(f.ws->live_rows == 1 && f.ws->m == 2 && !pf_ws_col_live(f.ws, 3));
-    CHECK(pf_project(f.ws, 3, ANY, ANY, ANY) == PF_REJECTED); /* removed */
+    CHECK(sp_project(f.ws, 3, ANY, -1, ANY) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_project(f.ws, 3, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(f.ws->live_rows == 1 && f.ws->m == 2 && !sp_ws_col_live(f.ws, 3));
+    CHECK(sp_project(f.ws, 3, ANY, ANY, ANY) == SP_REJECTED); /* removed */
     close_fixture(&f);
     return 0;
 }
@@ -322,9 +322,9 @@ static int farkas(void)
     const double cl[] = {1, 1, -INFINITY}, cu[] = {2, 2, INFINITY}, c[] = {0, 0, 0};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_project(f.ws, 2, 0, 0, 1) == PF_OK);
+    CHECK(sp_project(f.ws, 2, 0, 0, 1) == SP_OK);
     const double y[] = {1}, z[] = {-1, -1};
-    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == SP_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5 && f.y[0] == 1.0 && f.y[1] == 1.0);
     close_fixture(&f);
@@ -343,10 +343,10 @@ static int ray(void)
     const double c[] = {-1, 0, 0};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_project(f.ws, 2, 0, 0, 1) == PF_OK);
+    CHECK(sp_project(f.ws, 2, 0, 0, 1) == SP_OK);
     const double d[] = {1, 1};
     double slope;
-    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == PF_OK && f.x[2] == 1.0);
+    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == SP_OK && f.x[2] == 1.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     return 0;
@@ -363,9 +363,9 @@ static int chained(void)
     const double cu[] = {9, 9, 9, INFINITY, INFINITY}, c[] = {-1, -2, 0, 0, 0};
     test_problem(&f.t, 3, 5, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_project(f.ws, 3, 0, 0, 1) == PF_OK); /* row 3: x0 + x4 <= 2 */
-    CHECK(pf_project(f.ws, 4, 0, 0, 1) == PF_OK); /* row 4: x0 + x1 <= 3 */
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1 && pf_ws_row_live(f.ws, 4));
+    CHECK(sp_project(f.ws, 3, 0, 0, 1) == SP_OK); /* row 3: x0 + x4 <= 2 */
+    CHECK(sp_project(f.ws, 4, 0, 0, 1) == SP_OK); /* row 4: x0 + x1 <= 3 */
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 1 && sp_ws_row_live(f.ws, 4));
     /* Reduced: x0 + x1 <= 3 over [0, 9]^3 (x2 empty): x = (0, 3, 0), y = 2. */
     const double x[] = {0, 3, 0}, y[] = {2}, z[] = {-1, 0, 0};
     CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
@@ -471,11 +471,11 @@ static int planted_case(uint64_t seed, double noise, double *ratio)
     const int32_t m = 6, n = 6;
     planted_problem(&f, &seed, m, n, xs);
     CHECK(open_fixture(&f) == 0);
-    const PfStatus projected = pf_project(f.ws, n - 1, ANY, ANY, ANY);
-    CHECK(projected == PF_OK && pf_ws_check(f.ws));
-    PfModel reduced;
+    const SpStatus projected = sp_project(f.ws, n - 1, ANY, ANY, ANY);
+    CHECK(projected == SP_OK && sp_ws_check(f.ws));
+    SpModel reduced;
     int32_t *col_of, *row_of;
-    CHECK(pf_ws_emit(f.ws, &reduced, &col_of, &row_of) == PF_OK);
+    CHECK(sp_ws_emit(f.ws, &reduced, &col_of, &row_of) == SP_OK);
     double x[T_MAX], y[ROWS] = {0}, z[T_MAX] = {0};
     for (int32_t k = 0; k < reduced.n; ++k) x[k] = xs[col_of[k]];
     for (int32_t r = 0; r < reduced.m; ++r)
@@ -506,18 +506,18 @@ static int planted_case(uint64_t seed, double noise, double *ratio)
     /* Recovery derives z from stationarity, which turns the stationarity error of
      * a perturbed point into normals; the reduced point is audited the same way. */
     double zd[T_MAX];
-    pf_derive_z(&reduced, SPRUCE_PRIMAL_DUAL, x, y, NULL, zd);
+    sp_derive_z(&reduced, SPRUCE_PRIMAL_DUAL, x, y, NULL, zd);
     SpruceProblem view;
     SpruceCone cones[1];
-    pf_model_view(&reduced, &view, cones);
+    sp_model_view(&reduced, &view, cones);
     const SpruceResiduals before = audit(&view, x, y, zd);
-    pf_model_free(&reduced);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
-    CHECK(replay(&f, SPRUCE_PRIMAL_DUAL, x, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_PRIMAL_DUAL, x, y, z) == SP_OK);
     const SpruceResiduals after = audit(&f.t.p, f.x, f.y, f.z);
     *ratio = noise > 0.0 ? worst(&after) / fmax(worst(&before), 1e-300) : 0.0;
-    if (getenv("PF_TEST_VERBOSE"))
+    if (getenv("SP_TEST_VERBOSE"))
         printf("  seed %llu noise %g: before %.3g (p %.3g d %.3g c %.3g) after %.3g "
                "(p %.3g d %.3g k %.3g c %.3g)\n",
                (unsigned long long) seed, noise, worst(&before),
@@ -547,23 +547,23 @@ static int planted(void)
 
 /* ---- The rule's screening ----------------------------------------------- */
 
-extern const PfRule pf_rule_projection;
+extern const SpRule sp_rule_projection;
 
 /* The columns the rule proposes on its first run, in order, under a preset. */
 static int64_t proposed(Fixture *f, SprucePreset preset, int32_t *cols)
 {
-    PfOptions options;
-    pf_options_preset(&options, preset);
+    SpOptions options;
+    sp_options_preset(&options, preset);
     int32_t rows[T_MAX], all[T_MAX];
     int64_t n_rows = 0, n_cols = 0, count = 0;
     for (int32_t i = 0; i < f->ws->m; ++i) rows[n_rows++] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all[n_cols++] = j;
-    PfPlans plans = {0};
-    const PfContext ctx = {f->ws, &options, rows, all, n_rows, n_cols, &plans};
-    pf_rule_projection.find(&ctx);
+    SpPlans plans = {0};
+    const SpContext ctx = {f->ws, &options, rows, all, n_rows, n_cols, &plans};
+    sp_rule_projection.find(&ctx);
     for (int64_t s = 0; s < plans.n_steps; ++s)
-        if (plans.steps[s].kind == PF_STEP_PROJECT) cols[count++] = plans.steps[s].a;
-    pf_plans_free(&plans);
+        if (plans.steps[s].kind == SP_STEP_PROJECT) cols[count++] = plans.steps[s].a;
+    sp_plans_free(&plans);
     return count;
 }
 
@@ -600,7 +600,7 @@ static int rule_screen(void)
     CHECK(proposed(&f, SPRUCE_PRESET_FIRST_ORDER, cols) == 2 && cols[0] == 10 &&
           cols[1] == 11);
     /* x9 is left out by the screen only: the primitive rejects it on its count. */
-    CHECK(pf_project(f.ws, 9, 0, ANY, ANY) == PF_REJECTED);
+    CHECK(sp_project(f.ws, 9, 0, ANY, ANY) == SP_REJECTED);
     close_fixture(&f);
     return 0;
 }

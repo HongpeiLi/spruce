@@ -14,7 +14,7 @@ practical companion. The trivial rules (`src/rules/lp/trivial.c`) and the primit
 | | Rule | Primitive |
 |---|---|---|
 | reads the workspace | yes | yes |
-| writes the workspace | never | only through `pf_ws_*` maintenance functions |
+| writes the workspace | never | only through `sp_ws_*` maintenance functions |
 | decides what to reduce | yes | no |
 | checks validity | may, to avoid useless plans | always, against the current workspace |
 | writes the tape | no | yes, one record per call |
@@ -26,26 +26,26 @@ the careful reasoning and the round-trip tests.
 ## A rule
 
 ```c
-static bool enabled(const PfOptions *o) { return o->rule_example != 0.0; }
+static bool enabled(const SpOptions *o) { return o->rule_example != 0.0; }
 
-static void find(const PfContext *ctx)
+static void find(const SpContext *ctx)
 {
-    const PfWorkspace *ws = ctx->ws;
+    const SpWorkspace *ws = ctx->ws;
     for (int64_t k = 0; k < ctx->n_rows; ++k)
     {
         const int32_t i = ctx->rows[k];
-        if (!pf_ws_row_live(ws, i))   /* candidates may have been removed since */
+        if (!sp_ws_row_live(ws, i))   /* candidates may have been removed since */
             continue;
         ...
-        pf_plan_begin(ctx->plans);    /* steps up to pf_plan_end form one plan */
-        pf_plan_bound(ctx->plans, j, PF_UPPER, value, i);
-        pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, NULL);
-        pf_plan_end(ctx->plans);
+        sp_plan_begin(ctx->plans);    /* steps up to sp_plan_end form one plan */
+        sp_plan_bound(ctx->plans, j, SP_UPPER, value, i);
+        sp_plan_drop_row(ctx->plans, i, SP_DROP_REDUNDANT, NULL);
+        sp_plan_end(ctx->plans);
     }
 }
 
-const PfRule pf_rule_example = {"example", PF_MEDIUM,
-                                PF_CHANGE(PF_ROW_ACTIVITY) | PF_CHANGE(PF_ROW_SIDES),
+const SpRule sp_rule_example = {"example", SP_MEDIUM,
+                                SP_CHANGE(SP_ROW_ACTIVITY) | SP_CHANGE(SP_ROW_SIDES),
                                 enabled, find};
 ```
 
@@ -56,31 +56,31 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
   of column change. Watch exactly what can create a new opportunity for the rule, and
   nothing else: each watched kind makes lines pending for it.
 - **Read-only.** `ctx->ws` is `const`. Use the reading functions of `core/workspace.h`
-  (`pf_ws_row_len`, `pf_matrix_cols(&ws->A, i)`, `pf_ws_coef(ws, i, j)`,
-  `pf_ws_min_activity_without`, tags, locks, …).
+  (`sp_ws_row_len`, `sp_matrix_cols(&ws->A, i)`, `sp_ws_coef(ws, i, j)`,
+  `sp_ws_min_activity_without`, tags, locks, …).
 - **Unsorted lines.** Rows and columns hold their entries in no particular order, an
   order that depends on the operations so far. Iterate a line through
-  `pf_matrix_cols` and `pf_matrix_vals`, find one coefficient with `pf_ws_coef`, and
-  compare two lines through a position map (`pf_matrix_multiple`). Where a choice
+  `sp_matrix_cols` and `sp_matrix_vals`, find one coefficient with `sp_ws_coef`, and
+  compare two lines through a position map (`sp_matrix_multiple`). Where a choice
   between entries could fall to their order, break the tie by index (the lowest
   column or row), so that the result depends on the problem, not on its history.
 - **Plans.** One helper per primitive (`schedule/plan.h`). The committer applies the steps
   of a plan in order and stops the plan at the first rejected step. Order the steps so that
   each makes the next one valid (the bound before the drop of a singleton row). A proof of
-  variable length, such as the rows and weights of a combination (`PfCombination`), is
+  variable length, such as the rows and weights of a combination (`SpCombination`), is
   copied by its helper into the payload of the plans, so the rule may reuse its arrays.
 - **Scope.** Rules that argue from costs (dual fixing, `fix_at_infinity`, the singleton
   columns whose cost settles a side) or merge columns act only on columns where
-  `pf_col_linear(tag)` holds (not in a cone, `Q`, `R` or `G`): their gradient is their
+  `sp_col_linear(tag)` holds (not in a cone, `Q`, `R` or `G`): their gradient is their
   cost. Rules that substitute a column through an equality take the columns where
-  `pf_col_substitutable(tag)` holds (not in a direct cone): the substitution rewrites the
+  `sp_col_substitutable(tag)` holds (not in a direct cone): the substitution rewrites the
   quadratic terms, and the fill limit of the plan, zero for every rule so far, keeps it
   from growing the problem (design §8). Rules that only tighten or relax bounds act on
   every column outside a direct cone: a bound the rows imply holds whatever the
   objective, and the inverse of `bound` moves a multiplier between the bound and its
   proof row without touching `x`.
 - **Infeasibility and unboundedness** are proved by primitives and proof steps (a bound
-  crossing the other bound, `pf_plan_infeasible_row`, `pf_plan_unbounded_column`, an empty
+  crossing the other bound, `sp_plan_infeasible_row`, `sp_plan_unbounded_column`, an empty
   column with an improving infinite bound); a rule proposes the step that exposes them.
 - **Cost.** TRIVIAL and FAST rules do work proportional to their candidates, not to
   the problem: they run to a fixed point, over and over. MEDIUM rules may scan the
@@ -89,10 +89,10 @@ const PfRule pf_rule_example = {"example", PF_MEDIUM,
   still skips a run without candidates, which has nothing new to find, and acts only
   on what changed: parallel rows propose only the groups that hold a candidate. What a
   later run would compute again for unchanged lines belongs in the rule's state
-  (`PfRuleState`): parallel rows keep their hashes there and rehash only the rows
+  (`SpRuleState`): parallel rows keep their hashes there and rehash only the rows
   that changed.
 - **Memory.** A rule that cannot allocate its scratch memory sets `ctx->plans->failed`
-  and returns; the schedule then stops with `PF_NO_MEMORY`.
+  and returns; the schedule then stops with `SP_NO_MEMORY`.
 
 Register a new rule in `src/rules/registry.c` (the order within a level is the run order)
 and give it an option in `src/options/options.def`.
@@ -104,22 +104,22 @@ One file, three parts:
 1. **Precondition.** Check everything that makes the transformation an equivalence, with
    the workspace as it is now: liveness, the proof (activity of the proof row, proportional
    rows, a column's locks and cost), numerical safety (pivot size, growth). Return
-   `PF_REJECTED` without touching anything when it fails, `PF_INFEASIBLE` or `PF_UNBOUNDED`
+   `SP_REJECTED` without touching anything when it fails, `SP_INFEASIBLE` or `SP_UNBOUNDED`
    when the check proves one of them.
-2. **Record, then apply.** Write the record (`pf_tape_begin`, `pf_tape_push(idx, val)`,
-   `pf_tape_end`) with everything the inverse will need — data as it is *before* the change,
+2. **Record, then apply.** Write the record (`sp_tape_begin`, `sp_tape_push(idx, val)`,
+   `sp_tape_end`) with everything the inverse will need — data as it is *before* the change,
    such as the column of a fixed variable. A row the primitive leaves unchanged, such as
-   the row of a proof, is not copied: `pf_snapshot_row` gives the number of a snapshot of
+   the row of a proof, is not copied: `sp_snapshot_row` gives the number of a snapshot of
    it, which every record that needs the row while it is unchanged shares (design §7),
-   and the inverse reads it with `pf_record_line`. Then change the workspace
-   only through the maintenance functions (design §6.5: `pf_ws_set_bounds`,
-   `pf_ws_set_sides`, `pf_ws_shift_sides`, `pf_ws_add_cost`, `pf_ws_set_coef`,
-   `pf_ws_combine_rows`, `pf_ws_remove_col`, `pf_ws_remove_row`), which change one line
+   and the inverse reads it with `sp_record_line`. Then change the workspace
+   only through the maintenance functions (design §6.5: `sp_ws_set_bounds`,
+   `sp_ws_set_sides`, `sp_ws_shift_sides`, `sp_ws_add_cost`, `sp_ws_set_coef`,
+   `sp_ws_combine_rows`, `sp_ws_remove_col`, `sp_ws_remove_row`), which change one line
    in one pass, keep A and A', activities and locks consistent and report every change
    to the subscribers. Document the record layout at the top of the file.
-3. **Inverse.** `PfRecordOps` with the undo functions and the capabilities. Recovery
+3. **Inverse.** `SpRecordOps` with the undo functions and the capabilities. Recovery
    replays records last to first on a point in the workspace's index space
-   (`PfRecoverState`: `x`, `z` over columns, `y` over rows):
+   (`SpRecoverState`: `x`, `z` over columns, `y` over rows):
    - `primal`: restore the eliminated values of `x`;
    - `dual`: restore `y` (and the `z` entries later records need); the returned `z` is
      recomputed at the end from stationarity on the original problem, so a dual undo only
@@ -135,8 +135,8 @@ side of row i and `≥ 0` at its upper side, the same for `z_j` and the bounds o
 
 ## Numerics
 
-All tolerance decisions use `core/numerics.h`: `pf_le`, `pf_eq`, `pf_improves_lower`,
-`pf_combine` (cancellation to zero), `pf_proportional`. Never compare a computed value with
+All tolerance decisions use `core/numerics.h`: `sp_le`, `sp_eq`, `sp_improves_lower`,
+`sp_combine` (cancellation to zero), `sp_proportional`. Never compare a computed value with
 `== 0.0`; exact comparisons are for structural facts (an absent entry, a bound copied as
 is).
 
@@ -147,14 +147,14 @@ is).
   problem by hand, recover, and check the KKT conditions of the original with `test_kkt`.
   Do the same for Farkas certificates and rays where the primitive claims them.
 - **Rejections**: every precondition that can fail, with the workspace unchanged
-  (`pf_ws_check`, tape length).
+  (`sp_ws_check`, tape length).
 - **Rules**: a problem where the rule must act and one where it must not; through the public
   interface where possible (`tests/test_presolve.c`).
 
 ## Conventions
 
 C11; `.clang-format` in the repository root; every file starts with the copyright and SPDX
-lines; internal names `pf_*`/`Pf*`; files below about 800 lines, functions below about 80;
+lines; internal names `sp_*`/`Sp*`; files below about 800 lines, functions below about 80;
 comments say why. Build and test with warnings as errors and the sanitizers:
 
 ```sh

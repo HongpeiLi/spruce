@@ -41,16 +41,16 @@
 /* ---- Forward ------------------------------------------------------------ */
 
 /* Column `drop` is `scale` times column `keep` in A. */
-static bool columns_parallel(const PfWorkspace *ws, int32_t keep, int32_t drop,
+static bool columns_parallel(const SpWorkspace *ws, int32_t keep, int32_t drop,
                              double scale)
 {
-    return pf_matrix_multiple(&ws->AT, drop, keep, scale, ws->scatter, &ws->nm);
+    return sp_matrix_multiple(&ws->AT, drop, keep, scale, ws->scatter, &ws->nm);
 }
 
 /* A box the inverse can split: nonempty, infinite only at the ends that may be. */
 static bool box_valid(double lo, double hi)
 {
-    return lo <= hi && lo < PF_INF && hi > -PF_INF;
+    return lo <= hi && lo < SP_INF && hi > -SP_INF;
 }
 
 /* The box of s x for x in [lo, hi]. */
@@ -60,58 +60,58 @@ static void scaled_box(double s, double lo, double hi, double *slo, double *shi)
     *shi = s > 0.0 ? s * hi : s * lo;
 }
 
-static PfStatus check(const PfWorkspace *ws, int32_t keep, int32_t drop,
+static SpStatus check(const SpWorkspace *ws, int32_t keep, int32_t drop,
                       double scale, double *lo, double *hi)
 {
     if (keep < 0 || keep >= ws->n || drop < 0 || drop >= ws->n || keep == drop ||
-        !pf_ws_col_live(ws, keep) || !pf_ws_col_live(ws, drop) ||
-        !pf_col_linear(ws->col_tag[keep]) || !pf_col_linear(ws->col_tag[drop]) ||
-        scale == 0.0 || !pf_finite(scale))
-        return PF_REJECTED;
+        !sp_ws_col_live(ws, keep) || !sp_ws_col_live(ws, drop) ||
+        !sp_col_linear(ws->col_tag[keep]) || !sp_col_linear(ws->col_tag[drop]) ||
+        scale == 0.0 || !sp_finite(scale))
+        return SP_REJECTED;
     if (!columns_parallel(ws, keep, drop, scale) ||
-        !pf_proportional(ws->c[drop], scale, ws->c[keep], &ws->nm))
-        return PF_REJECTED;
+        !sp_proportional(ws->c[drop], scale, ws->c[keep], &ws->nm))
+        return SP_REJECTED;
     const double lk = ws->col_lo[keep], uk = ws->col_hi[keep];
     const double ld = ws->col_lo[drop], ud = ws->col_hi[drop];
-    if (!box_valid(lk, uk) || !box_valid(ld, ud)) return PF_REJECTED;
+    if (!box_valid(lk, uk) || !box_valid(ld, ud)) return SP_REJECTED;
     double lw, uw;
     scaled_box(scale, ld, ud, &lw, &uw);
     *lo = lk + lw;
     *hi = uk + uw;
     /* Finite bounds whose sum overflows would relax the problem. */
-    const bool lo_finite = pf_finite(lk) && pf_finite(scale > 0.0 ? ld : ud);
-    const bool hi_finite = pf_finite(uk) && pf_finite(scale > 0.0 ? ud : ld);
-    return lo_finite == pf_finite(*lo) && hi_finite == pf_finite(*hi) ? PF_OK
-                                                                      : PF_REJECTED;
+    const bool lo_finite = sp_finite(lk) && sp_finite(scale > 0.0 ? ld : ud);
+    const bool hi_finite = sp_finite(uk) && sp_finite(scale > 0.0 ? ud : ld);
+    return lo_finite == sp_finite(*lo) && hi_finite == sp_finite(*hi) ? SP_OK
+                                                                      : SP_REJECTED;
 }
 
-static void record(PfWorkspace *ws, int32_t keep, int32_t drop, double scale)
+static void record(SpWorkspace *ws, int32_t keep, int32_t drop, double scale)
 {
-    PfTape *tape = ws->tape;
-    const PfColTag tk = ws->col_tag[keep], td = ws->col_tag[drop];
-    pf_tape_begin(tape, PF_REC_MERGE);
-    pf_tape_push(tape, keep, scale);
-    pf_tape_push(tape, drop, 0.0);
-    pf_tape_push(tape, pf_col_lower_usable(tk), ws->col_lo[keep]);
-    pf_tape_push(tape, pf_col_upper_usable(tk), ws->col_hi[keep]);
-    pf_tape_push(tape, pf_col_lower_usable(td), ws->col_lo[drop]);
-    pf_tape_push(tape, pf_col_upper_usable(td), ws->col_hi[drop]);
-    pf_tape_end(tape);
+    SpTape *tape = ws->tape;
+    const SpColTag tk = ws->col_tag[keep], td = ws->col_tag[drop];
+    sp_tape_begin(tape, SP_REC_MERGE);
+    sp_tape_push(tape, keep, scale);
+    sp_tape_push(tape, drop, 0.0);
+    sp_tape_push(tape, sp_col_lower_usable(tk), ws->col_lo[keep]);
+    sp_tape_push(tape, sp_col_upper_usable(tk), ws->col_hi[keep]);
+    sp_tape_push(tape, sp_col_lower_usable(td), ws->col_lo[drop]);
+    sp_tape_push(tape, sp_col_upper_usable(td), ws->col_hi[drop]);
+    sp_tape_end(tape);
 }
 
-PfStatus pf_merge(PfWorkspace *ws, int32_t keep, int32_t drop, double scale)
+SpStatus sp_merge(SpWorkspace *ws, int32_t keep, int32_t drop, double scale)
 {
     double lo, hi;
-    const PfStatus status = check(ws, keep, drop, scale, &lo, &hi);
-    if (status != PF_OK) return status;
+    const SpStatus status = check(ws, keep, drop, scale, &lo, &hi);
+    if (status != SP_OK) return status;
     record(ws, keep, drop, scale);
     /* The cost of keep already prices the combination: c_drop = scale * c_keep. A
      * bound whose value stays is kept as it is (a sum may turn -0 into +0). */
     const double lk = ws->col_lo[keep], uk = ws->col_hi[keep];
     if (lo != lk || hi != uk)
-        pf_ws_set_bounds(ws, keep, lo != lk ? lo : lk, hi != uk ? hi : uk);
-    pf_ws_remove_col(ws, drop, PF_COL_SUBSTITUTED);
-    return PF_OK;
+        sp_ws_set_bounds(ws, keep, lo != lk ? lo : lk, hi != uk ? hi : uk);
+    sp_ws_remove_col(ws, drop, SP_COL_SUBSTITUTED);
+    return SP_OK;
 }
 
 /* ---- Inverse ------------------------------------------------------------ */
@@ -129,7 +129,7 @@ typedef struct
     Box k, d; /* the boxes of x_keep and x_drop before the merge */
 } MergeRecord;
 
-static MergeRecord decode(const PfRecord *r)
+static MergeRecord decode(const SpRecord *r)
 {
     MergeRecord m;
     m.keep = r->idx[0];
@@ -177,13 +177,13 @@ static double preference(const MergeRecord *m, const Box *w, double v,
 static void split(const MergeRecord *m, const Box *w, double v, double prefer,
                   double *x)
 {
-    const double lo = pf_max(m->k.lo, v - w->hi), hi = pf_min(m->k.hi, v - w->lo);
-    const double xk = pf_min(pf_max(prefer, lo), hi);
+    const double lo = sp_max(m->k.lo, v - w->hi), hi = sp_min(m->k.hi, v - w->lo);
+    const double xk = sp_min(sp_max(prefer, lo), hi);
     x[m->keep] = xk;
     x[m->drop] = (v - xk) / m->scale;
 }
 
-static void undo_primal(const PfRecord *record, PfRecoverState *s)
+static void undo_primal(const SpRecord *record, SpRecoverState *s)
 {
     const MergeRecord m = decode(record);
     const Box w = scaled_drop(&m);
@@ -194,33 +194,33 @@ static void undo_primal(const PfRecord *record, PfRecoverState *s)
     if (s->kind == SPRUCE_PRIMAL_DUAL)
     {
         const double z = s->z[m.keep];
-        if (z > 0.0 && pf_finite(m.k.hi))
+        if (z > 0.0 && sp_finite(m.k.hi))
             prefer = m.k.hi;
-        else if (z < 0.0 && pf_finite(m.k.lo))
+        else if (z < 0.0 && sp_finite(m.k.lo))
             prefer = m.k.lo;
     }
     split(&m, &w, v, prefer, s->x);
 }
 
 /* z_keep = z and z_drop = scale * z, for the dual and for Farkas certificates. */
-static void undo_multiplier(const PfRecord *record, PfRecoverState *s)
+static void undo_multiplier(const SpRecord *record, SpRecoverState *s)
 {
     const MergeRecord m = decode(record);
     s->z[m.drop] = m.scale * s->z[m.keep];
 }
 
-static void undo_ray(const PfRecord *record, PfRecoverState *s)
+static void undo_ray(const SpRecord *record, SpRecoverState *s)
 {
     const MergeRecord m = decode(record);
     const double d = s->x[m.keep], dd = d / m.scale;
-    const bool keep_recedes = d > 0.0 ? !pf_finite(m.k.hi) : !pf_finite(m.k.lo);
-    const bool drop_recedes = dd > 0.0 ? !pf_finite(m.d.hi) : !pf_finite(m.d.lo);
+    const bool keep_recedes = d > 0.0 ? !sp_finite(m.k.hi) : !sp_finite(m.k.lo);
+    const bool drop_recedes = dd > 0.0 ? !sp_finite(m.d.hi) : !sp_finite(m.d.lo);
     const bool to_drop = !keep_recedes && drop_recedes;
     s->x[m.keep] = to_drop ? 0.0 : d;
     s->x[m.drop] = to_drop ? dd : 0.0;
 }
 
-const PfRecordOps pf_merge_ops = {
-    "merge",         PF_CAN_PRIMAL | PF_CAN_DUAL | PF_CAN_FARKAS | PF_CAN_RAY,
+const SpRecordOps sp_merge_ops = {
+    "merge",         SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
     undo_primal,     undo_multiplier,
     undo_multiplier, undo_ray};
