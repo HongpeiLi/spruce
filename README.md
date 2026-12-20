@@ -9,22 +9,50 @@ SPDX-License-Identifier: Apache-2.0
 
 # Spruce
 
-A presolver for linear, quadratic and conic optimization problems, written in C11 with no
+Spruce is a presolver for linear, quadratic and conic optimization problems. It reduces
+a problem before it reaches a solver, removing redundant rows and columns, tightening
+bounds, eliminating variables and restricting cones to the faces their constraints
+expose, and maps the solver's solution, or its certificate of infeasibility or
+unboundedness, back to the original problem. Spruce is written in C11 and has no
 dependencies.
 
-Spruce, formerly PreFOS 2, is a rewrite of PreFOS. [docs/design.md](docs/design.md)
-describes the design: one mutable problem changed only by a small set of primitive
-transformations, each carrying its own inverse; rules that discover reductions without
-writing; a schedule in the style of PSLP; and a recovery engine that replays the inverses.
-The previous implementation, PreFOS, lives on `main`.
+## Problem class
 
-## Status
+```text
+minimize    ½ xᵀQx + ½ (Rx)ᵀD(Rx) + cᵀx + c₀
+subject to  ℓ_A ≤ Ax ≤ u_A
+            ℓ_x ≤  x ≤ u_x
+            x_k ∈ K_k              for each direct cone k
+            Gx + h ∈ K_G           affine cones
+```
 
-Milestone M0 (foundation) is in place: workspace, primitives `fix`, `bound`, `side` and
-`drop_row`, the tape and recovery, the schedule with the trivial rules, options and the
-public interface. Milestone M1 (all LP rules) is next.
+The cones are the nonnegative orthant, the second-order and rotated second-order cones,
+the positive semidefinite cone, and the exponential and power cones. Linear, quadratic,
+second-order cone and semidefinite programs are special cases.
 
-## Build
+## Features
+
+- **Reductions.** Fixed, empty and singleton rows and columns; doubleton equations; dual
+  fixing; bound propagation; redundant rows; parallel rows and columns; elimination of
+  variables through equality rows, with controlled fill, and of blocks of columns that
+  reduce the problem only together; Fourier–Motzkin projection; removal of linearly
+  dependent equality rows. For cones: restriction to the faces exposed by forcing rows,
+  sections, splitting of semidefinite cones into blocks, and reduction of affine cone rows
+  that vanish identically.
+- **Recovery.** Every reduction is recorded with its inverse. Spruce maps primal and
+  primal–dual solutions of the reduced problem back to the original problem, together
+  with Farkas certificates of infeasibility and recession directions that certify
+  unboundedness. Where a cone was restricted to a proper face, recovery returns either
+  standard multipliers or normals to the face.
+- **Presets.** `SPRUCE_PRESET_IPM` and `SPRUCE_PRESET_FIRST_ORDER` tune the reductions to
+  interior-point and first-order solvers.
+- **Threads.** Large problems are presolved on a pool of threads. The results are
+  identical, bit for bit, for any number of threads.
+- **Verification.** `spruce_evaluate` measures the residuals of a primal–dual point, a
+  Farkas certificate or a ray on any problem, so that recovered points can be checked
+  against the original problem.
+
+## Building
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -32,6 +60,143 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-## License
+| CMake option | Default | Meaning |
+|---|---|---|
+| `BUILD_SHARED_LIBS` | `ON` | build `libspruce` as a shared library |
+| `SPRUCE_THREADS` | `ON` (`OFF` on Windows) | build the thread pool on POSIX threads |
+| `SPRUCE_BUILD_TESTING` | `ON` | build the unit tests |
+| `SPRUCE_WARNINGS_AS_ERRORS` | `OFF` | treat compiler warnings as errors |
 
-Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+To use Spruce from another CMake project:
+
+```cmake
+add_subdirectory(spruce)
+target_link_libraries(my_app PRIVATE Spruce::spruce)
+```
+
+## Usage
+
+The interface is declared in [`include/spruce/spruce.h`](include/spruce/spruce.h). A
+problem is given in compressed sparse row form; `spruce_presolve` reduces it, and
+`spruce_recover` maps a point of the reduced problem back.
+
+```c
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "spruce/spruce.h"
+
+int main(void)
+{
+    /* minimize x0 + 2 x1 + 3 x2
+     * subject to x0 + x1 + x2 = 1,   x0 - x2 >= -1,   0 <= x <= 10 */
+    const int64_t row_start[] = {0, 3, 5};
+    const int32_t col[] = {0, 1, 2, 0, 2};
+    const double val[] = {1, 1, 1, 1, -1};
+    const double row_lower[] = {1, -1}, row_upper[] = {1, INFINITY};
+    const double col_lower[] = {0, 0, 0}, col_upper[] = {10, 10, 10};
+    const double c[] = {1, 2, 3};
+
+    SpruceProblem problem = {0};
+    problem.n = 3;
+    problem.A = (SpruceSparse){2, 3, 5, row_start, col, val};
+    problem.row_lower = row_lower;
+    problem.row_upper = row_upper;
+    problem.col_lower = col_lower;
+    problem.col_upper = col_upper;
+    problem.c = c;
+
+    SpruceOptions *options = spruce_options_create(SPRUCE_PRESET_IPM);
+    SprucePresolver *presolver = NULL;
+    SpruceStatus status = spruce_create(&problem, options, &presolver);
+    spruce_options_free(options);
+    if (status == SPRUCE_OK) status = spruce_presolve(presolver);
+    if (status != SPRUCE_OK)
+    {
+        fprintf(stderr, "spruce: %s\n", spruce_status_string(status));
+        spruce_free(presolver);
+        return 1;
+    }
+
+    const SpruceProblem *reduced = spruce_reduced(presolver);
+    printf("reduced: %d rows, %d columns\n", reduced->A.rows, reduced->n);
+
+    /* Pass the reduced problem to a solver and recover its solution. This one has
+     * no rows or columns left: the presolve solved it outright, and the solution
+     * of the reduced problem is empty. */
+    double *rx = calloc((size_t) reduced->n + 1, sizeof(double));
+    double *ry = calloc((size_t) reduced->A.rows + 1, sizeof(double));
+    double *rz = calloc((size_t) reduced->n + 1, sizeof(double));
+    double x[3], y[2], z[3];
+    const SpruceRequest request = {.kind = SPRUCE_PRIMAL_DUAL, .tolerance = 1e-8};
+    const SprucePointView reduced_point = {rx, ry, rz, NULL};
+    SprucePoint point = {x, y, z, NULL};
+    status = spruce_recover(presolver, &request, &reduced_point, &point);
+    if (status == SPRUCE_OK)
+        printf("x = (%g, %g, %g), y = (%g, %g)\n", x[0], x[1], x[2], y[0], y[1]);
+
+    free(rx);
+    free(ry);
+    free(rz);
+    spruce_free(presolver);
+    return status == SPRUCE_OK ? 0 : 1;
+}
+```
+
+This prints
+
+```text
+reduced: 0 rows, 0 columns
+x = (1, 0, 0), y = (-1, 0)
+```
+
+Duals follow the convention ∇f(x) + Aᵀy + z + Gᵀz_G = 0, with y a normal to the row
+interval at Ax and z a normal to the bounds at x; the header states it in full.
+
+## Options
+
+Options are set by name with `spruce_options_set` on top of a preset.
+
+| Option | IPM | First order | Meaning |
+|---|---|---|---|
+| `feasibility_tolerance` | 1e-7 | 1e-6 | relative tolerance of bound and side comparisons |
+| `time_limit` | ∞ | ∞ | wall-clock limit of `spruce_presolve`, in seconds |
+| `threads` | 0 | 0 | threads of the pool; 0 chooses automatically, 1 runs serially |
+| `parallel_min_nonzeros` | 2e6 | 2e6 | problem size below which the presolve runs on one thread |
+| `expose_new_bounds` | 0 | 1 | let propagation give an infinite bound a finite value |
+| `remove_dependent_rows` | 1 | 0 | remove linearly dependent equality rows |
+| `relax_bounds` | 1 | 0 | remove bounds that the rows imply |
+| `hessian_growth` | 400 | 64 | growth of the Hessian's entries a substitution may cause |
+| `elimination_fill` | 8 | 0 | nonzeros an elimination may add per entry of the row it removes |
+| `projection_rows` | 0 | 1 | rows a projection may add per row it removes |
+| `proper_faces` | 1 | 1 | restrict cones to proper faces |
+| `verbose` | 0 | 0 | 0 quiet, 1 summary, 2 every round |
+
+Each reduction can be switched off with its `rule_*` option, for example
+`rule_parallel_rows`. [`src/options/options.def`](src/options/options.def) lists every
+option.
+
+## Documentation
+
+[`docs/design.md`](docs/design.md) describes the design: one problem changed only through
+a small set of primitive transformations, each recording its inverse; rules that propose
+reductions without changing the problem; a schedule driven by the changes each rule
+subscribes to; and a recovery engine that replays the inverses.
+
+## Testing
+
+`ctest` runs the unit tests of the library. [`tests/python`](tests/python) contains a
+harness that presolves collections of linear, quadratic and conic problems, solves the
+reduced problems and audits the recovered solutions against the original problems.
+
+## Acknowledgements
+
+The design of Spruce draws on [PSLP](https://github.com/dance858/PSLP), a presolver for
+linear programs by Daniel Cederberg and Stephen Boyd.
+
+## Citation and license
+
+If you use Spruce in your work, please cite it as described in
+[CITATION.cff](CITATION.cff). Spruce is licensed under the Apache License 2.0; see
+[LICENSE](LICENSE) and [NOTICE](NOTICE).
