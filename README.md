@@ -192,8 +192,8 @@ reduced problems and audits the recovered solutions against the original problem
 
 ## Acknowledgements
 
-The design of Spruce draws on [PSLP](https://github.com/dance858/PSLP), a presolver for
-linear programs by Daniel Cederberg and Stephen Boyd.
+Parts of Spruce draw on [PSLP](https://github.com/dance858/PSLP), a presolver for linear
+programs by Daniel Cederberg and Stephen Boyd.
 
 ## Citation and license
 

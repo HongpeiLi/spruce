@@ -1,8 +1,8 @@
 Spruce
 Copyright 2026 Hongpei Li
 
-The design of Spruce draws on PSLP, developed by Daniel Cederberg and
-Stephen Boyd:
+Parts of Spruce draw on PSLP, developed by Daniel Cederberg and Stephen
+Boyd:
 
     PSLP - A Lightweight C Presolver for Linear Programs
     Copyright 2025-2026 Daniel Cederberg
