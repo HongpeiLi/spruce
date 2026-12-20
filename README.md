@@ -177,13 +177,6 @@ Each reduction can be switched off with its `rule_*` option, for example
 `rule_parallel_rows`. [`src/options/options.def`](src/options/options.def) lists every
 option.
 
-## Documentation
-
-[`docs/design.md`](docs/design.md) describes the design: one problem changed only through
-a small set of primitive transformations, each recording its inverse; rules that propose
-reductions without changing the problem; a schedule driven by the changes each rule
-subscribes to; and a recovery engine that replays the inverses.
-
 ## Testing
 
 `ctest` runs the unit tests of the library. [`tests/python`](tests/python) contains a
