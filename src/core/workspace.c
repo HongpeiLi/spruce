@@ -515,8 +515,9 @@ static PfStatus emit_terms(const PfWorkspace *ws, const int32_t *col_map,
     return status;
 }
 
-/* The live columns and rows, renumbered in order, with their data; col_map takes a
- * removed column to -1. */
+/* The live columns and rows, renumbered in order, with their data, compacted in
+ * place in the vectors the workspace handed to `out`; col_map takes a removed
+ * column to -1. */
 static void renumber(const PfWorkspace *ws, PfModel *out, int32_t *col_map,
                      int32_t *cols, int32_t *rows)
 {
@@ -526,30 +527,33 @@ static void renumber(const PfWorkspace *ws, PfModel *out, int32_t *col_map,
         col_map[j] = pf_ws_col_live(ws, j) ? n : -1;
         if (col_map[j] < 0) continue;
         cols[n] = j;
-        out->col_lo[n] = ws->col_lo[j];
-        out->col_hi[n] = ws->col_hi[j];
-        out->c[n++] = ws->c[j];
+        out->col_lo[n] = out->col_lo[j];
+        out->col_hi[n] = out->col_hi[j];
+        out->c[n++] = out->c[j];
     }
     for (int32_t i = 0; i < ws->m; ++i)
     {
         if (!pf_ws_row_live(ws, i)) continue;
         rows[m] = i;
-        out->row_lo[m] = ws->row_lo[i];
-        out->row_hi[m++] = ws->row_hi[i];
+        out->row_lo[m] = out->row_lo[i];
+        out->row_hi[m++] = out->row_hi[i];
     }
     out->n = n;
     out->m = m;
 }
 
-/* The same on the workspace's pool: per part its live columns (rows), whose
- * number, put together in the order of the parts, gives each part where its first
- * goes; then each part writes its own. */
+/* The same on the workspace's pool. Per part its live columns (rows), whose number,
+ * put together in the order of the parts, gives each part where its first goes in
+ * the maps; each part then writes its maps and compacts its data to the front of
+ * its own range, and the parts' data move down to their places in the order of the
+ * parts, each into room the parts before it left (none when nothing was removed). */
 typedef struct
 {
     const PfWorkspace *ws;
     PfModel *out;
     int32_t *col_map, *cols, *rows;
-    int64_t live[PF_POOL_MOST_PARTS];
+    int64_t live[PF_POOL_MOST_PARTS];  /* per part: its live lines, then its place */
+    int64_t begin[PF_POOL_MOST_PARTS]; /* per part: the start of its range */
 } Renumber;
 
 static void count_live_cols(void *context, int64_t begin, int64_t end, int32_t part,
@@ -560,6 +564,7 @@ static void count_live_cols(void *context, int64_t begin, int64_t end, int32_t p
     int64_t live = 0;
     for (int64_t j = begin; j < end; ++j) live += pf_ws_col_live(r->ws, (int32_t) j);
     r->live[part] = live;
+    r->begin[part] = begin;
 }
 
 static void renumber_cols(void *context, int64_t begin, int64_t end, int32_t part,
@@ -568,16 +573,17 @@ static void renumber_cols(void *context, int64_t begin, int64_t end, int32_t par
     (void) worker;
     Renumber *r = context;
     const PfWorkspace *ws = r->ws;
-    int64_t n = r->live[part];
+    PfModel *out = r->out;
+    int64_t n = r->live[part], at = begin;
     for (int64_t k = begin; k < end; ++k)
     {
         const int32_t j = (int32_t) k;
         r->col_map[j] = pf_ws_col_live(ws, j) ? (int32_t) n : -1;
         if (r->col_map[j] < 0) continue;
-        r->cols[n] = j;
-        r->out->col_lo[n] = ws->col_lo[j];
-        r->out->col_hi[n] = ws->col_hi[j];
-        r->out->c[n++] = ws->c[j];
+        r->cols[n++] = j;
+        out->col_lo[at] = out->col_lo[j];
+        out->col_hi[at] = out->col_hi[j];
+        out->c[at++] = out->c[j];
     }
 }
 
@@ -589,6 +595,7 @@ static void count_live_rows(void *context, int64_t begin, int64_t end, int32_t p
     int64_t live = 0;
     for (int64_t i = begin; i < end; ++i) live += pf_ws_row_live(r->ws, (int32_t) i);
     r->live[part] = live;
+    r->begin[part] = begin;
 }
 
 static void renumber_rows(void *context, int64_t begin, int64_t end, int32_t part,
@@ -597,49 +604,67 @@ static void renumber_rows(void *context, int64_t begin, int64_t end, int32_t par
     (void) worker;
     Renumber *r = context;
     const PfWorkspace *ws = r->ws;
-    int64_t m = r->live[part];
+    PfModel *out = r->out;
+    int64_t m = r->live[part], at = begin;
     for (int64_t k = begin; k < end; ++k)
     {
         const int32_t i = (int32_t) k;
         if (!pf_ws_row_live(ws, i)) continue;
-        r->rows[m] = i;
-        r->out->row_lo[m] = ws->row_lo[i];
-        r->out->row_hi[m++] = ws->row_hi[i];
+        r->rows[m++] = i;
+        out->row_lo[at] = out->row_lo[i];
+        out->row_hi[at++] = out->row_hi[i];
+    }
+}
+
+/* Each part's data, compacted to the front of its range, down to its place: in the
+ * order of the parts, each place lies below its part's range and above the places
+ * of the parts before. `live` holds the places, `total` the lines kept. */
+static void move_down(double *const *vectors, int32_t count, const Renumber *r,
+                      int32_t parts, int64_t total)
+{
+    for (int32_t p = 0; p < parts; ++p)
+    {
+        const int64_t to = r->live[p],
+                      length = (p + 1 < parts ? r->live[p + 1] : total) - to;
+        if (to == r->begin[p] || length == 0) continue;
+        for (int32_t v = 0; v < count; ++v)
+            memmove(vectors[v] + to, vectors[v] + r->begin[p],
+                    (size_t) length * sizeof(double));
     }
 }
 
 static void renumber_on(const PfWorkspace *ws, PfModel *out, int32_t *col_map,
                         int32_t *cols, int32_t *rows)
 {
-    Renumber r = {ws, out, col_map, cols, rows, {0}};
+    Renumber r = {ws, out, col_map, cols, rows, {0}, {0}};
     PfRanges ranges;
     pf_pool_ranges(ws->pool, &ranges, ws->n, NULL, NULL, 0);
     pf_pool_for(ws->pool, &ranges, count_live_cols, &r);
     out->n = (int32_t) pf_pool_offsets(r.live, ranges.parts);
     pf_pool_for(ws->pool, &ranges, renumber_cols, &r);
+    double *const col_vectors[3] = {out->col_lo, out->col_hi, out->c};
+    move_down(col_vectors, 3, &r, ranges.parts, out->n);
     pf_pool_ranges(ws->pool, &ranges, ws->m, NULL, NULL, 0);
     pf_pool_for(ws->pool, &ranges, count_live_rows, &r);
     out->m = (int32_t) pf_pool_offsets(r.live, ranges.parts);
     pf_pool_for(ws->pool, &ranges, renumber_rows, &r);
+    double *const row_vectors[2] = {out->row_lo, out->row_hi};
+    move_down(row_vectors, 2, &r, ranges.parts, out->m);
 }
 
-PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *out, int32_t **col_of,
-                    int32_t **row_of)
+/* The emission, from the vectors in `out`, each a copy of the workspace's or the
+ * workspace's own, which the renumbering compacts in place, and the column map,
+ * which this frees. */
+static PfStatus emit_into(const PfWorkspace *ws, PfModel *out, int32_t *col_map,
+                          int32_t **col_of, int32_t **row_of)
 {
-    memset(out, 0, sizeof(*out));
     int32_t n = 0, m = 0;
     /* the renumbering writes them in full */
     PfPool *pool = ws->pool;
-    int32_t *col_map = state_vector(pool, ws->n, sizeof(int32_t), true);
     int32_t *cols = *col_of =
         state_vector(pool, ws->live_cols, sizeof(int32_t), true);
     int32_t *rows = *row_of =
         state_vector(pool, ws->live_rows, sizeof(int32_t), true);
-    out->col_lo = state_vector(pool, ws->live_cols, sizeof(double), true);
-    out->col_hi = state_vector(pool, ws->live_cols, sizeof(double), true);
-    out->c = state_vector(pool, ws->live_cols, sizeof(double), true);
-    out->row_lo = state_vector(pool, ws->live_rows, sizeof(double), true);
-    out->row_hi = state_vector(pool, ws->live_rows, sizeof(double), true);
     PfStatus status = PF_NO_MEMORY;
     if (!col_map || !cols || !rows || !out->col_lo || !out->col_hi || !out->c ||
         !out->row_lo || !out->row_hi)
@@ -669,6 +694,36 @@ done:
         *col_of = *row_of = NULL;
     }
     return status;
+}
+
+PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *out, int32_t **col_of,
+                    int32_t **row_of)
+{
+    memset(out, 0, sizeof(*out));
+    PfPool *pool = ws->pool;
+    out->col_lo = copy_doubles(ws->col_lo, ws->n, pool);
+    out->col_hi = copy_doubles(ws->col_hi, ws->n, pool);
+    out->c = copy_doubles(ws->c, ws->n, pool);
+    out->row_lo = copy_doubles(ws->row_lo, ws->m, pool);
+    out->row_hi = copy_doubles(ws->row_hi, ws->m, pool);
+    int32_t *col_map = state_vector(pool, ws->n, sizeof(int32_t), true);
+    return emit_into(ws, out, col_map, col_of, row_of);
+}
+
+PfStatus pf_ws_emit_taking(PfWorkspace *ws, PfModel *out, int32_t **col_of,
+                           int32_t **row_of)
+{
+    memset(out, 0, sizeof(*out));
+    out->col_lo = ws->col_lo;
+    out->col_hi = ws->col_hi;
+    out->c = ws->c;
+    out->row_lo = ws->row_lo;
+    out->row_hi = ws->row_hi;
+    int32_t *col_map = ws->scatter;
+    ws->col_lo = ws->col_hi = ws->c = ws->row_lo = ws->row_hi = NULL;
+    ws->scatter = NULL;
+    ws->scatter_lines = 0;
+    return emit_into(ws, out, col_map, col_of, row_of);
 }
 
 /* ---- Checking ----------------------------------------------------------- */

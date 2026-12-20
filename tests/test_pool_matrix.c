@@ -706,10 +706,28 @@ static int workspaces(void)
             pf_model_free(&out);
             free(cols);
             free(rows);
+            /* the presolve's emission, the workspace's vectors compacted in place
+             * in parts: the same */
+            CHECK(pf_ws_emit_taking(ws, &out, &cols, &rows) == PF_OK);
+            CHECK(same_model(&reduced, &out, false));
+            CHECK(same_bytes(col_of, cols, reduced.n, 4) &&
+                  same_bytes(row_of, rows, reduced.m, 4));
+            pf_model_free(&out);
+            free(cols);
+            free(rows);
             pf_ws_destroy(ws);
             pf_model_free(&copy);
             pf_pool_destroy(pool);
         }
+        PfModel taken;
+        int32_t *taken_cols, *taken_rows;
+        CHECK(pf_ws_emit_taking(serial, &taken, &taken_cols, &taken_rows) == PF_OK);
+        CHECK(same_model(&reduced, &taken, false));
+        CHECK(same_bytes(col_of, taken_cols, reduced.n, 4) &&
+              same_bytes(row_of, taken_rows, reduced.m, 4));
+        pf_model_free(&taken);
+        free(taken_cols);
+        free(taken_rows);
         pf_model_free(&reduced);
         free(col_of);
         free(row_of);
