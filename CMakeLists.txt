@@ -98,9 +98,12 @@ if(MSVC)
   target_compile_options(prefos_objects PRIVATE /W4 /fp:precise)
 else()
   # Shared numerics must round identically everywhere: no floating-point contraction.
+  # Every function starts on 64 bytes, so that where its loops lie relative to the
+  # fetch blocks depends on its own code alone, not on the size of the code before
+  # it (design §12.8).
   target_compile_options(prefos_objects PRIVATE
     -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-    -ffp-contract=off)
+    -ffp-contract=off -falign-functions=64)
 endif()
 if(PREFOS_WARNINGS_AS_ERRORS)
   target_compile_options(prefos_objects PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/WX,-Werror>)
