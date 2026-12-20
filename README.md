@@ -163,7 +163,7 @@ Options are set by name with `spruce_options_set` on top of a preset.
 | `feasibility_tolerance` | 1e-7 | 1e-6 | relative tolerance of bound and side comparisons |
 | `time_limit` | ∞ | ∞ | wall-clock limit of `spruce_presolve`, in seconds |
 | `threads` | 0 | 0 | threads of the pool; 0 chooses automatically, 1 runs serially |
-| `parallel_min_nonzeros` | 2e6 | 2e6 | problem size below which the presolve runs on one thread |
+| `parallel_min_nonzeros` | 3e5 | 3e5 | problem size below which the presolve runs on one thread |
 | `expose_new_bounds` | 0 | 1 | let propagation give an infinite bound a finite value |
 | `remove_dependent_rows` | 1 | 0 | remove linearly dependent equality rows |
 | `relax_bounds` | 1 | 0 | remove bounds that the rows imply |

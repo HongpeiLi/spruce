@@ -342,6 +342,9 @@ typedef struct
     int32_t n_parts;
     Measure *measures; /* the pairs [ahead_from, ahead_to) of the pass, measured */
     int64_t measure_capacity, ahead_from, ahead_to;
+    /* The window of the next measures ahead, and of the last one the pairs
+     * measured and those the selection counted from their measures. */
+    int64_t ahead_window, ahead_made, ahead_used;
     int32_t *list;        /* the candidate columns */
     uint32_t *generation; /* per column: how often it was screened */
     Waiting *waiting;     /* the bound rows that wait, from run to run */
@@ -2144,24 +2147,41 @@ static int64_t pair_weight(const void *data, int64_t k)
     return 64 * k;
 }
 
-/* Measures the pairs of the pass from place k on, a window of a quarter of the
- * pool's grain per worker (8,192 by default, four by the tests'), on the pool, each
- * worker with its own counter, but for those the selection will pass over. A pair
- * the selection reaches is counted from its measure (count_pair); one it does not,
- * beyond the budget or the end of a dry pass, or passed over since, was measured
- * for nothing. Nothing is measured when memory runs out, and the selection
- * counts. */
-static void measure_ahead(Scan *s, int64_t k)
+/* Measures the pairs of the pass from place k on, on the pool, each worker with its
+ * own counter, but for those the selection will pass over; false, measuring
+ * nothing, once the window before was not worth it. A pair the selection reaches
+ * is counted from its measure (count_pair); one it does not, beyond the budget or
+ * the end of a dry pass, or passed over since, was measured for nothing.
+ *
+ * The windows grow while they pay: the first holds 1/256 of the largest, a quarter
+ * of the pool's grain per worker (8,192 by default, four by the tests'), and each
+ * next one twice the last, as long as the selection counted at least half of the
+ * last one's measures; below that the pass counts the rest itself. Where the pairs
+ * of a pass share their rows, choices pass over most of them: on square23 (first
+ * order) 111 of 2,254 measures were counted, on rocII-5-11 1,759 of 31,342, and
+ * their elimination, with that of QSHIP12L, QPLIB 8845 and 8906, took 1.8 to 8
+ * times as long on the pool as without; on bdry3 73,525 of 98,304 were. Nothing is
+ * measured when memory runs out, and the selection counts. */
+static bool measure_ahead(Scan *s, int64_t k)
 {
     const int32_t workers = sp_pool_workers(s->pool);
     const int64_t per_worker = sp_pool_grain(s->pool) / 4;
-    const int64_t window = (per_worker > 4 ? per_worker : 4) * workers;
+    const int64_t most = (per_worker > 4 ? per_worker : 4) * workers;
+    if (s->ahead_to > s->ahead_from)
+    {
+        if (2 * s->ahead_used < s->ahead_made) return false;
+        s->ahead_window = 2 * s->ahead_window < most ? 2 * s->ahead_window : most;
+    }
+    else if (s->ahead_window == 0)
+        s->ahead_window = most / 256 > 4 * workers ? most / 256 : 4 * workers;
+    const int64_t window = s->ahead_window;
     const int64_t end = k + window < s->n_pairs ? k + window : s->n_pairs;
     s->ahead_from = s->ahead_to = k;
+    s->ahead_made = s->ahead_used = 0;
     if (workers > s->n_workers)
     {
         Counter *grown = realloc(s->workers, (size_t) workers * sizeof(Counter));
-        if (!grown) return;
+        if (!grown) return true;
         memset(grown + s->n_workers, 0,
                (size_t) (workers - s->n_workers) * sizeof(Counter));
         s->workers = grown;
@@ -2169,12 +2189,14 @@ static void measure_ahead(Scan *s, int64_t k)
     }
     if (sp_grow((void **) &s->measures, &s->measure_capacity, end - k,
                 sizeof(Measure)) != SP_OK)
-        return;
+        return true;
     SpRanges ranges;
     sp_pool_ranges(s->pool, &ranges, end - k, pair_weight, NULL, 0);
     Ahead a = {s, k};
     sp_pool_for(s->pool, &ranges, measure_part, &a);
     s->ahead_to = end;
+    for (int64_t p = 0; p < end - k; ++p) s->ahead_made += s->measures[p].made != 0;
+    return true;
 }
 
 /* The measure of the pair at place k of the pass, when one was made. */
@@ -2214,6 +2236,7 @@ static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work,
     int64_t net = 0;
     const Pair *counting = pair;
     const Measure *m = k >= 0 ? measured(s, k - 1) : NULL;
+    s->ahead_used += m != NULL;
     for (bool first = true; counting != NULL; first = false)
     {
         int64_t count = 0;
@@ -2276,12 +2299,13 @@ static bool select_pivots(Scan *s, double budget)
     double work = s->work;
     s->n_next = 0;
     s->ahead_from = s->ahead_to = 0;
-    const bool ahead = measures_pay(s);
+    s->ahead_window = 0;
+    bool ahead = measures_pay(s);
     int64_t counted = 0, last = 0; /* the counts made, and up to the last choice */
     for (int64_t k = 0;
          work <= budget && (k < s->n_pairs || s->n_next > 0) && !dry(counted, last);)
     {
-        if (ahead && k >= s->ahead_to && k < s->n_pairs) measure_ahead(s, k);
+        if (ahead && k >= s->ahead_to && k < s->n_pairs) ahead = measure_ahead(s, k);
         const bool listed = k < s->n_pairs &&
                             (s->n_next == 0 || !earlier(&s->next[0], &s->pairs[k]));
         Pair pair = listed ? s->pairs[k++] : pop_next(s);

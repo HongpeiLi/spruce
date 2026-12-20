@@ -33,7 +33,7 @@ SP_OPTION(verbose, 0, 0, 0, 2, "0 quiet, 1 summary, 2 every round")
 SP_OPTION(threads, 0, 0, 0, 64,
           "threads of the presolver's pool: 0 automatic (macOS: Super and Performance cores; "
           "Linux: the process's CPUs; elsewhere: online cores; at most 8), 1 serial")
-SP_OPTION(parallel_min_nonzeros, 2e6, 2e6, 0, INFINITY,
+SP_OPTION(parallel_min_nonzeros, 3e5, 3e5, 0, INFINITY,
           "nnz(A) + nnz(Q) + nnz(G) of the input, and its columns and rows, below which the presolve runs on one thread")
 
 /* Rules: 1 runs the rule, 0 skips it. */
