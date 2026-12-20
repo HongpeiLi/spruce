@@ -34,7 +34,7 @@ PF_OPTION(threads, 0, 0, 0, 64,
           "threads of the presolver's pool: 0 automatic (macOS: Super and Performance cores; "
           "elsewhere: online cores; at most 8), 1 serial")
 PF_OPTION(parallel_min_nonzeros, 2e6, 2e6, 0, INFINITY,
-          "nnz(A) + nnz(Q) + nnz(G) of the input below which the presolve runs on one thread")
+          "nnz(A) + nnz(Q) + nnz(G) of the input, and its columns and rows, below which the presolve runs on one thread")
 
 /* Rules: 1 runs the rule, 0 skips it. */
 PF_OPTION(rule_fixed_columns, 1, 1, 0, 1, "fix columns whose bounds coincide")
