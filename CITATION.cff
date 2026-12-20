@@ -9,6 +9,6 @@ authors:
   - family-names: Li
     given-names: Hongpei
 version: 2.0.0-dev
-repository-code: "https://github.com/Lhongpei/PreFOS"
-url: "https://github.com/Lhongpei/PreFOS"
+repository-code: "https://github.com/HongpeiLi/spruce"
+url: "https://github.com/HongpeiLi/spruce"
 license: Apache-2.0
