@@ -372,35 +372,35 @@ static int ray_round_trip(void)
 typedef struct
 {
     TestProblem t;
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
     double x[T_MAX], y[T_MAX], z[T_MAX];
 } Fixture;
 
 static int open_fixture(Fixture *f)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static void close_fixture(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* Recovers a primal-dual point of the original problem from one of the current
  * workspace, given in reduced numbering, and returns its KKT violation. */
 static double recover(Fixture *f, const double *x, const double *y, const double *z)
 {
-    PfModel reduced;
+    SpModel reduced;
     int32_t *col_of, *row_of;
-    if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return INFINITY;
+    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return INFINITY;
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
     memset(f->z, 0, sizeof(f->z));
@@ -410,13 +410,13 @@ static double recover(Fixture *f, const double *x, const double *y, const double
         f->z[col_of[k]] = z[k];
     }
     for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    PfRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
-    const PfStatus status = pf_replay(&f->tape, &state, false);
-    pf_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
-    pf_model_free(&reduced);
+    SpRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
+    const SpStatus status = sp_replay(&f->tape, &state, false);
+    sp_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
-    return status == PF_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
+    return status == SP_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
 }
 
 /*   row 0:  x0      + 2 x2         <= 8
@@ -443,21 +443,21 @@ static int fix_at_infinity_by_hand(void)
     test_problem(&f.t, 7, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     CHECK(f.ws->locks[2].down == 0 && f.ws->locks[2].up == 3);
-    CHECK(pf_fix_at_infinity(f.ws, 2, PF_LOWER) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 3 && f.ws->live_cols == 3);
+    CHECK(sp_fix_at_infinity(f.ws, 2, SP_LOWER) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 3 && f.ws->live_cols == 3);
     /* (2, 7) (lower, 4 rows), then row 0: (0, 2) (1 other, side 8) (x0, 1), ... */
-    PfRecord r = pf_tape_record(&f.tape, 0);
-    CHECK(r.kind == PF_REC_FIX_AT_INFINITY && r.len == 14);
-    CHECK(r.idx[0] == 2 && r.val[0] == 7.0 && r.idx[1] == PF_LOWER &&
+    SpRecord r = sp_tape_record(&f.tape, 0);
+    CHECK(r.kind == SP_REC_FIX_AT_INFINITY && r.len == 14);
+    CHECK(r.idx[0] == 2 && r.val[0] == 7.0 && r.idx[1] == SP_LOWER &&
           r.val[1] == 4.0);
     CHECK(r.idx[2] == 0 && r.val[2] == 2.0 && r.idx[3] == 1 && r.val[3] == 8.0);
     CHECK(r.idx[4] == 0 && r.val[4] == 1.0);
     CHECK(r.idx[5] == 1 && r.val[5] == -1.0 && r.idx[6] == 1 && r.val[6] == -1.0);
     CHECK(r.idx[10] == 3 && r.idx[11] == 2 && r.val[11] == INFINITY); /* free row */
-    CHECK(pf_fix_at_infinity(f.ws, 3, PF_UPPER) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 1 && f.ws->live_cols == 2);
-    r = pf_tape_record(&f.tape, 1);
-    CHECK(r.len == 8 && r.idx[0] == 3 && r.val[0] == -2.0 && r.idx[1] == PF_UPPER);
+    CHECK(sp_fix_at_infinity(f.ws, 3, SP_UPPER) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 1 && f.ws->live_cols == 2);
+    r = sp_tape_record(&f.tape, 1);
+    CHECK(r.len == 8 && r.idx[0] == 3 && r.val[0] == -2.0 && r.idx[1] == SP_UPPER);
     /* Moving x3 up raises row 5 away from its lower side. */
     CHECK(r.idx[3] == 1 && r.val[3] == -5.0);
     const double x[] = {0, 1}, y[] = {-1}, z[] = {0, 0};
@@ -490,37 +490,37 @@ static int rejections(void)
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
     const int64_t nnz = f.ws->A.nnz;
-    CHECK(pf_fix_at_infinity(f.ws, 0, PF_LOWER) == PF_REJECTED); /* cost */
-    CHECK(pf_fix_at_infinity(f.ws, 1, PF_LOWER) == PF_REJECTED); /* row 1 */
-    CHECK(pf_fix_at_infinity(f.ws, 1, PF_UPPER) == PF_REJECTED); /* row 0 */
-    CHECK(pf_fix_at_infinity(f.ws, 2, PF_LOWER) == PF_REJECTED); /* bound 0 */
-    CHECK(pf_fix_at_infinity(f.ws, 3, PF_LOWER) == PF_REJECTED); /* in Q */
-    CHECK(pf_fix_at_infinity(f.ws, 5, PF_UPPER) == PF_REJECTED); /* bound 5 */
-    CHECK(pf_fix_at_infinity(f.ws, -1, PF_LOWER) == PF_REJECTED);
-    CHECK(pf_fix_at_infinity(f.ws, 9, PF_LOWER) == PF_REJECTED);
-    CHECK(pf_fix_at_infinity(f.ws, 8, (PfSide) 2) == PF_REJECTED);
-    CHECK(pf_prove_unbounded_column(f.ws, 0) == PF_UNBOUNDED);
-    CHECK(pf_prove_unbounded_column(f.ws, 1) == PF_REJECTED); /* zero cost */
-    CHECK(pf_prove_unbounded_column(f.ws, 4) == PF_REJECTED); /* in Q */
-    CHECK(pf_prove_unbounded_column(f.ws, 6) == PF_REJECTED); /* row 0 */
-    CHECK(pf_prove_unbounded_column(f.ws, 7) == PF_REJECTED); /* bound 0 */
-    CHECK(pf_prove_unbounded_column(f.ws, -1) == PF_REJECTED);
-    CHECK(pf_prove_unbounded_column(f.ws, 9) == PF_REJECTED);
-    CHECK(f.tape.count == 0 && f.ws->A.nnz == nnz && pf_ws_check(f.ws));
+    CHECK(sp_fix_at_infinity(f.ws, 0, SP_LOWER) == SP_REJECTED); /* cost */
+    CHECK(sp_fix_at_infinity(f.ws, 1, SP_LOWER) == SP_REJECTED); /* row 1 */
+    CHECK(sp_fix_at_infinity(f.ws, 1, SP_UPPER) == SP_REJECTED); /* row 0 */
+    CHECK(sp_fix_at_infinity(f.ws, 2, SP_LOWER) == SP_REJECTED); /* bound 0 */
+    CHECK(sp_fix_at_infinity(f.ws, 3, SP_LOWER) == SP_REJECTED); /* in Q */
+    CHECK(sp_fix_at_infinity(f.ws, 5, SP_UPPER) == SP_REJECTED); /* bound 5 */
+    CHECK(sp_fix_at_infinity(f.ws, -1, SP_LOWER) == SP_REJECTED);
+    CHECK(sp_fix_at_infinity(f.ws, 9, SP_LOWER) == SP_REJECTED);
+    CHECK(sp_fix_at_infinity(f.ws, 8, (SpSide) 2) == SP_REJECTED);
+    CHECK(sp_prove_unbounded_column(f.ws, 0) == SP_UNBOUNDED);
+    CHECK(sp_prove_unbounded_column(f.ws, 1) == SP_REJECTED); /* zero cost */
+    CHECK(sp_prove_unbounded_column(f.ws, 4) == SP_REJECTED); /* in Q */
+    CHECK(sp_prove_unbounded_column(f.ws, 6) == SP_REJECTED); /* row 0 */
+    CHECK(sp_prove_unbounded_column(f.ws, 7) == SP_REJECTED); /* bound 0 */
+    CHECK(sp_prove_unbounded_column(f.ws, -1) == SP_REJECTED);
+    CHECK(sp_prove_unbounded_column(f.ws, 9) == SP_REJECTED);
+    CHECK(f.tape.count == 0 && f.ws->A.nnz == nnz && sp_ws_check(f.ws));
     CHECK(f.ws->live_rows == 2 && f.ws->live_cols == 9);
     /* The proof as a plan step. */
-    PfPlans plans = {0};
-    pf_plan_unbounded_column(&plans, 0);
-    pf_plan_unbounded_column(&plans, 6);
+    SpPlans plans = {0};
+    sp_plan_unbounded_column(&plans, 0);
+    sp_plan_unbounded_column(&plans, 6);
     CHECK(!plans.failed && plans.n_plans == 2);
-    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_UNBOUNDED);
-    CHECK(pf_step_apply(f.ws, &plans, 1) == PF_REJECTED);
-    pf_plans_free(&plans);
+    CHECK(sp_step_apply(f.ws, &plans, 0) == SP_UNBOUNDED);
+    CHECK(sp_step_apply(f.ws, &plans, 1) == SP_REJECTED);
+    sp_plans_free(&plans);
     /* x8 may go down, once: it takes row 0, and is gone afterwards. */
-    CHECK(pf_fix_at_infinity(f.ws, 8, PF_UPPER) == PF_REJECTED); /* row 0 */
-    CHECK(pf_fix_at_infinity(f.ws, 8, PF_LOWER) == PF_OK);
-    CHECK(pf_fix_at_infinity(f.ws, 8, PF_LOWER) == PF_REJECTED);
-    CHECK(f.tape.count == 1 && pf_ws_check(f.ws) && f.ws->live_rows == 1);
+    CHECK(sp_fix_at_infinity(f.ws, 8, SP_UPPER) == SP_REJECTED); /* row 0 */
+    CHECK(sp_fix_at_infinity(f.ws, 8, SP_LOWER) == SP_OK);
+    CHECK(sp_fix_at_infinity(f.ws, 8, SP_LOWER) == SP_REJECTED);
+    CHECK(f.tape.count == 1 && sp_ws_check(f.ws) && f.ws->live_rows == 1);
     close_fixture(&f);
     return 0;
 }

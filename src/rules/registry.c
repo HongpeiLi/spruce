@@ -5,42 +5,42 @@
 
 #include "schedule/rule.h"
 
-extern const PfRule pf_rule_fixed_columns, pf_rule_empty_rows, pf_rule_empty_columns,
-    pf_rule_singleton_rows, pf_rule_dual_fixing, pf_rule_singleton_columns,
-    pf_rule_singleton_inequalities, pf_rule_doubleton_equations, pf_rule_propagation,
-    pf_rule_redundant_rows, pf_rule_parallel_rows, pf_rule_parallel_columns,
-    pf_rule_relax_bounds, pf_rule_dependent_rows, pf_rule_elimination,
-    pf_rule_block_elimination, pf_rule_elimination_with_fill, pf_rule_projection,
-    pf_rule_empty_cones, pf_rule_zero_affine, pf_rule_cone_faces, pf_rule_psd_split;
+extern const SpRule sp_rule_fixed_columns, sp_rule_empty_rows, sp_rule_empty_columns,
+    sp_rule_singleton_rows, sp_rule_dual_fixing, sp_rule_singleton_columns,
+    sp_rule_singleton_inequalities, sp_rule_doubleton_equations, sp_rule_propagation,
+    sp_rule_redundant_rows, sp_rule_parallel_rows, sp_rule_parallel_columns,
+    sp_rule_relax_bounds, sp_rule_dependent_rows, sp_rule_elimination,
+    sp_rule_block_elimination, sp_rule_elimination_with_fill, sp_rule_projection,
+    sp_rule_empty_cones, sp_rule_zero_affine, sp_rule_cone_faces, sp_rule_psd_split;
 
 /* Within a level, rules run in this order. */
-static const PfRule *const rules[] = {
-    &pf_rule_fixed_columns,         &pf_rule_empty_rows,
-    &pf_rule_empty_columns,         &pf_rule_singleton_rows,
-    &pf_rule_dual_fixing,           &pf_rule_empty_cones,
-    &pf_rule_zero_affine,           &pf_rule_cone_faces,
-    &pf_rule_singleton_columns,     &pf_rule_singleton_inequalities,
-    &pf_rule_doubleton_equations,   &pf_rule_propagation,
-    &pf_rule_redundant_rows,        &pf_rule_parallel_rows,
-    &pf_rule_parallel_columns,      &pf_rule_psd_split,
-    &pf_rule_elimination,           &pf_rule_block_elimination,
-    &pf_rule_elimination_with_fill, &pf_rule_projection,
-    &pf_rule_relax_bounds,          &pf_rule_dependent_rows,
+static const SpRule *const rules[] = {
+    &sp_rule_fixed_columns,         &sp_rule_empty_rows,
+    &sp_rule_empty_columns,         &sp_rule_singleton_rows,
+    &sp_rule_dual_fixing,           &sp_rule_empty_cones,
+    &sp_rule_zero_affine,           &sp_rule_cone_faces,
+    &sp_rule_singleton_columns,     &sp_rule_singleton_inequalities,
+    &sp_rule_doubleton_equations,   &sp_rule_propagation,
+    &sp_rule_redundant_rows,        &sp_rule_parallel_rows,
+    &sp_rule_parallel_columns,      &sp_rule_psd_split,
+    &sp_rule_elimination,           &sp_rule_block_elimination,
+    &sp_rule_elimination_with_fill, &sp_rule_projection,
+    &sp_rule_relax_bounds,          &sp_rule_dependent_rows,
 };
 
-const PfRule *const *pf_rules(int32_t *count)
+const SpRule *const *sp_rules(int32_t *count)
 {
     *count = (int32_t) (sizeof(rules) / sizeof(rules[0]));
     return rules;
 }
 
-bool pf_rule_conic(const PfRule *r)
+bool sp_rule_conic(const SpRule *r)
 {
-    return r == &pf_rule_empty_cones || r == &pf_rule_zero_affine ||
-           r == &pf_rule_cone_faces || r == &pf_rule_psd_split;
+    return r == &sp_rule_empty_cones || r == &sp_rule_zero_affine ||
+           r == &sp_rule_cone_faces || r == &sp_rule_psd_split;
 }
 
-const PfRule *pf_rule_shares(const PfRule *r)
+const SpRule *sp_rule_shares(const SpRule *r)
 {
-    return r == &pf_rule_elimination_with_fill ? &pf_rule_elimination : r;
+    return r == &sp_rule_elimination_with_fill ? &sp_rule_elimination : r;
 }

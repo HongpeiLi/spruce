@@ -3,13 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef PF_CLOCK_H
-#define PF_CLOCK_H
+#ifndef SP_CLOCK_H
+#define SP_CLOCK_H
 
 #include <time.h>
 
 /* Seconds on a monotonic clock where available. */
-static inline double pf_seconds(void)
+static inline double sp_seconds(void)
 {
     struct timespec now;
     if (timespec_get(&now, TIME_UTC) != TIME_UTC) return 0.0;

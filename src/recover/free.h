@@ -8,8 +8,8 @@
  * problem's free columns exact, applied to the reduced point before the replay when
  * a PRIMAL_DUAL request asks for it (SpruceRequest.free_stationarity). */
 
-#ifndef PF_RECOVER_FREE_H
-#define PF_RECOVER_FREE_H
+#ifndef SP_RECOVER_FREE_H
+#define SP_RECOVER_FREE_H
 
 #include "core/model.h"
 
@@ -23,27 +23,27 @@ typedef struct
     int32_t n_free;
     int32_t *column; /* [n_free] the reduced columns of F, increasing */
     double *cost;    /* [n_free] their reduced costs */
-    PfCsr hessian;   /* n_free x n: row f is row column[f] of Q, both triangles */
-    PfCsr factor;    /* n_free x rows of R: row f is column column[f] of R */
+    SpCsr hessian;   /* n_free x n: row f is row column[f] of Q, both triangles */
+    SpCsr factor;    /* n_free x rows of R: row f is column column[f] of R */
     int32_t n_rows;  /* rows of A with an entry in F */
     int32_t n_equal; /* of which the first n_equal are equality rows */
     int32_t *row;    /* [n_rows] their reduced rows */
     double *lower;   /* [n_rows] their sides */
     double *upper;
-    PfCsr part; /* n_rows x n_free: A on those rows and F */
-    PfCsr rest; /* n_rows x n_touched: A on those rows and the other columns */
+    SpCsr part; /* n_rows x n_free: A on those rows and F */
+    SpCsr rest; /* n_rows x n_touched: A on those rows and the other columns */
     int32_t n_touched;
     int32_t *touched;    /* [n_touched] the reduced column of each column of rest */
     int32_t *group;      /* [n_touched] its direct cone among those below, or -1 */
     int32_t n_cones;     /* direct cones with a column in rest */
     int64_t *cone_start; /* [n_cones + 1] */
     int32_t *member;     /* the reduced columns of those cones */
-} PfFreeSystem;
+} SpFreeSystem;
 
 /* Builds the system of a reduced problem (a zeroed one when F is empty). */
-PfStatus pf_free_build(PfFreeSystem *system, const PfModel *reduced);
+SpStatus sp_free_build(SpFreeSystem *system, const SpModel *reduced);
 
-void pf_free_destroy(PfFreeSystem *system);
+void sp_free_destroy(SpFreeSystem *system);
 
 /* Corrects the reduced point (x, y, z) in place for PRIMAL_DUAL: y on E, the
  * equality rows of F and its inequality rows that x meets within `tolerance` (or
@@ -54,7 +54,7 @@ void pf_free_destroy(PfFreeSystem *system);
  * scale, or nothing improves (design §10). R is the reduced R (rows x n, 0 rows
  * without one) and D its weights, read only as factors. `report` may be NULL. Fails
  * only for memory, with the point unchanged. */
-PfStatus pf_free_correct(const PfFreeSystem *system, const PfCsr *R, const double *D,
+SpStatus sp_free_correct(const SpFreeSystem *system, const SpCsr *R, const double *D,
                          const double *x, double tolerance, double *y, double *z,
                          SpruceFreeReport *report);
 

@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Elimination (design §8, EXHAUSTIVE): proposes pf_eliminate(j, i, 0) for pairs of
+/* Elimination (design §8, EXHAUSTIVE): proposes sp_eliminate(j, i, 0) for pairs of
  * an equality row i and a substitutable column x_j of it whose substitution does
- * not grow nnz(A) + nnz(Q) + nnz(G). When x_j is implied free (pf_implied_free) the
+ * not grow nnz(A) + nnz(Q) + nnz(G). When x_j is implied free (sp_implied_free) the
  * row goes; otherwise the bounds that its rows do not imply stay as sides of what
  * is left of the row, a bound row, which the count keeps. The pivot passes the
- * shared test of pf_substitution_pivot against the row (size, growth, the Hessian)
+ * shared test of sp_substitution_pivot against the row (size, growth, the Hessian)
  * and reaches nm.pivot of the largest entry of column j. The primitive checks all
  * of it again at commit, with the exact fill. The rows of G that hold x_j receive
  * the row as its other rows of A do (design §7): they count in the fill, the tiny
@@ -17,7 +17,7 @@
  * With fill (design §8, *Elimination with fill*): the interior-point preset runs
  * the rule a second time, at STALLED, after block elimination, as
  * elimination_with_fill, with elimination's candidates, memo and state
- * (pf_rule_shares). There a pair whose row goes, of a column free as the solver
+ * (sp_rule_shares). There a pair whose row goes, of a column free as the solver
  * would see it (no finite bound in the input, in no cone and no row of G), may grow
  * the problem by up to elimination_fill times the entries of the row, as long as
  * the problem stays within 1 + elimination_fill_budget times the input's nnz(A) +
@@ -36,7 +36,7 @@
  * order of a pass (fill_pairs), and counts only those no run has counted. The memo
  * keeps elimination's refusals (MEMO_REFUSED, MEMO_BOUNDED) and the one with the
  * allowance (MEMO_FILL) apart. While pairs are kept, the state names STALLED as a
- * level with work (PfRuleState.work): the schedule runs the rule with fill there
+ * level with work (SpRuleState.work): the schedule runs the rule with fill there
  * without candidates, elimination's run at EXHAUSTIVE having taken the changes.
  * Bound rows are left to elimination's runs.
  *
@@ -61,12 +61,12 @@
  * changed, screened in index order: a column of two entries or more in an equality
  * row of three or more, with each row whose pivot passes. Rows of two entries and
  * columns of one belong to the doubleton and singleton rules (FAST), but for a
- * column of one entry whose pivot only pf_unreceived_pivot admits and that has a
- * bound (pf_clipped_singleton): its pair, a bound row, waits as the others do,
+ * column of one entry whose pivot only sp_unreceived_pivot admits and that has a
+ * bound (sp_clipped_singleton): its pair, a bound row, waits as the others do,
  * since one of the columns that hold the row's weight may pivot on the equality
  * first, and comes after every other pair of its run, since it saves its entry
  * and no more, the least any pair saves. A column enters
- * its best PF_ELIMINATION_TRIES pairs. When dependent equality rows are removed
+ * its best SP_ELIMINATION_TRIES pairs. When dependent equality rows are removed
  * (the interior-point preset), a bound row is made only of a row that the
  * dependent-row rule peels, one with a column in no other equality row: such a row
  * is in no vanishing combination of equalities, while another could be one and, as
@@ -99,11 +99,11 @@
  * 682). Letting every pair of a column follow so, loose or not, changed the order
  * on models without loose pivots and grew some (QSCFXM2, first order, by 53).
  *
- * Selection. In that order, a row is tried at most PF_ELIMINATION_TRIES times per
+ * Selection. In that order, a row is tried at most SP_ELIMINATION_TRIES times per
  * run, and a row or a column pivots once at most. A pair is counted as
- * the primitive counts it: entry by entry through pf_combine in A, less the entries
+ * the primitive counts it: entry by entry through sp_combine in A, less the entries
  * of Q_j and the credit of its row, then the update of Q by the primitive's own
- * walk (pf_quad_fill). A pair that fails is passed over, and its row and column
+ * walk (sp_quad_fill). A pair that fails is passed over, and its row and column
  * stay free for their next pairs. A pair that passes and ties with its column's
  * next pair (the same key) is compared with it by count, when no other pair of the
  * pass wants either row (select_pivots). The footprint of a plan, the lines its
@@ -124,7 +124,7 @@
  * plans are the same, in the same order, for every number of threads. The parts
  * read rows that read_rows read for all of them, and write only what is their
  * columns' or their own; each worker counts with its own scratch. The pairs are
- * sorted in parts (pf_pool_sort). Below the size gate there is no pool, and the
+ * sorted in parts (sp_pool_sort). Below the size gate there is no pool, and the
  * run is serial as before.
  *
  * Work. A run costs what it reads, not the size of the problem: its scratch is kept
@@ -147,11 +147,11 @@
 #include <string.h>
 
 /* Pairs kept per column, and tried per row and per column, in one run. */
-#define PF_ELIMINATION_TRIES 2
+#define SP_ELIMINATION_TRIES 2
 
 /* A pass of the selection ends once it has made, since its last choice or its
  * start, more counts than this, and more than it made up to that choice (dry). */
-#define PF_ELIMINATION_DRY 65536
+#define SP_ELIMINATION_DRY 65536
 
 enum
 {
@@ -186,7 +186,7 @@ static int32_t later(int32_t a, int32_t b)
     return a > b ? a : b;
 }
 
-static bool enabled(const PfOptions *o)
+static bool enabled(const SpOptions *o)
 {
     return o->rule_elimination != 0.0;
 }
@@ -273,7 +273,7 @@ typedef struct
     int64_t meet_capacity;
     int32_t *map;         /* per column, -1: the position map of the count of Q */
     int64_t map_capacity; /* made when a count first walks Q (quad_fill) */
-    PfQuadScratch quad;
+    SpQuadScratch quad;
     bool cached; /* the rule's own: it reads rows as it goes (read_row) and caches
                     reaches per run (by_columns); a worker's rows are read */
 } Counter;
@@ -310,7 +310,7 @@ typedef struct
     bool failed;
 } Part;
 
-/* The scratch of the rule, kept from run to run (PfRuleState) so that a run costs
+/* The scratch of the rule, kept from run to run (SpRuleState) so that a run costs
  * what it reads: rows up to row_capacity >= ws->m, columns up to col_capacity >=
  * ws->n. Between runs the flags, the counts of refusals and the levels are clear
  * and the counter's maps are zero (its map of Q all -1); a run clears what it set
@@ -319,9 +319,9 @@ typedef struct
  * them all (rows_read). */
 typedef struct
 {
-    PfRuleState base;
-    const PfWorkspace *ws;
-    PfPool *pool;  /* the workspace's, or NULL */
+    SpRuleState base;
+    const SpWorkspace *ws;
+    SpPool *pool;  /* the workspace's, or NULL */
     uint8_t *memo; /* the rule's, per column, from run to run */
     bool peel;     /* bound rows only through rows that dependent rows peel */
     bool rows_read; /* largest and sum hold for every row in this run */
@@ -379,10 +379,10 @@ static void counter_free(Counter *c)
     free(c->at_row);
     free(c->meet);
     free(c->map);
-    pf_quad_scratch_free(&c->quad);
+    sp_quad_scratch_free(&c->quad);
 }
 
-static void release(PfRuleState *state)
+static void release(SpRuleState *state)
 {
     Scan *s = (Scan *) state;
     free(s->row_flag);
@@ -445,7 +445,7 @@ static bool widen(void **array, int64_t count, int64_t wider, size_t size, int f
 }
 
 /* Widens a counter's position maps to the lines of the workspace. */
-static bool counter_fit(Counter *c, const PfWorkspace *ws)
+static bool counter_fit(Counter *c, const SpWorkspace *ws)
 {
     const int64_t m = ws->m > 0 ? ws->m : 1, n = ws->n > 0 ? ws->n : 1;
     if (m > c->rows)
@@ -464,7 +464,7 @@ static bool counter_fit(Counter *c, const PfWorkspace *ws)
 }
 
 /* Widens the scratch to the lines of the workspace. */
-static bool fit(Scan *s, const PfWorkspace *ws)
+static bool fit(Scan *s, const SpWorkspace *ws)
 {
     const int64_t m = ws->m > 0 ? ws->m : 1, n = ws->n > 0 ? ws->n : 1;
     const int64_t r = ws->R.rows > 0 ? ws->R.rows : 1, rows = s->row_capacity;
@@ -524,7 +524,7 @@ static bool fit(Scan *s, const PfWorkspace *ws)
 
 /* nnz(A) + nnz(Q) + nnz(G) of the input, with both triangles of Q, as the
  * workspace keeps them. */
-static double input_size(const PfModel *in)
+static double input_size(const SpModel *in)
 {
     int64_t q = 2 * in->Q.nnz;
     for (int32_t r = 0; r < in->Q.rows; ++r)
@@ -533,8 +533,8 @@ static double input_size(const PfModel *in)
     return (double) (in->A.nnz + q + in->G.nnz);
 }
 
-static bool enabled_with_fill(const PfOptions *o);
-extern const PfRule pf_rule_elimination_with_fill;
+static bool enabled_with_fill(const SpOptions *o);
+extern const SpRule sp_rule_elimination_with_fill;
 
 /* Starts a pass of the run: the stamps of `tried` and of the reaches move on. */
 static void next_pass(Scan *s)
@@ -551,7 +551,7 @@ static void next_pass(Scan *s)
 /* The rule's scratch for this run, the one kept or a new one, for the run with
  * fill or not; NULL when memory runs out. The rate is the preset's whenever the
  * run with fill is on, so that every run screens for it. */
-static Scan *open_scan(const PfContext *ctx, bool with_fill)
+static Scan *open_scan(const SpContext *ctx, bool with_fill)
 {
     Scan *s = ctx->state ? (Scan *) *ctx->state : NULL;
     if (!s)
@@ -561,14 +561,14 @@ static Scan *open_scan(const PfContext *ctx, bool with_fill)
         s->base.release = release;
         if (ctx->state) *ctx->state = &s->base;
     }
-    const PfOptions *o = ctx->options;
+    const SpOptions *o = ctx->options;
     s->rate = enabled_with_fill(o) ? o->elimination_fill : 0.0;
-    if (!fit(s, ctx->ws) || !(s->memo = pf_rule_memo(ctx))) return NULL;
+    if (!fit(s, ctx->ws) || !(s->memo = sp_rule_memo(ctx))) return NULL;
     s->ws = ctx->ws;
     s->pool = ctx->ws->pool;
     s->rows_read = s->peels_read = false;
     s->peel = o->remove_dependent_rows != 0.0;
-    s->fill_tiny = pf_max(ctx->ws->nm.tiny, o->elimination_fill_tiny);
+    s->fill_tiny = sp_max(ctx->ws->nm.tiny, o->elimination_fill_tiny);
     s->room = with_fill
                   ? (1.0 + o->elimination_fill_budget) * input_size(ctx->ws->input) -
                         (double) (ctx->ws->A.nnz + ctx->ws->Q.nnz + ctx->ws->G.nnz)
@@ -597,7 +597,7 @@ static void set_col(Scan *s, int32_t j, unsigned flag)
 /* Counts a try of row i; false once it has had its tries. */
 static bool try_row(Scan *s, int32_t i)
 {
-    if (((s->row_flag[i] / TRY) & 3) >= PF_ELIMINATION_TRIES) return false;
+    if (((s->row_flag[i] / TRY) & 3) >= SP_ELIMINATION_TRIES) return false;
     set_row(s, i, s->row_flag[i] + TRY);
     return true;
 }
@@ -605,37 +605,37 @@ static bool try_row(Scan *s, int32_t i)
 /* Clears the memo of the altered columns and of the columns of the altered rows,
  * of A and of G: what their coefficients settled may no longer hold. A memo not
  * made yet holds nothing. */
-static void forget(const PfContext *ctx)
+static void forget(const SpContext *ctx)
 {
-    const PfWorkspace *ws = ctx->ws;
+    const SpWorkspace *ws = ctx->ws;
     uint8_t *memo = ctx->memo ? *ctx->memo : NULL;
     if (!memo) return;
     for (int64_t k = 0; k < ctx->n_altered_cols; ++k) memo[ctx->altered_cols[k]] = 0;
     for (int64_t k = 0; k < ctx->n_altered_rows; ++k)
     {
         const int32_t i = ctx->altered_rows[k];
-        if (!pf_ws_row_live(ws, i)) continue;
-        const int32_t *cols = pf_matrix_cols(&ws->A, i);
-        for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q) memo[cols[q]] = 0;
+        if (!sp_ws_row_live(ws, i)) continue;
+        const int32_t *cols = sp_matrix_cols(&ws->A, i);
+        for (int64_t q = 0; q < sp_ws_row_len(ws, i); ++q) memo[cols[q]] = 0;
     }
     for (int64_t k = 0; k < ctx->n_altered_affine_rows; ++k)
     {
         const int32_t t = ctx->altered_affine_rows[k];
-        if (!pf_ws_affine_live(ws, t)) continue;
-        const int32_t *cols = pf_matrix_cols(&ws->G, t);
-        for (int64_t q = 0; q < pf_ws_affine_len(ws, t); ++q) memo[cols[q]] = 0;
+        if (!sp_ws_affine_live(ws, t)) continue;
+        const int32_t *cols = sp_matrix_cols(&ws->G, t);
+        for (int64_t q = 0; q < sp_ws_affine_len(ws, t); ++q) memo[cols[q]] = 0;
     }
 }
 
-/* Row i's largest |entry| and the sum of them, in the order pf_substitute's own
+/* Row i's largest |entry| and the sum of them, in the order sp_substitute's own
  * pivot test sums them. */
 static inline void row_extremes(const Scan *s, int32_t i)
 {
-    const double *vals = pf_matrix_vals(&s->ws->A, i);
+    const double *vals = sp_matrix_vals(&s->ws->A, i);
     double largest = 0.0, sum = 0.0;
-    for (int64_t k = 0; k < pf_ws_row_len(s->ws, i); ++k)
+    for (int64_t k = 0; k < sp_ws_row_len(s->ws, i); ++k)
     {
-        largest = pf_max(largest, fabs(vals[k]));
+        largest = sp_max(largest, fabs(vals[k]));
         sum += fabs(vals[k]);
     }
     s->largest[i] = largest;
@@ -661,21 +661,21 @@ static void read_range(void *context, int64_t begin, int64_t end, int32_t part,
 }
 
 /* Whether column k is in two equality rows or more. */
-static bool in_equalities(const PfWorkspace *ws, int32_t k)
+static bool in_equalities(const SpWorkspace *ws, int32_t k)
 {
-    const int32_t *rows = pf_matrix_cols(&ws->AT, k);
+    const int32_t *rows = sp_matrix_cols(&ws->AT, k);
     int64_t count = 0;
-    for (int64_t p = 0; p < pf_ws_col_len(ws, k) && count < 2; ++p)
-        count += (ws->row_tag[rows[p]] & PF_ROW_EQ) != 0;
+    for (int64_t p = 0; p < sp_ws_col_len(ws, k) && count < 2; ++p)
+        count += (ws->row_tag[rows[p]] & SP_ROW_EQ) != 0;
     return count > 1;
 }
 
 /* Whether one of row i's columns is in no other equality row (in_equalities). */
-static bool peels_row(const PfWorkspace *ws, int32_t i)
+static bool peels_row(const SpWorkspace *ws, int32_t i)
 {
-    const int32_t *cols = pf_matrix_cols(&ws->A, i);
+    const int32_t *cols = sp_matrix_cols(&ws->A, i);
     bool peels = false;
-    for (int64_t q = 0; q < pf_ws_row_len(ws, i) && !peels; ++q)
+    for (int64_t q = 0; q < sp_ws_row_len(ws, i) && !peels; ++q)
         peels = !in_equalities(ws, cols[q]);
     return peels;
 }
@@ -688,7 +688,7 @@ static void peel_range(void *context, int64_t begin, int64_t end, int32_t part,
     const Scan *s = context;
     for (int64_t i = begin; i < end; ++i)
         s->peels[i] =
-            (s->ws->row_tag[i] & PF_ROW_EQ) && peels_row(s->ws, (int32_t) i) ? PEELS
+            (s->ws->row_tag[i] & SP_ROW_EQ) && peels_row(s->ws, (int32_t) i) ? PEELS
                                                                              : 0;
 }
 
@@ -705,9 +705,9 @@ static int64_t row_weight(const void *data, int64_t i)
 static void read_rows(Scan *s)
 {
     if (s->rows_read) return;
-    PfRanges ranges;
-    pf_pool_ranges(s->pool, &ranges, s->ws->m, row_weight, NULL, 0);
-    pf_pool_for(s->pool, &ranges, read_range, s);
+    SpRanges ranges;
+    sp_pool_ranges(s->pool, &ranges, s->ws->m, row_weight, NULL, 0);
+    sp_pool_for(s->pool, &ranges, read_range, s);
     s->rows_read = true;
 }
 
@@ -725,9 +725,9 @@ static bool read_peels(Scan *s)
         s->peels = grown;
         s->peel_capacity = m;
     }
-    PfRanges ranges;
-    pf_pool_ranges(s->pool, &ranges, s->ws->m, row_weight, NULL, 0);
-    pf_pool_for(s->pool, &ranges, peel_range, s);
+    SpRanges ranges;
+    sp_pool_ranges(s->pool, &ranges, s->ws->m, row_weight, NULL, 0);
+    sp_pool_for(s->pool, &ranges, peel_range, s);
     s->peels_read = true;
     return true;
 }
@@ -751,8 +751,8 @@ static bool peelable(Scan *s, const Part *part, int32_t i)
     if (part) return s->peels[i] != 0;
     if (s->row_flag[i] & PEEL_KNOWN) return (s->row_flag[i] & PEELS) != 0;
     bool peels = false;
-    const int32_t *cols = pf_matrix_cols(&s->ws->A, i);
-    for (int64_t q = 0; q < pf_ws_row_len(s->ws, i) && !peels; ++q)
+    const int32_t *cols = sp_matrix_cols(&s->ws->A, i);
+    for (int64_t q = 0; q < sp_ws_row_len(s->ws, i) && !peels; ++q)
         peels = !shared_column(s, cols[q]);
     set_row(s, i, s->row_flag[i] | PEEL_KNOWN | (peels ? PEELS : 0));
     return peels;
@@ -770,14 +770,14 @@ static bool push_pair(Scan *s, Part *part, Pair pair)
 {
     if (part)
     {
-        if (pf_grow((void **) &part->pairs, &part->pair_capacity, part->n_pairs + 1,
-                    sizeof(Pair)) != PF_OK)
+        if (sp_grow((void **) &part->pairs, &part->pair_capacity, part->n_pairs + 1,
+                    sizeof(Pair)) != SP_OK)
             return false;
         part->pairs[part->n_pairs++] = pair;
         return true;
     }
-    if (pf_grow((void **) &s->pairs, &s->pair_capacity, s->n_pairs + 1,
-                sizeof(Pair)) != PF_OK)
+    if (sp_grow((void **) &s->pairs, &s->pair_capacity, s->n_pairs + 1,
+                sizeof(Pair)) != SP_OK)
         return false;
     s->pairs[s->n_pairs++] = pair;
     want(s, pair.row);
@@ -801,42 +801,42 @@ static bool postpone(Scan *s, Part *part, Pair pair)
 {
     if (part)
     {
-        if (pf_grow((void **) &part->waiting, &part->waiting_capacity,
-                    part->n_waiting + 1, sizeof(Waiting)) != PF_OK)
+        if (sp_grow((void **) &part->waiting, &part->waiting_capacity,
+                    part->n_waiting + 1, sizeof(Waiting)) != SP_OK)
             return false;
         part->waiting[part->n_waiting++] = (Waiting){pair, s->generation[pair.col]};
         return true;
     }
-    if (s->n_waiting >= 2 * PF_ELIMINATION_TRIES * s->col_capacity)
+    if (s->n_waiting >= 2 * SP_ELIMINATION_TRIES * s->col_capacity)
     {
         int64_t kept = 0;
         for (int64_t k = 0; k < s->n_waiting; ++k)
             if (current(s, &s->waiting[k])) s->waiting[kept++] = s->waiting[k];
         s->n_waiting = kept;
     }
-    if (pf_grow((void **) &s->waiting, &s->waiting_capacity, s->n_waiting + 1,
-                sizeof(Waiting)) != PF_OK)
+    if (sp_grow((void **) &s->waiting, &s->waiting_capacity, s->n_waiting + 1,
+                sizeof(Waiting)) != SP_OK)
         return false;
     s->waiting[s->n_waiting++] = (Waiting){pair, s->generation[pair.col]};
     return true;
 }
 
-/* Whether pf_eliminate would accept x_j, with coefficient a, and row i, the fill
+/* Whether sp_eliminate would accept x_j, with coefficient a, and row i, the fill
  * aside: an equality of three entries or more whose pivot test x_j passes, against
  * the row and against `largest`, the largest entry of column j. Of a column of two
- * entries or more, another row receives row i (pf_received_pivot); `single` says
+ * entries or more, another row receives row i (sp_received_pivot); `single` says
  * which, once per column. */
 static bool acceptable(Scan *s, const Part *part, int32_t i, int32_t j, double a,
                        double largest, bool single)
 {
-    const PfWorkspace *ws = s->ws;
-    if (!(ws->row_tag[i] & PF_ROW_EQ) || !pf_finite(ws->row_lo[i]) ||
-        pf_ws_row_len(ws, i) < 3 || fabs(a) < ws->nm.pivot * largest)
+    const SpWorkspace *ws = s->ws;
+    if (!(ws->row_tag[i] & SP_ROW_EQ) || !sp_finite(ws->row_lo[i]) ||
+        sp_ws_row_len(ws, i) < 3 || fabs(a) < ws->nm.pivot * largest)
         return false;
     if (!part) read_row(s, i);
     const double others = s->sum[i] - fabs(a);
-    return single ? pf_substitution_pivot(ws, j, a, s->largest[i], others)
-                  : pf_received_pivot(ws, j, a, s->largest[i], others);
+    return single ? sp_substitution_pivot(ws, j, a, s->largest[i], others)
+                  : sp_received_pivot(ws, j, a, s->largest[i], others);
 }
 
 /* The order of the pairs as one key: the Markowitz count (|row i| - 1)(|col j| -
@@ -846,7 +846,7 @@ static uint32_t order_key(int64_t count, bool quadratic, double ratio)
 {
     const int64_t limit = ((int64_t) 1 << 23) - 1;
     const uint32_t capped = (uint32_t) (count < limit ? count : limit);
-    const uint32_t steps = (uint32_t) (pf_min(ratio, 1.0) * 255.0);
+    const uint32_t steps = (uint32_t) (sp_min(ratio, 1.0) * 255.0);
     return capped << 9 | (uint32_t) quadratic << 8 | (255 - steps);
 }
 
@@ -859,7 +859,7 @@ static bool before(const Pair *x, const Pair *y)
 }
 
 /* Puts `pair` among the `*kept` best pairs of a column so far, in order of key, of
- * which it keeps PF_ELIMINATION_TRIES. A tie of keys goes by the row of the pair
+ * which it keeps SP_ELIMINATION_TRIES. A tie of keys goes by the row of the pair
  * put in, also for a kept pair it moves down: that one passes a pair of its key
  * whose row is higher than the new pair's, whatever its own row. Ranked by their
  * own rows, CONT-101, 201 and 300 end 30, 64 and 97 nonzeros larger. */
@@ -873,7 +873,7 @@ static void keep_best(Pair *best, int *kept, Pair pair)
             best[t] = pair;
             pair = next;
         }
-    if (*kept < PF_ELIMINATION_TRIES) best[(*kept)++] = pair;
+    if (*kept < SP_ELIMINATION_TRIES) best[(*kept)++] = pair;
 }
 
 /* The pairs of column j: the rows that pass the pivot test and, when x_j is not
@@ -881,7 +881,7 @@ static void keep_best(Pair *best, int *kept, Pair pair)
  * (*unpeeled tells that a row was passed over so); *free, -1 when not looked at yet,
  * is looked at once a row passes the pivot test. A pivot of a column of the Hessian
  * whose spread squared exceeds nm.growth is loose: only nm.hessian_growth, a bound
- * of the preset, admits it. With `after` NULL, the best PF_ELIMINATION_TRIES pairs
+ * of the preset, admits it. With `after` NULL, the best SP_ELIMINATION_TRIES pairs
  * that are not loose, or, without such a pair, the best loose ones, into `best`,
  * their number as the result; with `after`, the best loose pair after it. Each gets
  * the number of pairs the column may enter in a run: the first ones, and the loose
@@ -892,24 +892,24 @@ static void keep_best(Pair *best, int *kept, Pair pair)
 static int rank_pairs(Scan *s, const Part *part, int32_t j, int *free,
                       const Pair *after, Pair *best, bool *unpeeled)
 {
-    const PfWorkspace *ws = s->ws;
-    const int64_t len = pf_ws_col_len(ws, j);
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    const double *a = pf_matrix_vals(&ws->AT, j);
+    const SpWorkspace *ws = s->ws;
+    const int64_t len = sp_ws_col_len(ws, j);
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    const double *a = sp_matrix_vals(&ws->AT, j);
     double largest = 0.0;
-    for (int64_t p = 0; p < len; ++p) largest = pf_max(largest, fabs(a[p]));
-    const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
+    for (int64_t p = 0; p < len; ++p) largest = sp_max(largest, fabs(a[p]));
+    const int64_t in_q = ws->Q.rows > 0 ? sp_matrix_len(&ws->Q, j) : 0;
     /* the lines that receive row i: the other rows of x_j, in A and in G, and Q_j */
-    const int64_t receiving = len - 1 + pf_ws_col_affine_len(ws, j) + in_q;
-    const bool quadratic = pf_col_quadratic(ws->col_tag[j]);
-    Pair ranked[2][PF_ELIMINATION_TRIES]; /* the best tight pairs, and loose ones */
+    const int64_t receiving = len - 1 + sp_ws_col_affine_len(ws, j) + in_q;
+    const bool quadratic = sp_col_quadratic(ws->col_tag[j]);
+    Pair ranked[2][SP_ELIMINATION_TRIES]; /* the best tight pairs, and loose ones */
     int kept[2] = {0, 0};
     int64_t found[2] = {0, 0}; /* the pairs found, tight and loose */
     for (int64_t p = 0; p < len; ++p)
     {
         const int32_t i = rows[p];
         if (!acceptable(s, part, i, j, a[p], largest, len == 1)) continue;
-        if (*free < 0) *free = pf_implied_free(ws, j);
+        if (*free < 0) *free = sp_implied_free(ws, j);
         if (!*free && s->peel && !peelable(s, part, i))
         {
             *unpeeled = true;
@@ -924,7 +924,7 @@ static int rank_pairs(Scan *s, const Part *part, int32_t j, int *free,
         }
         ++found[loose];
         if (after ? !loose : (loose && found[0] > 0)) continue; /* counted only */
-        const int64_t others = pf_ws_row_len(ws, i) - 1;
+        const int64_t others = sp_ws_row_len(ws, i) - 1;
         /* a column of one entry saves its entry and no more, the least any pair
          * saves, and takes the row's equality: it comes last */
         const Pair pair = {len == 1 ? UINT32_MAX
@@ -947,7 +947,7 @@ static int rank_pairs(Scan *s, const Part *part, int32_t j, int *free,
     }
     const int loose = after || found[0] == 0; /* which pairs the column enters */
     const int64_t first =
-        found[0] < PF_ELIMINATION_TRIES ? found[0] : PF_ELIMINATION_TRIES;
+        found[0] < SP_ELIMINATION_TRIES ? found[0] : SP_ELIMINATION_TRIES;
     const int64_t total = first + found[1];
     for (int t = 0; t < kept[loose]; ++t)
     {
@@ -971,36 +971,36 @@ static void enter(Scan *s, int32_t j, const Pair *pair)
 }
 
 /* Whether column j, of one entry, is elimination's rather than the singleton
- * rules': its pivot is one that only pf_unreceived_pivot admits, and it has a bound
- * to keep (pf_clipped_singleton), so its pair is a bound row, which waits. */
+ * rules': its pivot is one that only sp_unreceived_pivot admits, and it has a bound
+ * to keep (sp_clipped_singleton), so its pair is a bound row, which waits. */
 static bool clipped_singleton(Scan *s, const Part *part, int32_t j)
 {
-    const PfWorkspace *ws = s->ws;
-    const int32_t i = pf_matrix_cols(&ws->AT, j)[0];
-    if (!(ws->row_tag[i] & PF_ROW_EQ) || !pf_unreceived_singleton(ws, j) ||
-        (!pf_finite(ws->col_lo[j]) && !pf_finite(ws->col_hi[j])))
+    const SpWorkspace *ws = s->ws;
+    const int32_t i = sp_matrix_cols(&ws->AT, j)[0];
+    if (!(ws->row_tag[i] & SP_ROW_EQ) || !sp_unreceived_singleton(ws, j) ||
+        (!sp_finite(ws->col_lo[j]) && !sp_finite(ws->col_hi[j])))
         return false; /* the row is read only for a column that may be one */
     if (!part) read_row(s, i);
-    return pf_clipped_singleton(ws, j, pf_matrix_vals(&ws->AT, j)[0], s->largest[i]);
+    return sp_clipped_singleton(ws, j, sp_matrix_vals(&ws->AT, j)[0], s->largest[i]);
 }
 
 /* Whether column j earns the allowance of the run with fill: x_j is free as the
  * solver would see it, without bounds in the input and in no cone, direct or
  * through G. The run with fill counts no other column with the allowance: their
  * pairs are elimination's. */
-static bool earns_allowance(const PfWorkspace *ws, double rate, int32_t j)
+static bool earns_allowance(const SpWorkspace *ws, double rate, int32_t j)
 {
-    const PfModel *in = ws->input;
-    return rate > 0.0 && !pf_finite(in->col_lo[j]) && !pf_finite(in->col_hi[j]) &&
-           !(ws->col_tag[j] & (PF_COL_IN_CONE | PF_COL_IN_G));
+    const SpModel *in = ws->input;
+    return rate > 0.0 && !sp_finite(in->col_lo[j]) && !sp_finite(in->col_hi[j]) &&
+           !(ws->col_tag[j] & (SP_COL_IN_CONE | SP_COL_IN_G));
 }
 
 /* Whether column j passes the tests of screen that read its structure alone: it may
  * be screened further. */
-static bool screenable(const PfWorkspace *ws, int32_t j)
+static bool screenable(const SpWorkspace *ws, int32_t j)
 {
-    return pf_ws_col_live(ws, j) && pf_col_substitutable(ws->col_tag[j]) &&
-           pf_ws_col_len(ws, j) >= 1;
+    return sp_ws_col_live(ws, j) && sp_col_substitutable(ws->col_tag[j]) &&
+           sp_ws_col_len(ws, j) >= 1;
 }
 
 /* Keeps a pair of a column that earns the allowance for the run with fill, with
@@ -1012,14 +1012,14 @@ static bool keep_filling(Scan *s, Part *part, Pair pair, bool first)
 {
     if (part)
     {
-        if (pf_grow((void **) &part->fills, &part->fill_capacity, part->n_fills + 1,
-                    sizeof(Filling)) != PF_OK)
+        if (sp_grow((void **) &part->fills, &part->fill_capacity, part->n_fills + 1,
+                    sizeof(Filling)) != SP_OK)
             return false;
         part->fills[part->n_fills++] =
             (Filling){pair, s->generation[pair.col], UNCOUNTED, 0};
         return true;
     }
-    if (first && s->n_fills >= 2 * PF_ELIMINATION_TRIES * s->col_capacity)
+    if (first && s->n_fills >= 2 * SP_ELIMINATION_TRIES * s->col_capacity)
     {
         int64_t kept = 0;
         for (int64_t k = 0; k < s->n_fills; ++k)
@@ -1032,12 +1032,12 @@ static bool keep_filling(Scan *s, Part *part, Pair pair, bool first)
         }
         s->n_fills = kept;
     }
-    if (pf_grow((void **) &s->fills, &s->fill_capacity, s->n_fills + 1,
-                sizeof(Filling)) != PF_OK)
+    if (sp_grow((void **) &s->fills, &s->fill_capacity, s->n_fills + 1,
+                sizeof(Filling)) != SP_OK)
         return false;
     if (first) s->fill_at[pair.col] = (int32_t) s->n_fills;
     s->fills[s->n_fills++] = (Filling){pair, s->generation[pair.col], UNCOUNTED, 0};
-    s->base.work = PF_LEVEL_BIT(pf_rule_elimination_with_fill.level);
+    s->base.work = SP_LEVEL_BIT(sp_rule_elimination_with_fill.level);
     return true;
 }
 
@@ -1055,7 +1055,7 @@ static Filling *filling(Scan *s, int32_t i, int32_t j)
     return NULL;
 }
 
-/* Screens column j with each of its rows and keeps its best PF_ELIMINATION_TRIES
+/* Screens column j with each of its rows and keeps its best SP_ELIMINATION_TRIES
  * pairs, unless its memo settles it: for this run if x_j is implied free, in the
  * waiting list if not; false when memory runs out. Implied freeness is looked at
  * once a row passes the pivot test (first, for a column the memo bounds), the
@@ -1069,8 +1069,8 @@ static Filling *filling(Scan *s, int32_t i, int32_t j)
  * read_rows (screen_on). */
 static bool screen(Scan *s, Part *part, int32_t j)
 {
-    const PfWorkspace *ws = s->ws;
-    const int64_t len = pf_ws_col_len(ws, j);
+    const SpWorkspace *ws = s->ws;
+    const int64_t len = sp_ws_col_len(ws, j);
     ++s->generation[j];
     const uint8_t memo = s->memo[j];
     const bool plain = (memo & MEMO_PLAIN) != MEMO_REFUSED;
@@ -1079,16 +1079,16 @@ static bool screen(Scan *s, Part *part, int32_t j)
     if ((!plain && !fill) || !screenable(ws, j) ||
         (len == 1 && !clipped_singleton(s, part, j)))
         return true;
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
     bool equality = false;
     for (int64_t p = 0; p < len && !equality; ++p)
         equality =
-            (ws->row_tag[rows[p]] & PF_ROW_EQ) && pf_ws_row_len(ws, rows[p]) >= 3;
+            (ws->row_tag[rows[p]] & SP_ROW_EQ) && sp_ws_row_len(ws, rows[p]) >= 3;
     if (!equality) return true;
     int free = -1; /* not looked at yet */
-    if ((memo & MEMO_PLAIN) == MEMO_BOUNDED && !(free = pf_implied_free(ws, j)))
+    if ((memo & MEMO_PLAIN) == MEMO_BOUNDED && !(free = sp_implied_free(ws, j)))
         return true;
-    Pair best[PF_ELIMINATION_TRIES];
+    Pair best[SP_ELIMINATION_TRIES];
     bool unpeeled = false;
     const int kept = rank_pairs(s, part, j, &free, NULL, best, &unpeeled);
     if (kept == 0 && !unpeeled)
@@ -1123,7 +1123,7 @@ static bool sort_pairs_by(Scan *s, bool by_column)
     const uint32_t mask = (1u << bits) - 1u;
     int64_t *count = malloc(((size_t) mask + 1) * sizeof(int64_t));
     if (!count ||
-        pf_grow((void **) &s->sorted, &s->sorted_capacity, n, sizeof(Pair)) != PF_OK)
+        sp_grow((void **) &s->sorted, &s->sorted_capacity, n, sizeof(Pair)) != SP_OK)
     {
         free(count);
         return false;
@@ -1167,17 +1167,17 @@ static bool sort_pairs_by(Scan *s, bool by_column)
     return true;
 }
 
-/* The pairs by key (sort_pairs_by); many on a pool, in parts (pf_pool_sort), which
+/* The pairs by key (sort_pairs_by); many on a pool, in parts (sp_pool_sort), which
  * gives the same stable order. */
 static bool sort_pairs(Scan *s)
 {
-    PfRanges ranges;
-    if (s->pool) pf_pool_ranges(s->pool, &ranges, s->n_pairs, NULL, NULL, 0);
+    SpRanges ranges;
+    if (s->pool) sp_pool_ranges(s->pool, &ranges, s->n_pairs, NULL, NULL, 0);
     if (!s->pool || ranges.parts < 2) return sort_pairs_by(s, false);
-    if (pf_grow((void **) &s->sorted, &s->sorted_capacity, s->n_pairs,
-                sizeof(Pair)) != PF_OK)
+    if (sp_grow((void **) &s->sorted, &s->sorted_capacity, s->n_pairs,
+                sizeof(Pair)) != SP_OK)
         return false;
-    Pair *sorted = pf_pool_sort(s->pool, s->pairs, s->sorted, s->n_pairs,
+    Pair *sorted = sp_pool_sort(s->pool, s->pairs, s->sorted, s->n_pairs,
                                 sizeof(Pair), offsetof(Pair, key));
     if (!sorted) return false;
     if (sorted != s->pairs)
@@ -1215,36 +1215,36 @@ static void add_candidate(Scan *s, int32_t j, int64_t *count)
 /* Whether every live column that can act is a candidate already, and the columns
  * of the rows that changed need not be: on the first run (design §9), or when every
  * live column changed. */
-static bool every_column(const PfContext *ctx)
+static bool every_column(const SpContext *ctx)
 {
     if (ctx->first) return true;
     int64_t live = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
-        live += pf_ws_col_live(ctx->ws, ctx->cols[k]);
+        live += sp_ws_col_live(ctx->ws, ctx->cols[k]);
     return live >= ctx->ws->live_cols;
 }
 
 /* Whether a candidate is screenable, among the columns, and unless `every` those of
  * the rows, of A and of G. */
-static bool any_screenable(const PfContext *ctx, bool every)
+static bool any_screenable(const SpContext *ctx, bool every)
 {
-    const PfWorkspace *ws = ctx->ws;
+    const SpWorkspace *ws = ctx->ws;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
         if (screenable(ws, ctx->cols[k])) return true;
     for (int64_t k = 0; k < ctx->n_rows && !every; ++k)
     {
         const int32_t i = ctx->rows[k];
-        if (!pf_ws_row_live(ws, i)) continue;
-        const int32_t *cols = pf_matrix_cols(&ws->A, i);
-        for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q)
+        if (!sp_ws_row_live(ws, i)) continue;
+        const int32_t *cols = sp_matrix_cols(&ws->A, i);
+        for (int64_t q = 0; q < sp_ws_row_len(ws, i); ++q)
             if (screenable(ws, cols[q])) return true;
     }
     for (int64_t k = 0; k < ctx->n_affine_rows && !every; ++k)
     {
         const int32_t t = ctx->affine_rows[k];
-        if (!pf_ws_affine_live(ws, t)) continue;
-        const int32_t *cols = pf_matrix_cols(&ws->G, t);
-        for (int64_t q = 0; q < pf_ws_affine_len(ws, t); ++q)
+        if (!sp_ws_affine_live(ws, t)) continue;
+        const int32_t *cols = sp_matrix_cols(&ws->G, t);
+        for (int64_t q = 0; q < sp_ws_affine_len(ws, t); ++q)
             if (screenable(ws, cols[q])) return true;
     }
     return false;
@@ -1284,8 +1284,8 @@ typedef struct
     const int32_t *cols; /* the columns to screen, or NULL: those of [begin, end)
                             that are marked SEEN */
     /* per part: where its pairs, waiting pairs and pairs with fill go */
-    int64_t pairs[PF_POOL_MOST_PARTS], waiting[PF_POOL_MOST_PARTS],
-        fills[PF_POOL_MOST_PARTS];
+    int64_t pairs[SP_POOL_MOST_PARTS], waiting[SP_POOL_MOST_PARTS],
+        fills[SP_POOL_MOST_PARTS];
 } ScreenRun;
 
 static void screen_part(void *context, int64_t begin, int64_t end, int32_t part,
@@ -1326,7 +1326,7 @@ static void join_part(void *context, int32_t part, int32_t worker)
  * (postpone, keep_filling), before a parallel screen adds `more`. */
 static void compact(Scan *s, int64_t more_waiting, int64_t more_fills)
 {
-    const int64_t limit = 2 * PF_ELIMINATION_TRIES * s->col_capacity;
+    const int64_t limit = 2 * SP_ELIMINATION_TRIES * s->col_capacity;
     if (s->n_waiting + more_waiting > limit)
     {
         int64_t kept = 0;
@@ -1359,7 +1359,7 @@ static void compact(Scan *s, int64_t more_waiting, int64_t more_fills)
  * the lists outgrow their limit differs from the serial screen's, which drops them
  * as it goes: only pairs that are no longer current, which no pass takes, and the
  * others in their order. False when memory runs out. */
-static bool screen_on(Scan *s, const PfRanges *ranges, const int32_t *cols)
+static bool screen_on(Scan *s, const SpRanges *ranges, const int32_t *cols)
 {
     read_rows(s);
     if ((s->peel && !read_peels(s)) || !parts_for(s, ranges->parts)) return false;
@@ -1367,7 +1367,7 @@ static bool screen_on(Scan *s, const PfRanges *ranges, const int32_t *cols)
     if (!run) return false;
     run->s = s;
     run->cols = cols;
-    pf_pool_for(s->pool, ranges, screen_part, run);
+    sp_pool_for(s->pool, ranges, screen_part, run);
     bool ok = true, filled = false;
     for (int32_t k = 0; k < ranges->parts; ++k)
     {
@@ -1378,17 +1378,17 @@ static bool screen_on(Scan *s, const PfRanges *ranges, const int32_t *cols)
         run->fills[k] = p->n_fills;
         filled = filled || p->n_fills > 0;
     }
-    const int64_t pairs = pf_pool_offsets(run->pairs, ranges->parts),
-                  waiting = pf_pool_offsets(run->waiting, ranges->parts),
-                  fills = pf_pool_offsets(run->fills, ranges->parts);
+    const int64_t pairs = sp_pool_offsets(run->pairs, ranges->parts),
+                  waiting = sp_pool_offsets(run->waiting, ranges->parts),
+                  fills = sp_pool_offsets(run->fills, ranges->parts);
     if (ok) compact(s, waiting, fills);
     ok = ok &&
-         pf_grow((void **) &s->pairs, &s->pair_capacity, s->n_pairs + pairs,
-                 sizeof(Pair)) == PF_OK &&
-         pf_grow((void **) &s->waiting, &s->waiting_capacity, s->n_waiting + waiting,
-                 sizeof(Waiting)) == PF_OK &&
-         pf_grow((void **) &s->fills, &s->fill_capacity, s->n_fills + fills,
-                 sizeof(Filling)) == PF_OK;
+         sp_grow((void **) &s->pairs, &s->pair_capacity, s->n_pairs + pairs,
+                 sizeof(Pair)) == SP_OK &&
+         sp_grow((void **) &s->waiting, &s->waiting_capacity, s->n_waiting + waiting,
+                 sizeof(Waiting)) == SP_OK &&
+         sp_grow((void **) &s->fills, &s->fill_capacity, s->n_fills + fills,
+                 sizeof(Filling)) == SP_OK;
     if (ok)
     {
         for (int32_t k = 0; k < ranges->parts; ++k)
@@ -1397,13 +1397,13 @@ static bool screen_on(Scan *s, const PfRanges *ranges, const int32_t *cols)
             run->waiting[k] += s->n_waiting;
             run->fills[k] += s->n_fills;
         }
-        pf_pool_run(s->pool, ranges->parts, join_part, run);
+        sp_pool_run(s->pool, ranges->parts, join_part, run);
         for (int64_t k = s->n_pairs; k < s->n_pairs + pairs; ++k)
             want(s, s->pairs[k].row);
         s->n_pairs += pairs;
         s->n_waiting += waiting;
         s->n_fills += fills;
-        if (filled) s->base.work = PF_LEVEL_BIT(pf_rule_elimination_with_fill.level);
+        if (filled) s->base.work = SP_LEVEL_BIT(sp_rule_elimination_with_fill.level);
     }
     free(run);
     return ok;
@@ -1415,11 +1415,11 @@ static bool screen_on(Scan *s, const PfRanges *ranges, const int32_t *cols)
  * more than one part, and candidates enough to pay for reading every row first, an
  * eighth of the live columns. */
 static bool screen_ranges(const Scan *s, int64_t count, int64_t candidates,
-                          PfRanges *ranges)
+                          SpRanges *ranges)
 {
     if (!s->pool || s->ws->support || 8 * candidates < s->ws->live_cols)
         return false;
-    pf_pool_ranges(s->pool, ranges, count, column_weight, NULL, 0);
+    sp_pool_ranges(s->pool, ranges, count, column_weight, NULL, 0);
     return ranges->parts > 1;
 }
 
@@ -1428,11 +1428,11 @@ static bool screen_ranges(const Scan *s, int64_t count, int64_t candidates,
  * so; otherwise the list sorted, or, when it holds more than a sixteenth of the
  * columns (as when every live column changed, and the rows' columns are skipped),
  * the marks scanned. Many on a pool, they are screened in parts (screen_on). */
-static bool screen_candidates(Scan *s, const PfContext *ctx, bool every)
+static bool screen_candidates(Scan *s, const SpContext *ctx, bool every)
 {
-    const PfWorkspace *ws = ctx->ws;
+    const SpWorkspace *ws = ctx->ws;
     bool ok = true;
-    PfRanges ranges;
+    SpRanges ranges;
     if (ctx->first)
     {
         if (screen_ranges(s, ctx->n_cols, ctx->n_cols, &ranges))
@@ -1447,17 +1447,17 @@ static bool screen_candidates(Scan *s, const PfContext *ctx, bool every)
     for (int64_t k = 0; k < ctx->n_rows && !every; ++k)
     {
         const int32_t i = ctx->rows[k];
-        if (!pf_ws_row_live(ws, i)) continue;
-        const int32_t *cols = pf_matrix_cols(&ws->A, i);
-        for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q)
+        if (!sp_ws_row_live(ws, i)) continue;
+        const int32_t *cols = sp_matrix_cols(&ws->A, i);
+        for (int64_t q = 0; q < sp_ws_row_len(ws, i); ++q)
             add_candidate(s, cols[q], &count);
     }
     for (int64_t k = 0; k < ctx->n_affine_rows && !every; ++k)
     {
         const int32_t t = ctx->affine_rows[k];
-        if (!pf_ws_affine_live(ws, t)) continue;
-        const int32_t *cols = pf_matrix_cols(&ws->G, t);
-        for (int64_t q = 0; q < pf_ws_affine_len(ws, t); ++q)
+        if (!sp_ws_affine_live(ws, t)) continue;
+        const int32_t *cols = sp_matrix_cols(&ws->G, t);
+        for (int64_t q = 0; q < sp_ws_affine_len(ws, t); ++q)
             add_candidate(s, cols[q], &count);
     }
     if (16 * count > ws->n)
@@ -1500,7 +1500,7 @@ static bool bound_rows(Scan *s)
     {
         const Waiting *w = &s->waiting[k];
         const int32_t j = w->pair.col;
-        if (current(s, w) && pf_ws_col_live(s->ws, j) && s->memo[j] == 0 &&
+        if (current(s, w) && sp_ws_col_live(s->ws, j) && s->memo[j] == 0 &&
             (!s->peel || peelable(s, NULL, w->pair.row)))
         {
             if (w->pair.follows) enter(s, j, &w->pair);
@@ -1514,12 +1514,12 @@ static bool bound_rows(Scan *s)
 /* The latest batch among the lines that `line` of `matrix` names in `level`, or,
  * with `batch` > 0, puts them in that batch, or, with CLEAR, clears them. */
 #define CLEAR (-1)
-static int32_t levels(int32_t *level, const PfMatrix *matrix, int32_t line,
+static int32_t levels(int32_t *level, const SpMatrix *matrix, int32_t line,
                       int32_t batch)
 {
-    const int32_t *ids = pf_matrix_cols(matrix, line);
+    const int32_t *ids = sp_matrix_cols(matrix, line);
     int32_t latest = 0;
-    for (int64_t p = 0; p < pf_matrix_len(matrix, line); ++p)
+    for (int64_t p = 0; p < sp_matrix_len(matrix, line); ++p)
         if (batch != 0)
             level[ids[p]] = batch > 0 ? batch : 0;
         else if (level[ids[p]] > latest)
@@ -1531,7 +1531,7 @@ static int32_t levels(int32_t *level, const PfMatrix *matrix, int32_t line,
  * `batch` > 0, puts them in that batch, or, with CLEAR, clears them. */
 static int32_t footprint(Scan *s, int32_t i, int32_t j, int32_t batch)
 {
-    const PfWorkspace *ws = s->ws;
+    const SpWorkspace *ws = s->ws;
     int32_t latest = levels(s->row_level, &ws->AT, j, batch);
     latest = later(latest, levels(s->col_level, &ws->A, i, batch));
     if (ws->Q.rows > 0)
@@ -1545,15 +1545,15 @@ static int32_t footprint(Scan *s, int32_t i, int32_t j, int32_t batch)
 
 /* Marks row i in counter c: each column's offset in it, its entries, and its entry
  * in column j, the pivot; gives its smallest and largest |entry| other than x_j. */
-static void mark_row(Counter *c, const PfWorkspace *ws, int32_t i, int32_t j,
+static void mark_row(Counter *c, const SpWorkspace *ws, int32_t i, int32_t j,
                      double *low, double *high)
 {
-    const int32_t *cols = pf_matrix_cols(&ws->A, i);
-    const double *vals = pf_matrix_vals(&ws->A, i);
+    const int32_t *cols = sp_matrix_cols(&ws->A, i);
+    const double *vals = sp_matrix_vals(&ws->A, i);
     c->vals = vals;
-    *low = PF_INF;
+    *low = SP_INF;
     *high = 0.0;
-    for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
+    for (int64_t k = 0; k < sp_ws_row_len(ws, i); ++k)
     {
         c->at_col[cols[k]] = (int32_t) k + 1;
         if (cols[k] == j)
@@ -1561,59 +1561,59 @@ static void mark_row(Counter *c, const PfWorkspace *ws, int32_t i, int32_t j,
             c->pivot = vals[k];
             continue;
         }
-        *low = pf_min(*low, fabs(vals[k]));
-        *high = pf_max(*high, fabs(vals[k]));
+        *low = sp_min(*low, fabs(vals[k]));
+        *high = sp_max(*high, fabs(vals[k]));
     }
 }
 
 /* Clears what mark_row marked. */
-static void unmark_row(Counter *c, const PfWorkspace *ws, int32_t i)
+static void unmark_row(Counter *c, const SpWorkspace *ws, int32_t i)
 {
-    const int32_t *cols = pf_matrix_cols(&ws->A, i);
-    for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k) c->at_col[cols[k]] = 0;
+    const int32_t *cols = sp_matrix_cols(&ws->A, i);
+    for (int64_t k = 0; k < sp_ws_row_len(ws, i); ++k) c->at_col[cols[k]] = 0;
 }
 
 /* The smallest and largest |scale a_ik| over the entries of row i, other than x_j,
  * that row r of M (A, or G, with its transpose T) lacks: one pass over row i, each
  * looked up in row r. */
-static void gained_extremes(const PfWorkspace *ws, const PfMatrix *M,
-                            const PfMatrix *T, int32_t r, int32_t i, int32_t j,
+static void gained_extremes(const SpWorkspace *ws, const SpMatrix *M,
+                            const SpMatrix *T, int32_t r, int32_t i, int32_t j,
                             double scale, double *low, double *high)
 {
-    const int32_t *cols = pf_matrix_cols(&ws->A, i);
-    const double *vals = pf_matrix_vals(&ws->A, i);
-    *low = PF_INF;
+    const int32_t *cols = sp_matrix_cols(&ws->A, i);
+    const double *vals = sp_matrix_vals(&ws->A, i);
+    *low = SP_INF;
     *high = 0.0;
-    for (int64_t k = 0; k < pf_ws_row_len(ws, i); ++k)
-        if (cols[k] != j && pf_matrix_find(M, T, r, cols[k]) < 0)
+    for (int64_t k = 0; k < sp_ws_row_len(ws, i); ++k)
+        if (cols[k] != j && sp_matrix_find(M, T, r, cols[k]) < 0)
         {
-            *low = pf_min(*low, fabs(scale * vals[k]));
-            *high = pf_max(*high, fabs(scale * vals[k]));
+            *low = sp_min(*low, fabs(scale * vals[k]));
+            *high = sp_max(*high, fabs(scale * vals[k]));
         }
 }
 
 /* The meeting of row r of M (A or G) with row i, which counter c marks, when it
  * takes `scale` times row i: one pass over row r, each entry looked up in the
- * mark, each shared one combined through pf_combine. */
-static inline Meet meet_by_row(const Counter *c, const PfWorkspace *ws,
-                               const PfMatrix *M, int32_t r, int32_t j, double scale)
+ * mark, each shared one combined through sp_combine. */
+static inline Meet meet_by_row(const Counter *c, const SpWorkspace *ws,
+                               const SpMatrix *M, int32_t r, int32_t j, double scale)
 {
-    const int32_t *at = pf_matrix_cols(M, r);
-    const double *v = pf_matrix_vals(M, r);
-    Meet m = {0, 0, PF_INF, 0.0, scale};
-    for (int64_t k = 0; k < pf_matrix_len(M, r); ++k)
+    const int32_t *at = sp_matrix_cols(M, r);
+    const double *v = sp_matrix_vals(M, r);
+    Meet m = {0, 0, SP_INF, 0.0, scale};
+    for (int64_t k = 0; k < sp_matrix_len(M, r); ++k)
     {
-        m.largest = pf_max(m.largest, fabs(v[k]));
+        m.largest = sp_max(m.largest, fabs(v[k]));
         const int32_t offset = c->at_col[at[k]];
         if (at[k] == j || offset == 0) continue;
         ++m.shared;
-        const double value = pf_combine(v[k], scale, c->vals[offset - 1], &ws->nm);
+        const double value = sp_combine(v[k], scale, c->vals[offset - 1], &ws->nm);
         if (value == 0.0)
             ++m.zeros;
         else if (value != v[k])
         {
-            m.smallest = pf_min(m.smallest, fabs(value));
-            m.largest = pf_max(m.largest, fabs(value));
+            m.smallest = sp_min(m.smallest, fabs(value));
+            m.largest = sp_max(m.largest, fabs(value));
         }
     }
     return m;
@@ -1623,73 +1623,73 @@ static inline Meet meet_by_row(const Counter *c, const PfWorkspace *ws,
  * and the meetings are then gathered through the rows. */
 static bool room_to_meet(Counter *c, int64_t rows)
 {
-    return pf_grow((void **) &c->meet, &c->meet_capacity, rows, sizeof(Meet)) ==
-           PF_OK;
+    return sp_grow((void **) &c->meet, &c->meet_capacity, rows, sizeof(Meet)) ==
+           SP_OK;
 }
 
 /* The meetings of row i, which counter c marks, with every other row of x_j in A
  * at once, in c->meet by their place in column j: one pass over the columns of row
- * i, each entry of a row of x_j met there combined through pf_combine as
+ * i, each entry of a row of x_j met there combined through sp_combine as
  * meet_by_row combines it, and the largest entry of each row from read_row, which
  * reads it once per run (or read_rows, for a worker). Leaves those rows marked in
  * c->at_row (unmeet). */
 static void meet_by_columns(Scan *s, Counter *c, int32_t i, int32_t j)
 {
-    const PfWorkspace *ws = s->ws;
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    const double *a = pf_matrix_vals(&ws->AT, j);
-    for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
+    const SpWorkspace *ws = s->ws;
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    const double *a = sp_matrix_vals(&ws->AT, j);
+    for (int64_t p = 0; p < sp_ws_col_len(ws, j); ++p)
     {
         const int32_t r = rows[p];
         if (r == i) continue;
         if (c->cached) read_row(s, r); /* a worker's rows are read */
         c->at_row[r] = (int32_t) p + 1;
-        c->meet[p] = (Meet){0, 0, PF_INF, s->largest[r], -a[p] / c->pivot};
+        c->meet[p] = (Meet){0, 0, SP_INF, s->largest[r], -a[p] / c->pivot};
     }
-    const int32_t *cols = pf_matrix_cols(&ws->A, i);
-    const double *vals = pf_matrix_vals(&ws->A, i);
-    for (int64_t q = 0; q < pf_ws_row_len(ws, i); ++q)
+    const int32_t *cols = sp_matrix_cols(&ws->A, i);
+    const double *vals = sp_matrix_vals(&ws->A, i);
+    for (int64_t q = 0; q < sp_ws_row_len(ws, i); ++q)
     {
         if (cols[q] == j) continue;
-        const int32_t *in = pf_matrix_cols(&ws->AT, cols[q]);
-        const double *v = pf_matrix_vals(&ws->AT, cols[q]);
-        for (int64_t t = 0; t < pf_ws_col_len(ws, cols[q]); ++t)
+        const int32_t *in = sp_matrix_cols(&ws->AT, cols[q]);
+        const double *v = sp_matrix_vals(&ws->AT, cols[q]);
+        for (int64_t t = 0; t < sp_ws_col_len(ws, cols[q]); ++t)
         {
             const int32_t place = c->at_row[in[t]];
             if (place == 0) continue;
             Meet *m = &c->meet[place - 1];
             ++m->shared;
-            const double value = pf_combine(v[t], m->scale, vals[q], &ws->nm);
+            const double value = sp_combine(v[t], m->scale, vals[q], &ws->nm);
             if (value == 0.0)
                 ++m->zeros;
             else if (value != v[t])
             {
-                m->smallest = pf_min(m->smallest, fabs(value));
-                m->largest = pf_max(m->largest, fabs(value));
+                m->smallest = sp_min(m->smallest, fabs(value));
+                m->largest = sp_max(m->largest, fabs(value));
             }
         }
     }
 }
 
 /* Clears what meet_by_columns marked. */
-static void unmeet(Counter *c, const PfWorkspace *ws, int32_t j)
+static void unmeet(Counter *c, const SpWorkspace *ws, int32_t j)
 {
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p) c->at_row[rows[p]] = 0;
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    for (int64_t p = 0; p < sp_ws_col_len(ws, j); ++p) c->at_row[rows[p]] = 0;
 }
 
 /* The entries of the lines that cross line k of M (A or its transpose), whose
  * lines the lengths of T give, counted once per run in `cache`, or each time
  * without one. */
-static int64_t reach(Reach *cache, uint32_t run, const PfMatrix *M,
-                     const PfMatrix *T, int32_t k)
+static int64_t reach(Reach *cache, uint32_t run, const SpMatrix *M,
+                     const SpMatrix *T, int32_t k)
 {
     if (!cache || cache[k].run != run)
     {
-        const int32_t *at = pf_matrix_cols(M, k);
+        const int32_t *at = sp_matrix_cols(M, k);
         int64_t entries = 0;
-        for (int64_t p = 0; p < pf_matrix_len(M, k); ++p)
-            entries += pf_matrix_len(T, at[p]);
+        for (int64_t p = 0; p < sp_matrix_len(M, k); ++p)
+            entries += sp_matrix_len(T, at[p]);
         if (!cache) return entries;
         cache[k] = (Reach){entries, run};
     }
@@ -1704,13 +1704,13 @@ static int64_t reach(Reach *cache, uint32_t run, const PfMatrix *M,
  * the meetings are the same. */
 static bool by_columns(const Scan *s, const Counter *c, int32_t i, int32_t j)
 {
-    const PfWorkspace *ws = s->ws;
+    const SpWorkspace *ws = s->ws;
     const int64_t through_rows =
         reach(c->cached ? s->col_reach : NULL, s->run, &ws->AT, &ws->A, j) -
-        pf_ws_row_len(ws, i);
+        sp_ws_row_len(ws, i);
     const int64_t through_cols =
         reach(c->cached ? s->row_reach : NULL, s->run, &ws->A, &ws->AT, i) -
-        pf_ws_col_len(ws, j);
+        sp_ws_col_len(ws, j);
     return 2 * through_cols < through_rows;
 }
 
@@ -1728,7 +1728,7 @@ typedef struct
  * and most, leave it open at t->bar: the entries the row keeps settle a failure,
  * and those it gains are looked at one by one (gained_extremes), once, only when
  * they do not. */
-static bool settle(const PfWorkspace *ws, const PfMatrix *M, const PfMatrix *T,
+static bool settle(const SpWorkspace *ws, const SpMatrix *M, const SpMatrix *T,
                    int32_t r, int32_t i, int32_t j, const Meet *m, double least,
                    double most, Thresholds *t)
 {
@@ -1741,34 +1741,34 @@ static bool settle(const PfWorkspace *ws, const PfMatrix *M, const PfMatrix *T,
     }
     double low, high;
     gained_extremes(ws, M, T, r, i, j, m->scale, &low, &high);
-    least = pf_min(smallest, low);
-    most = pf_max(largest, high);
+    least = sp_min(smallest, low);
+    most = sp_max(largest, high);
     if (t->bar > t->tiny && least < t->bar * most) t->bar = t->tiny;
     return least >= t->tiny * most;
 }
 
 /* The change of nnz(A), or of nnz(G), that row r of M (A or G, with its transpose
  * T) undergoes when it takes m->scale times row i and loses x_j, counted from their
- * meeting as pf_ws_plan_rows and pf_ws_affine_fill count it, entry by entry
- * through pf_combine; false, with the count, when it would write an entry below
- * t->tiny times the largest entry of row r afterwards, which pf_eliminate refuses,
+ * meeting as sp_ws_plan_rows and sp_ws_affine_fill count it, entry by entry
+ * through sp_combine; false, with the count, when it would write an entry below
+ * t->tiny times the largest entry of row r afterwards, which sp_eliminate refuses,
  * and t->bar lowered to t->tiny when one below t->fill_tiny times it. The entries
  * row r gains, |scale a_ik|, lie within |scale| [low, high], the extremes of row
  * i; these bounds settle most tests, and settle the others. */
-static inline bool combination(const PfWorkspace *ws, const PfMatrix *M,
-                               const PfMatrix *T, int32_t r, int32_t i, int32_t j,
+static inline bool combination(const SpWorkspace *ws, const SpMatrix *M,
+                               const SpMatrix *T, int32_t r, int32_t i, int32_t j,
                                const Meet *m, double low, double high, Thresholds *t,
                                int64_t *fill)
 {
-    const int64_t added = pf_ws_row_len(ws, i) - 1 - m->shared;
+    const int64_t added = sp_ws_row_len(ws, i) - 1 - m->shared;
     *fill += added - 1 - m->zeros; /* the entries row r lacks join it, those that
                                       cancel and x_j leave */
     double least = m->smallest, most = m->largest; /* bounds on row r afterwards */
     if (added > 0)
     {
         const double a = fabs(m->scale);
-        least = pf_min(least, a * low);
-        most = pf_max(most, a * high);
+        least = sp_min(least, a * low);
+        most = sp_max(most, a * high);
     }
     return least >= t->bar * most || settle(ws, M, T, r, i, j, m, least, most, t);
 }
@@ -1785,21 +1785,21 @@ static inline bool combination(const PfWorkspace *ws, const PfMatrix *M,
 static int64_t fill_of(Scan *s, Counter *c, int32_t i, int32_t j, Thresholds *t,
                        double *work)
 {
-    const PfWorkspace *ws = s->ws;
+    const SpWorkspace *ws = s->ws;
     double low, high;
     mark_row(c, ws, i, j, &low, &high);
     const double pivot = c->pivot;
-    int64_t fill = -(ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0);
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    const double *a = pf_matrix_vals(&ws->AT, j);
+    int64_t fill = -(ws->Q.rows > 0 ? sp_matrix_len(&ws->Q, j) : 0);
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    const double *a = sp_matrix_vals(&ws->AT, j);
     const bool gathered =
-        by_columns(s, c, i, j) && room_to_meet(c, pf_ws_col_len(ws, j));
+        by_columns(s, c, i, j) && room_to_meet(c, sp_ws_col_len(ws, j));
     if (gathered) meet_by_columns(s, c, i, j);
-    *work += (double) pf_ws_row_len(ws, i);
-    for (int64_t p = 0; p < pf_ws_col_len(ws, j) && fill != INT64_MAX; ++p)
+    *work += (double) sp_ws_row_len(ws, i);
+    for (int64_t p = 0; p < sp_ws_col_len(ws, j) && fill != INT64_MAX; ++p)
     {
         if (rows[p] == i) continue;
-        *work += (double) pf_ws_row_len(ws, rows[p]);
+        *work += (double) sp_ws_row_len(ws, rows[p]);
         const Meet m = gathered
                            ? c->meet[p]
                            : meet_by_row(c, ws, &ws->A, rows[p], j, -a[p] / pivot);
@@ -1807,11 +1807,11 @@ static int64_t fill_of(Scan *s, Counter *c, int32_t i, int32_t j, Thresholds *t,
                          &fill))
             fill = INT64_MAX;
     }
-    for (int64_t p = 0; p < pf_ws_col_affine_len(ws, j) && fill != INT64_MAX; ++p)
+    for (int64_t p = 0; p < sp_ws_col_affine_len(ws, j) && fill != INT64_MAX; ++p)
     {
-        const int32_t *in_g = pf_matrix_cols(&ws->GT, j);
-        const double *g = pf_matrix_vals(&ws->GT, j);
-        *work += (double) pf_ws_affine_len(ws, in_g[p]);
+        const int32_t *in_g = sp_matrix_cols(&ws->GT, j);
+        const double *g = sp_matrix_vals(&ws->GT, j);
+        *work += (double) sp_ws_affine_len(ws, in_g[p]);
         const Meet m = meet_by_row(c, ws, &ws->G, in_g[p], j, -g[p] / pivot);
         if (!combination(ws, &ws->G, &ws->GT, in_g[p], i, j, &m, low, high, t,
                          &fill))
@@ -1823,15 +1823,15 @@ static int64_t fill_of(Scan *s, Counter *c, int32_t i, int32_t j, Thresholds *t,
 }
 
 /* The fill of the update of Q when x_j goes through row i, whose entry in column j
- * is `pivot`, counted with counter c by the primitive's own walk (pf_quad_fill)
+ * is `pivot`, counted with counter c by the primitive's own walk (sp_quad_fill)
  * until it is sure to exceed `budget`; the pairs it may walk go to *work. False
  * when memory runs out. The walk's position map is made, all -1, when a count
  * first walks Q, and widened with the columns. */
-static bool quad_fill(const PfWorkspace *ws, Counter *c, int32_t i, int32_t j,
+static bool quad_fill(const SpWorkspace *ws, Counter *c, int32_t i, int32_t j,
                       double pivot, int64_t budget, double *work, int64_t *fill)
 {
     *fill = 0;
-    if (ws->Q.rows == 0 || pf_matrix_len(&ws->Q, j) == 0) return true;
+    if (ws->Q.rows == 0 || sp_matrix_len(&ws->Q, j) == 0) return true;
     if (c->map_capacity < c->cols)
     {
         if (!widen((void **) &c->map, c->map_capacity, c->cols, sizeof(int32_t),
@@ -1839,31 +1839,31 @@ static bool quad_fill(const PfWorkspace *ws, Counter *c, int32_t i, int32_t j,
             return false;
         c->map_capacity = c->cols;
     }
-    PfSubstitution u = {0};
+    SpSubstitution u = {0};
     u.j = j;
     u.pivot = pivot;
-    u.ne = pf_ws_row_len(ws, i);
-    u.col_e = pf_matrix_cols(&ws->A, i);
-    u.a = pf_matrix_vals(&ws->A, i);
-    u.qjj = pf_ws_quad(ws, j, j);
-    u.nq = pf_matrix_len(&ws->Q, j);
-    u.col_q = pf_matrix_cols(&ws->Q, j);
-    u.q = pf_matrix_vals(&ws->Q, j);
+    u.ne = sp_ws_row_len(ws, i);
+    u.col_e = sp_matrix_cols(&ws->A, i);
+    u.a = sp_matrix_vals(&ws->A, i);
+    u.qjj = sp_ws_quad(ws, j, j);
+    u.nq = sp_matrix_len(&ws->Q, j);
+    u.col_q = sp_matrix_cols(&ws->Q, j);
+    u.q = sp_matrix_vals(&ws->Q, j);
     *work += (double) (u.ne - 1) * (double) (u.ne - 1 + u.nq);
-    return pf_quad_fill(ws, c->map, &c->quad, &u, budget, fill) == PF_OK;
+    return sp_quad_fill(ws, c->map, &c->quad, &u, budget, fill) == SP_OK;
 }
 
 /* The work of committing pivot (i, j), or of finding that its fill is refused. */
-static int64_t work_of(const PfWorkspace *ws, int32_t i, int32_t j)
+static int64_t work_of(const SpWorkspace *ws, int32_t i, int32_t j)
 {
-    const int64_t len = pf_ws_row_len(ws, i);
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
+    const int64_t len = sp_ws_row_len(ws, i);
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
     int64_t work = 0;
-    for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
-        if (rows[p] != i) work += len + pf_ws_row_len(ws, rows[p]);
-    for (int64_t p = 0; p < pf_ws_col_affine_len(ws, j); ++p)
-        work += len + pf_ws_affine_len(ws, pf_matrix_cols(&ws->GT, j)[p]);
-    const int64_t in_q = ws->Q.rows > 0 ? pf_matrix_len(&ws->Q, j) : 0;
+    for (int64_t p = 0; p < sp_ws_col_len(ws, j); ++p)
+        if (rows[p] != i) work += len + sp_ws_row_len(ws, rows[p]);
+    for (int64_t p = 0; p < sp_ws_col_affine_len(ws, j); ++p)
+        work += len + sp_ws_affine_len(ws, sp_matrix_cols(&ws->GT, j)[p]);
+    const int64_t in_q = ws->Q.rows > 0 ? sp_matrix_len(&ws->Q, j) : 0;
     return work + (in_q > 0 ? (len - 1) * (len - 1 + in_q) : 0);
 }
 
@@ -1907,8 +1907,8 @@ static bool earlier(const Pair *x, const Pair *y)
 
 static bool push_next(Scan *s, Pair pair)
 {
-    if (pf_grow((void **) &s->next, &s->next_capacity, s->n_next + 1,
-                sizeof(Pair)) != PF_OK)
+    if (sp_grow((void **) &s->next, &s->next_capacity, s->n_next + 1,
+                sizeof(Pair)) != SP_OK)
         return false;
     int64_t at = s->n_next++;
     while (at > 0 && earlier(&pair, &s->next[(at - 1) / 2]))
@@ -1949,7 +1949,7 @@ static bool follow(Scan *s, const Pair *refused)
         s->tried[j] >= refused->pairs)
         return true;
     int free = refused->free;
-    Pair best[PF_ELIMINATION_TRIES];
+    Pair best[SP_ELIMINATION_TRIES];
     bool unpeeled = false;
     if (rank_pairs(s, NULL, j, &free, &s->last[j], best, &unpeeled) == 0)
         return true;
@@ -1975,7 +1975,7 @@ static Thresholds thresholds_of(const Scan *s, const Filling *f)
 {
     const double tiny = s->allow ? s->fill_tiny : s->ws->nm.tiny;
     const double fill_tiny = f && !s->allow ? s->fill_tiny : 0.0;
-    return (Thresholds){tiny, fill_tiny, pf_max(tiny, fill_tiny)};
+    return (Thresholds){tiny, fill_tiny, sp_max(tiny, fill_tiny)};
 }
 
 /* Whether the pass with the allowance takes the count of pair f, kept for it, from
@@ -2000,7 +2000,7 @@ static bool measure(Scan *s, Counter *c, const Pair *pair, Measure *m)
 {
     const int32_t i = pair->row, j = pair->col;
     Filling *f = pair->free ? filling(s, i, j) : NULL;
-    const int64_t len = pf_ws_row_len(s->ws, i), most = allowance(s, j, len);
+    const int64_t len = sp_ws_row_len(s->ws, i), most = allowance(s, j, len);
     const int64_t credit = pair->free ? len + most : 1;
     int64_t fill;
     double pivot;
@@ -2011,7 +2011,7 @@ static bool measure(Scan *s, Counter *c, const Pair *pair, Measure *m)
     if (kept_count(s, f))
     {
         fill = f->counted == COUNTED_TINY ? INT64_MAX : f->fill;
-        pivot = pf_ws_coef(s->ws, i, j);
+        pivot = sp_ws_coef(s->ws, i, j);
     }
     else
     {
@@ -2111,7 +2111,7 @@ static bool tied_pair(Scan *s, int64_t k, const Pair *pair)
 static bool passed_over(const Scan *s, const Pair *pair)
 {
     return (s->row_flag[pair->row] & USED) || (s->col_flag[pair->col] & USED) ||
-           ((s->row_flag[pair->row] / TRY) & 3) >= PF_ELIMINATION_TRIES;
+           ((s->row_flag[pair->row] / TRY) & 3) >= SP_ELIMINATION_TRIES;
 }
 
 typedef struct
@@ -2153,8 +2153,8 @@ static int64_t pair_weight(const void *data, int64_t k)
  * counts. */
 static void measure_ahead(Scan *s, int64_t k)
 {
-    const int32_t workers = pf_pool_workers(s->pool);
-    const int64_t per_worker = pf_pool_grain(s->pool) / 4;
+    const int32_t workers = sp_pool_workers(s->pool);
+    const int64_t per_worker = sp_pool_grain(s->pool) / 4;
     const int64_t window = (per_worker > 4 ? per_worker : 4) * workers;
     const int64_t end = k + window < s->n_pairs ? k + window : s->n_pairs;
     s->ahead_from = s->ahead_to = k;
@@ -2167,13 +2167,13 @@ static void measure_ahead(Scan *s, int64_t k)
         s->workers = grown;
         s->n_workers = workers;
     }
-    if (pf_grow((void **) &s->measures, &s->measure_capacity, end - k,
-                sizeof(Measure)) != PF_OK)
+    if (sp_grow((void **) &s->measures, &s->measure_capacity, end - k,
+                sizeof(Measure)) != SP_OK)
         return;
-    PfRanges ranges;
-    pf_pool_ranges(s->pool, &ranges, end - k, pair_weight, NULL, 0);
+    SpRanges ranges;
+    sp_pool_ranges(s->pool, &ranges, end - k, pair_weight, NULL, 0);
     Ahead a = {s, k};
-    pf_pool_for(s->pool, &ranges, measure_part, &a);
+    sp_pool_for(s->pool, &ranges, measure_part, &a);
     s->ahead_to = end;
 }
 
@@ -2194,8 +2194,8 @@ static const Measure *measured(const Scan *s, int64_t k)
 static bool measures_pay(Scan *s)
 {
     if (!s->pool || s->allow || s->n_pairs < 2) return false;
-    PfRanges ranges;
-    pf_pool_ranges(s->pool, &ranges, s->n_pairs, pair_weight, NULL, 0);
+    SpRanges ranges;
+    sp_pool_ranges(s->pool, &ranges, s->n_pairs, pair_weight, NULL, 0);
     if (ranges.parts < 2 || (!s->rows_read && 16 * s->n_pairs < s->ws->live_rows))
         return false;
     read_rows(s);
@@ -2241,7 +2241,7 @@ static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work,
 }
 
 /* Whether a pass that has made `counted` counts, `last` of them up to its last
- * choice, is dry: the counts since outnumber both PF_ELIMINATION_DRY and those up
+ * choice, is dry: the counts since outnumber both SP_ELIMINATION_DRY and those up
  * to the choice. The pairs come in increasing Markowitz count, and the ones that
  * pass come early: on bdry3 (first order) the first run chose 7,988 pivots with its
  * first 7,988 counts, then made 6.7 million more, every one refused, until its
@@ -2250,12 +2250,12 @@ static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work,
  * before its first (app1-2). */
 static inline bool dry(int64_t counted, int64_t last)
 {
-    return counted - last > (last > PF_ELIMINATION_DRY ? last : PF_ELIMINATION_DRY);
+    return counted - last > (last > SP_ELIMINATION_DRY ? last : SP_ELIMINATION_DRY);
 }
 
 /* Takes the pairs in order, one per row and per column, whose fill, less the credit
  * of the row, is not positive, until the work reaches the budget or the pass runs
- * dry (dry), and gives each its batch. A row is tried at most PF_ELIMINATION_TRIES
+ * dry (dry), and gives each its batch. A row is tried at most SP_ELIMINATION_TRIES
  * times per run; a column, with the pairs it entered and its loose ones (follow).
  * The pass reckons its counts in its order, whoever measured the pairs: a pool
  * ends it where one thread does.
@@ -2300,8 +2300,8 @@ static bool select_pivots(Scan *s, double budget)
         }
         last = counted;
         const int32_t i = pair.row;
-        if (pf_grow((void **) &s->choices, &s->choice_capacity, s->n_choices + 1,
-                    sizeof(Choice)) != PF_OK)
+        if (sp_grow((void **) &s->choices, &s->choice_capacity, s->n_choices + 1,
+                    sizeof(Choice)) != SP_OK)
             return false;
         const int32_t batch = footprint(s, i, j, 0) + 1;
         set_row(s, i, s->row_flag[i] | USED);
@@ -2351,7 +2351,7 @@ static bool fill_pairs(Scan *s)
     {
         const Filling *f = &s->fills[k];
         const int32_t j = f->pair.col;
-        if (s->generation[j] != f->generation || !pf_ws_col_live(s->ws, j)) continue;
+        if (s->generation[j] != f->generation || !sp_ws_col_live(s->ws, j)) continue;
         if (f->pair.follows) enter(s, j, &f->pair);
         ok = push_pair(s, NULL, f->pair);
     }
@@ -2370,9 +2370,9 @@ static bool fill_pairs(Scan *s)
  * that elimination would, and when there are none, the pairs kept for it with the
  * allowance (fill_pairs), counted once (counted_fill). Bound rows are left to
  * elimination's runs. */
-static void run(const PfContext *ctx, bool with_fill)
+static void run(const SpContext *ctx, bool with_fill)
 {
-    const PfWorkspace *ws = ctx->ws;
+    const SpWorkspace *ws = ctx->ws;
     const double budget = ctx->options->elimination_work *
                           (double) (ws->A.nnz + ws->Q.nnz + ws->G.nnz);
     forget(ctx);
@@ -2391,7 +2391,7 @@ static void run(const PfContext *ctx, bool with_fill)
         s->base.work = 0;
     }
     for (int64_t k = 0; ok && k < s->n_choices; ++k)
-        pf_plan_eliminate(ctx->plans, s->choices[k].col, s->choices[k].row,
+        sp_plan_eliminate(ctx->plans, s->choices[k].col, s->choices[k].row,
                           s->choices[k].limit);
     if (!ok) ctx->plans->failed = true;
     if (ok && ctx->state)
@@ -2408,32 +2408,32 @@ static void run(const PfContext *ctx, bool with_fill)
 /* The changes that alter what the memo holds: the entries of a row or a column,
  * the sides of a row (whether it is an equality), the entries of a row of G, the
  * terms of a column in Q, R or G (reported as its locks). */
-#define PF_ELIMINATION_ALTERS                                                       \
-    (PF_CHANGE(PF_ROW_SIZE) | PF_CHANGE(PF_ROW_COEFS) | PF_CHANGE(PF_ROW_SIDES) |   \
-     PF_CHANGE(PF_AFFINE_COEFS) | PF_CHANGE(PF_COL_SIZE) | PF_CHANGE(PF_COL_LOCKS))
+#define SP_ELIMINATION_ALTERS                                                       \
+    (SP_CHANGE(SP_ROW_SIZE) | SP_CHANGE(SP_ROW_COEFS) | SP_CHANGE(SP_ROW_SIDES) |   \
+     SP_CHANGE(SP_AFFINE_COEFS) | SP_CHANGE(SP_COL_SIZE) | SP_CHANGE(SP_COL_LOCKS))
 
-static void find(const PfContext *ctx)
+static void find(const SpContext *ctx)
 {
     run(ctx, false);
 }
 
-static bool enabled_with_fill(const PfOptions *o)
+static bool enabled_with_fill(const SpOptions *o)
 {
     return o->rule_elimination != 0.0 && o->elimination_fill > 0.0;
 }
 
-static void find_with_fill(const PfContext *ctx)
+static void find_with_fill(const SpContext *ctx)
 {
     run(ctx, true);
 }
 
-#define PF_ELIMINATION_WATCHES                                                      \
-    (PF_ELIMINATION_ALTERS | PF_CHANGE(PF_ROW_ACTIVITY) |                           \
-     PF_CHANGE(PF_COL_BOUNDS) | PF_ALTERS(PF_ELIMINATION_ALTERS))
+#define SP_ELIMINATION_WATCHES                                                      \
+    (SP_ELIMINATION_ALTERS | SP_CHANGE(SP_ROW_ACTIVITY) |                           \
+     SP_CHANGE(SP_COL_BOUNDS) | SP_ALTERS(SP_ELIMINATION_ALTERS))
 
-const PfRule pf_rule_elimination = {"elimination", PF_EXHAUSTIVE,
-                                    PF_ELIMINATION_WATCHES, enabled, find};
+const SpRule sp_rule_elimination = {"elimination", SP_EXHAUSTIVE,
+                                    SP_ELIMINATION_WATCHES, enabled, find};
 
-const PfRule pf_rule_elimination_with_fill = {"elimination_with_fill", PF_STALLED,
-                                              PF_ELIMINATION_WATCHES,
+const SpRule sp_rule_elimination_with_fill = {"elimination_with_fill", SP_STALLED,
+                                              SP_ELIMINATION_WATCHES,
                                               enabled_with_fill, find_with_fill};

@@ -10,13 +10,13 @@
  * norm of the matrix, which is what an independent check of PSD membership needs.
  * It is meant for blocks of order up to a few hundred. */
 
-#ifndef PF_VERIFY_EIGEN_H
-#define PF_VERIFY_EIGEN_H
+#ifndef SP_VERIFY_EIGEN_H
+#define SP_VERIFY_EIGEN_H
 
 #include <stdint.h>
 
 /* Overwrites the order x order row-major symmetric matrix a and stores its
  * eigenvalues, in no particular order, in w. Entries must be finite. */
-void pf_verify_eigenvalues(int32_t order, double *a, double *w);
+void sp_verify_eigenvalues(int32_t order, double *a, double *w);
 
 #endif

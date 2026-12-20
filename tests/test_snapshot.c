@@ -19,35 +19,35 @@
 typedef struct
 {
     TestProblem t;
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
     double x[T_MAX], y[T_MAX], z[T_MAX];
 } Fixture;
 
 static int open_fixture(Fixture *f)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static void close_fixture(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* Recovers a primal-dual point of the original problem from one of the current
  * workspace, given in reduced numbering, and returns its KKT violation. */
 static double recover(Fixture *f, const double *x, const double *y, const double *z)
 {
-    PfModel reduced;
+    SpModel reduced;
     int32_t *col_of, *row_of;
-    if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return INFINITY;
+    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return INFINITY;
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
     memset(f->z, 0, sizeof(f->z));
@@ -57,24 +57,24 @@ static double recover(Fixture *f, const double *x, const double *y, const double
         f->z[col_of[k]] = z[k];
     }
     for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    PfRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
-    const PfStatus status = pf_replay(&f->tape, &state, false);
-    pf_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
-    pf_model_free(&reduced);
+    SpRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
+    const SpStatus status = sp_replay(&f->tape, &state, false);
+    sp_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
-    return status == PF_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
+    return status == SP_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
 }
 
 /* The snapshot that entry k of record r refers to. */
-static PfLine line_of(const Fixture *f, int64_t r, int64_t k)
+static SpLine line_of(const Fixture *f, int64_t r, int64_t k)
 {
-    const PfRecord record = pf_tape_record(&f->tape, r);
-    return pf_record_line(&record, record.idx[k]);
+    const SpRecord record = sp_tape_record(&f->tape, r);
+    return sp_record_line(&record, record.idx[k]);
 }
 
 /* The coefficient of column j in a snapshot, in whatever order it holds the row. */
-static double coef_in(PfLine row, int32_t j)
+static double coef_in(SpLine row, int32_t j)
 {
     for (int64_t k = 0; k < row.len; ++k)
         if (row.idx[k] == j) return row.val[k];
@@ -84,7 +84,7 @@ static double coef_in(PfLine row, int32_t j)
 /* Bound records keep the snapshot in entry 3. */
 static int32_t snapshot_of_bound(const Fixture *f, int64_t r)
 {
-    return pf_tape_record(&f->tape, r).idx[3];
+    return sp_tape_record(&f->tape, r).idx[3];
 }
 
 /* One row proves a bound on each of its columns; the records share its snapshot.
@@ -102,16 +102,16 @@ static int shared_by_bounds(void)
     CHECK(open_fixture(&f) == 0);
     CHECK(f.tape.cache == NULL && f.ws->changes.subscribers == 0);
     for (int32_t j = 0; j < 4; ++j)
-        CHECK(pf_bound(f.ws, j, PF_UPPER, 4.0, 0) == PF_OK);
+        CHECK(sp_bound(f.ws, j, SP_UPPER, 4.0, 0) == SP_OK);
     CHECK(f.tape.count == 4 && f.tape.size == 16 && f.tape.snapshots.count == 1);
     CHECK(f.tape.cache != NULL && f.ws->changes.subscribers == 1);
     for (int64_t r = 0; r < 4; ++r) CHECK(snapshot_of_bound(&f, r) == 0);
-    const PfLine row = line_of(&f, 0, 3);
+    const SpLine row = line_of(&f, 0, 3);
     CHECK(row.len == 4 && f.tape.snapshots.size == 4);
     for (int32_t j = 0; j < 4; ++j) CHECK(coef_in(row, j) == 1.0);
     /* A relaxation needs no row and takes no snapshot. */
-    CHECK(pf_bound(f.ws, 1, PF_UPPER, 10.0, 0) == PF_OK);
-    CHECK(f.tape.count == 5 && pf_tape_record(&f.tape, 4).len == 3);
+    CHECK(sp_bound(f.ws, 1, SP_UPPER, 10.0, 0) == SP_OK);
+    CHECK(f.tape.count == 5 && sp_tape_record(&f.tape, 4).len == 3);
     CHECK(f.tape.snapshots.count == 1);
     const double x[] = {4, 0, 0, 0}, y[] = {1}, z[] = {2, 0, 0, 0};
     CHECK(recover(&f, x, y, z) < 1e-12);
@@ -140,14 +140,14 @@ static int new_snapshot_after_change(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {-2, 0, 1};
     test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_bound(f.ws, 0, PF_UPPER, 4.0, 0) == PF_OK);
-    CHECK(pf_bound(f.ws, 2, PF_LOWER, 1.0, 2) == PF_OK);
-    CHECK(pf_substitute(f.ws, 1, 1, 0) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.tape.snapshots.count == 2);
-    CHECK(pf_bound(f.ws, 0, PF_UPPER, 3.0, 0) == PF_OK);
+    CHECK(sp_bound(f.ws, 0, SP_UPPER, 4.0, 0) == SP_OK);
+    CHECK(sp_bound(f.ws, 2, SP_LOWER, 1.0, 2) == SP_OK);
+    CHECK(sp_substitute(f.ws, 1, 1, 0) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.tape.snapshots.count == 2);
+    CHECK(sp_bound(f.ws, 0, SP_UPPER, 3.0, 0) == SP_OK);
     CHECK(f.tape.count == 4 && f.tape.snapshots.count == 3);
     CHECK(snapshot_of_bound(&f, 0) == 0 && snapshot_of_bound(&f, 3) == 2);
-    const PfLine before = line_of(&f, 0, 3), after = line_of(&f, 3, 3);
+    const SpLine before = line_of(&f, 0, 3), after = line_of(&f, 3, 3);
     CHECK(before.len == 2 && coef_in(before, 0) == 1.0 && coef_in(before, 1) == 1.0);
     CHECK(after.len == 2 && coef_in(after, 0) == 1.0 && coef_in(after, 2) == 1.0);
     const double x[] = {3, 1}, y[] = {0, 0}, z[] = {2, -1};
@@ -175,13 +175,13 @@ static int other_rows_keep_theirs(void)
     const double cl[] = {0, 0, 2, 1}, cu[] = {10, 10, 2, 10}, c[] = {-3, -1, 0, -1};
     test_problem(&f.t, 2, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_bound(f.ws, 1, PF_UPPER, 4.0, 0) == PF_OK);
-    CHECK(pf_bound(f.ws, 3, PF_UPPER, 4.0, 1) == PF_OK);
-    CHECK(pf_fix(f.ws, 2, 2.0, PF_FIX_BOUNDS) == PF_OK);
+    CHECK(sp_bound(f.ws, 1, SP_UPPER, 4.0, 0) == SP_OK);
+    CHECK(sp_bound(f.ws, 3, SP_UPPER, 4.0, 1) == SP_OK);
+    CHECK(sp_fix(f.ws, 2, 2.0, SP_FIX_BOUNDS) == SP_OK);
     CHECK(f.tape.snapshots.count == 2);
-    CHECK(pf_bound(f.ws, 0, PF_UPPER, 4.0, 0) == PF_OK);
-    CHECK(pf_bound(f.ws, 0, PF_UPPER, 3.0, 1) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.tape.count == 5 && f.tape.snapshots.count == 3);
+    CHECK(sp_bound(f.ws, 0, SP_UPPER, 4.0, 0) == SP_OK);
+    CHECK(sp_bound(f.ws, 0, SP_UPPER, 3.0, 1) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.tape.count == 5 && f.tape.snapshots.count == 3);
     CHECK(snapshot_of_bound(&f, 0) == 0 && snapshot_of_bound(&f, 1) == 1);
     CHECK(snapshot_of_bound(&f, 3) == 0 && snapshot_of_bound(&f, 4) == 2);
     CHECK(line_of(&f, 1, 3).len == 3 && coef_in(line_of(&f, 1, 3), 2) == 1.0);
@@ -208,11 +208,11 @@ static int rewritten_row(void)
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {-3, -2, 1};
     test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_bound(f.ws, 0, PF_UPPER, 4.0, 0) == PF_OK);
-    CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.tape.count == 2 && f.tape.snapshots.count == 1);
-    const PfRecord sub = pf_tape_record(&f.tape, 1);
-    CHECK(sub.kind == PF_REC_SUBSTITUTE && sub.len == 8);
+    CHECK(sp_bound(f.ws, 0, SP_UPPER, 4.0, 0) == SP_OK);
+    CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.tape.count == 2 && f.tape.snapshots.count == 1);
+    const SpRecord sub = sp_tape_record(&f.tape, 1);
+    CHECK(sub.kind == SP_REC_SUBSTITUTE && sub.len == 8);
     CHECK(line_of(&f, 0, 3).len == 3 && coef_in(line_of(&f, 0, 3), 2) == 1.0);
     CHECK(f.ws->c[0] == -4.0 && f.ws->c[1] == -3.0 && f.ws->row_lo[0] == -6.0);
     const double x[] = {4, 0}, y[] = {3}, z[] = {1, 0};
@@ -235,10 +235,10 @@ static int removed_row(void)
     const double cl[] = {0, 0}, cu[] = {1, INFINITY}, c[] = {-1, 0};
     test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_bound(f.ws, 1, PF_LOWER, 1.0, 0) == PF_OK);
-    CHECK(pf_fix_at_infinity(f.ws, 1, PF_UPPER) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_rows == 0 && f.ws->live_cols == 1);
-    const PfRecord moved = pf_tape_record(&f.tape, 1);
+    CHECK(sp_bound(f.ws, 1, SP_LOWER, 1.0, 0) == SP_OK);
+    CHECK(sp_fix_at_infinity(f.ws, 1, SP_UPPER) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_rows == 0 && f.ws->live_cols == 1);
+    const SpRecord moved = sp_tape_record(&f.tape, 1);
     CHECK(moved.len == 5 && moved.idx[2] == 0 && moved.idx[3] == 1);
     CHECK(f.tape.snapshots.count == 1 && line_of(&f, 0, 3).len == 2);
     double y[1] = {0};

@@ -394,7 +394,7 @@ static int rule_certificates(void)
 }
 
 /* A slack of coefficient 1 in a row of cone coordinates up to 1024 (SDPLIB arch):
- * only pf_unreceived_singleton admits the pivot, so the singleton columns leave it
+ * only sp_unreceived_singleton admits the pivot, so the singleton columns leave it
  * to elimination, whose bound row moves x0 >= 0 into the side, and the cost of x0
  * into the objective.
  *   min -2^-10 x0 + x1  s.t.  x0 + 1024 x1 + 1024 x2 = 2,  x0 >= 0,

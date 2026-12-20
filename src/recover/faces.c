@@ -29,15 +29,15 @@ static int64_t pack(bool affine, int32_t cone, int32_t slot)
            ((int64_t) cone << FACE_SLOT_BITS) | slot;
 }
 
-void pf_faces_direct_of(const SpruceProblem *problem, int32_t *direct_of)
+void sp_faces_direct_of(const SpruceProblem *problem, int32_t *direct_of)
 {
     for (int32_t k = 0, kept = 0; k < problem->n_cones; ++k)
-        if (!pf_cone_orthant(problem->cones[k].type, problem->cones[k].dim))
+        if (!sp_cone_orthant(problem->cones[k].type, problem->cones[k].dim))
             direct_of[kept++] = k;
 }
 
-PfStatus pf_face_map_create(PfFaceMap *map, const PfModel *model,
-                            const int32_t *direct_of, const PfCones *cones)
+SpStatus sp_face_map_create(SpFaceMap *map, const SpModel *model,
+                            const int32_t *direct_of, const SpCones *cones)
 {
     memset(map, 0, sizeof(*map));
     map->cones = cones->count;
@@ -46,8 +46,8 @@ PfStatus pf_face_map_create(PfFaceMap *map, const PfModel *model,
     map->col_cone = malloc((size_t) (2 * map->cols + 1) * sizeof(int32_t));
     if (!map->affine || !map->col_cone)
     {
-        pf_face_map_free(map);
-        return PF_NO_MEMORY;
+        sp_face_map_free(map);
+        return SP_NO_MEMORY;
     }
     map->col_slot = map->col_cone + map->cols;
     for (int32_t k = 0; k < map->cones; ++k) map->affine[k] = cones->cone[k].affine;
@@ -58,96 +58,96 @@ PfStatus pf_face_map_create(PfFaceMap *map, const PfModel *model,
             map->col_cone[model->cones[k].index[s]] = direct_of[k];
             map->col_slot[model->cones[k].index[s]] = s;
         }
-    return PF_OK;
+    return SP_OK;
 }
 
-void pf_face_map_free(PfFaceMap *map)
+void sp_face_map_free(SpFaceMap *map)
 {
     free(map->affine);
     free(map->col_cone);
     memset(map, 0, sizeof(*map));
 }
 
-bool pf_record_is_face(const PfRecord *record)
+bool sp_record_is_face(const SpRecord *record)
 {
-    return record->kind == PF_REC_RESTRICT_CONE &&
-           (pf_record_capabilities(record) & PF_CAN_FACE_DUAL);
+    return record->kind == SP_REC_RESTRICT_CONE &&
+           (sp_record_capabilities(record) & SP_CAN_FACE_DUAL);
 }
 
-bool pf_tape_has_face(const PfTape *tape)
+bool sp_tape_has_face(const SpTape *tape)
 {
     for (int64_t r = 0; r < tape->count; ++r)
     {
-        if (tape->kind[r] != PF_REC_RESTRICT_CONE) continue;
-        const PfRecord record = pf_tape_record(tape, r);
-        if (pf_record_is_face(&record)) return true;
+        if (tape->kind[r] != SP_REC_RESTRICT_CONE) continue;
+        const SpRecord record = sp_tape_record(tape, r);
+        if (sp_record_is_face(&record)) return true;
     }
     return false;
 }
 
-static PfStatus add_key(PfFaceBuilder *builder, bool affine, int32_t cone,
+static SpStatus add_key(SpFaceBuilder *builder, bool affine, int32_t cone,
                         int32_t slot)
 {
-    if (pf_grow((void **) &builder->keys, &builder->capacity, builder->count + 1,
-                sizeof(int64_t)) != PF_OK)
-        return PF_NO_MEMORY;
+    if (sp_grow((void **) &builder->keys, &builder->capacity, builder->count + 1,
+                sizeof(int64_t)) != SP_OK)
+        return SP_NO_MEMORY;
     builder->keys[builder->count++] = pack(affine, cone, slot);
-    return PF_OK;
+    return SP_OK;
 }
 
 /* The zero slots of an affine cone's face in its base: those of its marked entries,
  * for PSD every pair of indices of the map that holds a marked one. */
-static PfStatus add_affine(PfFaceBuilder *builder, const PfRecord *record,
+static SpStatus add_affine(SpFaceBuilder *builder, const SpRecord *record,
                            SpruceConeType type, int32_t entries)
 {
     const int32_t base = record->idx[FACE_HEADER];
     const int32_t *map = record->idx + FACE_HEADER + 1;
     const double *mark = record->val + FACE_HEADER + 1;
-    if (base < 0) return PF_INVALID;
-    PfStatus status = PF_OK;
-    for (int32_t e = 0; e < entries && status == PF_OK; ++e)
+    if (base < 0) return SP_INVALID;
+    SpStatus status = SP_OK;
+    for (int32_t e = 0; e < entries && status == SP_OK; ++e)
     {
-        if (map[e] < 0) return PF_INVALID;
+        if (map[e] < 0) return SP_INVALID;
         if (type != SPRUCE_PSD)
         {
             if (mark[e] != 0.0) status = add_key(builder, true, base, map[e]);
             continue;
         }
-        for (int32_t f = 0; f <= e && status == PF_OK; ++f)
+        for (int32_t f = 0; f <= e && status == SP_OK; ++f)
             if (mark[e] != 0.0 || mark[f] != 0.0)
                 status = add_key(builder, true, base,
-                                 pf_geometry_psd_slot(map[e], map[f]));
+                                 sp_geometry_psd_slot(map[e], map[f]));
     }
     return status;
 }
 
-PfStatus pf_faces_add(PfFaceBuilder *builder, const PfRecord *record,
-                      const PfFaceMap *map)
+SpStatus sp_faces_add(SpFaceBuilder *builder, const SpRecord *record,
+                      const SpFaceMap *map)
 {
-    if (record->kind != PF_REC_RESTRICT_CONE || record->len < FACE_HEADER)
-        return PF_INVALID;
+    if (record->kind != SP_REC_RESTRICT_CONE || record->len < FACE_HEADER)
+        return SP_INVALID;
     const int32_t k = record->idx[FACE_CONE], dim = record->idx[FACE_DIM];
     const int32_t order = record->idx[FACE_ORDER];
-    if (k < 0 || k >= map->cones || dim < 0 || order < 0) return PF_INVALID;
+    if (k < 0 || k >= map->cones || dim < 0 || order < 0) return SP_INVALID;
     const SpruceConeType type = (SpruceConeType) record->idx[FACE_TYPE];
     if (map->affine[k])
     {
         const int32_t entries = type == SPRUCE_PSD ? order : dim;
-        if (record->len < FACE_HEADER + 1 + entries) return PF_INVALID;
+        if (record->len < FACE_HEADER + 1 + entries) return SP_INVALID;
         return add_affine(builder, record, type, entries);
     }
-    if (record->len < FACE_HEADER + dim) return PF_INVALID;
+    if (record->len < FACE_HEADER + dim) return SP_INVALID;
     for (int32_t s = 0; s < dim; ++s)
     {
         if (record->val[FACE_HEADER + s] == 0.0) continue; /* not zero on the face */
         const int32_t x = record->idx[FACE_HEADER + s];
-        if (x < 0 || x >= map->cols) return PF_INVALID;
+        if (x < 0 || x >= map->cols) return SP_INVALID;
         const int32_t cone = map->col_cone[x], slot = map->col_slot[x];
-        if (cone < 0 || slot < 0) return PF_INVALID;
-        const PfStatus status = add_key(builder, false, cone, slot);
-        if (status != PF_OK) return status;
+        if (cone < 0 || slot < 0) return SP_INVALID;
+        const SpStatus status = add_key(builder, false, cone, slot);
+        if (status != SP_OK) return status;
     }
-    return PF_OK;
+    return SP_OK;
 }
 
 static int compare_keys(const void *a, const void *b)
@@ -156,7 +156,7 @@ static int compare_keys(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-PfStatus pf_faces_finish(PfFaceBuilder *builder, PfFaceList *list)
+SpStatus sp_faces_finish(SpFaceBuilder *builder, SpFaceList *list)
 {
     memset(list, 0, sizeof(*list));
     const int64_t n = builder->count;
@@ -176,9 +176,9 @@ PfStatus pf_faces_finish(PfFaceBuilder *builder, PfFaceList *list)
     list->slots = malloc((size_t) (distinct > 0 ? distinct : 1) * sizeof(int32_t));
     if (!list->faces || !list->slots)
     {
-        pf_faces_free(list);
-        pf_faces_builder_free(builder);
-        return PF_NO_MEMORY;
+        sp_faces_free(list);
+        sp_faces_builder_free(builder);
+        return SP_NO_MEMORY;
     }
     const int64_t mask = ((int64_t) 1 << FACE_SLOT_BITS) - 1;
     for (int64_t t = 0; t < distinct; ++t)
@@ -195,36 +195,36 @@ PfStatus pf_faces_finish(PfFaceBuilder *builder, PfFaceList *list)
         list->slots[t] = (int32_t) (keys[t] & mask);
         ++list->faces[list->count - 1].n_zero;
     }
-    pf_faces_builder_free(builder);
-    return PF_OK;
+    sp_faces_builder_free(builder);
+    return SP_OK;
 }
 
-PfStatus pf_faces_collect(const PfTape *tape, const PfFaceMap *map, PfFaceList *list)
+SpStatus sp_faces_collect(const SpTape *tape, const SpFaceMap *map, SpFaceList *list)
 {
-    PfFaceBuilder builder = {0};
+    SpFaceBuilder builder = {0};
     for (int64_t r = 0; r < tape->count; ++r)
     {
-        if (tape->kind[r] != PF_REC_RESTRICT_CONE) continue;
-        const PfRecord record = pf_tape_record(tape, r);
-        if (!pf_record_is_face(&record)) continue;
-        const PfStatus status = pf_faces_add(&builder, &record, map);
-        if (status != PF_OK)
+        if (tape->kind[r] != SP_REC_RESTRICT_CONE) continue;
+        const SpRecord record = sp_tape_record(tape, r);
+        if (!sp_record_is_face(&record)) continue;
+        const SpStatus status = sp_faces_add(&builder, &record, map);
+        if (status != SP_OK)
         {
-            pf_faces_builder_free(&builder);
+            sp_faces_builder_free(&builder);
             memset(list, 0, sizeof(*list));
             return status;
         }
     }
-    return pf_faces_finish(&builder, list);
+    return sp_faces_finish(&builder, list);
 }
 
-void pf_faces_builder_free(PfFaceBuilder *builder)
+void sp_faces_builder_free(SpFaceBuilder *builder)
 {
     free(builder->keys);
     memset(builder, 0, sizeof(*builder));
 }
 
-void pf_faces_free(PfFaceList *list)
+void sp_faces_free(SpFaceList *list)
 {
     free(list->faces);
     free(list->slots);

@@ -22,10 +22,10 @@
  * the box, so that |w| <= 1: no entry grows by more than the entry it adds to.
  *
  * The rows of column j and the column go; the generated rows follow the existing
- * rows, tagged PF_ROW_GENERATED. A generated row whose activity over the current
+ * rows, tagged SP_ROW_GENERATED. A generated row whose activity over the current
  * bounds lies within its sides is not added, as drop_row drops a redundant row (its
  * multiplier is zero), and an empty one whose sides hold zero is such a row.
- * Entries that cancel within `cancellation` of their terms are dropped (pf_combine).
+ * Entries that cancel within `cancellation` of their terms are dropped (sp_combine).
  * The precondition counts what the projection adds exactly: it is rejected when the
  * change of nnz(A) would exceed `max_fill`, the generated rows would outnumber the
  * removed rows by more than `max_rows`, or more than `max_pairs` pairs of sources
@@ -78,12 +78,12 @@ typedef struct
 
 static bool bounds_above(const Source *s)
 {
-    return pf_finite(s->a > 0.0 ? s->hi : s->lo);
+    return sp_finite(s->a > 0.0 ? s->hi : s->lo);
 }
 
 static bool bounds_below(const Source *s)
 {
-    return pf_finite(s->a > 0.0 ? s->lo : s->hi);
+    return sp_finite(s->a > 0.0 ? s->lo : s->hi);
 }
 
 /* The sides of x_j a source bounds: 0 above only, 1 below only, 2 both, -1 none.
@@ -109,8 +109,8 @@ typedef struct
     Source *source; /* the rows of column j, then the box if it bounds x_j */
     int32_t n_sources, rows;
     int64_t removed; /* entries of the rows of column j */
-    PfIntVec col;    /* entries of the generated rows kept, one after another */
-    PfDblVec val, magnitude;
+    SpIntVec col;    /* entries of the generated rows kept, one after another */
+    SpDblVec val, magnitude;
     Generated *generated;
     int64_t n_generated, capacity;
 } Projection;
@@ -118,31 +118,31 @@ typedef struct
 static void free_projection(Projection *pr)
 {
     free(pr->source);
-    pf_int_free(&pr->col);
-    pf_dbl_free(&pr->val);
-    pf_dbl_free(&pr->magnitude);
+    sp_int_free(&pr->col);
+    sp_dbl_free(&pr->val);
+    sp_dbl_free(&pr->magnitude);
     free(pr->generated);
 }
 
 /* The rows of column j, all inequalities, then its box. */
-static PfStatus gather_sources(const PfWorkspace *ws, int32_t j, Projection *pr)
+static SpStatus gather_sources(const SpWorkspace *ws, int32_t j, Projection *pr)
 {
-    const int64_t k = pf_ws_col_len(ws, j);
+    const int64_t k = sp_ws_col_len(ws, j);
     pr->source = malloc((size_t) (k + 1) * sizeof(Source));
-    if (!pr->source) return PF_NO_MEMORY;
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    const double *a = pf_matrix_vals(&ws->AT, j);
+    if (!pr->source) return SP_NO_MEMORY;
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    const double *a = sp_matrix_vals(&ws->AT, j);
     for (int64_t r = 0; r < k; ++r)
     {
         const int32_t i = rows[r];
-        if (ws->row_tag[i] & PF_ROW_EQ) return PF_REJECTED;
+        if (ws->row_tag[i] & SP_ROW_EQ) return SP_REJECTED;
         pr->source[r] = (Source) {i, a[r], ws->row_lo[i], ws->row_hi[i]};
-        pr->removed += pf_ws_row_len(ws, i);
+        pr->removed += sp_ws_row_len(ws, i);
     }
     pr->rows = pr->n_sources = (int32_t) k;
     const Source box = {-1, 1.0, ws->col_lo[j], ws->col_hi[j]};
-    if (pf_finite(box.lo) || pf_finite(box.hi)) pr->source[pr->n_sources++] = box;
-    return PF_OK;
+    if (sp_finite(box.lo) || sp_finite(box.hi)) pr->source[pr->n_sources++] = box;
+    return SP_OK;
 }
 
 /* The pairs that make a generated row, counted by class. */
@@ -163,22 +163,22 @@ static int64_t count_pairs(const Projection *pr)
 /* Appends row q + w row p without column j to the projection's entries, the
  * entries that cancel dropped, through the workspace's position map; returns the
  * number of entries, or -1 when memory runs out. */
-static int64_t combine(const PfWorkspace *ws, int32_t j, int32_t q, double w,
+static int64_t combine(const SpWorkspace *ws, int32_t j, int32_t q, double w,
                        int32_t p, Projection *pr)
 {
     const int64_t base = pr->col.count;
     const int64_t room =
-        base + pf_ws_row_len(ws, q) + (p >= 0 ? pf_ws_row_len(ws, p) : 0);
-    if (pf_int_reserve(&pr->col, room) != PF_OK ||
-        pf_dbl_reserve(&pr->val, room) != PF_OK ||
-        pf_dbl_reserve(&pr->magnitude, room) != PF_OK)
+        base + sp_ws_row_len(ws, q) + (p >= 0 ? sp_ws_row_len(ws, p) : 0);
+    if (sp_int_reserve(&pr->col, room) != SP_OK ||
+        sp_dbl_reserve(&pr->val, room) != SP_OK ||
+        sp_dbl_reserve(&pr->magnitude, room) != SP_OK)
         return -1;
     int32_t *col = pr->col.data, *map = ws->scatter;
     double *val = pr->val.data, *mag = pr->magnitude.data;
     int64_t end = base;
-    const int32_t *qc = pf_matrix_cols(&ws->A, q);
-    const double *qv = pf_matrix_vals(&ws->A, q);
-    for (int64_t k = 0; k < pf_ws_row_len(ws, q); ++k)
+    const int32_t *qc = sp_matrix_cols(&ws->A, q);
+    const double *qv = sp_matrix_vals(&ws->A, q);
+    for (int64_t k = 0; k < sp_ws_row_len(ws, q); ++k)
     {
         if (qc[k] == j) continue;
         map[qc[k]] = (int32_t) (end - base);
@@ -186,11 +186,11 @@ static int64_t combine(const PfWorkspace *ws, int32_t j, int32_t q, double w,
         val[end] = qv[k];
         mag[end++] = fabs(qv[k]);
     }
-    for (int64_t k = 0; p >= 0 && k < pf_ws_row_len(ws, p); ++k)
+    for (int64_t k = 0; p >= 0 && k < sp_ws_row_len(ws, p); ++k)
     {
-        const int32_t c = pf_matrix_cols(&ws->A, p)[k];
+        const int32_t c = sp_matrix_cols(&ws->A, p)[k];
         if (c == j) continue;
-        const double term = w * pf_matrix_vals(&ws->A, p)[k];
+        const double term = w * sp_matrix_vals(&ws->A, p)[k];
         if (map[c] < 0)
         {
             map[c] = (int32_t) (end - base);
@@ -216,40 +216,40 @@ static int64_t combine(const PfWorkspace *ws, int32_t j, int32_t q, double w,
 
 /* Whether the bounds of its columns imply the sides of a row, as drop_row's
  * REDUNDANT judges them. */
-static bool implied(const PfWorkspace *ws, const int32_t *col, const double *val,
+static bool implied(const SpWorkspace *ws, const int32_t *col, const double *val,
                     int64_t len, double lo, double hi)
 {
-    PfAcc min = pf_acc(0.0), max = pf_acc(0.0);
+    SpAcc min = sp_acc(0.0), max = sp_acc(0.0);
     int32_t inf_min = 0, inf_max = 0;
     for (int64_t k = 0; k < len; ++k)
     {
         const int32_t c = col[k];
-        const PfContribution part =
-            pf_contribution(val[k], ws->col_lo[c], ws->col_hi[c], ws->col_tag[c]);
+        const SpContribution part =
+            sp_contribution(val[k], ws->col_lo[c], ws->col_hi[c], ws->col_tag[c]);
         inf_min += part.min_inf;
         inf_max += part.max_inf;
-        if (!part.min_inf) pf_acc_add(&min, part.min);
-        if (!part.max_inf) pf_acc_add(&max, part.max);
+        if (!part.min_inf) sp_acc_add(&min, part.min);
+        if (!part.max_inf) sp_acc_add(&max, part.max);
     }
-    const double low = inf_min > 0 ? -PF_INF : min.sum + min.compensation;
-    const double high = inf_max > 0 ? PF_INF : max.sum + max.compensation;
-    return (!pf_finite(lo) || pf_ge(low, lo, &ws->nm)) &&
-           (!pf_finite(hi) || pf_le(high, hi, &ws->nm));
+    const double low = inf_min > 0 ? -SP_INF : min.sum + min.compensation;
+    const double high = inf_max > 0 ? SP_INF : max.sum + max.compensation;
+    return (!sp_finite(lo) || sp_ge(low, lo, &ws->nm)) &&
+           (!sp_finite(hi) || sp_le(high, hi, &ws->nm));
 }
 
-static PfStatus keep(Projection *pr, Generated g)
+static SpStatus keep(Projection *pr, Generated g)
 {
-    if (pf_grow((void **) &pr->generated, &pr->capacity, pr->n_generated + 1,
-                sizeof(Generated)) != PF_OK)
-        return PF_NO_MEMORY;
+    if (sp_grow((void **) &pr->generated, &pr->capacity, pr->n_generated + 1,
+                sizeof(Generated)) != SP_OK)
+        return SP_NO_MEMORY;
     pr->generated[pr->n_generated++] = g;
-    return PF_OK;
+    return SP_OK;
 }
 
 /* The row that sources s < t generate, unless the bounds imply it; rejected when it
  * passes the limits on rows and fill. The box comes last, so only T can be the box.
  */
-static PfStatus generate_pair(const PfWorkspace *ws, int32_t j, int32_t s, int32_t t,
+static SpStatus generate_pair(const SpWorkspace *ws, int32_t j, int32_t s, int32_t t,
                               int64_t max_fill, int32_t max_rows, Projection *pr,
                               int64_t *entries)
 {
@@ -265,22 +265,22 @@ static PfStatus generate_pair(const PfWorkspace *ws, int32_t j, int32_t s, int32
                    pr->col.count,
                    0};
     g.len = combine(ws, j, Q->row, w, P->row, pr);
-    if (g.len < 0) return PF_NO_MEMORY;
+    if (g.len < 0) return SP_NO_MEMORY;
     if (implied(ws, pr->col.data + g.start, pr->val.data + g.start, g.len, g.lo,
                 g.hi))
     {
         pr->col.count = pr->val.count = g.start;
-        return PF_OK;
+        return SP_OK;
     }
-    if (keep(pr, g) != PF_OK) return PF_NO_MEMORY;
+    if (keep(pr, g) != SP_OK) return SP_NO_MEMORY;
     *entries += g.len;
     return pr->n_generated > (int64_t) pr->rows + max_rows ||
                    *entries - pr->removed > max_fill
-               ? PF_REJECTED
-               : PF_OK;
+               ? SP_REJECTED
+               : SP_OK;
 }
 
-static PfStatus generate_ordered(const PfWorkspace *ws, int32_t j, int32_t s,
+static SpStatus generate_ordered(const SpWorkspace *ws, int32_t j, int32_t s,
                                  int32_t t, int64_t max_fill, int32_t max_rows,
                                  Projection *pr, int64_t *entries)
 {
@@ -291,11 +291,11 @@ static PfStatus generate_ordered(const PfWorkspace *ws, int32_t j, int32_t s,
 /* The rows the projection generates, pair by pair of the sources that bound x_j on
  * opposite sides, in O(sources + pairs): the sources sorted by class, then above
  * only with below only, both with either, and both with both. */
-static PfStatus generate(const PfWorkspace *ws, int32_t j, int64_t max_fill,
+static SpStatus generate(const SpWorkspace *ws, int32_t j, int64_t max_fill,
                          int32_t max_rows, Projection *pr)
 {
     int32_t *order = malloc((size_t) pr->n_sources * sizeof(int32_t));
-    if (!order) return PF_NO_MEMORY;
+    if (!order) return SP_NO_MEMORY;
     int32_t count = 0, ends[3];
     for (int class = 0; class < 3; ++class)
     {
@@ -304,13 +304,13 @@ static PfStatus generate(const PfWorkspace *ws, int32_t j, int64_t max_fill,
         ends[class] = count;
     }
     int64_t entries = 0;
-    PfStatus status = PF_OK;
-    for (int32_t a = 0; a < ends[0] && status == PF_OK; ++a)
-        for (int32_t b = ends[0]; b < ends[1] && status == PF_OK; ++b)
+    SpStatus status = SP_OK;
+    for (int32_t a = 0; a < ends[0] && status == SP_OK; ++a)
+        for (int32_t b = ends[0]; b < ends[1] && status == SP_OK; ++b)
             status = generate_ordered(ws, j, order[a], order[b], max_fill, max_rows,
                                       pr, &entries);
-    for (int32_t r = ends[1]; r < ends[2] && status == PF_OK; ++r)
-        for (int32_t o = 0; o < r && status == PF_OK; ++o)
+    for (int32_t r = ends[1]; r < ends[2] && status == SP_OK; ++r)
+        for (int32_t o = 0; o < r && status == SP_OK; ++o)
             status = generate_ordered(ws, j, order[r], order[o], max_fill, max_rows,
                                       pr, &entries);
     free(order);
@@ -319,68 +319,68 @@ static PfStatus generate(const PfWorkspace *ws, int32_t j, int64_t max_fill,
 
 /* ---- Record, then apply ------------------------------------------------- */
 
-static void record(PfWorkspace *ws, int32_t j, const Projection *pr)
+static void record(SpWorkspace *ws, int32_t j, const Projection *pr)
 {
-    PfTape *tape = ws->tape;
-    pf_tape_begin(tape, PF_REC_PROJECT);
-    pf_tape_push(tape, j, ws->c[j]);
-    pf_tape_push(tape, pr->rows, ws->col_lo[j]);
-    pf_tape_push(tape, (int32_t) pr->n_generated, ws->col_hi[j]);
-    pf_tape_push(tape, ws->m, 0.0);
+    SpTape *tape = ws->tape;
+    sp_tape_begin(tape, SP_REC_PROJECT);
+    sp_tape_push(tape, j, ws->c[j]);
+    sp_tape_push(tape, pr->rows, ws->col_lo[j]);
+    sp_tape_push(tape, (int32_t) pr->n_generated, ws->col_hi[j]);
+    sp_tape_push(tape, ws->m, 0.0);
     for (int64_t g = 0; g < pr->n_generated; ++g)
     {
-        pf_tape_push(tape, pr->generated[g].q, 1.0);
-        pf_tape_push(tape, pr->generated[g].p, pr->generated[g].w);
+        sp_tape_push(tape, pr->generated[g].q, 1.0);
+        sp_tape_push(tape, pr->generated[g].p, pr->generated[g].w);
     }
     for (int32_t r = 0; r < pr->rows; ++r)
     {
         const Source *s = &pr->source[r];
-        const int64_t len = pf_ws_row_len(ws, s->row);
-        const int32_t *cols = pf_matrix_cols(&ws->A, s->row);
-        const double *vals = pf_matrix_vals(&ws->A, s->row);
-        pf_tape_push(tape, s->row, s->a);
-        pf_tape_push(tape, (int32_t) (len - 1), s->lo);
-        pf_tape_push(tape, 0, s->hi);
+        const int64_t len = sp_ws_row_len(ws, s->row);
+        const int32_t *cols = sp_matrix_cols(&ws->A, s->row);
+        const double *vals = sp_matrix_vals(&ws->A, s->row);
+        sp_tape_push(tape, s->row, s->a);
+        sp_tape_push(tape, (int32_t) (len - 1), s->lo);
+        sp_tape_push(tape, 0, s->hi);
         for (int64_t k = 0; k < len; ++k)
-            if (cols[k] != j) pf_tape_push(tape, cols[k], vals[k]);
+            if (cols[k] != j) sp_tape_push(tape, cols[k], vals[k]);
     }
-    pf_tape_end(tape);
+    sp_tape_end(tape);
 }
 
 /* The rows go one at a time, then the column, empty by then, then the generated
  * rows come, numbered from ws->m on as the record says. */
-static void apply(PfWorkspace *ws, int32_t j, const Projection *pr)
+static void apply(SpWorkspace *ws, int32_t j, const Projection *pr)
 {
-    for (int32_t r = 0; r < pr->rows; ++r) pf_ws_remove_row(ws, pr->source[r].row);
-    pf_ws_remove_col(ws, j, PF_COL_SUBSTITUTED);
+    for (int32_t r = 0; r < pr->rows; ++r) sp_ws_remove_row(ws, pr->source[r].row);
+    sp_ws_remove_col(ws, j, SP_COL_SUBSTITUTED);
     for (int64_t g = 0; g < pr->n_generated && !ws->failed; ++g)
     {
         const Generated *row = &pr->generated[g];
-        pf_ws_add_row(ws, row->lo, row->hi, row->len, pr->col.data + row->start,
+        sp_ws_add_row(ws, row->lo, row->hi, row->len, pr->col.data + row->start,
                       pr->val.data + row->start);
     }
 }
 
-PfStatus pf_project(PfWorkspace *ws, int32_t j, int64_t max_fill, int32_t max_rows,
+SpStatus sp_project(SpWorkspace *ws, int32_t j, int64_t max_fill, int32_t max_rows,
                     int32_t max_pairs)
 {
-    if (j < 0 || j >= ws->n || !pf_ws_col_live(ws, j) ||
-        !pf_col_linear(ws->col_tag[j]) || !(fabs(ws->c[j]) <= ws->nm.zero) ||
-        pf_ws_col_len(ws, j) == 0 || max_rows < 0)
-        return PF_REJECTED;
+    if (j < 0 || j >= ws->n || !sp_ws_col_live(ws, j) ||
+        !sp_col_linear(ws->col_tag[j]) || !(fabs(ws->c[j]) <= ws->nm.zero) ||
+        sp_ws_col_len(ws, j) == 0 || max_rows < 0)
+        return SP_REJECTED;
     Projection pr = {0};
-    PfStatus status = gather_sources(ws, j, &pr);
-    if (status == PF_OK && count_pairs(&pr) > max_pairs) status = PF_REJECTED;
-    if (status == PF_OK) status = generate(ws, j, max_fill, max_rows, &pr);
-    if (status == PF_OK && ws->tape->failed) status = PF_NO_MEMORY;
-    if (status == PF_OK)
+    SpStatus status = gather_sources(ws, j, &pr);
+    if (status == SP_OK && count_pairs(&pr) > max_pairs) status = SP_REJECTED;
+    if (status == SP_OK) status = generate(ws, j, max_fill, max_rows, &pr);
+    if (status == SP_OK && ws->tape->failed) status = SP_NO_MEMORY;
+    if (status == SP_OK)
     {
         record(ws, j, &pr);
-        if (ws->tape->failed) status = PF_NO_MEMORY;
+        if (ws->tape->failed) status = SP_NO_MEMORY;
     }
-    if (status == PF_OK) apply(ws, j, &pr);
+    if (status == SP_OK) apply(ws, j, &pr);
     free_projection(&pr);
-    return status != PF_OK ? status : ws->failed;
+    return status != SP_OK ? status : ws->failed;
 }
 
 /* ---- Inverse ------------------------------------------------------------ */
@@ -405,7 +405,7 @@ typedef struct
     const double *coef;
 } SourceRow;
 
-static ProjectRecord decode(const PfRecord *r)
+static ProjectRecord decode(const SpRecord *r)
 {
     ProjectRecord p;
     p.j = r->idx[0];
@@ -454,12 +454,12 @@ static void map_multipliers(const ProjectRecord *p, double *y)
 /* z_j = -(cost + sum_S a_S y_S): the normal of the box. */
 static double box_normal(const ProjectRecord *p, const double *y, double cost)
 {
-    PfAcc force = pf_acc(cost);
+    SpAcc force = sp_acc(cost);
     int64_t pos = 0;
     for (int32_t r = 0; r < p->rows; ++r)
     {
         const SourceRow s = next_row(p, &pos);
-        pf_acc_axpy(&force, s.a, y[s.i]);
+        sp_acc_axpy(&force, s.a, y[s.i]);
     }
     return -(force.sum + force.compensation);
 }
@@ -467,7 +467,7 @@ static double box_normal(const ProjectRecord *p, const double *y, double cost)
 /* A side as a ray sees it: zero if finite. */
 static double side_of(double side, bool ray)
 {
-    return ray && pf_finite(side) ? 0.0 : side;
+    return ray && sp_finite(side) ? 0.0 : side;
 }
 
 /* The interval the sources leave x_j given the other columns in x, the coefficients
@@ -480,7 +480,7 @@ typedef struct
 
 static void consider(Interval *v, double weight, double at)
 {
-    if (weight > v->weight && pf_finite(at))
+    if (weight > v->weight && sp_finite(at))
     {
         v->weight = weight;
         v->target = at;
@@ -496,18 +496,18 @@ static Interval interval(const ProjectRecord *p, const double *x, const double *
     for (int32_t r = 0; r < p->rows; ++r)
     {
         const SourceRow s = next_row(p, &pos);
-        PfAcc acc = pf_acc(0.0);
+        SpAcc acc = sp_acc(0.0);
         for (int64_t k = 0; k < s.others; ++k)
-            pf_acc_axpy(&acc, s.coef[k], x[s.col[k]]);
+            sp_acc_axpy(&acc, s.coef[k], x[s.col[k]]);
         const double rest = acc.sum + acc.compensation;
         const double lo = side_of(s.lo, ray), hi = side_of(s.hi, ray);
         const double above = s.a > 0.0 ? hi : lo, below = s.a > 0.0 ? lo : hi;
-        if (pf_finite(above) && (above - rest) / s.a < v.upper)
+        if (sp_finite(above) && (above - rest) / s.a < v.upper)
         {
             v.upper = (above - rest) / s.a;
             v.upper_a = fabs(s.a);
         }
-        if (pf_finite(below) && (below - rest) / s.a > v.lower)
+        if (sp_finite(below) && (below - rest) / s.a > v.lower)
         {
             v.lower = (below - rest) / s.a;
             v.lower_a = fabs(s.a);
@@ -527,10 +527,10 @@ static double place(const Interval *v)
     if (v->lower > v->upper)
         return (v->upper_a * v->upper + v->lower_a * v->lower) /
                (v->upper_a + v->lower_a);
-    return pf_min(pf_max(v->target, v->lower), v->upper);
+    return sp_min(sp_max(v->target, v->lower), v->upper);
 }
 
-static void undo_primal(const PfRecord *record, PfRecoverState *s)
+static void undo_primal(const SpRecord *record, SpRecoverState *s)
 {
     if (s->kind == SPRUCE_PRIMAL_DUAL) return; /* undo_dual places x_j */
     const ProjectRecord p = decode(record);
@@ -538,7 +538,7 @@ static void undo_primal(const PfRecord *record, PfRecoverState *s)
     s->x[p.j] = place(&v);
 }
 
-static void undo_dual(const PfRecord *record, PfRecoverState *s)
+static void undo_dual(const SpRecord *record, SpRecoverState *s)
 {
     const ProjectRecord p = decode(record);
     map_multipliers(&p, s->y);
@@ -547,21 +547,21 @@ static void undo_dual(const PfRecord *record, PfRecoverState *s)
     s->x[p.j] = place(&v);
 }
 
-static void undo_farkas(const PfRecord *record, PfRecoverState *s)
+static void undo_farkas(const SpRecord *record, SpRecoverState *s)
 {
     const ProjectRecord p = decode(record);
     map_multipliers(&p, s->y);
     s->z[p.j] = box_normal(&p, s->y, 0.0);
 }
 
-static void undo_ray(const PfRecord *record, PfRecoverState *s)
+static void undo_ray(const SpRecord *record, SpRecoverState *s)
 {
     const ProjectRecord p = decode(record);
     const Interval v = interval(&p, s->x, NULL, 0.0, true);
     s->x[p.j] = place(&v);
 }
 
-const PfRecordOps pf_project_ops = {
-    "project",   PF_CAN_PRIMAL | PF_CAN_DUAL | PF_CAN_FARKAS | PF_CAN_RAY,
+const SpRecordOps sp_project_ops = {
+    "project",   SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
     undo_primal, undo_dual,
     undo_farkas, undo_ray};

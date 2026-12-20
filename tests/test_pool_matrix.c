@@ -56,7 +56,7 @@ static bool same_bytes(const void *a, const void *b, int64_t count, size_t size)
     return count <= 0 || memcmp(a, b, (size_t) count * size) == 0;
 }
 
-static bool same_csr(const PfCsr *a, const PfCsr *b)
+static bool same_csr(const SpCsr *a, const SpCsr *b)
 {
     if (a->rows != b->rows || a->cols != b->cols || a->nnz != b->nnz) return false;
     if (!a->row_start || !b->row_start) return a->row_start == b->row_start;
@@ -66,14 +66,14 @@ static bool same_csr(const PfCsr *a, const PfCsr *b)
 }
 
 /* The same storage: sizes, spans and room, and every live entry with its twin. */
-static bool same_matrix(const PfMatrix *a, const PfMatrix *b)
+static bool same_matrix(const SpMatrix *a, const SpMatrix *b)
 {
     if (a->rows != b->rows || a->cols != b->cols || a->nnz != b->nnz ||
         a->used != b->used || a->capacity != b->capacity)
         return false;
     for (int32_t i = 0; i < a->rows; ++i)
     {
-        const PfSpan s = a->span[i], t = b->span[i];
+        const SpSpan s = a->span[i], t = b->span[i];
         if (s.start != t.start || s.end != t.end || s.limit != t.limit) return false;
         const int64_t n = s.end - s.start;
         if (!same_bytes(a->col + s.start, b->col + t.start, n, sizeof(int32_t)) ||
@@ -88,11 +88,11 @@ static bool same_matrix(const PfMatrix *a, const PfMatrix *b)
  * coarsely (64) and by default: the configurations every test runs. */
 #define CONFIGS 24
 
-static PfStatus open_config(PfPool **pool, int config)
+static SpStatus open_config(SpPool **pool, int config)
 {
-    const PfStatus status = pf_pool_create(pool, 1 + config / 3);
+    const SpStatus status = sp_pool_create(pool, 1 + config / 3);
     const int64_t grains[] = {1, 64, 32768};
-    pf_pool_set_grain(*pool, grains[config % 3]);
+    sp_pool_set_grain(*pool, grains[config % 3]);
     return status;
 }
 
@@ -214,21 +214,21 @@ static int copies(void)
             if (variant == 2) col[k] = r.cols;
             if (variant == 3) val[k] = NAN;
             if (variant == 4) start[7] = start[8] + 1;
-            PfCsr serial, pooled;
-            const PfStatus expected =
-                pf_csr_copy(&serial, v.rows, v.cols, v.start, v.col, v.val, NULL);
-            CHECK((expected == PF_OK) == (variant == 0));
+            SpCsr serial, pooled;
+            const SpStatus expected =
+                sp_csr_copy(&serial, v.rows, v.cols, v.start, v.col, v.val, NULL);
+            CHECK((expected == SP_OK) == (variant == 0));
             for (int config = 0; config < CONFIGS; ++config)
             {
-                PfPool *pool;
-                CHECK(open_config(&pool, config) == PF_OK);
-                CHECK(pf_csr_copy(&pooled, v.rows, v.cols, v.start, v.col, v.val,
+                SpPool *pool;
+                CHECK(open_config(&pool, config) == SP_OK);
+                CHECK(sp_csr_copy(&pooled, v.rows, v.cols, v.start, v.col, v.val,
                                   pool) == expected);
                 CHECK(same_csr(&serial, &pooled));
-                pf_csr_destroy(&pooled);
-                pf_pool_destroy(pool);
+                sp_csr_destroy(&pooled);
+                sp_pool_destroy(pool);
             }
-            pf_csr_destroy(&serial);
+            sp_csr_destroy(&serial);
             free(start);
             free(col);
             free(val);
@@ -256,29 +256,29 @@ static int keyed_copies(void)
         }
         if (round == 4) offset[rows / 2] = INFINITY;
         if (round == 3) offset[rows / 3] = NAN;
-        PfCsr serial, pooled;
+        SpCsr serial, pooled;
         int32_t *key_s, *key_p;
         double *off_s, *off_p;
-        const PfStatus expected =
-            pf_csr_copy_keyed(&serial, &key_s, &off_s, rows, cols, r.start, r.col,
+        const SpStatus expected =
+            sp_csr_copy_keyed(&serial, &key_s, &off_s, rows, cols, r.start, r.col,
                               r.val, offset, NULL);
-        CHECK((expected == PF_OK) == (round != 3 && round != 4));
+        CHECK((expected == SP_OK) == (round != 3 && round != 4));
         for (int config = 0; config < CONFIGS; ++config)
         {
-            PfPool *pool;
-            CHECK(open_config(&pool, config) == PF_OK);
-            CHECK(pf_csr_copy_keyed(&pooled, &key_p, &off_p, rows, cols, r.start,
+            SpPool *pool;
+            CHECK(open_config(&pool, config) == SP_OK);
+            CHECK(sp_csr_copy_keyed(&pooled, &key_p, &off_p, rows, cols, r.start,
                                     r.col, r.val, offset, pool) == expected);
             CHECK(same_csr(&serial, &pooled));
             CHECK(same_bytes(key_s, key_p, serial.rows, sizeof(int32_t)) &&
                   same_bytes(off_s, off_p, serial.rows, sizeof(double)));
-            CHECK(expected == PF_OK || (!key_p && !off_p));
-            pf_csr_destroy(&pooled);
+            CHECK(expected == SP_OK || (!key_p && !off_p));
+            sp_csr_destroy(&pooled);
             free(key_p);
             free(off_p);
-            pf_pool_destroy(pool);
+            sp_pool_destroy(pool);
         }
-        pf_csr_destroy(&serial);
+        sp_csr_destroy(&serial);
         free(key_s);
         free(off_s);
         free(offset);
@@ -304,26 +304,26 @@ static int builds(void)
     {
         Rows r = random_rows(&state, shapes[s].rows, shapes[s].cols,
                              shapes[s].density, 0, true);
-        PfCsr csr;
-        CHECK(pf_csr_copy(&csr, r.rows, r.cols, r.start, r.col, r.val, NULL) ==
-              PF_OK);
-        PfMatrix A, T, B, U;
-        CHECK(pf_matrix_build(&A, &T, &csr, NULL) == PF_OK);
+        SpCsr csr;
+        CHECK(sp_csr_copy(&csr, r.rows, r.cols, r.start, r.col, r.val, NULL) ==
+              SP_OK);
+        SpMatrix A, T, B, U;
+        CHECK(sp_matrix_build(&A, &T, &csr, NULL) == SP_OK);
         for (int config = 0; config < CONFIGS; ++config)
         {
-            PfPool *pool;
-            CHECK(open_config(&pool, config) == PF_OK);
-            CHECK(pf_matrix_build(&B, &U, &csr, pool) == PF_OK);
+            SpPool *pool;
+            CHECK(open_config(&pool, config) == SP_OK);
+            CHECK(sp_matrix_build(&B, &U, &csr, pool) == SP_OK);
             CHECK(same_matrix(&A, &B) && same_matrix(&T, &U));
-            CHECK(pf_matrix_check(&B) && pf_matrix_check(&U) &&
-                  pf_matrix_twins(&B, &U) && pf_matrix_twins(&U, &B));
-            pf_matrix_destroy(&B);
-            pf_matrix_destroy(&U);
-            pf_pool_destroy(pool);
+            CHECK(sp_matrix_check(&B) && sp_matrix_check(&U) &&
+                  sp_matrix_twins(&B, &U) && sp_matrix_twins(&U, &B));
+            sp_matrix_destroy(&B);
+            sp_matrix_destroy(&U);
+            sp_pool_destroy(pool);
         }
-        pf_matrix_destroy(&A);
-        pf_matrix_destroy(&T);
-        pf_csr_destroy(&csr);
+        sp_matrix_destroy(&A);
+        sp_matrix_destroy(&T);
+        sp_csr_destroy(&csr);
         rows_free(&r);
     }
     return 0;
@@ -339,19 +339,19 @@ static int uppers(void)
     {
         const int32_t n = s == 4 ? 1 : 150;
         Rows r = random_upper(&state, n, shapes[s][0], shapes[s][1]);
-        PfMatrix Q, P;
-        CHECK(pf_matrix_from_upper(&Q, n, r.start, r.col, r.val, NULL) == PF_OK);
+        SpMatrix Q, P;
+        CHECK(sp_matrix_from_upper(&Q, n, r.start, r.col, r.val, NULL) == SP_OK);
         for (int config = 0; config < CONFIGS; ++config)
         {
-            PfPool *pool;
-            CHECK(open_config(&pool, config) == PF_OK);
-            CHECK(pf_matrix_from_upper(&P, n, r.start, r.col, r.val, pool) == PF_OK);
-            CHECK(same_matrix(&Q, &P) && pf_matrix_check(&P) &&
-                  pf_matrix_twins(&P, &P));
-            pf_matrix_destroy(&P);
-            pf_pool_destroy(pool);
+            SpPool *pool;
+            CHECK(open_config(&pool, config) == SP_OK);
+            CHECK(sp_matrix_from_upper(&P, n, r.start, r.col, r.val, pool) == SP_OK);
+            CHECK(same_matrix(&Q, &P) && sp_matrix_check(&P) &&
+                  sp_matrix_twins(&P, &P));
+            sp_matrix_destroy(&P);
+            sp_pool_destroy(pool);
         }
-        pf_matrix_destroy(&Q);
+        sp_matrix_destroy(&Q);
         rows_free(&r);
     }
     return 0;
@@ -365,12 +365,12 @@ static int uppers(void)
 /* A pair and a symmetric matrix filled by insertions in random order, some entries
  * then removed (the rows' last entries move into their places): rows out of column
  * order, few and short at density 2 (sorted), many and long at 70 (swept). */
-static int fill(uint64_t *state, int density, PfMatrix *A, PfMatrix *T, PfMatrix *Q)
+static int fill(uint64_t *state, int density, SpMatrix *A, SpMatrix *T, SpMatrix *Q)
 {
     static int64_t none[OUT_ROWS + 1];
-    const PfCsr empty = {OUT_ROWS, OUT_COLS, 0, none, NULL, NULL};
-    CHECK(pf_matrix_build(A, T, &empty, NULL) == PF_OK);
-    CHECK(pf_matrix_from_upper(Q, OUT_COLS, none, NULL, NULL, NULL) == PF_OK);
+    const SpCsr empty = {OUT_ROWS, OUT_COLS, 0, none, NULL, NULL};
+    CHECK(sp_matrix_build(A, T, &empty, NULL) == SP_OK);
+    CHECK(sp_matrix_from_upper(Q, OUT_COLS, none, NULL, NULL, NULL) == SP_OK);
     static int32_t cell[OUT_ROWS * OUT_COLS];
     for (int32_t k = 0; k < OUT_ROWS * OUT_COLS; ++k) cell[k] = k;
     shuffle(state, cell, OUT_ROWS * OUT_COLS);
@@ -379,13 +379,13 @@ static int fill(uint64_t *state, int density, PfMatrix *A, PfMatrix *T, PfMatrix
         const int32_t i = cell[k] / OUT_COLS, j = cell[k] % OUT_COLS;
         if (below(state, 100) >= (i == 3 ? 95 : density)) continue;
         const double v = nonzero(state);
-        CHECK(pf_matrix_insert(A, T, i, j, v) == PF_OK);
-        if (i < OUT_COLS && pf_matrix_find(Q, Q, i, j) < 0)
-            CHECK(pf_matrix_insert(Q, Q, i, j, v) == PF_OK);
+        CHECK(sp_matrix_insert(A, T, i, j, v) == SP_OK);
+        if (i < OUT_COLS && sp_matrix_find(Q, Q, i, j) < 0)
+            CHECK(sp_matrix_insert(Q, Q, i, j, v) == SP_OK);
     }
     for (int32_t i = 0; i < OUT_ROWS; ++i)
         for (int64_t p = A->span[i].start; p < A->span[i].end; ++p)
-            if (below(state, 10) == 0) pf_matrix_remove(A, T, i, p);
+            if (below(state, 10) == 0) sp_matrix_remove(A, T, i, p);
     return 0;
 }
 
@@ -416,7 +416,7 @@ static int outputs(void)
     for (int d = 0; d < 2; ++d)
         for (int drop = 0; drop < 2; ++drop)
         {
-            PfMatrix A, T, Q;
+            SpMatrix A, T, Q;
             CHECK(fill(&state, densities[d], &A, &T, &Q) == 0);
             int32_t row_of[OUT_ROWS], col_map[OUT_COLS], key[OUT_ROWS];
             const int32_t cols = output_maps(&state, row_of, col_map, drop);
@@ -429,37 +429,37 @@ static int outputs(void)
             for (int32_t j = 0; j < OUT_COLS; ++j) perm[j] = j;
             shuffle(&state, perm, OUT_COLS);
             for (int32_t r = 0; r < OUT_COLS; ++r) map[perm[r]] = r;
-            PfCsr plain, keyed, upper, out;
-            CHECK(pf_matrix_to_csr(&A, &T, row_of, rows, col_map, cols, false,
-                                   &plain, NULL) == PF_OK);
-            CHECK(pf_matrix_to_csr_keyed(&A, &T, row_of, key, rows, keyed_rows,
-                                         col_map, cols, &keyed, NULL) == PF_OK);
-            CHECK(pf_matrix_to_csr(&Q, &Q, perm, OUT_COLS, map, OUT_COLS, true,
-                                   &upper, NULL) == PF_OK);
+            SpCsr plain, keyed, upper, out;
+            CHECK(sp_matrix_to_csr(&A, &T, row_of, rows, col_map, cols, false,
+                                   &plain, NULL) == SP_OK);
+            CHECK(sp_matrix_to_csr_keyed(&A, &T, row_of, key, rows, keyed_rows,
+                                         col_map, cols, &keyed, NULL) == SP_OK);
+            CHECK(sp_matrix_to_csr(&Q, &Q, perm, OUT_COLS, map, OUT_COLS, true,
+                                   &upper, NULL) == SP_OK);
             for (int config = 0; config < CONFIGS; ++config)
             {
-                PfPool *pool;
-                CHECK(open_config(&pool, config) == PF_OK);
-                CHECK(pf_matrix_to_csr(&A, &T, row_of, rows, col_map, cols, false,
-                                       &out, pool) == PF_OK);
+                SpPool *pool;
+                CHECK(open_config(&pool, config) == SP_OK);
+                CHECK(sp_matrix_to_csr(&A, &T, row_of, rows, col_map, cols, false,
+                                       &out, pool) == SP_OK);
                 CHECK(same_csr(&plain, &out));
-                pf_csr_destroy(&out);
-                CHECK(pf_matrix_to_csr_keyed(&A, &T, row_of, key, rows, keyed_rows,
-                                             col_map, cols, &out, pool) == PF_OK);
+                sp_csr_destroy(&out);
+                CHECK(sp_matrix_to_csr_keyed(&A, &T, row_of, key, rows, keyed_rows,
+                                             col_map, cols, &out, pool) == SP_OK);
                 CHECK(same_csr(&keyed, &out));
-                pf_csr_destroy(&out);
-                CHECK(pf_matrix_to_csr(&Q, &Q, perm, OUT_COLS, map, OUT_COLS, true,
-                                       &out, pool) == PF_OK);
+                sp_csr_destroy(&out);
+                CHECK(sp_matrix_to_csr(&Q, &Q, perm, OUT_COLS, map, OUT_COLS, true,
+                                       &out, pool) == SP_OK);
                 CHECK(same_csr(&upper, &out));
-                pf_csr_destroy(&out);
-                pf_pool_destroy(pool);
+                sp_csr_destroy(&out);
+                sp_pool_destroy(pool);
             }
-            pf_csr_destroy(&plain);
-            pf_csr_destroy(&keyed);
-            pf_csr_destroy(&upper);
-            pf_matrix_destroy(&A);
-            pf_matrix_destroy(&T);
-            pf_matrix_destroy(&Q);
+            sp_csr_destroy(&plain);
+            sp_csr_destroy(&keyed);
+            sp_csr_destroy(&upper);
+            sp_matrix_destroy(&A);
+            sp_matrix_destroy(&T);
+            sp_matrix_destroy(&Q);
         }
     return 0;
 }
@@ -559,7 +559,7 @@ static void problem_free(Problem *t)
     rows_free(&t->G);
 }
 
-static bool same_cones(const PfCone *a, const PfCone *b, int32_t count)
+static bool same_cones(const SpCone *a, const SpCone *b, int32_t count)
 {
     for (int32_t k = 0; k < count; ++k)
         if (a[k].type != b[k].type || a[k].dim != b[k].dim ||
@@ -574,7 +574,7 @@ static bool same_cones(const PfCone *a, const PfCone *b, int32_t count)
 }
 
 /* Two models hold the same, bit for bit. */
-static bool same_model(const PfModel *a, const PfModel *b, bool keyed)
+static bool same_model(const SpModel *a, const SpModel *b, bool keyed)
 {
     return a->n == b->n && a->m == b->m && same_csr(&a->A, &b->A) &&
            same_bytes(a->row_lo, b->row_lo, a->m, 8) &&
@@ -592,7 +592,7 @@ static bool same_model(const PfModel *a, const PfModel *b, bool keyed)
            same_cones(a->affine, b->affine, a->n_affine);
 }
 
-static bool same_activities(const PfActivity *a, const PfActivity *b, int32_t count)
+static bool same_activities(const SpActivity *a, const SpActivity *b, int32_t count)
 {
     for (int32_t k = 0; k < count; ++k)
         if (!same_bytes(&a[k].min, &b[k].min, 1, 8) ||
@@ -603,7 +603,7 @@ static bool same_activities(const PfActivity *a, const PfActivity *b, int32_t co
     return true;
 }
 
-static bool same_entries(const PfConeEntries *a, const PfConeEntries *b,
+static bool same_entries(const SpConeEntries *a, const SpConeEntries *b,
                          int32_t count)
 {
     if (!a || !b) return a == b;
@@ -615,7 +615,7 @@ static bool same_entries(const PfConeEntries *a, const PfConeEntries *b,
 
 /* Two workspaces hold the same state, bit for bit: matrices, vectors, tags,
  * activities, locks, cone entries and the scratch map. */
-static bool same_workspace(const PfWorkspace *a, const PfWorkspace *b)
+static bool same_workspace(const SpWorkspace *a, const SpWorkspace *b)
 {
     if (a->n != b->n || a->m != b->m || a->live_rows != b->live_rows ||
         a->live_cols != b->live_cols || a->live_g_rows != b->live_g_rows)
@@ -645,95 +645,95 @@ static bool same_workspace(const PfWorkspace *a, const PfWorkspace *b)
 
 /* The same edits to a workspace: entries set, changed and removed (rows out of
  * column order), rows and columns removed, rows generated. */
-static void edit(PfWorkspace *ws, uint64_t seed)
+static void edit(SpWorkspace *ws, uint64_t seed)
 {
     uint64_t state = seed;
     for (int step = 0; step < 400; ++step)
     {
         const int32_t i = (int32_t) below(&state, ws->m);
         const int32_t j = (int32_t) below(&state, 100); /* no cone columns */
-        if (!pf_ws_row_live(ws, i) || !pf_ws_col_live(ws, j)) continue;
-        pf_ws_set_coef(ws, i, j, below(&state, 4) == 0 ? 0.0 : nonzero(&state));
+        if (!sp_ws_row_live(ws, i) || !sp_ws_col_live(ws, j)) continue;
+        sp_ws_set_coef(ws, i, j, below(&state, 4) == 0 ? 0.0 : nonzero(&state));
     }
-    for (int32_t i = 0; i < ws->m; i += 7) pf_ws_remove_row(ws, i);
-    for (int32_t j = 3; j < 100; j += 11) pf_ws_remove_col(ws, j, PF_COL_FIXED);
+    for (int32_t i = 0; i < ws->m; i += 7) sp_ws_remove_row(ws, i);
+    for (int32_t j = 3; j < 100; j += 11) sp_ws_remove_col(ws, j, SP_COL_FIXED);
     int32_t cols[3] = {0, 1, 2};
     double vals[3] = {1.0, -2.0, 0.5};
-    for (int32_t k = 0; k < 5; ++k) pf_ws_add_row(ws, -1.0, 1.0 + k, 3, cols, vals);
+    for (int32_t k = 0; k < 5; ++k) sp_ws_add_row(ws, -1.0, 1.0 + k, 3, cols, vals);
 }
 
 /* The model's copy, the workspace's creation and its emission after edits. */
 static int workspaces(void)
 {
     uint64_t state = 0x3c6ef372fe94f82bull;
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     for (int round = 0; round < 3; ++round)
     {
         static Problem t;
         random_problem(&state, &t);
-        PfModel model, copy;
-        CHECK(pf_model_copy(&model, &t.p) == PF_OK);
-        PfTape tape;
+        SpModel model, copy;
+        CHECK(sp_model_copy(&model, &t.p) == SP_OK);
+        SpTape tape;
         memset(&tape, 0, sizeof(tape));
-        PfWorkspace *serial;
-        CHECK(pf_ws_create(&serial, &model, &nm, &tape) == PF_OK);
-        CHECK(pf_ws_check(serial));
+        SpWorkspace *serial;
+        CHECK(sp_ws_create(&serial, &model, &nm, &tape) == SP_OK);
+        CHECK(sp_ws_check(serial));
         edit(serial, (uint64_t) round + 1);
-        PfModel reduced;
+        SpModel reduced;
         int32_t *col_of, *row_of;
-        CHECK(pf_ws_emit(serial, &reduced, &col_of, &row_of) == PF_OK);
+        CHECK(sp_ws_emit(serial, &reduced, &col_of, &row_of) == SP_OK);
         for (int config = 0; config < CONFIGS; ++config)
         {
-            PfPool *pool;
-            CHECK(open_config(&pool, config) == PF_OK);
-            CHECK(pf_model_copy_on(&copy, &t.p, pool) == PF_OK);
+            SpPool *pool;
+            CHECK(open_config(&pool, config) == SP_OK);
+            CHECK(sp_model_copy_on(&copy, &t.p, pool) == SP_OK);
             CHECK(same_model(&model, &copy, true));
-            PfWorkspace *ws;
-            CHECK(pf_ws_create_on(&ws, &model, &nm, &tape, pool) == PF_OK);
-            CHECK(ws->pool == pool && pf_ws_check(ws));
-            PfWorkspace *fresh;
-            CHECK(pf_ws_create(&fresh, &model, &nm, &tape) == PF_OK);
+            SpWorkspace *ws;
+            CHECK(sp_ws_create_on(&ws, &model, &nm, &tape, pool) == SP_OK);
+            CHECK(ws->pool == pool && sp_ws_check(ws));
+            SpWorkspace *fresh;
+            CHECK(sp_ws_create(&fresh, &model, &nm, &tape) == SP_OK);
             CHECK(same_workspace(fresh, ws));
-            pf_ws_destroy(fresh);
+            sp_ws_destroy(fresh);
             edit(ws, (uint64_t) round + 1);
             CHECK(same_workspace(serial, ws));
-            PfModel out;
+            SpModel out;
             int32_t *cols, *rows;
-            CHECK(pf_ws_emit(ws, &out, &cols, &rows) == PF_OK);
+            CHECK(sp_ws_emit(ws, &out, &cols, &rows) == SP_OK);
             CHECK(same_model(&reduced, &out, false));
             CHECK(same_bytes(col_of, cols, reduced.n, 4) &&
                   same_bytes(row_of, rows, reduced.m, 4));
-            pf_model_free(&out);
+            sp_model_free(&out);
             free(cols);
             free(rows);
             /* the presolve's emission, the workspace's vectors compacted in place
              * in parts: the same */
-            CHECK(pf_ws_emit_taking(ws, &out, &cols, &rows) == PF_OK);
+            CHECK(sp_ws_emit_taking(ws, &out, &cols, &rows) == SP_OK);
             CHECK(same_model(&reduced, &out, false));
             CHECK(same_bytes(col_of, cols, reduced.n, 4) &&
                   same_bytes(row_of, rows, reduced.m, 4));
-            pf_model_free(&out);
+            sp_model_free(&out);
             free(cols);
             free(rows);
-            pf_ws_destroy(ws);
-            pf_model_free(&copy);
-            pf_pool_destroy(pool);
+            sp_ws_destroy(ws);
+            sp_model_free(&copy);
+            sp_pool_destroy(pool);
         }
-        PfModel taken;
+        SpModel taken;
         int32_t *taken_cols, *taken_rows;
-        CHECK(pf_ws_emit_taking(serial, &taken, &taken_cols, &taken_rows) == PF_OK);
+        CHECK(sp_ws_emit_taking(serial, &taken, &taken_cols, &taken_rows) == SP_OK);
         CHECK(same_model(&reduced, &taken, false));
         CHECK(same_bytes(col_of, taken_cols, reduced.n, 4) &&
               same_bytes(row_of, taken_rows, reduced.m, 4));
-        pf_model_free(&taken);
+        sp_model_free(&taken);
         free(taken_cols);
         free(taken_rows);
-        pf_model_free(&reduced);
+        sp_model_free(&reduced);
         free(col_of);
         free(row_of);
-        pf_ws_destroy(serial);
-        pf_tape_free(&tape);
-        pf_model_free(&model);
+        sp_ws_destroy(serial);
+        sp_tape_free(&tape);
+        sp_model_free(&model);
         problem_free(&t);
     }
     return 0;

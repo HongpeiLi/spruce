@@ -27,26 +27,26 @@
 typedef struct
 {
     TestProblem t;
-    PfModel model;
-    PfTape tape;
-    PfWorkspace *ws;
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws;
     double x[T_MAX], y[T_MAX], z[T_MAX];
 } Fixture;
 
 static int open_fixture(Fixture *f)
 {
-    const PfNumerics nm = pf_numerics_default();
+    const SpNumerics nm = sp_numerics_default();
     memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(pf_model_copy(&f->model, &f->t.p) == PF_OK);
-    CHECK(pf_ws_create(&f->ws, &f->model, &nm, &f->tape) == PF_OK);
+    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
+    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
     return 0;
 }
 
 static void close_fixture(Fixture *f)
 {
-    pf_ws_destroy(f->ws);
-    pf_tape_free(&f->tape);
-    pf_model_free(&f->model);
+    sp_ws_destroy(f->ws);
+    sp_tape_free(&f->tape);
+    sp_model_free(&f->model);
 }
 
 /* What a rejected primitive must leave as it was. */
@@ -66,7 +66,7 @@ static Snapshot snapshot(const Fixture *f)
 static bool unchanged(const Fixture *f, Snapshot s)
 {
     const Snapshot now = snapshot(f);
-    return pf_ws_check(f->ws) && now.records == s.records && now.nnz == s.nnz &&
+    return sp_ws_check(f->ws) && now.records == s.records && now.nnz == s.nnz &&
            now.q == s.q && now.size == s.size && now.rows == s.rows &&
            now.cols == s.cols;
 }
@@ -103,15 +103,15 @@ static int bound_rows(void)
         CHECK(open_fixture(&f) == 0);
         const Snapshot before = snapshot(&f);
         const bool implied = k == 0 || k == 3 || k == 4;
-        CHECK(pf_implied_free(f.ws, 0) == implied);
-        CHECK(pf_eliminate(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
-        CHECK(!pf_ws_col_live(f.ws, 0) && pf_ws_row_live(f.ws, 0) == !implied);
-        CHECK(pf_ws_row_len(f.ws, 1) == 3 && pf_ws_coef(f.ws, 1, 1) == 1.0 &&
-              pf_ws_coef(f.ws, 1, 2) == 1.0 && f.ws->row_hi[1] == sides[k]);
+        CHECK(sp_implied_free(f.ws, 0) == implied);
+        CHECK(sp_eliminate(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
+        CHECK(!sp_ws_col_live(f.ws, 0) && sp_ws_row_live(f.ws, 0) == !implied);
+        CHECK(sp_ws_row_len(f.ws, 1) == 3 && sp_ws_coef(f.ws, 1, 1) == 1.0 &&
+              sp_ws_coef(f.ws, 1, 2) == 1.0 && f.ws->row_hi[1] == sides[k]);
         CHECK(f.ws->A.nnz == before.nnz - (implied ? 2 : 0));
         CHECK(implied ||
               (f.ws->row_lo[0] == kept_lo[k] && f.ws->row_hi[0] == kept_hi[k] &&
-               pf_ws_row_len(f.ws, 0) == 2));
+               sp_ws_row_len(f.ws, 0) == 2));
         close_fixture(&f);
     }
     return 0;
@@ -123,7 +123,7 @@ static int bound_rows(void)
  *   row 2: x2 - x3 >= 0       by row 2; x3 neither
  *   row 3: x4 + x5 <= 1       x4, x5 in [0, 1]: x4 <= 1 and x5 <= 1, not >= 0
  *   row 4: -2 x6 + x7 >= -10  x6 <= 5, x7 in [-1, 0]: x6 <= 5, and no lower bound
- * The others' bounds are not implied. pf_implied_free, which reads the upper side
+ * The others' bounds are not implied. sp_implied_free, which reads the upper side
  * only once the lower one is implied, says what both sides say. Once x3 lies in
  * [-1, 1], rows 1 and 2 imply neither bound of x2. */
 static int implied_sides(void)
@@ -147,14 +147,14 @@ static int implied_sides(void)
     for (int32_t j = 0; j < 8; ++j)
     {
         bool lower, upper;
-        pf_implied_sides(f.ws, j, &lower, &upper);
+        sp_implied_sides(f.ws, j, &lower, &upper);
         CHECK(lower == lowers[j] && upper == uppers[j]);
-        CHECK(pf_implied_free(f.ws, j) == (lower && upper));
+        CHECK(sp_implied_free(f.ws, j) == (lower && upper));
     }
-    pf_ws_set_bounds(f.ws, 3, -1, 1);
+    sp_ws_set_bounds(f.ws, 3, -1, 1);
     bool lower, upper;
-    pf_implied_sides(f.ws, 2, &lower, &upper);
-    CHECK(!lower && !upper && !pf_implied_free(f.ws, 2));
+    sp_implied_sides(f.ws, 2, &lower, &upper);
+    CHECK(!lower && !upper && !sp_implied_free(f.ws, 2));
     close_fixture(&f);
     return 0;
 }
@@ -178,13 +178,13 @@ static int bound_row_fill(void)
         const Snapshot before = snapshot(&f);
         if (k == 0)
         {
-            CHECK(pf_eliminate(f.ws, 0, 0, 0) == PF_REJECTED &&
+            CHECK(sp_eliminate(f.ws, 0, 0, 0) == SP_REJECTED &&
                   unchanged(&f, before));
-            CHECK(pf_eliminate(f.ws, 0, 0, 1) == PF_OK && pf_ws_row_live(f.ws, 0));
+            CHECK(sp_eliminate(f.ws, 0, 0, 1) == SP_OK && sp_ws_row_live(f.ws, 0));
         }
         else
-            CHECK(pf_eliminate(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
-        CHECK(pf_ws_check(f.ws));
+            CHECK(sp_eliminate(f.ws, 0, 0, 0) == SP_OK && !sp_ws_row_live(f.ws, 0));
+        CHECK(sp_ws_check(f.ws));
         close_fixture(&f);
     }
     return 0;
@@ -197,7 +197,7 @@ static int bound_row_fill(void)
  *   row 3: x4 + x7 <= 1
  *   row 4: x7 + 40 x8 + 40 x9 = 0    x7: growth 80 into row 3
  *   row 5: x1 + x3 + x5 >= -1        an inequality
- * pf_substitute, which tests no column pivot, accepts x0 where pf_eliminate does
+ * sp_substitute, which tests no column pivot, accepts x0 where sp_eliminate does
  * not. */
 static int refusals(void)
 {
@@ -216,22 +216,22 @@ static int refusals(void)
     test_problem(&f.t, 6, 10, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(pf_eliminate(f.ws, 0, 0, ANY) == PF_REJECTED); /* column pivot */
-    CHECK(pf_eliminate(f.ws, 4, 2, ANY) == PF_REJECTED); /* row pivot */
-    CHECK(pf_eliminate(f.ws, 7, 4, ANY) == PF_REJECTED); /* growth */
-    CHECK(pf_eliminate(f.ws, 1, 5, ANY) == PF_REJECTED); /* an inequality */
-    CHECK(pf_eliminate(f.ws, 3, 0, ANY) == PF_REJECTED); /* x3 is not in row 0 */
-    CHECK(pf_eliminate(f.ws, -1, 0, ANY) == PF_REJECTED);
-    CHECK(pf_eliminate(f.ws, 0, 9, ANY) == PF_REJECTED);
+    CHECK(sp_eliminate(f.ws, 0, 0, ANY) == SP_REJECTED); /* column pivot */
+    CHECK(sp_eliminate(f.ws, 4, 2, ANY) == SP_REJECTED); /* row pivot */
+    CHECK(sp_eliminate(f.ws, 7, 4, ANY) == SP_REJECTED); /* growth */
+    CHECK(sp_eliminate(f.ws, 1, 5, ANY) == SP_REJECTED); /* an inequality */
+    CHECK(sp_eliminate(f.ws, 3, 0, ANY) == SP_REJECTED); /* x3 is not in row 0 */
+    CHECK(sp_eliminate(f.ws, -1, 0, ANY) == SP_REJECTED);
+    CHECK(sp_eliminate(f.ws, 0, 9, ANY) == SP_REJECTED);
     CHECK(unchanged(&f, before));
-    CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
     close_fixture(&f);
     return 0;
 }
 
 /* No rewritten entry below nm.tiny times the largest of its row: x0 = -x1 -
  * 1e-7 x2 would give row 1 the entry -1e-7 of x2 beside the 1 of x1 and x3, which
- * pf_eliminate refuses and pf_substitute, outside elimination chains, does not. */
+ * sp_eliminate refuses and sp_substitute, outside elimination chains, does not. */
 static int tiny_entries(void)
 {
     Fixture f;
@@ -242,10 +242,10 @@ static int tiny_entries(void)
     test_problem(&f.t, 2, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(pf_eliminate(f.ws, 0, 0, ANY) == PF_REJECTED && unchanged(&f, before));
+    CHECK(sp_eliminate(f.ws, 0, 0, ANY) == SP_REJECTED && unchanged(&f, before));
     f.ws->nm.tiny = 1e-8;
-    CHECK(pf_eliminate(f.ws, 0, 0, ANY) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_coef(f.ws, 1, 2) == -1e-7);
+    CHECK(sp_eliminate(f.ws, 0, 0, ANY) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_coef(f.ws, 1, 2) == -1e-7);
     close_fixture(&f);
     return 0;
 }
@@ -265,9 +265,9 @@ static int fill_in_a(void)
     test_problem(&f.t, 4, 7, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(pf_eliminate(f.ws, 0, 0, 0) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_eliminate(f.ws, 0, 0, 1) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_eliminate(f.ws, 0, 0, 2) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_eliminate(f.ws, 0, 0, 0) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_eliminate(f.ws, 0, 0, 1) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_eliminate(f.ws, 0, 0, 2) == SP_OK && sp_ws_check(f.ws));
     CHECK(f.ws->A.nnz == before.nnz + 2);
     close_fixture(&f);
     return 0;
@@ -292,10 +292,10 @@ static int fill_in_q(void)
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
     const Snapshot before = snapshot(&f);
-    CHECK(pf_eliminate(f.ws, 6, 1, ANY) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_eliminate(f.ws, 0, 0, 2) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_eliminate(f.ws, 0, 0, 3) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_quad(f.ws, 1, 2) == 1.0 && pf_ws_quad(f.ws, 1, 1) == 2.0);
+    CHECK(sp_eliminate(f.ws, 6, 1, ANY) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_eliminate(f.ws, 0, 0, 2) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_eliminate(f.ws, 0, 0, 3) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_quad(f.ws, 1, 2) == 1.0 && sp_ws_quad(f.ws, 1, 1) == 2.0);
     close_fixture(&f);
     return 0;
 }
@@ -324,49 +324,49 @@ static int stale_plans(void)
     const double c[8] = {0};
     test_problem(&f.t, 4, 8, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    PfPlans plans = {0};
-    pf_plan_eliminate(&plans, 0, 0, ANY);
-    pf_plan_eliminate(&plans, 0, 1, ANY);
-    pf_plan_eliminate(&plans, 2, 0, ANY);
-    pf_plan_eliminate(&plans, 3, 1, ANY);
-    pf_plan_eliminate(&plans, 1, 3, ANY);
+    SpPlans plans = {0};
+    sp_plan_eliminate(&plans, 0, 0, ANY);
+    sp_plan_eliminate(&plans, 0, 1, ANY);
+    sp_plan_eliminate(&plans, 2, 0, ANY);
+    sp_plan_eliminate(&plans, 3, 1, ANY);
+    sp_plan_eliminate(&plans, 1, 3, ANY);
     CHECK(!plans.failed && plans.n_plans == 5);
-    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_step_apply(f.ws, &plans, 0) == SP_OK && sp_ws_check(f.ws));
     Snapshot before = snapshot(&f);
-    CHECK(pf_step_apply(f.ws, &plans, 1) == PF_REJECTED); /* x0 is gone */
-    CHECK(pf_step_apply(f.ws, &plans, 2) == PF_REJECTED); /* row 0 is gone */
+    CHECK(sp_step_apply(f.ws, &plans, 1) == SP_REJECTED); /* x0 is gone */
+    CHECK(sp_step_apply(f.ws, &plans, 2) == SP_REJECTED); /* row 0 is gone */
     CHECK(unchanged(&f, before));
     /* Row 1 is now -x1 - x2 + x3 + x4 = 0; x2 is not implied free (x1 is free). */
-    CHECK(!pf_implied_free(f.ws, 2));
-    CHECK(pf_eliminate(f.ws, 2, 1, ANY) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_row_live(f.ws, 1) && !(f.ws->row_tag[1] & PF_ROW_EQ));
+    CHECK(!sp_implied_free(f.ws, 2));
+    CHECK(sp_eliminate(f.ws, 2, 1, ANY) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_row_live(f.ws, 1) && !(f.ws->row_tag[1] & SP_ROW_EQ));
     before = snapshot(&f);
-    CHECK(pf_step_apply(f.ws, &plans, 3) == PF_REJECTED && unchanged(&f, before));
-    CHECK(pf_step_apply(f.ws, &plans, 4) == PF_OK && pf_ws_check(f.ws));
-    pf_plans_free(&plans);
+    CHECK(sp_step_apply(f.ws, &plans, 3) == SP_REJECTED && unchanged(&f, before));
+    CHECK(sp_step_apply(f.ws, &plans, 4) == SP_OK && sp_ws_check(f.ws));
+    sp_plans_free(&plans);
     close_fixture(&f);
     return 0;
 }
 
 /* ---- The rule ----------------------------------------------------------- */
 
-extern const PfRule pf_rule_elimination;
+extern const SpRule sp_rule_elimination;
 
 /* The pairs the rule proposes in one run, in order, as (column, row), with the memo
  * given (one byte per column), the state given (or none kept), the rows given as
  * altered, and every line a candidate or, with `none`, none. */
-static int64_t run_rule_with(const Fixture *f, uint8_t *memo, PfRuleState **state,
+static int64_t run_rule_with(const Fixture *f, uint8_t *memo, SpRuleState **state,
                              const int32_t *altered, int64_t n_altered, bool none,
                              int32_t *cols, int32_t *rows)
 {
-    PfOptions options;
-    pf_options_preset(&options, SPRUCE_PRESET_IPM);
+    SpOptions options;
+    sp_options_preset(&options, SPRUCE_PRESET_IPM);
     int32_t all_rows[T_MAX], all_cols[T_MAX];
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
-    PfPlans plans = {0};
+    SpPlans plans = {0};
     uint8_t *held = memo;
-    const PfContext ctx = {f->ws,
+    const SpContext ctx = {f->ws,
                            &options,
                            all_rows,
                            all_cols,
@@ -379,15 +379,15 @@ static int64_t run_rule_with(const Fixture *f, uint8_t *memo, PfRuleState **stat
                            0,
                            &held,
                            state};
-    pf_rule_elimination.find(&ctx);
+    sp_rule_elimination.find(&ctx);
     int64_t count = 0;
     for (int64_t s = 0; s < plans.n_steps; ++s)
-        if (plans.steps[s].kind == PF_STEP_ELIMINATE)
+        if (plans.steps[s].kind == SP_STEP_ELIMINATE)
         {
             cols[count] = plans.steps[s].a;
             rows[count++] = plans.steps[s].b;
         }
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     return count;
 }
 
@@ -444,7 +444,7 @@ static int rule_screen(void)
     CHECK(cols[1] == 2 && rows[1] == 4);
     CHECK(cols[2] == 3 && rows[2] == 2);
     uint8_t memo[T_MAX] = {0};
-    PfRuleState *state = NULL;
+    SpRuleState *state = NULL;
     CHECK(run_rule_with(&f, memo, &state, NULL, 0, false, cols, rows) == 3);
     CHECK(state != NULL);
     CHECK(run_rule_with(&f, memo, &state, NULL, 0, true, cols, rows) == 1);
@@ -458,16 +458,16 @@ static int rule_screen(void)
 
 /* The pairs of one run with the memo and state given, every column a candidate as
  * on a first run (`first`) or not, or none (`none`). */
-static int64_t run_first(const Fixture *f, uint8_t **memo, PfRuleState **state,
+static int64_t run_first(const Fixture *f, uint8_t **memo, SpRuleState **state,
                          bool first, bool none, int32_t *cols, int32_t *rows)
 {
-    PfOptions options;
-    pf_options_preset(&options, SPRUCE_PRESET_IPM);
+    SpOptions options;
+    sp_options_preset(&options, SPRUCE_PRESET_IPM);
     int32_t all_rows[T_MAX], all_cols[T_MAX];
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
-    PfPlans plans = {0};
-    const PfContext ctx = {.ws = f->ws,
+    SpPlans plans = {0};
+    const SpContext ctx = {.ws = f->ws,
                            .options = &options,
                            .rows = all_rows,
                            .cols = all_cols,
@@ -477,15 +477,15 @@ static int64_t run_first(const Fixture *f, uint8_t **memo, PfRuleState **state,
                            .memo = memo,
                            .state = state,
                            .first = first};
-    pf_rule_elimination.find(&ctx);
+    sp_rule_elimination.find(&ctx);
     int64_t count = 0;
     for (int64_t s = 0; s < plans.n_steps; ++s)
-        if (plans.steps[s].kind == PF_STEP_ELIMINATE)
+        if (plans.steps[s].kind == SP_STEP_ELIMINATE)
         {
             cols[count] = plans.steps[s].a;
             rows[count++] = plans.steps[s].b;
         }
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     return count;
 }
 
@@ -513,7 +513,7 @@ static int rule_first_run(void)
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX], rows[T_MAX], first_cols[T_MAX], first_rows[T_MAX];
     uint8_t *memo = NULL;
-    PfRuleState *state = NULL;
+    SpRuleState *state = NULL;
     CHECK(run_first(&f, &memo, &state, false, true, cols, rows) == 0);
     CHECK(memo == NULL && state == NULL);
     CHECK(run_first(&f, &memo, &state, true, false, first_cols, first_rows) == 3);
@@ -589,7 +589,7 @@ static int rule_memo(void)
     cl[0] = cl[1] = -INFINITY, cu[0] = cu[1] = INFINITY;
     test_problem(&f.t, 9, 10, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_implied_free(f.ws, 0) && !pf_implied_free(f.ws, 5));
+    CHECK(sp_implied_free(f.ws, 0) && !sp_implied_free(f.ws, 5));
     uint8_t memo[T_MAX] = {0};
     int32_t cols[T_MAX], rows[T_MAX];
     CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 1 && cols[0] == 1);
@@ -600,7 +600,7 @@ static int rule_memo(void)
     const int32_t altered[] = {4};
     CHECK(run_rule(&f, memo, altered, 1, cols, rows) == 1 && cols[0] == 1);
     CHECK(memo[0] == 1 && memo[1] == 0 && memo[5] == 2);
-    pf_ws_set_bounds(f.ws, 5, -INFINITY, INFINITY);
+    sp_ws_set_bounds(f.ws, 5, -INFINITY, INFINITY);
     CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 2 && cols[0] == 5 &&
           rows[0] == 7 && cols[1] == 1);
     close_fixture(&f);
@@ -726,7 +726,7 @@ static int rule_ties(void)
 
 /* ---- Elimination with fill (interior point) ----------------------------- */
 
-extern const PfRule pf_rule_elimination_with_fill;
+extern const SpRule sp_rule_elimination_with_fill;
 
 /* The memo's bits: refused by elimination (row removed), and with the allowance. */
 enum
@@ -740,21 +740,21 @@ enum
  * (elimination_fill_budget), with the memo and state given (or none kept), every
  * line a candidate or, with `none`, none: their columns, rows and fill limits; the
  * plans stay in *plans. */
-static int64_t run_shared(const PfRule *rule, const Fixture *f, double rate,
-                          double budget, uint8_t *memo, PfRuleState **state,
-                          bool none, PfPlans *plans, int32_t *cols, int32_t *rows,
+static int64_t run_shared(const SpRule *rule, const Fixture *f, double rate,
+                          double budget, uint8_t *memo, SpRuleState **state,
+                          bool none, SpPlans *plans, int32_t *cols, int32_t *rows,
                           int32_t *limits)
 {
-    PfOptions options;
-    pf_options_preset(&options, SPRUCE_PRESET_IPM);
+    SpOptions options;
+    sp_options_preset(&options, SPRUCE_PRESET_IPM);
     options.elimination_fill = rate;
     options.elimination_fill_budget = budget;
     int32_t all_rows[T_MAX], all_cols[T_MAX];
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
-    *plans = (PfPlans){0};
+    *plans = (SpPlans){0};
     uint8_t *held = memo;
-    const PfContext ctx = {.ws = f->ws,
+    const SpContext ctx = {.ws = f->ws,
                            .options = &options,
                            .rows = all_rows,
                            .cols = all_cols,
@@ -766,7 +766,7 @@ static int64_t run_shared(const PfRule *rule, const Fixture *f, double rate,
     rule->find(&ctx);
     int64_t count = 0;
     for (int64_t s = 0; s < plans->n_steps; ++s)
-        if (plans->steps[s].kind == PF_STEP_ELIMINATE)
+        if (plans->steps[s].kind == SP_STEP_ELIMINATE)
         {
             cols[count] = plans->steps[s].a;
             rows[count] = plans->steps[s].b;
@@ -779,10 +779,10 @@ static int64_t run_shared(const PfRule *rule, const Fixture *f, double rate,
  * screens them as elimination does and proposes elimination's free pivots, or, when
  * there are none, the pairs of the columns that earn the allowance, with it. */
 static int64_t run_fill(const Fixture *f, double rate, double budget, uint8_t *memo,
-                        PfPlans *plans, int32_t *cols, int32_t *rows,
+                        SpPlans *plans, int32_t *cols, int32_t *rows,
                         int32_t *limits)
 {
-    return run_shared(&pf_rule_elimination_with_fill, f, rate, budget, memo, NULL,
+    return run_shared(&sp_rule_elimination_with_fill, f, rate, budget, memo, NULL,
                       false, plans, cols, rows, limits);
 }
 
@@ -828,24 +828,24 @@ static int fill_accepted(void)
     int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
     CHECK(proposed(&f, cols, rows) == 0);
     uint8_t memo[T_MAX] = {0};
-    PfPlans plans;
+    SpPlans plans;
     CHECK(run_fill(&f, 0.25, 1.0, memo, &plans, cols, rows, limits) == 0);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     CHECK(memo[0] == (REFUSED | REFUSED_WITH_FILL));
     memset(memo, 0, sizeof(memo));
     CHECK(run_fill(&f, 0.5, 1.0, memo, &plans, cols, rows, limits) == 1);
     CHECK(cols[0] == 0 && rows[0] == 0 && limits[0] == 2);
     const int64_t nnz = f.ws->A.nnz;
-    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(f.ws->A.nnz == nnz + 2 && !pf_ws_row_live(f.ws, 0) &&
-          !pf_ws_col_live(f.ws, 0));
-    pf_plans_free(&plans);
-    PfOptions options;
-    pf_options_preset(&options, SPRUCE_PRESET_IPM);
-    CHECK(pf_rule_elimination_with_fill.enabled(&options) &&
+    CHECK(sp_step_apply(f.ws, &plans, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(f.ws->A.nnz == nnz + 2 && !sp_ws_row_live(f.ws, 0) &&
+          !sp_ws_col_live(f.ws, 0));
+    sp_plans_free(&plans);
+    SpOptions options;
+    sp_options_preset(&options, SPRUCE_PRESET_IPM);
+    CHECK(sp_rule_elimination_with_fill.enabled(&options) &&
           options.elimination_fill > 0);
-    pf_options_preset(&options, SPRUCE_PRESET_FIRST_ORDER);
-    CHECK(!pf_rule_elimination_with_fill.enabled(&options) &&
+    sp_options_preset(&options, SPRUCE_PRESET_FIRST_ORDER);
+    CHECK(!sp_rule_elimination_with_fill.enabled(&options) &&
           options.elimination_fill == 0.0);
     close_fixture(&f);
     return 0;
@@ -861,13 +861,13 @@ static int fill_budget(void)
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
     uint8_t memo[T_MAX] = {0};
-    PfPlans plans;
+    SpPlans plans;
     CHECK(run_fill(&f, 1.0, 3.0 / 20.0, memo, &plans, cols, rows, limits) == 1);
     CHECK(cols[0] == 0 && limits[0] == 2 && memo[5] == REFUSED);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     CHECK(run_fill(&f, 1.0, 4.0 / 20.0, memo, &plans, cols, rows, limits) == 2);
     CHECK(cols[0] == 0 && cols[1] == 5 && limits[0] == 2 && limits[1] == 2);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     close_fixture(&f);
     return 0;
 }
@@ -888,12 +888,12 @@ static int fill_guards(void)
         CHECK(open_fixture(&f) == 0);
         int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
         uint8_t memo[T_MAX] = {0};
-        PfPlans plans;
+        SpPlans plans;
         const int64_t n =
             run_fill(&f, 1000.0, 1.0, memo, &plans, cols, rows, limits);
         for (int64_t t = 0; t < n; ++t) CHECK(cols[t] != 0 && limits[t] == 0);
         CHECK(memo[0] == (REFUSED | REFUSED_WITH_FILL));
-        pf_plans_free(&plans);
+        sp_plans_free(&plans);
         close_fixture(&f);
     }
     return 0;
@@ -910,13 +910,13 @@ static int fill_free_only(void)
     fill_problem(&f.t, 1, 1.0, 1.0);
     f.t.col_lo[0] = -100, f.t.col_hi[0] = 100;
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_implied_free(f.ws, 0));
+    CHECK(sp_implied_free(f.ws, 0));
     int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
     uint8_t memo[T_MAX] = {0};
-    PfPlans plans;
+    SpPlans plans;
     CHECK(run_fill(&f, 1000.0, 1.0, memo, &plans, cols, rows, limits) == 0);
     CHECK(memo[0] == REFUSED);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     close_fixture(&f);
     return 0;
 }
@@ -937,16 +937,16 @@ static int fill_q(void)
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
     uint8_t memo[T_MAX] = {0};
-    PfPlans plans;
+    SpPlans plans;
     CHECK(run_fill(&f, 0.5, 1.0, memo, &plans, cols, rows, limits) == 0);
     CHECK(memo[0] == REFUSED);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     CHECK(run_fill(&f, 4.0, 1.0, memo, &plans, cols, rows, limits) == 1);
     const int64_t a = f.ws->A.nnz, q = f.ws->Q.nnz;
     CHECK(cols[0] == 0 && limits[0] == 7);
-    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_step_apply(f.ws, &plans, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(f.ws->A.nnz == a + 2 && q == 1 && f.ws->Q.nnz == 9);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     close_fixture(&f);
     return 0;
 }
@@ -973,16 +973,16 @@ static int fill_through_columns(void)
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
     uint8_t memo[T_MAX] = {0};
-    PfPlans plans;
+    SpPlans plans;
     CHECK(run_fill(&f, 0.25, 1.0, memo, &plans, cols, rows, limits) == 0);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     memset(memo, 0, sizeof(memo));
     CHECK(run_fill(&f, 0.5, 1.0, memo, &plans, cols, rows, limits) == 1);
     CHECK(cols[0] == 0 && rows[0] == 0 && limits[0] == 1);
     const int64_t nnz = f.ws->A.nnz;
-    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_OK && pf_ws_check(f.ws));
-    CHECK(f.ws->A.nnz == nnz + 1 && !pf_ws_row_live(f.ws, 0));
-    pf_plans_free(&plans);
+    CHECK(sp_step_apply(f.ws, &plans, 0) == SP_OK && sp_ws_check(f.ws));
+    CHECK(f.ws->A.nnz == nnz + 1 && !sp_ws_row_live(f.ws, 0));
+    sp_plans_free(&plans);
     close_fixture(&f);
     return 0;
 }
@@ -1000,39 +1000,39 @@ static int fill_shared(void)
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
     uint8_t memo[T_MAX] = {0};
-    PfRuleState *state = NULL;
-    PfPlans plans;
-    const uint32_t stalled = PF_LEVEL_BIT(pf_rule_elimination_with_fill.level);
-    CHECK(pf_rule_elimination_with_fill.level == PF_STALLED);
+    SpRuleState *state = NULL;
+    SpPlans plans;
+    const uint32_t stalled = SP_LEVEL_BIT(sp_rule_elimination_with_fill.level);
+    CHECK(sp_rule_elimination_with_fill.level == SP_STALLED);
     for (int runs = 1; runs <= 2; ++runs)
     {
         for (int k = 0; k < runs; ++k)
         {
-            CHECK(run_shared(&pf_rule_elimination, &f, 0.5, 1.0, memo, &state, false,
+            CHECK(run_shared(&sp_rule_elimination, &f, 0.5, 1.0, memo, &state, false,
                              &plans, cols, rows, limits) == 0);
-            pf_plans_free(&plans);
+            sp_plans_free(&plans);
             CHECK(state != NULL && state->work == stalled && memo[0] == REFUSED);
         }
-        CHECK(run_shared(&pf_rule_elimination_with_fill, &f, 0.5, 1.0, memo, &state,
+        CHECK(run_shared(&sp_rule_elimination_with_fill, &f, 0.5, 1.0, memo, &state,
                          true, &plans, cols, rows, limits) == 1);
         CHECK(cols[0] == 0 && rows[0] == 0 && limits[0] == 2 && state->work == 0);
-        pf_plans_free(&plans);
-        CHECK(run_shared(&pf_rule_elimination_with_fill, &f, 0.5, 1.0, memo, &state,
+        sp_plans_free(&plans);
+        CHECK(run_shared(&sp_rule_elimination_with_fill, &f, 0.5, 1.0, memo, &state,
                          true, &plans, cols, rows, limits) == 0);
-        pf_plans_free(&plans);
+        sp_plans_free(&plans);
     }
     /* Refused with the allowance (rate 1/4), then screened by elimination: nothing
      * kept, no work. */
-    CHECK(run_shared(&pf_rule_elimination, &f, 0.25, 1.0, memo, &state, false,
+    CHECK(run_shared(&sp_rule_elimination, &f, 0.25, 1.0, memo, &state, false,
                      &plans, cols, rows, limits) == 0);
-    pf_plans_free(&plans);
-    CHECK(run_shared(&pf_rule_elimination_with_fill, &f, 0.25, 1.0, memo, &state,
+    sp_plans_free(&plans);
+    CHECK(run_shared(&sp_rule_elimination_with_fill, &f, 0.25, 1.0, memo, &state,
                      true, &plans, cols, rows, limits) == 0);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     CHECK(memo[0] == (REFUSED | REFUSED_WITH_FILL) && state->work == 0);
-    CHECK(run_shared(&pf_rule_elimination, &f, 0.5, 1.0, memo, &state, false, &plans,
+    CHECK(run_shared(&sp_rule_elimination, &f, 0.5, 1.0, memo, &state, false, &plans,
                      cols, rows, limits) == 0);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     CHECK(state->work == 0);
     state->release(state);
     close_fixture(&f);
@@ -1069,17 +1069,17 @@ static int fill_after_free_pivots(void)
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX], rows[T_MAX], limits[T_MAX];
     uint8_t memo[T_MAX] = {0};
-    PfRuleState *state = NULL;
-    PfPlans plans;
-    CHECK(run_shared(&pf_rule_elimination_with_fill, &f, 0.5, 1.0, memo, &state,
+    SpRuleState *state = NULL;
+    SpPlans plans;
+    CHECK(run_shared(&sp_rule_elimination_with_fill, &f, 0.5, 1.0, memo, &state,
                      false, &plans, cols, rows, limits) == 1);
     CHECK(cols[0] == 5 && rows[0] == 4 && limits[0] == 0 && state->work != 0);
-    CHECK(pf_step_apply(f.ws, &plans, 0) == PF_OK && !pf_ws_col_live(f.ws, 5));
-    pf_plans_free(&plans);
-    CHECK(run_shared(&pf_rule_elimination_with_fill, &f, 0.5, 1.0, memo, &state,
+    CHECK(sp_step_apply(f.ws, &plans, 0) == SP_OK && !sp_ws_col_live(f.ws, 5));
+    sp_plans_free(&plans);
+    CHECK(run_shared(&sp_rule_elimination_with_fill, &f, 0.5, 1.0, memo, &state,
                      true, &plans, cols, rows, limits) == 1);
     CHECK(cols[0] == 0 && rows[0] == 0 && limits[0] == 2 && state->work == 0);
-    pf_plans_free(&plans);
+    sp_plans_free(&plans);
     state->release(state);
     close_fixture(&f);
     return 0;
@@ -1214,12 +1214,12 @@ static double worst(const SpruceResiduals *r)
 static int eliminate_all(Fixture *f)
 {
     for (int32_t r = 0; r < 3; ++r)
-        CHECK(pf_eliminate(f->ws, 6 + r, r, ANY) == PF_OK && pf_ws_check(f->ws));
+        CHECK(sp_eliminate(f->ws, 6 + r, r, ANY) == SP_OK && sp_ws_check(f->ws));
     return 0;
 }
 
 /* The gradient of the reduced objective at x without its costs: Q x. */
-static void reduced_curvature(const PfModel *reduced, const double *x, double *g)
+static void reduced_curvature(const SpModel *reduced, const double *x, double *g)
 {
     for (int32_t k = 0; k < reduced->n; ++k) g[k] = 0.0;
     for (int32_t i = 0; i < reduced->Q.rows; ++i)
@@ -1246,19 +1246,19 @@ static int planted_case(uint64_t seed, bool quadratic, double noise, double *rat
     double xs[T_MAX], shift[T_MAX];
     planted_problem(&f.t, &seed, quadratic, xs);
     CHECK(open_fixture(&f) == 0 && eliminate_all(&f) == 0);
-    PfModel reduced;
+    SpModel reduced;
     int32_t *col_of, *row_of;
-    CHECK(pf_ws_emit(f.ws, &reduced, &col_of, &row_of) == PF_OK);
+    CHECK(sp_ws_emit(f.ws, &reduced, &col_of, &row_of) == SP_OK);
     for (int32_t k = 0; k < reduced.n; ++k) shift[k] = reduced.c[k];
     CHECK(reduced.n == 6 && col_of[0] == 0);
-    pf_model_free(&reduced);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
     close_fixture(&f);
     double x[T_MAX], y[T_MAX] = {0}, z[T_MAX] = {0}, g[T_MAX];
     for (int32_t k = 0; k < 6; ++k) x[k] = xs[k];
     CHECK(open_fixture(&f) == 0 && eliminate_all(&f) == 0);
-    CHECK(pf_ws_emit(f.ws, &reduced, &col_of, &row_of) == PF_OK);
+    CHECK(sp_ws_emit(f.ws, &reduced, &col_of, &row_of) == SP_OK);
     for (int32_t r = 0; r < reduced.m; ++r)
     {
         double v = 0.0;
@@ -1283,20 +1283,20 @@ static int planted_case(uint64_t seed, bool quadratic, double noise, double *rat
     for (int32_t r = 0; noise > 0.0 && r < reduced.m; ++r)
         y[r] += noise * uniform(&seed, -1.0, 1.0);
     double zd[T_MAX];
-    pf_derive_z(&reduced, SPRUCE_PRIMAL_DUAL, x, y, NULL, zd);
+    sp_derive_z(&reduced, SPRUCE_PRIMAL_DUAL, x, y, NULL, zd);
     SpruceProblem view;
     SpruceCone cones[1];
-    pf_model_view(&reduced, &view, cones);
+    sp_model_view(&reduced, &view, cones);
     const SpruceResiduals before = audit(&view, x, y, zd);
     double xo[T_MAX] = {0}, yo[T_MAX] = {0}, zo[T_MAX] = {0};
     for (int32_t k = 0; k < reduced.n; ++k) xo[col_of[k]] = x[k];
     for (int32_t r = 0; r < reduced.m; ++r) yo[row_of[r]] = y[r];
-    PfRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, xo, yo, zo, NULL};
-    CHECK(pf_replay(&f.tape, &state, false) == PF_OK);
-    pf_derive_z(&f.model, SPRUCE_PRIMAL_DUAL, xo, yo, NULL, zo);
+    SpRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, xo, yo, zo, NULL};
+    CHECK(sp_replay(&f.tape, &state, false) == SP_OK);
+    sp_derive_z(&f.model, SPRUCE_PRIMAL_DUAL, xo, yo, NULL, zo);
     const SpruceResiduals after = audit(&f.t.p, xo, yo, zo);
     *ratio = noise > 0.0 ? worst(&after) / fmax(worst(&before), 1e-300) : 0.0;
-    if (getenv("PF_TEST_VERBOSE"))
+    if (getenv("SP_TEST_VERBOSE"))
         printf("  seed %llu %s noise %g: before %.3g after %.3g\n",
                (unsigned long long) seed, quadratic ? "QP" : "LP", noise,
                worst(&before), worst(&after));
@@ -1304,7 +1304,7 @@ static int planted_case(uint64_t seed, bool quadratic, double noise, double *rat
         CHECK(worst(&after) <= 8.0 * worst(&before) + 1e-15);
     else
         CHECK(worst(&before) < 1e-12 && worst(&after) < 1e-11);
-    pf_model_free(&reduced);
+    sp_model_free(&reduced);
     free(col_of);
     free(row_of);
     close_fixture(&f);

@@ -20,9 +20,9 @@ static int32_t *minus_ones(int64_t count)
     return v;
 }
 
-static PfConeInfo info_of(const PfCone *in, bool affine, int64_t first)
+static SpConeInfo info_of(const SpCone *in, bool affine, int64_t first)
 {
-    PfConeInfo cone;
+    SpConeInfo cone;
     memset(&cone, 0, sizeof(cone));
     cone.type = in->type;
     cone.dim = in->dim;
@@ -36,18 +36,18 @@ static PfConeInfo info_of(const PfCone *in, bool affine, int64_t first)
 }
 
 /* Whether slot s of cone `cone` weighs nonzero in its interior vector. */
-static bool weighs(const PfConeInfo *cone, int32_t s)
+static bool weighs(const SpConeInfo *cone, int32_t s)
 {
-    const PfConeShape shape = {cone->type, cone->dim, cone->order, cone->alpha};
-    return pf_geometry_probe(&shape, s) != 0.0;
+    const SpConeShape shape = {cone->type, cone->dim, cone->order, cone->alpha};
+    return sp_geometry_probe(&shape, s) != 0.0;
 }
 
 /* The direct cones: their columns, and per column its cone, slot and weight. */
-static void create_direct(PfCones *c, const PfModel *model)
+static void create_direct(SpCones *c, const SpModel *model)
 {
     for (int32_t k = 0; k < model->n_cones; ++k)
     {
-        const PfCone *in = &model->cones[k];
+        const SpCone *in = &model->cones[k];
         c->cone[k] = info_of(in, false, c->slots);
         for (int32_t s = 0; s < in->dim; ++s)
         {
@@ -63,18 +63,18 @@ static void create_direct(PfCones *c, const PfModel *model)
 /* The affine cones, each the identity section of itself: its index map 0, 1, ...,
  * and its rows of G, those whose coordinates it holds (the coordinates come cone by
  * cone, the rows of G in coordinate order). */
-static void create_affine(PfCones *c, const PfModel *model)
+static void create_affine(SpCones *c, const SpModel *model)
 {
     int32_t coord = 0, t = 0;
     for (int32_t a = 0; a < model->n_affine; ++a)
     {
         const int32_t k = model->n_cones + a;
-        PfConeInfo *cone = &c->cone[k];
+        SpConeInfo *cone = &c->cone[k];
         *cone = info_of(&model->affine[a], true, c->slots);
         cone->base = a;
         cone->base_coord = coord;
         cone->rows = c->rows;
-        for (int32_t e = 0; e < pf_cone_indices(cone); ++e) c->slot[c->slots++] = e;
+        for (int32_t e = 0; e < sp_cone_indices(cone); ++e) c->slot[c->slots++] = e;
         coord += cone->dim;
         for (; t < model->G.rows && model->g_coord[t] < coord; ++t)
         {
@@ -86,11 +86,11 @@ static void create_affine(PfCones *c, const PfModel *model)
     }
 }
 
-PfStatus pf_cones_create(PfCones *c, const PfModel *model)
+SpStatus sp_cones_create(SpCones *c, const SpModel *model)
 {
     memset(c, 0, sizeof(*c));
     const int32_t count = model->n_cones + model->n_affine;
-    if (count == 0) return PF_OK;
+    if (count == 0) return SP_OK;
     int64_t slots = 0, coords = 0;
     for (int32_t k = 0; k < model->n_cones; ++k)
     {
@@ -99,12 +99,12 @@ PfStatus pf_cones_create(PfCones *c, const PfModel *model)
     }
     for (int32_t a = 0; a < model->n_affine; ++a)
     {
-        const PfCone *in = &model->affine[a];
+        const SpCone *in = &model->affine[a];
         slots += in->type == SPRUCE_PSD ? in->order : in->dim;
         coords += in->dim;
     }
     const int32_t rows = model->G.rows;
-    c->cone = malloc((size_t) count * sizeof(PfConeInfo));
+    c->cone = malloc((size_t) count * sizeof(SpConeInfo));
     c->slot = malloc((size_t) (slots > 0 ? slots : 1) * sizeof(int32_t));
     c->row = malloc((size_t) (rows > 0 ? rows : 1) * sizeof(int32_t));
     if (model->n_cones > 0)
@@ -121,17 +121,17 @@ PfStatus pf_cones_create(PfCones *c, const PfModel *model)
     if (!c->cone || !c->slot || !c->row ||
         (model->n_cones > 0 && (!c->col_cone || !c->col_slot || !c->col_weighs)) ||
         (model->n_affine > 0 && (!c->row_cone || !c->row_slot)))
-        return PF_NO_MEMORY;
+        return SP_NO_MEMORY;
     c->capacity = c->count = c->live = count;
     c->slot_capacity = slots;
     c->row_capacity = rows;
     c->coords = coords;
     create_direct(c, model);
     create_affine(c, model);
-    return PF_OK;
+    return SP_OK;
 }
 
-void pf_cones_free(PfCones *c)
+void sp_cones_free(SpCones *c)
 {
     free(c->cone);
     free(c->slot);
@@ -144,19 +144,19 @@ void pf_cones_free(PfCones *c)
     memset(c, 0, sizeof(*c));
 }
 
-int32_t pf_affine_coord(const PfCones *c, int32_t k, int32_t s)
+int32_t sp_affine_coord(const SpCones *c, int32_t k, int32_t s)
 {
-    const PfConeInfo *cone = &c->cone[k];
-    const int32_t *index = pf_cone_index(c, k);
+    const SpConeInfo *cone = &c->cone[k];
+    const int32_t *index = sp_cone_index(c, k);
     if (cone->type != SPRUCE_PSD) return cone->base_coord + index[s];
     int32_t i, j;
-    pf_geometry_psd_pair(s, &i, &j);
-    return cone->base_coord + pf_geometry_psd_slot(index[i], index[j]);
+    sp_geometry_psd_pair(s, &i, &j);
+    return cone->base_coord + sp_geometry_psd_slot(index[i], index[j]);
 }
 
-int32_t pf_cone_row_bound(const PfCones *c, int32_t k, int32_t from, int32_t s)
+int32_t sp_cone_row_bound(const SpCones *c, int32_t k, int32_t from, int32_t s)
 {
-    const int32_t *rows = pf_cone_rows(c, k), n = c->cone[k].n_rows;
+    const int32_t *rows = sp_cone_rows(c, k), n = c->cone[k].n_rows;
     /* gallop: the places before lo are below s, and hi is at s or after, or n */
     int32_t lo = from, hi = from;
     for (int64_t step = 1; hi < n && c->row_slot[rows[hi]] < s; step *= 2)
@@ -175,44 +175,44 @@ int32_t pf_cone_row_bound(const PfCones *c, int32_t k, int32_t from, int32_t s)
     return lo;
 }
 
-int32_t pf_cone_row_at(const PfCones *c, int32_t k, int32_t s, int32_t *from)
+int32_t sp_cone_row_at(const SpCones *c, int32_t k, int32_t s, int32_t *from)
 {
-    const int32_t t = pf_cone_row_bound(c, k, from ? *from : 0, s);
+    const int32_t t = sp_cone_row_bound(c, k, from ? *from : 0, s);
     if (from) *from = t;
-    return t < c->cone[k].n_rows && c->row_slot[pf_cone_rows(c, k)[t]] == s
-               ? pf_cone_rows(c, k)[t]
+    return t < c->cone[k].n_rows && c->row_slot[sp_cone_rows(c, k)[t]] == s
+               ? sp_cone_rows(c, k)[t]
                : -1;
 }
 
 /* ---- Cone entries ------------------------------------------------------- */
 
-PfConeEntries pf_cone_entries_exact(const PfWorkspace *ws, bool affine, int32_t i)
+SpConeEntries sp_cone_entries_exact(const SpWorkspace *ws, bool affine, int32_t i)
 {
-    PfConeEntries count = {0, 0};
+    SpConeEntries count = {0, 0};
     if (!ws->cone_entries) return count;
-    const PfMatrix *M = affine ? &ws->G : &ws->A;
-    const int32_t *cols = pf_matrix_cols(M, i);
-    for (int64_t p = 0; p < pf_matrix_len(M, i); ++p)
-        if (ws->col_tag[cols[p]] & PF_COL_IN_CONE)
+    const SpMatrix *M = affine ? &ws->G : &ws->A;
+    const int32_t *cols = sp_matrix_cols(M, i);
+    for (int64_t p = 0; p < sp_matrix_len(M, i); ++p)
+        if (ws->col_tag[cols[p]] & SP_COL_IN_CONE)
         {
             ++count.entries;
-            count.weighed += pf_cone_weighs(&ws->cones, cols[p]);
+            count.weighed += sp_cone_weighs(&ws->cones, cols[p]);
         }
     return count;
 }
 
-void pf_cone_entries_col(PfWorkspace *ws, int32_t j, int32_t sign)
+void sp_cone_entries_col(SpWorkspace *ws, int32_t j, int32_t sign)
 {
-    const int32_t weighed = sign * pf_cone_weighs(&ws->cones, j);
-    const int32_t *rows = pf_matrix_cols(&ws->AT, j);
-    for (int64_t p = 0; p < pf_ws_col_len(ws, j); ++p)
+    const int32_t weighed = sign * sp_cone_weighs(&ws->cones, j);
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    for (int64_t p = 0; p < sp_ws_col_len(ws, j); ++p)
     {
         ws->cone_entries[rows[p]].entries += sign;
         ws->cone_entries[rows[p]].weighed += weighed;
     }
-    for (int64_t p = 0; p < pf_ws_col_affine_len(ws, j); ++p)
+    for (int64_t p = 0; p < sp_ws_col_affine_len(ws, j); ++p)
     {
-        PfConeEntries *count = &ws->g_cone_entries[pf_matrix_cols(&ws->GT, j)[p]];
+        SpConeEntries *count = &ws->g_cone_entries[sp_matrix_cols(&ws->GT, j)[p]];
         count->entries += sign;
         count->weighed += weighed;
     }
@@ -220,14 +220,14 @@ void pf_cone_entries_col(PfWorkspace *ws, int32_t j, int32_t sign)
 
 /* The coordinates of direct cone k, placed, weigh as their slots do and enter the
  * cone entries of their rows (slices_changed took them out). */
-static void count_cone(PfWorkspace *ws, int32_t k)
+static void count_cone(SpWorkspace *ws, int32_t k)
 {
-    const PfConeInfo *cone = &ws->cones.cone[k];
-    const int32_t *coords = pf_cone_coords(&ws->cones, k);
+    const SpConeInfo *cone = &ws->cones.cone[k];
+    const int32_t *coords = sp_cone_coords(&ws->cones, k);
     for (int32_t s = 0; s < cone->dim; ++s)
     {
         ws->cones.col_weighs[coords[s]] = weighs(cone, s);
-        pf_cone_entries_col(ws, coords[s], +1);
+        sp_cone_entries_col(ws, coords[s], +1);
     }
 }
 
@@ -239,60 +239,60 @@ static void count_cone(PfWorkspace *ws, int32_t k)
  * entries, to enter again where the change places them (count_cone). The rows of
  * an affine cone keep their entries: the cone itself is reported, and its readers
  * read its rows at cone level. */
-static void slices_changed(PfWorkspace *ws, int32_t k)
+static void slices_changed(SpWorkspace *ws, int32_t k)
 {
-    const PfConeInfo *cone = &ws->cones.cone[k];
-    const int32_t *coords = pf_cone_coords(&ws->cones, k);
+    const SpConeInfo *cone = &ws->cones.cone[k];
+    const int32_t *coords = sp_cone_coords(&ws->cones, k);
     for (int32_t s = 0; s < cone->dim; ++s)
     {
         const int32_t x = coords[s];
-        pf_cone_entries_col(ws, x, -1);
-        const int32_t *rows = pf_matrix_cols(&ws->AT, x);
-        for (int64_t p = 0; p < pf_ws_col_len(ws, x); ++p)
-            pf_coefs_changed(ws, rows[p]);
-        for (int64_t p = 0; p < pf_ws_col_affine_len(ws, x); ++p)
-            pf_affine_coefs_changed(ws, pf_matrix_cols(&ws->GT, x)[p]);
+        sp_cone_entries_col(ws, x, -1);
+        const int32_t *rows = sp_matrix_cols(&ws->AT, x);
+        for (int64_t p = 0; p < sp_ws_col_len(ws, x); ++p)
+            sp_coefs_changed(ws, rows[p]);
+        for (int64_t p = 0; p < sp_ws_col_affine_len(ws, x); ++p)
+            sp_affine_coefs_changed(ws, sp_matrix_cols(&ws->GT, x)[p]);
     }
 }
 
 /* The columns of `old`, direct cone k's before the change, that no cone holds now
- * leave: a column loses PF_COL_IN_CONE and is reported as a change of its terms (its
+ * leave: a column loses SP_COL_IN_CONE and is reported as a change of its terms (its
  * locks, design §6.3) and as released, for the schedule's first runs (design §9). */
-static void release(PfWorkspace *ws, const int32_t *old, int32_t dim)
+static void release(SpWorkspace *ws, const int32_t *old, int32_t dim)
 {
-    PfCones *c = &ws->cones;
+    SpCones *c = &ws->cones;
     for (int32_t s = 0; s < dim; ++s)
     {
         const int32_t x = old[s];
         if (c->col_slot[x] >= 0) continue;
         c->col_cone[x] = -1;
-        ws->col_tag[x] &= (PfColTag) ~PF_COL_IN_CONE;
-        pf_changes_emit(&ws->changes, PF_COL_LOCKS, x);
-        pf_changes_emit(&ws->changes, PF_COL_RELEASED, x);
+        ws->col_tag[x] &= (SpColTag) ~SP_COL_IN_CONE;
+        sp_changes_emit(&ws->changes, SP_COL_LOCKS, x);
+        sp_changes_emit(&ws->changes, SP_COL_RELEASED, x);
     }
 }
 
 /* A copy of the columns of direct cone k, each taken out of its slot; NULL when
  * memory runs out (ws->failed). */
-static int32_t *unplace(PfWorkspace *ws, int32_t k)
+static int32_t *unplace(SpWorkspace *ws, int32_t k)
 {
-    PfCones *c = &ws->cones;
-    const PfConeInfo *cone = &c->cone[k];
+    SpCones *c = &ws->cones;
+    const SpConeInfo *cone = &c->cone[k];
     int32_t *old =
         malloc((size_t) (cone->dim > 0 ? cone->dim : 1) * sizeof(int32_t));
     if (!old)
     {
-        ws->failed = PF_NO_MEMORY;
+        ws->failed = SP_NO_MEMORY;
         return NULL;
     }
-    memcpy(old, pf_cone_coords(c, k), (size_t) cone->dim * sizeof(int32_t));
+    memcpy(old, sp_cone_coords(c, k), (size_t) cone->dim * sizeof(int32_t));
     for (int32_t s = 0; s < cone->dim; ++s) c->col_slot[old[s]] = -1;
     return old;
 }
 
 /* Puts the columns old[slots[t]], t < count, in slots 0 .. count - 1 of direct cone
  * k. */
-static void place(PfCones *c, int32_t k, const int32_t *old, int32_t count,
+static void place(SpCones *c, int32_t k, const int32_t *old, int32_t count,
                   const int32_t *slots)
 {
     int32_t *coords = c->slot + c->cone[k].first;
@@ -320,28 +320,28 @@ static int32_t *kept_slots(SpruceConeType type, int32_t count, const int32_t *ke
     else
         for (int32_t a = 0, s = 0; a < count; ++a)
             for (int32_t b = 0; b <= a; ++b)
-                slots[s++] = pf_geometry_psd_slot(keep[a], keep[b]);
+                slots[s++] = sp_geometry_psd_slot(keep[a], keep[b]);
     return slots;
 }
 
-static void remove_cone(PfWorkspace *ws, int32_t k)
+static void remove_cone(SpWorkspace *ws, int32_t k)
 {
     ws->cones.cone[k].live = false;
     ws->cones.cone[k].dim = ws->cones.cone[k].n_rows = 0;
     --ws->cones.live;
-    pf_changes_emit(&ws->changes, PF_CONE_REMOVED, k);
+    sp_changes_emit(&ws->changes, SP_CONE_REMOVED, k);
 }
 
 /* Direct cone k keeps the columns of its entries keep[0 .. count). */
-static void restrict_direct(PfWorkspace *ws, int32_t k, int32_t count,
+static void restrict_direct(SpWorkspace *ws, int32_t k, int32_t count,
                             const int32_t *keep)
 {
-    PfCones *c = &ws->cones;
+    SpCones *c = &ws->cones;
     int32_t dim;
     int32_t *slots = kept_slots(c->cone[k].type, count, keep, &dim);
     if (!slots)
     {
-        ws->failed = PF_NO_MEMORY;
+        ws->failed = SP_NO_MEMORY;
         return;
     }
     slices_changed(ws, k);
@@ -363,16 +363,16 @@ static void restrict_direct(PfWorkspace *ws, int32_t k, int32_t count,
 /* Affine cone k keeps the entries keep[0 .. count) of its index map, increasing,
  * and its rows of G move to their new slots; the rows that left (outside every
  * cone) leave its list. */
-static void restrict_affine(PfWorkspace *ws, int32_t k, int32_t count,
+static void restrict_affine(SpWorkspace *ws, int32_t k, int32_t count,
                             const int32_t *keep)
 {
-    PfCones *c = &ws->cones;
-    PfConeInfo *cone = &c->cone[k];
-    const int32_t entries = pf_cone_indices(cone);
+    SpCones *c = &ws->cones;
+    SpConeInfo *cone = &c->cone[k];
+    const int32_t entries = sp_cone_indices(cone);
     int32_t *pos = minus_ones(entries);
     if (!pos)
     {
-        ws->failed = PF_NO_MEMORY;
+        ws->failed = SP_NO_MEMORY;
         return;
     }
     int32_t *index = c->slot + cone->first;
@@ -398,8 +398,8 @@ static void restrict_affine(PfWorkspace *ws, int32_t k, int32_t count,
         }
     for (int32_t i = 0, t = 0; cone->type == SPRUCE_PSD && t < n_rows; ++i)
     {
-        const int32_t from = pf_geometry_psd_slot(i, 0);
-        const int32_t base = pf_geometry_psd_slot(pos[i], 0);
+        const int32_t from = sp_geometry_psd_slot(i, 0);
+        const int32_t base = sp_geometry_psd_slot(pos[i], 0);
         for (; t < n_rows && row_slot[rows[t]] <= from + i; ++t)
         {
             const int32_t r = rows[t];
@@ -419,7 +419,7 @@ static void restrict_affine(PfWorkspace *ws, int32_t k, int32_t count,
     if (cone->type == SPRUCE_PSD) cone->order = count;
 }
 
-void pf_ws_cone_restrict(PfWorkspace *ws, int32_t k, int32_t count,
+void sp_ws_cone_restrict(SpWorkspace *ws, int32_t k, int32_t count,
                          const int32_t *keep)
 {
     if (ws->cones.cone[k].affine)
@@ -430,19 +430,19 @@ void pf_ws_cone_restrict(PfWorkspace *ws, int32_t k, int32_t count,
     if (count == 0)
         remove_cone(ws, k);
     else
-        pf_changes_emit(&ws->changes, PF_CONE_COORDS, k);
+        sp_changes_emit(&ws->changes, SP_CONE_COORDS, k);
 }
 
 /* Room for `cones` more cones, `slots` more columns or index entries and `rows`
  * more rows of G. */
-static bool room(PfCones *c, int32_t cones, int64_t slots, int64_t rows)
+static bool room(SpCones *c, int32_t cones, int64_t slots, int64_t rows)
 {
     if (c->count + cones > c->capacity)
     {
         int64_t capacity = 2 * (int64_t) c->capacity;
         if (capacity < c->count + cones) capacity = c->count + cones;
         if (capacity > INT32_MAX) return false;
-        PfConeInfo *grown = realloc(c->cone, (size_t) capacity * sizeof(PfConeInfo));
+        SpConeInfo *grown = realloc(c->cone, (size_t) capacity * sizeof(SpConeInfo));
         if (!grown) return false;
         c->cone = grown;
         c->capacity = (int32_t) capacity;
@@ -471,7 +471,7 @@ static bool room(PfCones *c, int32_t cones, int64_t slots, int64_t rows)
 
 /* A block of PSD cone k appended after the cones, of order `order`, its columns or
  * index entries `slots` of them taken at the end of the array; returns its index. */
-static int32_t append_block(PfCones *c, int32_t k, int32_t order, int32_t slots)
+static int32_t append_block(SpCones *c, int32_t k, int32_t order, int32_t slots)
 {
     const int32_t block = c->count++;
     c->cone[block] = c->cone[k];
@@ -486,10 +486,10 @@ static int32_t append_block(PfCones *c, int32_t k, int32_t order, int32_t slots)
 }
 
 /* The blocks of direct cone k, each with the columns of its indices. */
-static void split_direct(PfWorkspace *ws, int32_t k, int32_t blocks,
+static void split_direct(SpWorkspace *ws, int32_t k, int32_t blocks,
                          const int32_t *start, const int32_t *keep)
 {
-    PfCones *c = &ws->cones;
+    SpCones *c = &ws->cones;
     slices_changed(ws, k);
     const int32_t dim = c->cone[k].dim;
     int32_t *old = unplace(ws, k);
@@ -500,7 +500,7 @@ static void split_direct(PfWorkspace *ws, int32_t k, int32_t blocks,
             kept_slots(SPRUCE_PSD, start[b + 1] - start[b], keep + start[b], &size);
         if (!slots)
         {
-            ws->failed = PF_NO_MEMORY;
+            ws->failed = SP_NO_MEMORY;
             break;
         }
         const int32_t block = append_block(c, k, start[b + 1] - start[b], size);
@@ -508,7 +508,7 @@ static void split_direct(PfWorkspace *ws, int32_t k, int32_t blocks,
         free(slots);
         count_cone(ws, block);
         c->coords += size;
-        pf_changes_emit(&ws->changes, PF_CONE_COORDS, block);
+        sp_changes_emit(&ws->changes, SP_CONE_COORDS, block);
     }
     if (old) release(ws, old, dim);
     free(old);
@@ -517,17 +517,17 @@ static void split_direct(PfWorkspace *ws, int32_t k, int32_t blocks,
 
 /* The blocks of affine cone k, each the section of the base on the entries of its
  * indices, its rows of G those of the cone whose indices it holds, in slot order. */
-static void split_affine(PfWorkspace *ws, int32_t k, int32_t blocks,
+static void split_affine(SpWorkspace *ws, int32_t k, int32_t blocks,
                          const int32_t *start, const int32_t *keep)
 {
-    PfCones *c = &ws->cones;
+    SpCones *c = &ws->cones;
     const int32_t order = c->cone[k].order, first = c->count;
     int32_t *block = minus_ones(order), *pos = minus_ones(order);
     if (!block || !pos)
     {
         free(block);
         free(pos);
-        ws->failed = PF_NO_MEMORY;
+        ws->failed = SP_NO_MEMORY;
         return;
     }
     for (int32_t b = 0; b < blocks; ++b)
@@ -546,11 +546,11 @@ static void split_affine(PfWorkspace *ws, int32_t k, int32_t blocks,
      * the triangle: those of row i still in the cone go to the block of index i, at
      * the slots of their positions there (rows of G leave first: none when i is in
      * no block) */
-    const int32_t *rows = pf_cone_rows(c, k), n_rows = c->cone[k].n_rows;
+    const int32_t *rows = sp_cone_rows(c, k), n_rows = c->cone[k].n_rows;
     int32_t *row_cone = c->row_cone, *row_slot = c->row_slot;
     for (int32_t i = 0, t = 0; t < n_rows; ++i)
     {
-        const int32_t end = pf_geometry_psd_slot(i + 1, 0);
+        const int32_t end = sp_geometry_psd_slot(i + 1, 0);
         int32_t count = 0;
         for (; t < n_rows && row_slot[rows[t]] < end; ++t)
             count += row_cone[rows[t]] == k;
@@ -559,15 +559,15 @@ static void split_affine(PfWorkspace *ws, int32_t k, int32_t blocks,
     }
     for (int32_t b = 0; b < blocks; ++b)
     {
-        PfConeInfo *cone = &c->cone[first + b];
+        SpConeInfo *cone = &c->cone[first + b];
         const int64_t count = cone->rows;
         cone->rows = c->rows;
         c->rows += count;
     }
     for (int32_t i = 0, t = 0; t < n_rows; ++i)
     {
-        const int32_t from = pf_geometry_psd_slot(i, 0), to = first + block[i];
-        const int32_t base = pf_geometry_psd_slot(pos[i], 0);
+        const int32_t from = sp_geometry_psd_slot(i, 0), to = first + block[i];
+        const int32_t base = sp_geometry_psd_slot(pos[i], 0);
         int32_t *list = block[i] >= 0 ? c->row + c->cone[to].rows : NULL;
         int32_t n = block[i] >= 0 ? c->cone[to].n_rows : 0;
         for (; t < n_rows && row_slot[rows[t]] <= from + i; ++t)
@@ -582,16 +582,16 @@ static void split_affine(PfWorkspace *ws, int32_t k, int32_t blocks,
         if (block[i] >= 0) c->cone[to].n_rows = n;
     }
     for (int32_t b = 0; b < blocks; ++b)
-        pf_changes_emit(&ws->changes, PF_CONE_COORDS, first + b);
+        sp_changes_emit(&ws->changes, SP_CONE_COORDS, first + b);
     free(block);
     free(pos);
     c->coords -= c->cone[k].dim;
 }
 
-int32_t pf_ws_cone_split(PfWorkspace *ws, int32_t k, int32_t blocks,
+int32_t sp_ws_cone_split(SpWorkspace *ws, int32_t k, int32_t blocks,
                          const int32_t *start, const int32_t *keep)
 {
-    PfCones *c = &ws->cones;
+    SpCones *c = &ws->cones;
     const bool affine = c->cone[k].affine;
     int64_t slots = start[blocks];
     if (!affine)
@@ -603,7 +603,7 @@ int32_t pf_ws_cone_split(PfWorkspace *ws, int32_t k, int32_t blocks,
     }
     if (!room(c, blocks, slots, affine ? c->cone[k].n_rows : 0))
     {
-        ws->failed = PF_NO_MEMORY;
+        ws->failed = SP_NO_MEMORY;
         return -1;
     }
     const int32_t first = c->count;

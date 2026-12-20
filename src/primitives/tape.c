@@ -17,7 +17,7 @@ static int64_t grown(int64_t capacity, int64_t needed, int64_t initial)
 }
 
 /* Room for `needed` records: kind holds one per record, start one more. */
-static bool reserve_records(PfTape *tape, int64_t needed)
+static bool reserve_records(SpTape *tape, int64_t needed)
 {
     if (needed <= tape->kind_capacity) return true;
     const int64_t capacity = grown(tape->kind_capacity, needed, 256);
@@ -31,7 +31,7 @@ static bool reserve_records(PfTape *tape, int64_t needed)
 }
 
 /* Room for `needed` snapshots: start holds one more. */
-static bool reserve_snapshots(PfSnapshots *snapshots, int64_t needed)
+static bool reserve_snapshots(SpSnapshots *snapshots, int64_t needed)
 {
     if (needed + 1 <= snapshots->start_capacity) return true;
     const int64_t capacity = grown(snapshots->start_capacity, needed + 1, 256);
@@ -57,7 +57,7 @@ static bool reserve_entries(int32_t **idx, double **val, int64_t *capacity,
     return true;
 }
 
-void pf_tape_begin(PfTape *tape, PfRecordKind kind)
+void sp_tape_begin(SpTape *tape, SpRecordKind kind)
 {
     if (!reserve_records(tape, tape->count + 1))
     {
@@ -69,7 +69,7 @@ void pf_tape_begin(PfTape *tape, PfRecordKind kind)
     tape->open = true;
 }
 
-void pf_tape_push(PfTape *tape, int32_t idx, double val)
+void sp_tape_push(SpTape *tape, int32_t idx, double val)
 {
     if (!reserve_entries(&tape->idx, &tape->val, &tape->entry_capacity,
                          tape->size + 1))
@@ -81,17 +81,17 @@ void pf_tape_push(PfTape *tape, int32_t idx, double val)
     tape->val[tape->size++] = val;
 }
 
-void pf_tape_end(PfTape *tape)
+void sp_tape_end(SpTape *tape)
 {
     if (tape->failed || !tape->open) return;
     tape->start[++tape->count] = tape->size;
     tape->open = false;
 }
 
-int32_t pf_tape_snapshot(PfTape *tape, int64_t len, const int32_t *idx,
+int32_t sp_tape_snapshot(SpTape *tape, int64_t len, const int32_t *idx,
                          const double *val)
 {
-    PfSnapshots *snapshots = &tape->snapshots;
+    SpSnapshots *snapshots = &tape->snapshots;
     if (snapshots->count == INT32_MAX ||
         !reserve_snapshots(snapshots, (int64_t) snapshots->count + 1) ||
         !reserve_entries(&snapshots->idx, &snapshots->val,
@@ -112,7 +112,7 @@ int32_t pf_tape_snapshot(PfTape *tape, int64_t len, const int32_t *idx,
     return snapshots->count - 1;
 }
 
-void pf_tape_free(PfTape *tape)
+void sp_tape_free(SpTape *tape)
 {
     free(tape->kind);
     free(tape->start);
@@ -121,6 +121,6 @@ void pf_tape_free(PfTape *tape)
     free(tape->snapshots.start);
     free(tape->snapshots.idx);
     free(tape->snapshots.val);
-    pf_snapshot_cache_free(tape->cache);
+    sp_snapshot_cache_free(tape->cache);
     memset(tape, 0, sizeof(*tape));
 }

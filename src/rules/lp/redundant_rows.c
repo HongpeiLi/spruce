@@ -26,7 +26,7 @@
 
 #include "schedule/rule.h"
 
-static bool enabled(const PfOptions *o)
+static bool enabled(const SpOptions *o)
 {
     return o->rule_redundant_rows != 0.0;
 }
@@ -35,67 +35,67 @@ static bool enabled(const PfOptions *o)
  * its box part is finite and the slices could decide with it: that box part either
  * implies the side of `toward` (the lower side for the least extent) or misses the
  * other side. Infinite otherwise, without asking. */
-static double extent_if_deciding(const PfWorkspace *ws, int32_t i, PfSide toward,
+static double extent_if_deciding(const SpWorkspace *ws, int32_t i, SpSide toward,
                                  int32_t entries)
 {
-    const PfActivity *act = &ws->act[i];
-    const PfNumerics *nm = &ws->nm;
-    const bool lower = toward == PF_LOWER;
-    const double none = lower ? -PF_INF : PF_INF;
+    const SpActivity *act = &ws->act[i];
+    const SpNumerics *nm = &ws->nm;
+    const bool lower = toward == SP_LOWER;
+    const double none = lower ? -SP_INF : SP_INF;
     if ((lower ? act->inf_min : act->inf_max) != entries) return none;
     const double box = lower ? act->min : act->max;
     const double own = lower ? ws->row_lo[i] : ws->row_hi[i];
     const double opposite = lower ? ws->row_hi[i] : ws->row_lo[i];
     const bool implies =
-        pf_finite(own) && (lower ? pf_ge(box, own, nm) : pf_le(box, own, nm));
-    const bool misses = pf_finite(opposite) && (lower ? pf_gt(box, opposite, nm)
-                                                      : pf_lt(box, opposite, nm));
+        sp_finite(own) && (lower ? sp_ge(box, own, nm) : sp_le(box, own, nm));
+    const bool misses = sp_finite(opposite) && (lower ? sp_gt(box, opposite, nm)
+                                                      : sp_lt(box, opposite, nm));
     if (!implies && !misses) return none;
-    return lower ? pf_extent_min(ws, i) : pf_extent_max(ws, i);
+    return lower ? sp_extent_min(ws, i) : sp_extent_max(ws, i);
 }
 
-static void find(const PfContext *ctx)
+static void find(const SpContext *ctx)
 {
-    const PfWorkspace *ws = ctx->ws;
-    const PfNumerics *nm = &ws->nm;
+    const SpWorkspace *ws = ctx->ws;
+    const SpNumerics *nm = &ws->nm;
     for (int64_t k = 0; k < ctx->n_rows; ++k)
     {
         const int32_t i = ctx->rows[k];
-        if (!pf_ws_row_live(ws, i)) continue;
+        if (!sp_ws_row_live(ws, i)) continue;
         const double lo = ws->row_lo[i], hi = ws->row_hi[i];
-        double min = pf_ws_min_activity(ws, i), max = pf_ws_max_activity(ws, i);
+        double min = sp_ws_min_activity(ws, i), max = sp_ws_max_activity(ws, i);
         /* A cone entry is infinite both ways in the activity: such an equality row
          * is never asked about, nor does its activity settle anything. */
         const bool both = ws->act[i].inf_min > 0 && ws->act[i].inf_max > 0;
-        if (both && (ws->row_tag[i] & PF_ROW_EQ) && pf_finite(lo)) continue;
+        if (both && (ws->row_tag[i] & SP_ROW_EQ) && sp_finite(lo)) continue;
         /* The box part is finite on a side when the cone entries are all its
          * infinite contributions. */
         const int32_t entries =
-            ws->support && both ? pf_support_entries(ws, false, i) : 0;
+            ws->support && both ? sp_support_entries(ws, false, i) : 0;
         if (entries > 0)
         {
-            min = extent_if_deciding(ws, i, PF_LOWER, entries);
-            max = extent_if_deciding(ws, i, PF_UPPER, entries);
+            min = extent_if_deciding(ws, i, SP_LOWER, entries);
+            max = extent_if_deciding(ws, i, SP_UPPER, entries);
         }
-        if (pf_gt(min, hi, nm) || pf_lt(max, lo, nm))
+        if (sp_gt(min, hi, nm) || sp_lt(max, lo, nm))
         {
-            pf_plan_infeasible_row(ctx->plans, i);
+            sp_plan_infeasible_row(ctx->plans, i);
             return; /* its commit ends the presolve */
         }
-        const bool lower = !pf_finite(lo) || pf_ge(min, lo, nm);
-        const bool upper = !pf_finite(hi) || pf_le(max, hi, nm);
+        const bool lower = !sp_finite(lo) || sp_ge(min, lo, nm);
+        const bool upper = !sp_finite(hi) || sp_le(max, hi, nm);
         if (lower && upper)
-            pf_plan_drop_row(ctx->plans, i, PF_DROP_REDUNDANT, NULL);
-        else if (ws->row_tag[i] & PF_ROW_EQ)
+            sp_plan_drop_row(ctx->plans, i, SP_DROP_REDUNDANT, NULL);
+        else if (ws->row_tag[i] & SP_ROW_EQ)
             continue;
-        else if (lower && pf_finite(lo))
-            pf_plan_side(ctx->plans, i, PF_LOWER, -PF_INF, -1, 0.0);
-        else if (upper && pf_finite(hi))
-            pf_plan_side(ctx->plans, i, PF_UPPER, PF_INF, -1, 0.0);
+        else if (lower && sp_finite(lo))
+            sp_plan_side(ctx->plans, i, SP_LOWER, -SP_INF, -1, 0.0);
+        else if (upper && sp_finite(hi))
+            sp_plan_side(ctx->plans, i, SP_UPPER, SP_INF, -1, 0.0);
     }
 }
 
-const PfRule pf_rule_redundant_rows = {
-    "redundant_rows", PF_MEDIUM,
-    PF_CHANGE(PF_ROW_ACTIVITY) | PF_CHANGE(PF_ROW_SIDES) | PF_CHANGE(PF_ROW_COEFS),
+const SpRule sp_rule_redundant_rows = {
+    "redundant_rows", SP_MEDIUM,
+    SP_CHANGE(SP_ROW_ACTIVITY) | SP_CHANGE(SP_ROW_SIDES) | SP_CHANGE(SP_ROW_COEFS),
     enabled, find};

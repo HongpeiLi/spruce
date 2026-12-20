@@ -107,8 +107,8 @@ static int merge_case(double s, double c0, double rlo, double rhi, const double 
     const double c[] = {c0, s * c0};
     test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_merge(f.ws, 0, 1, s) == PF_OK);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_cols == 1 && f.tape.count == 1);
+    CHECK(sp_merge(f.ws, 0, 1, s) == SP_OK);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_cols == 1 && f.tape.count == 1);
     const double lw = s > 0.0 ? s * box[2] : s * box[3];
     const double uw = s > 0.0 ? s * box[3] : s * box[2];
     const double lo = box[0] + lw, hi = box[1] + uw;
@@ -122,7 +122,7 @@ static int merge_case(double s, double c0, double rlo, double rhi, const double 
         CHECK(recover(&f, xr, yr, zr) < 1e-12);
         CHECK(fabs(f.x[0] + s * f.x[1] - v) <= 1e-14 * (1.0 + fabs(v)));
         /* Primal alone: inside both boxes, and a vertex stays a vertex. */
-        CHECK(scatter(&f, xr, NULL, NULL) && replay(&f, SPRUCE_PRIMAL) == PF_OK);
+        CHECK(scatter(&f, xr, NULL, NULL) && replay(&f, SPRUCE_PRIMAL) == SP_OK);
         CHECK(test_distance(f.x[0], box[0], box[1]) == 0.0);
         CHECK(test_distance(f.x[1], box[2], box[3]) < 1e-14);
         CHECK(fabs(f.x[0] + s * f.x[1] - v) <= 1e-14 * (1.0 + fabs(v)));
@@ -178,7 +178,7 @@ static int merge_corners(void)
         const double cl[] = {0, 0}, cu[] = {1, 3}, c[] = {-1, -s};
         test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
         CHECK(open_fixture(&f) == 0);
-        CHECK(pf_merge(f.ws, 0, 1, s) == PF_OK);
+        CHECK(sp_merge(f.ws, 0, 1, s) == SP_OK);
         CHECK(f.ws->col_hi[0] == expect_v[k % 2]);
         /* Reduced: min -v over v <= expect_v: z = 1. */
         const double x[] = {expect_v[k % 2] - gap}, y[] = {0}, z[] = {1};
@@ -207,8 +207,8 @@ static int merge_after_bound(void)
         const double cl[] = {1, 0}, cu[] = {1, 3}, c[] = {-1, -2};
         test_problem(&f.t, 3, 2, A, rl, ru, cl, cu, c);
         CHECK(open_fixture(&f) == 0);
-        CHECK(pf_bound(f.ws, 1, PF_UPPER, 1.5, 1) == PF_OK);
-        CHECK(pf_merge(f.ws, 0, 1, 2.0) == PF_OK);
+        CHECK(sp_bound(f.ws, 1, SP_UPPER, 1.5, 1) == SP_OK);
+        CHECK(sp_merge(f.ws, 0, 1, 2.0) == SP_OK);
         CHECK(f.ws->col_lo[0] == 1.0 && f.ws->col_hi[0] == 4.0);
         if (!farkas)
         {
@@ -221,7 +221,7 @@ static int merge_after_bound(void)
         {
             /* Reduced certificate: y2 = -1, z = 1, support value -6 + 4 = -2. */
             const double y[] = {0, 0, -1}, z[] = {1};
-            CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == PF_OK);
+            CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == SP_OK);
             CHECK(f.y[1] == 1.0 && farkas_value(&f.t.p, f.y, f.z) == -2.0);
         }
         close_fixture(&f);
@@ -246,23 +246,23 @@ static int merge_rejections(void)
     Q[4 * 7 + 4] = 1.0;
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_merge(f.ws, 0, 2, 1.0) == PF_REJECTED); /* values differ */
-    CHECK(pf_merge(f.ws, 0, 3, 1.0) == PF_REJECTED); /* patterns differ */
-    CHECK(pf_merge(f.ws, 0, 1, 3.0) == PF_REJECTED); /* wrong scale */
-    CHECK(pf_merge(f.ws, 0, 5, 3.0) == PF_REJECTED); /* cost 1 != 3 * 1 */
-    CHECK(pf_merge(f.ws, 0, 4, 1.0) == PF_REJECTED); /* column 4 is in Q */
-    CHECK(pf_merge(f.ws, 4, 0, 1.0) == PF_REJECTED);
-    CHECK(pf_merge(f.ws, 0, 6, 1.0) == PF_REJECTED); /* empty box [1, 0] */
-    CHECK(pf_merge(f.ws, 0, 0, 1.0) == PF_REJECTED);
-    CHECK(pf_merge(f.ws, 0, 1, 0.0) == PF_REJECTED);
-    CHECK(pf_merge(f.ws, 0, 1, INFINITY) == PF_REJECTED);
-    CHECK(pf_merge(f.ws, 0, 7, 1.0) == PF_REJECTED &&
-          pf_merge(f.ws, -1, 1, 2.0) == PF_REJECTED);
-    CHECK(pf_ws_check(f.ws) && f.tape.count == 0 && f.ws->live_cols == 7);
+    CHECK(sp_merge(f.ws, 0, 2, 1.0) == SP_REJECTED); /* values differ */
+    CHECK(sp_merge(f.ws, 0, 3, 1.0) == SP_REJECTED); /* patterns differ */
+    CHECK(sp_merge(f.ws, 0, 1, 3.0) == SP_REJECTED); /* wrong scale */
+    CHECK(sp_merge(f.ws, 0, 5, 3.0) == SP_REJECTED); /* cost 1 != 3 * 1 */
+    CHECK(sp_merge(f.ws, 0, 4, 1.0) == SP_REJECTED); /* column 4 is in Q */
+    CHECK(sp_merge(f.ws, 4, 0, 1.0) == SP_REJECTED);
+    CHECK(sp_merge(f.ws, 0, 6, 1.0) == SP_REJECTED); /* empty box [1, 0] */
+    CHECK(sp_merge(f.ws, 0, 0, 1.0) == SP_REJECTED);
+    CHECK(sp_merge(f.ws, 0, 1, 0.0) == SP_REJECTED);
+    CHECK(sp_merge(f.ws, 0, 1, INFINITY) == SP_REJECTED);
+    CHECK(sp_merge(f.ws, 0, 7, 1.0) == SP_REJECTED &&
+          sp_merge(f.ws, -1, 1, 2.0) == SP_REJECTED);
+    CHECK(sp_ws_check(f.ws) && f.tape.count == 0 && f.ws->live_cols == 7);
     CHECK(f.ws->col_lo[0] == 0.0 && f.ws->col_hi[0] == 1.0);
-    CHECK(pf_merge(f.ws, 0, 1, 2.0) == PF_OK && f.ws->col_hi[0] == 3.0);
-    CHECK(pf_merge(f.ws, 0, 1, 2.0) == PF_REJECTED); /* column 1 is gone */
-    CHECK(pf_ws_check(f.ws) && f.tape.count == 1 && f.ws->live_cols == 6);
+    CHECK(sp_merge(f.ws, 0, 1, 2.0) == SP_OK && f.ws->col_hi[0] == 3.0);
+    CHECK(sp_merge(f.ws, 0, 1, 2.0) == SP_REJECTED); /* column 1 is gone */
+    CHECK(sp_ws_check(f.ws) && f.tape.count == 1 && f.ws->live_cols == 6);
     close_fixture(&f);
     return 0;
 }
@@ -285,9 +285,9 @@ static int columns_rule(void)
     test_problem(&f.t, 2, 4, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     const int32_t second[] = {1};
-    const Outcome out = run_on(&f, &pf_rule_parallel_columns, NULL, 0, second, 1);
-    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 1);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_cols == 3 && !pf_ws_col_live(f.ws, 1));
+    const Outcome out = run_on(&f, &sp_rule_parallel_columns, NULL, 0, second, 1);
+    CHECK(out.status == SP_OK && out.plans == 1 && out.steps == 1);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_cols == 3 && !sp_ws_col_live(f.ws, 1));
     CHECK(f.ws->col_lo[0] == 0.0 && f.ws->col_hi[0] == 5.0);
     /* Reduced (v, x2, x3): x3 = 2/3 covers row 0 most cheaply, y0 = -1/3; v and
      * x2 sit at their lower bounds with z = -2/3 and -8/3. v at its lower bound
@@ -314,9 +314,9 @@ static int columns_group(void)
     Q[15] = 1.0;
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
-    const Outcome out = run_rule(&f, &pf_rule_parallel_columns);
-    CHECK(out.status == PF_OK && out.plans == 2 && out.steps == 2);
-    CHECK(pf_ws_check(f.ws) && f.ws->live_cols == 2 && pf_ws_col_live(f.ws, 3));
+    const Outcome out = run_rule(&f, &sp_rule_parallel_columns);
+    CHECK(out.status == SP_OK && out.plans == 2 && out.steps == 2);
+    CHECK(sp_ws_check(f.ws) && f.ws->live_cols == 2 && sp_ws_col_live(f.ws, 3));
     /* v = x0 - x1 + 2 x2 in [0 - 1 + 0, 1 - 0 + 2] = [-1, 3]. */
     CHECK(f.ws->col_lo[0] == -1.0 && f.ws->col_hi[0] == 3.0);
     /* Reduced: min v + x3 + x3^2/2 s.t. v + x3 >= 1: v = 1, x3 = 0, y = -1. */
@@ -338,10 +338,10 @@ static int columns_costs(void)
     const double cl[] = {0, 0, 0}, cu[] = {1, 1, 1}, c[] = {1 + 1e-9, 1, 1};
     test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    const Outcome out = run_rule(&f, &pf_rule_parallel_columns);
-    CHECK(out.status == PF_OK && out.plans == 1 && out.steps == 1 &&
+    const Outcome out = run_rule(&f, &sp_rule_parallel_columns);
+    CHECK(out.status == SP_OK && out.plans == 1 && out.steps == 1 &&
           out.rejected == 0);
-    CHECK(pf_ws_check(f.ws) && pf_ws_col_live(f.ws, 0) && !pf_ws_col_live(f.ws, 2));
+    CHECK(sp_ws_check(f.ws) && sp_ws_col_live(f.ws, 0) && !sp_ws_col_live(f.ws, 2));
     CHECK(f.ws->col_lo[1] == 0.0 && f.ws->col_hi[1] == 2.0);
     /* Reduced (x0, v): v = 1 is cheaper than x0 by 1e-9: y = -1, z0 = -1e-9. */
     const double x[] = {0, 1}, y[] = {-1}, z[] = {-1e-9, 0};
@@ -363,11 +363,11 @@ static int merge_farkas(void)
     const double cl[] = {0, 0}, cu[] = {2, 3}, c[] = {0, 0};
     test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
-    CHECK(pf_merge(f.ws, 0, 1, -1.0) == PF_OK);
+    CHECK(sp_merge(f.ws, 0, 1, -1.0) == SP_OK);
     CHECK(f.ws->col_lo[0] == -3.0 && f.ws->col_hi[0] == 2.0);
     /* Reduced: y = -1, z = 1, support value -10 + 2 = -8. */
     const double y[] = {-1}, z[] = {1};
-    CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == PF_OK);
+    CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == SP_OK);
     CHECK(f.z[0] == 1.0 && f.z[1] == -1.0);
     CHECK(farkas_value(&f.t.p, f.y, f.z) == -8.0);
     close_fixture(&f);
@@ -394,9 +394,9 @@ static int merge_rays(void)
             const double cu[] = {swap ? INFINITY : 1, swap ? 1 : open_hi};
             test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
             CHECK(open_fixture(&f) == 0);
-            CHECK(pf_merge(f.ws, 0, 1, s) == PF_OK && isinf(f.ws->col_hi[0]));
+            CHECK(sp_merge(f.ws, 0, 1, s) == SP_OK && isinf(f.ws->col_hi[0]));
             const double d[] = {1};
-            CHECK(scatter(&f, d, NULL, NULL) && replay(&f, SPRUCE_RAY) == PF_OK);
+            CHECK(scatter(&f, d, NULL, NULL) && replay(&f, SPRUCE_RAY) == SP_OK);
             CHECK(ray_value(&f.t.p, f.x) == -1.0);
             CHECK(swap ? (f.x[0] == 1.0 && f.x[1] == 0.0)
                        : (f.x[0] == 0.0 && f.x[1] == 1.0 / s));

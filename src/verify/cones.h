@@ -13,8 +13,8 @@
  * follow from the Moreau decomposition v = P_K(v) - P_{K*}(-v), which gives
  * dist(w, K*) = ||P_K(-w)||. */
 
-#ifndef PF_VERIFY_CONES_H
-#define PF_VERIFY_CONES_H
+#ifndef SP_VERIFY_CONES_H
+#define SP_VERIFY_CONES_H
 
 #include "spruce/spruce.h"
 
@@ -22,15 +22,15 @@
 #include <stdint.h>
 
 /* Whether type, dim, order and alpha describe a cone. */
-bool pf_verify_cone_valid(const SpruceCone *cone);
+bool sp_verify_cone_valid(const SpruceCone *cone);
 
-/* Doubles of scratch space that pf_verify_cone_distance and pf_verify_face_distance
+/* Doubles of scratch space that sp_verify_cone_distance and sp_verify_face_distance
  * need for the cone. */
-int64_t pf_verify_cone_work(const SpruceCone *cone);
+int64_t sp_verify_cone_work(const SpruceCone *cone);
 
 /* Distance from v (cone->dim entries) to the cone, or to its dual cone when `dual`
  * is set; NaN when an entry of v is not finite. */
-double pf_verify_cone_distance(const SpruceCone *cone, const double *v, bool dual,
+double sp_verify_cone_distance(const SpruceCone *cone, const double *v, bool dual,
                                double *work);
 
 /* Distance from v to the dual of the face F = K ∩ {x_Z = 0} of the cone, Z the slots
@@ -41,23 +41,23 @@ double pf_verify_cone_distance(const SpruceCone *cone, const double *v, bool dua
  * the sections of SOC, RSOC and POW; for other patterns it measures against the dual
  * of a smaller face or of K, which only overstates the distance (a PSD
  * off-diagonal in Z without its diagonal, EXP x = 0 alone). `work` holds
- * pf_verify_cone_work doubles. */
-double pf_verify_face_distance(const SpruceCone *cone, const double *v,
+ * sp_verify_cone_work doubles. */
+double sp_verify_face_distance(const SpruceCone *cone, const double *v,
                                const unsigned char *zero, double *work);
 
 /* Euclidean projections onto the exponential cone and onto the power cone with
  * exponent alpha. The result lies in the cone up to roundoff. */
-void pf_verify_project_exp(const double v[3], double p[3]);
-void pf_verify_project_pow(const double v[3], double alpha, double p[3]);
+void sp_verify_project_exp(const double v[3], double p[3]);
+void sp_verify_project_pow(const double v[3], double alpha, double p[3]);
 
 /* Membership in the exponential and power cones and their duals, without
  * tolerance. */
-bool pf_verify_in_exp(const double v[3]);
-bool pf_verify_in_exp_dual(const double v[3]);
-bool pf_verify_in_pow(const double v[3], double alpha);
-bool pf_verify_in_pow_dual(const double v[3], double alpha);
+bool sp_verify_in_exp(const double v[3]);
+bool sp_verify_in_exp_dual(const double v[3]);
+bool sp_verify_in_pow(const double v[3], double alpha);
+bool sp_verify_in_pow_dual(const double v[3], double alpha);
 
 /* ||v||_2, free of overflow and underflow; NaN if an entry is NaN. */
-double pf_verify_norm2(const double *v, int64_t n);
+double sp_verify_norm2(const double *v, int64_t n);
 
 #endif

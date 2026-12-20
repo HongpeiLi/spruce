@@ -33,22 +33,22 @@
 #include <math.h>
 #include <stddef.h>
 
-#define PF_GEOM_U (0.5 * DBL_EPSILON) /* unit roundoff */
-#define PF_GEOM_SQRT1_2 0.70710678118654752440
-#define PF_GEOM_LOG_MARGIN (16.0 * DBL_EPSILON)
-#define PF_GEOM_JACOBI_SWEEPS 64
-#define PF_GEOM_SEARCH_STEPS 2200 /* doublings from DBL_TRUE_MIN overflow first */
-#define PF_GEOM_BISECTIONS 200
+#define SP_GEOM_U (0.5 * DBL_EPSILON) /* unit roundoff */
+#define SP_GEOM_SQRT1_2 0.70710678118654752440
+#define SP_GEOM_LOG_MARGIN (16.0 * DBL_EPSILON)
+#define SP_GEOM_JACOBI_SWEEPS 64
+#define SP_GEOM_SEARCH_STEPS 2200 /* doublings from DBL_TRUE_MIN overflow first */
+#define SP_GEOM_BISECTIONS 200
 
 /* gamma_k = k u / (1 - k u): k roundings stay within it, relatively. */
-PF_HD static double gamma_k(double k)
+SP_HD static double gamma_k(double k)
 {
-    return k * PF_GEOM_U / (1.0 - k * PF_GEOM_U);
+    return k * SP_GEOM_U / (1.0 - k * SP_GEOM_U);
 }
 
 /* e with 2^(e - 1) <= x < 2^e for finite x > 0: scaling by 2^-e is exact (barring
  * underflow) and brings x into [0.5, 1). */
-PF_HD static int exponent_of(double x)
+SP_HD static int exponent_of(double x)
 {
     int e = 0;
     (void) frexp(x, &e);
@@ -56,18 +56,18 @@ PF_HD static int exponent_of(double x)
 }
 
 /* The point of [lo, hi] nearest to zero. */
-PF_HD static double nearest_zero(double lo, double hi)
+SP_HD static double nearest_zero(double lo, double hi)
 {
     return lo > 0.0 ? lo : hi < 0.0 ? hi : 0.0;
 }
 
-PF_HD static int32_t slot_at(PfSlice s, int32_t k)
+SP_HD static int32_t slot_at(SpSlice s, int32_t k)
 {
     return s.slot ? s.slot[k] : k;
 }
 
 /* The first three coordinates of sign * s, for the cones of dimension three. */
-PF_HD static bool read3(PfSlice s, double sign, double v[3])
+SP_HD static bool read3(SpSlice s, double sign, double v[3])
 {
     v[0] = v[1] = v[2] = 0.0;
     for (int32_t k = 0; k < s.n; ++k)
@@ -81,26 +81,26 @@ PF_HD static bool read3(PfSlice s, double sign, double v[3])
 
 /* ---- Certified tests --------------------------------------------------------- */
 
-PF_HD static PfDual nonnegative_dual(const PfConeShape *cone, PfSlice s, double sign)
+SP_HD static SpDual nonnegative_dual(const SpConeShape *cone, SpSlice s, double sign)
 {
     int32_t positive = 0;
     for (int32_t k = 0; k < s.n; ++k)
     {
         const double v = sign * s.val[k];
-        if (!(v >= 0.0)) return PF_DUAL_UNCERTIFIED;
+        if (!(v >= 0.0)) return SP_DUAL_UNCERTIFIED;
         positive += v > 0.0;
     }
-    return positive == cone->dim ? PF_DUAL_INTERIOR : PF_DUAL_BOUNDARY;
+    return positive == cone->dim ? SP_DUAL_INTERIOR : SP_DUAL_BOUNDARY;
 }
 
-PF_HD static PfDual soc_dual(PfSlice s, double sign)
+SP_HD static SpDual soc_dual(SpSlice s, double sign)
 {
     double t = 0.0, big = 0.0, single = 0.0;
     int32_t tail = 0;
     for (int32_t k = 0; k < s.n; ++k)
     {
         const double v = sign * s.val[k];
-        if (!isfinite(v)) return PF_DUAL_UNCERTIFIED;
+        if (!isfinite(v)) return SP_DUAL_UNCERTIFIED;
         if (slot_at(s, k) == 0)
             t = v;
         else if (v != 0.0)
@@ -111,12 +111,12 @@ PF_HD static PfDual soc_dual(PfSlice s, double sign)
         }
     }
     if (tail == 0)
-        return t > 0.0 ? PF_DUAL_INTERIOR
-                       : (t == 0.0 ? PF_DUAL_BOUNDARY : PF_DUAL_UNCERTIFIED);
-    if (!(t > 0.0)) return PF_DUAL_UNCERTIFIED;
+        return t > 0.0 ? SP_DUAL_INTERIOR
+                       : (t == 0.0 ? SP_DUAL_BOUNDARY : SP_DUAL_UNCERTIFIED);
+    if (!(t > 0.0)) return SP_DUAL_UNCERTIFIED;
     if (tail == 1) /* exact */
-        return t > single ? PF_DUAL_INTERIOR
-                          : (t == single ? PF_DUAL_BOUNDARY : PF_DUAL_UNCERTIFIED);
+        return t > single ? SP_DUAL_INTERIOR
+                          : (t == single ? SP_DUAL_BOUNDARY : SP_DUAL_UNCERTIFIED);
     const int e = exponent_of(fmax(t, big));
     double sum = 0.0;
     for (int32_t k = 0; k < s.n; ++k)
@@ -126,11 +126,11 @@ PF_HD static PfDual soc_dual(PfSlice s, double sign)
             sum += w * w;
         }
     const double T = ldexp(t, -e), N = sqrt(sum);
-    return T - N >= gamma_k(tail + 4.0) * (T + N) ? PF_DUAL_INTERIOR
-                                                  : PF_DUAL_UNCERTIFIED;
+    return T - N >= gamma_k(tail + 4.0) * (T + N) ? SP_DUAL_INTERIOR
+                                                  : SP_DUAL_UNCERTIFIED;
 }
 
-PF_HD static PfDual rsoc_dual(PfSlice s, double sign)
+SP_HD static SpDual rsoc_dual(SpSlice s, double sign)
 {
     double u = 0.0, v = 0.0, big = 0.0;
     int32_t tail = 0;
@@ -138,7 +138,7 @@ PF_HD static PfDual rsoc_dual(PfSlice s, double sign)
     {
         const double w = sign * s.val[k];
         const int32_t t = slot_at(s, k);
-        if (!isfinite(w)) return PF_DUAL_UNCERTIFIED;
+        if (!isfinite(w)) return SP_DUAL_UNCERTIFIED;
         if (t == 0)
             u = w;
         else if (t == 1)
@@ -149,9 +149,9 @@ PF_HD static PfDual rsoc_dual(PfSlice s, double sign)
             big = fmax(big, fabs(w));
         }
     }
-    if (u < 0.0 || v < 0.0) return PF_DUAL_UNCERTIFIED;
-    if (tail == 0) return u > 0.0 && v > 0.0 ? PF_DUAL_INTERIOR : PF_DUAL_BOUNDARY;
-    if (!(u > 0.0 && v > 0.0)) return PF_DUAL_UNCERTIFIED;
+    if (u < 0.0 || v < 0.0) return SP_DUAL_UNCERTIFIED;
+    if (tail == 0) return u > 0.0 && v > 0.0 ? SP_DUAL_INTERIOR : SP_DUAL_BOUNDARY;
+    if (!(u > 0.0 && v > 0.0)) return SP_DUAL_UNCERTIFIED;
     const int e = exponent_of(fmax(fmax(u, v), big));
     double q = 0.0;
     for (int32_t k = 0; k < s.n; ++k)
@@ -162,69 +162,69 @@ PF_HD static PfDual rsoc_dual(PfSlice s, double sign)
         }
     const double p = 2.0 * (ldexp(u, -e) * ldexp(v, -e));
     const double need = gamma_k(tail + 4.0) * (p + q) + (tail + 4.0) * DBL_TRUE_MIN;
-    return p - q >= need ? PF_DUAL_INTERIOR : PF_DUAL_UNCERTIFIED;
+    return p - q >= need ? SP_DUAL_INTERIOR : SP_DUAL_UNCERTIFIED;
 }
 
 /* Exponential dual cone: -u exp(v / u) <= e w with u < 0, or u = 0, v, w >= 0. In
  * log form, 1 - (log(-u) - log w) - v / u >= 0. */
-PF_HD static PfDual exp_dual3(const double d[3])
+SP_HD static SpDual exp_dual3(const double d[3])
 {
     const double u = d[0], v = d[1], w = d[2];
     if (!isfinite(u) || !isfinite(v) || !isfinite(w) || u > 0.0)
-        return PF_DUAL_UNCERTIFIED;
+        return SP_DUAL_UNCERTIFIED;
     if (u == 0.0)
-        return v >= 0.0 && w >= 0.0 ? PF_DUAL_BOUNDARY : PF_DUAL_UNCERTIFIED;
-    if (!(w > 0.0)) return PF_DUAL_UNCERTIFIED;
+        return v >= 0.0 && w >= 0.0 ? SP_DUAL_BOUNDARY : SP_DUAL_UNCERTIFIED;
+    if (!(w > 0.0)) return SP_DUAL_UNCERTIFIED;
     const double r = v / u;
-    if (r == -INFINITY) return PF_DUAL_INTERIOR; /* exp(v / u) underflows to 0 */
-    if (!isfinite(r)) return PF_DUAL_UNCERTIFIED;
+    if (r == -INFINITY) return SP_DUAL_INTERIOR; /* exp(v / u) underflows to 0 */
+    if (!isfinite(r)) return SP_DUAL_UNCERTIFIED;
     const double lu = log(-u), lw = log(w);
     const double g = 1.0 - (lu - lw) - r;
-    const double err = PF_GEOM_LOG_MARGIN * (1.0 + fabs(lu) + fabs(lw) + fabs(r));
-    return g > err ? PF_DUAL_INTERIOR : PF_DUAL_UNCERTIFIED;
+    const double err = SP_GEOM_LOG_MARGIN * (1.0 + fabs(lu) + fabs(lw) + fabs(r));
+    return g > err ? SP_DUAL_INTERIOR : SP_DUAL_UNCERTIFIED;
 }
 
 /* Exponential cone: y exp(x / y) <= z with y > 0, or y = 0, x <= 0, z >= 0. In log
  * form, (log z - log y) - x / y >= 0. */
-PF_HD static PfDual exp_primal3(const double p[3])
+SP_HD static SpDual exp_primal3(const double p[3])
 {
     const double x = p[0], y = p[1], z = p[2];
     if (!isfinite(x) || !isfinite(y) || !isfinite(z) || y < 0.0)
-        return PF_DUAL_UNCERTIFIED;
+        return SP_DUAL_UNCERTIFIED;
     if (y == 0.0)
-        return x <= 0.0 && z >= 0.0 ? PF_DUAL_BOUNDARY : PF_DUAL_UNCERTIFIED;
-    if (!(z > 0.0)) return PF_DUAL_UNCERTIFIED;
+        return x <= 0.0 && z >= 0.0 ? SP_DUAL_BOUNDARY : SP_DUAL_UNCERTIFIED;
+    if (!(z > 0.0)) return SP_DUAL_UNCERTIFIED;
     const double r = x / y;
-    if (r == -INFINITY) return PF_DUAL_INTERIOR;
-    if (!isfinite(r)) return PF_DUAL_UNCERTIFIED;
+    if (r == -INFINITY) return SP_DUAL_INTERIOR;
+    if (!isfinite(r)) return SP_DUAL_UNCERTIFIED;
     const double ly = log(y), lz = log(z);
     const double g = (lz - ly) - r;
-    const double err = PF_GEOM_LOG_MARGIN * (1.0 + fabs(ly) + fabs(lz) + fabs(r));
-    return g > err ? PF_DUAL_INTERIOR : PF_DUAL_UNCERTIFIED;
+    const double err = SP_GEOM_LOG_MARGIN * (1.0 + fabs(ly) + fabs(lz) + fabs(r));
+    return g > err ? SP_DUAL_INTERIOR : SP_DUAL_UNCERTIFIED;
 }
 
 /* Power cone, (u / a)^alpha (v / b)^(1 - alpha) >= |w| with u, v >= 0, where a = b =
  * 1 for the cone and a = alpha, b = 1 - alpha for its dual. In log form, alpha (log
  * u - log a) + (1 - alpha) (log v - log b) - log |w| >= 0. */
-PF_HD static PfDual pow_test3(const double d[3], double alpha, bool dual)
+SP_HD static SpDual pow_test3(const double d[3], double alpha, bool dual)
 {
     const double u = d[0], v = d[1], w = d[2];
     if (!isfinite(u) || !isfinite(v) || !isfinite(w) || u < 0.0 || v < 0.0)
-        return PF_DUAL_UNCERTIFIED;
-    if (w == 0.0) return u > 0.0 && v > 0.0 ? PF_DUAL_INTERIOR : PF_DUAL_BOUNDARY;
-    if (!(u > 0.0 && v > 0.0)) return PF_DUAL_UNCERTIFIED;
+        return SP_DUAL_UNCERTIFIED;
+    if (w == 0.0) return u > 0.0 && v > 0.0 ? SP_DUAL_INTERIOR : SP_DUAL_BOUNDARY;
+    if (!(u > 0.0 && v > 0.0)) return SP_DUAL_UNCERTIFIED;
     const double la = dual ? log(alpha) : 0.0, lb = dual ? log1p(-alpha) : 0.0;
     const double lu = log(u), lv = log(v), lw = log(fabs(w));
     const double g = alpha * (lu - la) + (1.0 - alpha) * (lv - lb) - lw;
-    const double err = PF_GEOM_LOG_MARGIN *
+    const double err = SP_GEOM_LOG_MARGIN *
                        (1.0 + fabs(lu) + fabs(la) + fabs(lv) + fabs(lb) + fabs(lw));
-    return g > err ? PF_DUAL_INTERIOR : PF_DUAL_UNCERTIFIED;
+    return g > err ? SP_DUAL_INTERIOR : SP_DUAL_UNCERTIFIED;
 }
 
 /* ---- PSD -----------------------------------------------------------------------
  */
 
-PF_HD static void sift_down(int32_t *a, int32_t root, int32_t n)
+SP_HD static void sift_down(int32_t *a, int32_t root, int32_t n)
 {
     for (;;)
     {
@@ -240,7 +240,7 @@ PF_HD static void sift_down(int32_t *a, int32_t root, int32_t n)
 }
 
 /* Heapsort: in place, without recursion, O(n log n). */
-PF_HD static void sort_ints(int32_t *a, int32_t n)
+SP_HD static void sort_ints(int32_t *a, int32_t n)
 {
     for (int32_t root = n / 2 - 1; root >= 0; --root) sift_down(a, root, n);
     for (int32_t end = n - 1; end > 0; --end)
@@ -265,7 +265,7 @@ typedef struct
     int32_t *pos;
 } PsdIndices;
 
-PF_HD static int32_t psd_local(const PsdIndices *g, int32_t i)
+SP_HD static int32_t psd_local(const PsdIndices *g, int32_t i)
 {
     if (!g->idx) return i;
     if (g->map) return g->map[i];
@@ -282,7 +282,7 @@ PF_HD static int32_t psd_local(const PsdIndices *g, int32_t i)
 }
 
 /* The place of index i in idx, or -1 when the slice does not touch it. */
-PF_HD static int32_t psd_find(const PsdIndices *g, int32_t i)
+SP_HD static int32_t psd_find(const PsdIndices *g, int32_t i)
 {
     const int32_t t = psd_local(g, i);
     return t >= 0 && t < g->k && (!g->idx || g->idx[t] == i) ? t : -1;
@@ -294,14 +294,14 @@ PF_HD static int32_t psd_find(const PsdIndices *g, int32_t i)
  * alone (O(n log n) in the diagonal entries, O(1) per other entry when the order is
  * at most 2n + 4, a search otherwise), and an off-diagonal entry outside I x I
  * fails. */
-PF_HD static bool psd_indices(const PfConeShape *cone, PfSlice s, double sign,
+SP_HD static bool psd_indices(const SpConeShape *cone, SpSlice s, double sign,
                               int32_t *ints, PsdIndices *g)
 {
     int32_t *pair = ints, k = 0;
     for (int32_t e = 0; e < s.n; ++e)
     {
         if (!isfinite(s.val[e])) return false;
-        pf_geometry_psd_pair(slot_at(s, e), &pair[2 * e], &pair[2 * e + 1]);
+        sp_geometry_psd_pair(slot_at(s, e), &pair[2 * e], &pair[2 * e + 1]);
         if (pair[2 * e] == pair[2 * e + 1] && sign * s.val[e] < 0.0) return false;
     }
     g->pair = pair;
@@ -360,7 +360,7 @@ PF_HD static bool psd_indices(const PfConeShape *cone, PfSlice s, double sign,
 
 /* Floating-point Cholesky factorization a = L L' in place (lower triangle of the
  * row-major n x n a); false when a pivot is not positive. */
-PF_HD static bool cholesky(int32_t n, double *a)
+SP_HD static bool cholesky(int32_t n, double *a)
 {
     for (int32_t j = 0; j < n; ++j)
     {
@@ -386,7 +386,7 @@ PF_HD static bool cholesky(int32_t n, double *a)
  * gamma_{n+1} tr(a) / (1 - 2 gamma_{n+1}) plus an underflow term; the shift is
  * inflated so that the computed diagonal does not exceed a_ii - tau. `extra` is
  * added to tau. Destroys a. */
-PF_HD static bool rump_definite(int32_t n, double *a, double extra)
+SP_HD static bool rump_definite(int32_t n, double *a, double extra)
 {
     double trace = 0.0, top = 0.0;
     for (int32_t i = 0; i < n; ++i)
@@ -397,27 +397,27 @@ PF_HD static bool rump_definite(int32_t n, double *a, double extra)
     const double g = gamma_k(n + 1.0);
     const double tau = (g / (1.0 - 2.0 * g) * trace * (1.0 + gamma_k(n + 4.0)) +
                         extra + 4.0 * n * (2.0 * (n + 2.0) + top) * DBL_TRUE_MIN) *
-                       (1.0 + 4.0 * PF_GEOM_U);
+                       (1.0 + 4.0 * SP_GEOM_U);
     for (int32_t i = 0; i < n; ++i)
     {
         double *aii = &a[(int64_t) i * n + i];
-        *aii -= tau + 2.0 * PF_GEOM_U * *aii;
+        *aii -= tau + 2.0 * SP_GEOM_U * *aii;
     }
     return cholesky(n, a);
 }
 
-PF_HD static PfDual psd_dual(const PfConeShape *cone, PfSlice s, double sign,
-                             PfGeometryWork w, int32_t *index, int32_t *n_index)
+SP_HD static SpDual psd_dual(const SpConeShape *cone, SpSlice s, double sign,
+                             SpGeometryWork w, int32_t *index, int32_t *n_index)
 {
     PsdIndices g;
     *n_index = 0;
-    if (!psd_indices(cone, s, sign, w.ints, &g)) return PF_DUAL_UNCERTIFIED;
+    if (!psd_indices(cone, s, sign, w.ints, &g)) return SP_DUAL_UNCERTIFIED;
     const int32_t n = g.n_index;
     *n_index = n;
     if (index)
         for (int32_t t = 0; t < g.k; ++t)
             if (g.pos[t] >= 0) index[g.pos[t]] = g.idx ? g.idx[t] : t;
-    const PfDual member = n == cone->order ? PF_DUAL_INTERIOR : PF_DUAL_BOUNDARY;
+    const SpDual member = n == cone->order ? SP_DUAL_INTERIOR : SP_DUAL_BOUNDARY;
     if (g.n_off == 0) return member; /* a diagonal slice, by signs */
     /* The block on I, scaled by 2^h_p on both sides so that its diagonal lies in
      * [0.25, 2): congruence keeps definiteness, and powers of two are exact. */
@@ -439,7 +439,7 @@ PF_HD static PfDual psd_dual(const PfConeShape *cone, PfSlice s, double sign,
         if (i == j || v == 0.0) continue;
         const int32_t p = g.pos[psd_local(&g, i)], q = g.pos[psd_local(&g, j)];
         a[(int64_t) p * n + q] = a[(int64_t) q * n + p] =
-            ldexp(v, (int) h[p] + (int) h[q]) * PF_GEOM_SQRT1_2;
+            ldexp(v, (int) h[p] + (int) h[q]) * SP_GEOM_SQRT1_2;
     }
     /* sigma_ij / sqrt 2 is rounded: the exact block differs by at most gamma_2 of
      * each off-diagonal entry, and by Weyl's inequality its eigenvalues by at most
@@ -453,14 +453,14 @@ PF_HD static PfDual psd_dual(const PfConeShape *cone, PfSlice s, double sign,
         rows = fmax(rows, r);
     }
     const double extra = gamma_k(3.0) * rows + n * DBL_TRUE_MIN;
-    return rump_definite(n, a, extra) ? member : PF_DUAL_UNCERTIFIED;
+    return rump_definite(n, a, extra) ? member : SP_DUAL_UNCERTIFIED;
 }
 
 /* ---- Membership, support, faces ----------------------------------------------- */
 
-PF_HD PfGeometrySize pf_geometry_slice_work(const PfConeShape *cone, int32_t n)
+SP_HD SpGeometrySize sp_geometry_slice_work(const SpConeShape *cone, int32_t n)
 {
-    PfGeometrySize size = {0, 0};
+    SpGeometrySize size = {0, 0};
     if (cone->type != SPRUCE_PSD) return size;
     const int64_t k = n < cone->order ? n : cone->order;
     size.ints = 6 * (int64_t) n + 4;
@@ -468,8 +468,8 @@ PF_HD PfGeometrySize pf_geometry_slice_work(const PfConeShape *cone, int32_t n)
     return size;
 }
 
-PF_HD PfDual pf_geometry_dual(const PfConeShape *cone, PfSlice s, double sign,
-                              PfGeometryWork work)
+SP_HD SpDual sp_geometry_dual(const SpConeShape *cone, SpSlice s, double sign,
+                              SpGeometryWork work)
 {
     double v[3];
     int32_t n_index;
@@ -484,16 +484,16 @@ PF_HD PfDual pf_geometry_dual(const PfConeShape *cone, PfSlice s, double sign,
         case SPRUCE_PSD:
             return psd_dual(cone, s, sign, work, NULL, &n_index);
         case SPRUCE_EXP:
-            return read3(s, sign, v) ? exp_dual3(v) : PF_DUAL_UNCERTIFIED;
+            return read3(s, sign, v) ? exp_dual3(v) : SP_DUAL_UNCERTIFIED;
         case SPRUCE_POW:
             return read3(s, sign, v) ? pow_test3(v, cone->alpha, true)
-                                     : PF_DUAL_UNCERTIFIED;
+                                     : SP_DUAL_UNCERTIFIED;
     }
-    return PF_DUAL_UNCERTIFIED;
+    return SP_DUAL_UNCERTIFIED;
 }
 
-PF_HD unsigned pf_geometry_support(const PfConeShape *cone, PfSlice s,
-                                   PfGeometryWork work)
+SP_HD unsigned sp_geometry_support(const SpConeShape *cone, SpSlice s,
+                                   SpGeometryWork work)
 {
     double dot = 0.0, mag = 0.0;
     bool zero = true;
@@ -502,11 +502,11 @@ PF_HD unsigned pf_geometry_support(const PfConeShape *cone, PfSlice s,
         if (!isfinite(s.val[k])) return 0;
         if (s.val[k] == 0.0) continue;
         zero = false;
-        const double t = s.val[k] * pf_geometry_probe(cone, slot_at(s, k));
+        const double t = s.val[k] * sp_geometry_probe(cone, slot_at(s, k));
         dot += t;
         mag += fabs(t);
     }
-    if (zero) return PF_SUPPORT_BELOW | PF_SUPPORT_ABOVE;
+    if (zero) return SP_SUPPORT_BELOW | SP_SUPPORT_ABOVE;
     /* Every product exactly 0 (the weights are 0 and ±1): a nonzero slice with
      * <sigma, e> = 0 lies in neither K* nor -K*. */
     if (mag == 0.0) return 0;
@@ -516,26 +516,26 @@ PF_HD unsigned pf_geometry_support(const PfConeShape *cone, PfSlice s,
     {
         const double sign = side == 0 ? 1.0 : -1.0;
         if (sign * dot < -err) continue;
-        const PfDual d = pf_geometry_dual(cone, s, sign, work);
-        if (d == PF_DUAL_UNCERTIFIED) continue;
-        flags |= side == 0 ? PF_SUPPORT_BELOW : PF_SUPPORT_ABOVE;
-        if (d == PF_DUAL_INTERIOR) flags |= PF_SUPPORT_INTERIOR;
+        const SpDual d = sp_geometry_dual(cone, s, sign, work);
+        if (d == SP_DUAL_UNCERTIFIED) continue;
+        flags |= side == 0 ? SP_SUPPORT_BELOW : SP_SUPPORT_ABOVE;
+        if (d == SP_DUAL_INTERIOR) flags |= SP_SUPPORT_INTERIOR;
     }
     return flags;
 }
 
-PF_HD PfFace pf_geometry_face(const PfConeShape *cone, PfSlice s, double sign,
-                              int32_t *index, PfGeometryWork work)
+SP_HD SpFace sp_geometry_face(const SpConeShape *cone, SpSlice s, double sign,
+                              int32_t *index, SpGeometryWork work)
 {
-    PfFace face = {PF_FACE_NONE, 0};
+    SpFace face = {SP_FACE_NONE, 0};
     int32_t n_index = 0;
-    const PfDual d = cone->type == SPRUCE_PSD
+    const SpDual d = cone->type == SPRUCE_PSD
                          ? psd_dual(cone, s, sign, work, index, &n_index)
-                         : pf_geometry_dual(cone, s, sign, work);
-    if (d == PF_DUAL_UNCERTIFIED) return face;
-    if (d == PF_DUAL_INTERIOR)
+                         : sp_geometry_dual(cone, s, sign, work);
+    if (d == SP_DUAL_UNCERTIFIED) return face;
+    if (d == SP_DUAL_INTERIOR)
     {
-        face.kind = PF_FACE_COLLAPSE;
+        face.kind = SP_FACE_COLLAPSE;
         face.n_index = n_index;
         return face;
     }
@@ -548,22 +548,22 @@ PF_HD PfFace pf_geometry_face(const PfConeShape *cone, PfSlice s, double sign,
     switch (cone->type)
     {
         case SPRUCE_RSOC: /* the tail is zero */
-            if (v[0] > 0.0 && v[1] == 0.0) face.kind = PF_FACE_RSOC_U;
-            if (v[1] > 0.0 && v[0] == 0.0) face.kind = PF_FACE_RSOC_V;
+            if (v[0] > 0.0 && v[1] == 0.0) face.kind = SP_FACE_RSOC_U;
+            if (v[1] > 0.0 && v[0] == 0.0) face.kind = SP_FACE_RSOC_V;
             break;
         case SPRUCE_PSD:
-            if (n_index > 0) face.kind = PF_FACE_PSD;
+            if (n_index > 0) face.kind = SP_FACE_PSD;
             face.n_index = n_index;
             break;
         case SPRUCE_EXP: /* (0, a, c), a, c >= 0 */
             if (v[2] > 0.0)
-                face.kind = PF_FACE_EXP_YZ;
+                face.kind = SP_FACE_EXP_YZ;
             else if (v[1] > 0.0)
-                face.kind = PF_FACE_EXP_Y;
+                face.kind = SP_FACE_EXP_Y;
             break;
         case SPRUCE_POW: /* z = 0 and x or y zero */
-            if (v[0] > 0.0) face.kind = PF_FACE_POW_X;
-            if (v[1] > 0.0) face.kind = PF_FACE_POW_Y;
+            if (v[0] > 0.0) face.kind = SP_FACE_POW_X;
+            if (v[1] > 0.0) face.kind = SP_FACE_POW_Y;
             break;
         default: /* an SOC ray or a partial orthant: not a cone face of §7 */
             break;
@@ -571,7 +571,7 @@ PF_HD PfFace pf_geometry_face(const PfConeShape *cone, PfSlice s, double sign,
     return face;
 }
 
-PF_HD static bool in_sorted(const int32_t *a, int32_t n, int32_t x)
+SP_HD static bool in_sorted(const int32_t *a, int32_t n, int32_t x)
 {
     int32_t lo = 0, hi = n;
     while (lo < hi)
@@ -585,46 +585,46 @@ PF_HD static bool in_sorted(const int32_t *a, int32_t n, int32_t x)
     return lo < n && a[lo] == x;
 }
 
-PF_HD PfRole pf_geometry_role(const PfConeShape *cone, const PfFace *face,
+SP_HD SpRole sp_geometry_role(const SpConeShape *cone, const SpFace *face,
                               const int32_t *index, int32_t slot)
 {
     int32_t i, j;
     switch (face->kind)
     {
-        case PF_FACE_NONE:
-            return PF_ROLE_KEPT;
-        case PF_FACE_COLLAPSE:
-            return PF_ROLE_ZERO;
-        case PF_FACE_RSOC_U:
-            return slot == 1 ? PF_ROLE_NONNEGATIVE : PF_ROLE_ZERO;
-        case PF_FACE_RSOC_V:
-            return slot == 0 ? PF_ROLE_NONNEGATIVE : PF_ROLE_ZERO;
-        case PF_FACE_PSD:
-            pf_geometry_psd_pair(slot, &i, &j);
+        case SP_FACE_NONE:
+            return SP_ROLE_KEPT;
+        case SP_FACE_COLLAPSE:
+            return SP_ROLE_ZERO;
+        case SP_FACE_RSOC_U:
+            return slot == 1 ? SP_ROLE_NONNEGATIVE : SP_ROLE_ZERO;
+        case SP_FACE_RSOC_V:
+            return slot == 0 ? SP_ROLE_NONNEGATIVE : SP_ROLE_ZERO;
+        case SP_FACE_PSD:
+            sp_geometry_psd_pair(slot, &i, &j);
             if (in_sorted(index, face->n_index, i) ||
                 in_sorted(index, face->n_index, j))
-                return PF_ROLE_ZERO;
-            return cone->order - face->n_index == 1 ? PF_ROLE_NONNEGATIVE
-                                                    : PF_ROLE_KEPT;
-        case PF_FACE_EXP_Y:
-            return slot == 1   ? PF_ROLE_ZERO
-                   : slot == 0 ? PF_ROLE_NONPOSITIVE
-                               : PF_ROLE_NONNEGATIVE;
-        case PF_FACE_EXP_YZ:
-            return slot == 0 ? PF_ROLE_NONPOSITIVE : PF_ROLE_ZERO;
-        case PF_FACE_POW_X:
-            return slot == 1 ? PF_ROLE_NONNEGATIVE : PF_ROLE_ZERO;
-        case PF_FACE_POW_Y:
-            return slot == 0 ? PF_ROLE_NONNEGATIVE : PF_ROLE_ZERO;
+                return SP_ROLE_ZERO;
+            return cone->order - face->n_index == 1 ? SP_ROLE_NONNEGATIVE
+                                                    : SP_ROLE_KEPT;
+        case SP_FACE_EXP_Y:
+            return slot == 1   ? SP_ROLE_ZERO
+                   : slot == 0 ? SP_ROLE_NONPOSITIVE
+                               : SP_ROLE_NONNEGATIVE;
+        case SP_FACE_EXP_YZ:
+            return slot == 0 ? SP_ROLE_NONPOSITIVE : SP_ROLE_ZERO;
+        case SP_FACE_POW_X:
+            return slot == 1 ? SP_ROLE_NONNEGATIVE : SP_ROLE_ZERO;
+        case SP_FACE_POW_Y:
+            return slot == 0 ? SP_ROLE_NONNEGATIVE : SP_ROLE_ZERO;
     }
-    return PF_ROLE_KEPT;
+    return SP_ROLE_KEPT;
 }
 
-PF_HD int32_t pf_geometry_reduced_order(const PfConeShape *cone, const PfFace *face)
+SP_HD int32_t sp_geometry_reduced_order(const SpConeShape *cone, const SpFace *face)
 {
     if (cone->type != SPRUCE_PSD) return 0;
-    if (face->kind == PF_FACE_NONE) return cone->order;
-    if (face->kind != PF_FACE_PSD) return 0;
+    if (face->kind == SP_FACE_NONE) return cone->order;
+    if (face->kind != SP_FACE_PSD) return 0;
     const int32_t left = cone->order - face->n_index;
     return left >= 2 ? left : 0;
 }
@@ -635,14 +635,14 @@ PF_HD int32_t pf_geometry_reduced_order(const PfConeShape *cone, const PfFace *f
 /* Cyclic Jacobi on the symmetric row-major n x n a, which ends diagonal with the
  * eigenvalues on its diagonal; v, unless NULL, receives the eigenvectors as
  * columns. */
-PF_HD static void jacobi(int32_t n, double *a, double *v)
+SP_HD static void jacobi(int32_t n, double *a, double *v)
 {
     if (v)
         for (int32_t i = 0; i < n; ++i)
             for (int32_t j = 0; j < n; ++j) v[(int64_t) i * n + j] = i == j;
     double norm = 0.0;
     for (int64_t k = 0; k < (int64_t) n * n; ++k) norm += a[k] * a[k];
-    for (int sweep = 0; sweep < PF_GEOM_JACOBI_SWEEPS; ++sweep)
+    for (int sweep = 0; sweep < SP_GEOM_JACOBI_SWEEPS; ++sweep)
     {
         double off = 0.0;
         for (int32_t p = 0; p < n; ++p)
@@ -690,18 +690,18 @@ PF_HD static void jacobi(int32_t n, double *a, double *v)
 }
 
 /* Entry (i, j) of smat of a dense svec. */
-PF_HD static double smat_entry(const double *svec, int32_t i, int32_t j)
+SP_HD static double smat_entry(const double *svec, int32_t i, int32_t j)
 {
-    const double v = svec[pf_geometry_psd_slot(i, j)];
-    return i == j ? v : v * PF_GEOM_SQRT1_2;
+    const double v = svec[sp_geometry_psd_slot(i, j)];
+    return i == j ? v : v * SP_GEOM_SQRT1_2;
 }
 
 /* ---- Repair (§10) ----------------------------------------------------------------
  */
 
-PF_HD PfGeometrySize pf_geometry_repair_work(const PfConeShape *cone)
+SP_HD SpGeometrySize sp_geometry_repair_work(const SpConeShape *cone)
 {
-    PfGeometrySize size = {0, (int64_t) cone->dim + 8};
+    SpGeometrySize size = {0, (int64_t) cone->dim + 8};
     if (cone->type == SPRUCE_PSD)
     {
         const int64_t m = cone->order;
@@ -719,10 +719,10 @@ PF_HD PfGeometrySize pf_geometry_repair_work(const PfConeShape *cone)
  * threshold, `zero` or the rounding of S, whichever is larger: an eigenvalue and a
  * coupling V'S_JI within it count as zero, and dropping either moves the repaired
  * multiplier by about that much. */
-PF_HD static bool psd_lambda(const PfConeShape *cone, const int32_t *index,
-                             int32_t n_index, PfSlice s, double sign,
+SP_HD static bool psd_lambda(const SpConeShape *cone, const int32_t *index,
+                             int32_t n_index, SpSlice s, double sign,
                              const double *S, double zero, double *lambda,
-                             PfGeometryWork w)
+                             SpGeometryWork w)
 {
     const int32_t m = cone->order, nI = index ? n_index : m, nJ = m - nI;
     int32_t *at = w.ints; /* index -> position in I, or -1 - position in J */
@@ -750,7 +750,7 @@ PF_HD static bool psd_lambda(const PfConeShape *cone, const int32_t *index,
     {
         double scale = 0.0;
         for (int32_t k = 0; k < cone->dim; ++k) scale = fmax(scale, fabs(S[k]));
-        const double floor = fmax(zero, 64.0 * PF_GEOM_U * m * scale);
+        const double floor = fmax(zero, 64.0 * SP_GEOM_U * m * scale);
         jacobi(nJ, sjj, vec);
         for (int32_t k = 0; k < nJ; ++k)
             for (int32_t p = 0; p < nI; ++p)
@@ -780,12 +780,12 @@ PF_HD static bool psd_lambda(const PfConeShape *cone, const int32_t *index,
     for (int32_t e = 0; e < s.n; ++e)
     {
         int32_t i, j;
-        pf_geometry_psd_pair(slot_at(s, e), &i, &j);
+        sp_geometry_psd_pair(slot_at(s, e), &i, &j);
         const double v = sign * s.val[e];
         if (v == 0.0) continue;
         if (at[i] < 0 || at[j] < 0) return false; /* s is not the face's */
         low[(int64_t) at[i] * nI + at[j]] = low[(int64_t) at[j] * nI + at[i]] =
-            i == j ? v : v * PF_GEOM_SQRT1_2;
+            i == j ? v : v * SP_GEOM_SQRT1_2;
     }
     if (!cholesky(nI, low)) return false;
     /* mat <- L^-1 mat, column by column, then row by row times L^-T. */
@@ -817,7 +817,7 @@ PF_HD static bool psd_lambda(const PfConeShape *cone, const int32_t *index,
 }
 
 /* S + lambda sign s, dense, into b. */
-PF_HD static void shifted(const PfConeShape *cone, PfSlice s, double sign,
+SP_HD static void shifted(const SpConeShape *cone, SpSlice s, double sign,
                           const double *S, double lambda, double *b)
 {
     for (int32_t k = 0; k < cone->dim; ++k) b[k] = S[k];
@@ -828,45 +828,45 @@ PF_HD static void shifted(const PfConeShape *cone, PfSlice s, double sign,
  * starting from an estimate: geometric steps above it until the test passes, then
  * bisection. Members of K* past the least lambda are interior when sigma is (or,
  * for EXP y = z = 0, when s_x < 0), so the search ends. */
-PF_HD static bool certified_search(const PfConeShape *cone, PfSlice s, double sign,
+SP_HD static bool certified_search(const SpConeShape *cone, SpSlice s, double sign,
                                    const double *S, double scale, double estimate,
-                                   double *lambda, PfGeometryWork w)
+                                   double *lambda, SpGeometryWork w)
 {
     double *b = w.doubles;
-    const PfGeometryWork rest = {w.ints, w.doubles + cone->dim};
-    const PfSlice dense = {cone->dim, NULL, b};
+    const SpGeometryWork rest = {w.ints, w.doubles + cone->dim};
+    const SpSlice dense = {cone->dim, NULL, b};
     double big = 0.0;
     for (int32_t k = 0; k < s.n; ++k) big = fmax(big, fabs(s.val[k]));
     shifted(cone, s, sign, S, 0.0, b);
-    if (pf_geometry_dual(cone, dense, 1.0, rest) != PF_DUAL_UNCERTIFIED)
+    if (sp_geometry_dual(cone, dense, 1.0, rest) != SP_DUAL_UNCERTIFIED)
     {
         *lambda = 0.0;
         return true;
     }
     if (!(big > 0.0)) return false;
     const double base = estimate > 0.0 && isfinite(estimate) ? estimate : 0.0;
-    double lo = base, hi = base, step = 16.0 * PF_GEOM_U * (base + scale / big);
+    double lo = base, hi = base, step = 16.0 * SP_GEOM_U * (base + scale / big);
     if (!(step > 0.0)) step = DBL_TRUE_MIN;
     bool found = false;
     if (base > 0.0)
     {
         shifted(cone, s, sign, S, base, b);
-        found = pf_geometry_dual(cone, dense, 1.0, rest) != PF_DUAL_UNCERTIFIED;
+        found = sp_geometry_dual(cone, dense, 1.0, rest) != SP_DUAL_UNCERTIFIED;
     }
     for (int k = 0; !found; ++k, step *= 2.0)
     {
         hi = base + step;
-        if (!isfinite(hi) || k > PF_GEOM_SEARCH_STEPS) return false;
+        if (!isfinite(hi) || k > SP_GEOM_SEARCH_STEPS) return false;
         shifted(cone, s, sign, S, hi, b);
-        found = pf_geometry_dual(cone, dense, 1.0, rest) != PF_DUAL_UNCERTIFIED;
+        found = sp_geometry_dual(cone, dense, 1.0, rest) != SP_DUAL_UNCERTIFIED;
         if (!found) lo = hi;
     }
-    for (int k = 0; k < PF_GEOM_BISECTIONS && hi - lo > 4.0 * PF_GEOM_U * hi; ++k)
+    for (int k = 0; k < SP_GEOM_BISECTIONS && hi - lo > 4.0 * SP_GEOM_U * hi; ++k)
     {
         const double mid = lo + 0.5 * (hi - lo);
         if (mid <= lo || mid >= hi) break;
         shifted(cone, s, sign, S, mid, b);
-        if (pf_geometry_dual(cone, dense, 1.0, rest) != PF_DUAL_UNCERTIFIED)
+        if (sp_geometry_dual(cone, dense, 1.0, rest) != SP_DUAL_UNCERTIFIED)
             hi = mid;
         else
             lo = mid;
@@ -876,7 +876,7 @@ PF_HD static bool certified_search(const PfConeShape *cone, PfSlice s, double si
 }
 
 /* The larger root of a l^2 + b l + c, or 0 when there is none to trust. */
-PF_HD static double larger_root(double a, double b, double c)
+SP_HD static double larger_root(double a, double b, double c)
 {
     const double disc = b * b - 4.0 * a * c;
     if (!(a > 0.0) || !(disc >= 0.0)) return 0.0;
@@ -888,7 +888,7 @@ PF_HD static double larger_root(double a, double b, double c)
 /* The least lambda with S + lambda sigma on the quadric of SOC or RSOC, from the
  * quadratic q(lambda) = 0 of the defining form: S and sigma scaled apart by powers
  * of two. An estimate: certified_search confirms it. */
-PF_HD static double quadric_estimate(const PfConeShape *cone, PfSlice s, double sign,
+SP_HD static double quadric_estimate(const SpConeShape *cone, SpSlice s, double sign,
                                      const double *S, double scale)
 {
     double big = 0.0;
@@ -932,9 +932,9 @@ PF_HD static double quadric_estimate(const PfConeShape *cone, PfSlice s, double 
     return ldexp(larger_root(a, b, c), es - eg);
 }
 
-PF_HD static bool collapse_repair(const PfConeShape *cone, PfSlice s, double sign,
+SP_HD static bool collapse_repair(const SpConeShape *cone, SpSlice s, double sign,
                                   const double *S, double scale, double *lambda,
-                                  PfGeometryWork w)
+                                  SpGeometryWork w)
 {
     double estimate = 0.0;
     switch (cone->type)
@@ -961,7 +961,7 @@ PF_HD static bool collapse_repair(const PfConeShape *cone, PfSlice s, double sig
 }
 
 /* sign * s at a slot of a small cone. */
-PF_HD static double value_at(PfSlice s, double sign, int32_t slot)
+SP_HD static double value_at(SpSlice s, double sign, int32_t slot)
 {
     for (int32_t k = 0; k < s.n; ++k)
         if (slot_at(s, k) == slot) return sign * s.val[k];
@@ -971,7 +971,7 @@ PF_HD static double value_at(PfSlice s, double sign, int32_t slot)
 /* RSOC u = 0 (axis a = 0) or v = 0 (a = 1), sigma = c e_a: with b the other axis,
  * lambda = (||s_x||^2 / (2 s_b) - s_a)^+ / c when s_b > 0, and (-s_a)^+ / c when
  * s_x = 0. */
-PF_HD static bool rsoc_repair(const PfConeShape *cone, PfSlice s, double sign,
+SP_HD static bool rsoc_repair(const SpConeShape *cone, SpSlice s, double sign,
                               const double *S, double zero, int a, double *lambda)
 {
     const double c = value_at(s, sign, a), sa = S[a], sb = S[1 - a];
@@ -1001,7 +1001,7 @@ PF_HD static bool rsoc_repair(const PfConeShape *cone, PfSlice s, double sign,
 
 /* EXP y = 0, sigma = c e_y: s_y + lambda c >= s_x (1 + log(s_z / -s_x)) when s_x < 0
  * and s_z > 0; s_y + lambda c >= 0 when s_x = 0. */
-PF_HD static bool exp_y_repair(PfSlice s, double sign, const double *S, double zero,
+SP_HD static bool exp_y_repair(SpSlice s, double sign, const double *S, double zero,
                                double *lambda)
 {
     const double c = value_at(s, sign, 1), sx = S[0], sy = S[1], sz = S[2];
@@ -1022,9 +1022,9 @@ PF_HD static bool exp_y_repair(PfSlice s, double sign, const double *S, double z
 
 /* EXP y = z = 0, sigma = (0, a, c): by search when s_x < 0, where lambda always
  * exists; with s_x = 0, s_y + lambda a >= 0 and s_z + lambda c >= 0. */
-PF_HD static bool exp_yz_repair(const PfConeShape *cone, PfSlice s, double sign,
+SP_HD static bool exp_yz_repair(const SpConeShape *cone, SpSlice s, double sign,
                                 const double *S, double scale, double zero,
-                                double *lambda, PfGeometryWork w)
+                                double *lambda, SpGeometryWork w)
 {
     const double a = value_at(s, sign, 1), c = value_at(s, sign, 2);
     if (!(c > 0.0) || !(a >= 0.0) || value_at(s, sign, 0) != 0.0) return false;
@@ -1043,7 +1043,7 @@ PF_HD static bool exp_yz_repair(const PfConeShape *cone, PfSlice s, double sign,
 /* POW x = 0 (axis a = 0) or y = 0 (a = 1), sigma = c e_a: with b the other axis and
  * exponents p_a, p_b (alpha and 1 - alpha for x and y), s_a + lambda c >=
  * p_a (|s_z| (p_b / s_b)^p_b)^(1 / p_a) when s_b > 0, and >= 0 when s_z = 0. */
-PF_HD static bool pow_repair(const PfConeShape *cone, PfSlice s, double sign,
+SP_HD static bool pow_repair(const SpConeShape *cone, SpSlice s, double sign,
                              const double *S, double zero, int a, double *lambda)
 {
     const double c = value_at(s, sign, a), sa = S[a], sb = S[1 - a], sz = S[2];
@@ -1068,10 +1068,10 @@ PF_HD static bool pow_repair(const PfConeShape *cone, PfSlice s, double sign,
     return false;
 }
 
-PF_HD bool pf_geometry_repair(const PfConeShape *cone, const PfFace *face,
-                              const int32_t *index, PfSlice s, double sign,
+SP_HD bool sp_geometry_repair(const SpConeShape *cone, const SpFace *face,
+                              const int32_t *index, SpSlice s, double sign,
                               const double *S, double tol, double *lambda,
-                              PfGeometryWork work)
+                              SpGeometryWork work)
 {
     *lambda = 0.0;
     double scale = 0.0;
@@ -1085,27 +1085,27 @@ PF_HD bool pf_geometry_repair(const PfConeShape *cone, const PfFace *face,
     const double zero = tol * scale;
     switch (face->kind)
     {
-        case PF_FACE_COLLAPSE:
+        case SP_FACE_COLLAPSE:
             return collapse_repair(cone, s, sign, S, scale, lambda, work);
-        case PF_FACE_RSOC_U:
-        case PF_FACE_RSOC_V:
+        case SP_FACE_RSOC_U:
+        case SP_FACE_RSOC_V:
             return rsoc_repair(cone, s, sign, S, zero,
-                               face->kind == PF_FACE_RSOC_U ? 0 : 1, lambda);
-        case PF_FACE_PSD:
+                               face->kind == SP_FACE_RSOC_U ? 0 : 1, lambda);
+        case SP_FACE_PSD:
             if (!psd_lambda(cone, index, face->n_index, s, sign, S, zero, lambda,
                             work))
                 return false;
             *lambda = fmax(*lambda, 0.0);
             return true;
-        case PF_FACE_EXP_Y:
+        case SP_FACE_EXP_Y:
             return exp_y_repair(s, sign, S, zero, lambda);
-        case PF_FACE_EXP_YZ:
+        case SP_FACE_EXP_YZ:
             return exp_yz_repair(cone, s, sign, S, scale, zero, lambda, work);
-        case PF_FACE_POW_X:
-        case PF_FACE_POW_Y:
+        case SP_FACE_POW_X:
+        case SP_FACE_POW_Y:
             return pow_repair(cone, s, sign, S, zero,
-                              face->kind == PF_FACE_POW_X ? 0 : 1, lambda);
-        case PF_FACE_NONE:
+                              face->kind == SP_FACE_POW_X ? 0 : 1, lambda);
+        case SP_FACE_NONE:
             break;
     }
     return false;
@@ -1122,7 +1122,7 @@ typedef struct
     int32_t n;
 } Cert;
 
-PF_HD static void put(Cert *d, int32_t slot, double v)
+SP_HD static void put(Cert *d, int32_t slot, double v)
 {
     d->slot[d->n] = slot;
     d->val[d->n++] = v;
@@ -1131,7 +1131,7 @@ PF_HD static void put(Cert *d, int32_t slot, double v)
 /* The bound on coordinate `target` that d'x >= 0 gives over the intervals: d_j x_j
  * >= -sum_{l != j} d_l x_l, whose right side is at least -sup over the box, each
  * term at an end and the sum rounded up by a bound on its error; then outward. */
-PF_HD static bool bound_from(const double *lo, const double *hi, const Cert *d,
+SP_HD static bool bound_from(const double *lo, const double *hi, const Cert *d,
                              int32_t target, bool upper, double *bound)
 {
     double dj = 0.0, sum = 0.0, mag = 0.0;
@@ -1159,13 +1159,13 @@ PF_HD static bool bound_from(const double *lo, const double *hi, const Cert *d,
     }
     const double sup =
         sum + 2.0 * gamma_k(terms + 1.0) * mag + (terms + 1.0) * DBL_TRUE_MIN;
-    *bound = upper ? pf_up(sup / -dj) : pf_down(-sup / dj);
+    *bound = upper ? sp_up(sup / -dj) : sp_down(-sup / dj);
     return isfinite(*bound);
 }
 
 /* SOC t >= ||m||, m the points of the tail's intervals nearest zero: d = (1 + slack,
  * -m / ||m||), or e_t. */
-PF_HD static bool soc_t_step(const PfConeShape *cone, const double *lo,
+SP_HD static bool soc_t_step(const SpConeShape *cone, const double *lo,
                              const double *hi, double slack, Cert *d)
 {
     double big = 0.0, sum = 0.0;
@@ -1195,7 +1195,7 @@ PF_HD static bool soc_t_step(const PfConeShape *cone, const double *lo,
 
 /* SOC |x_i| <= B = (T^2 - sum_{l != i} m_l^2)^(1/2), the tangent at (T, m, +-B):
  * d = ((1 + slack) T, -m, -+B) / B, B kept at least slack^(1/2) T. */
-PF_HD static bool soc_x_step(const PfConeShape *cone, const double *lo,
+SP_HD static bool soc_x_step(const SpConeShape *cone, const double *lo,
                              const double *hi, int32_t slot, bool upper,
                              double slack, Cert *d)
 {
@@ -1224,7 +1224,7 @@ PF_HD static bool soc_x_step(const PfConeShape *cone, const double *lo,
 
 /* RSOC u >= ||m||^2 / (2 V) (axis a = 0; v for a = 1 with U): the tangent
  * d = (1 + slack, ||r||^2 / 2, -r), r = m / V; e_u when m = 0 or V is infinite. */
-PF_HD static bool rsoc_axis_step(const PfConeShape *cone, const double *lo,
+SP_HD static bool rsoc_axis_step(const SpConeShape *cone, const double *lo,
                                  const double *hi, int32_t a, double slack, Cert *d)
 {
     const double top = hi[1 - a];
@@ -1255,7 +1255,7 @@ PF_HD static bool rsoc_axis_step(const PfConeShape *cone, const double *lo,
 
 /* RSOC |x_i| <= B = (2UV - sum_{l != i} m_l^2)^(1/2), the tangent at (U, V, m, +-B):
  * d = ((1 + 2 slack) V, U, -m, -+B) / B, B^2 kept at least 2 slack UV. */
-PF_HD static bool rsoc_x_step(const PfConeShape *cone, const double *lo,
+SP_HD static bool rsoc_x_step(const SpConeShape *cone, const double *lo,
                               const double *hi, int32_t slot, bool upper,
                               double slack, Cert *d)
 {
@@ -1289,7 +1289,7 @@ PF_HD static bool rsoc_x_step(const PfConeShape *cone, const double *lo,
 /* PSD X_ii >= max_j m_ij^2 / (2 U_j), m_ij the point of x_ij's interval nearest zero
  * (x_ij = sqrt 2 X_ij): the tangent (1 + slack, r^2 / 2, -r) on (ii, jj, ij),
  * r = m_ij / U_j; e_ii when no j gives a bound. */
-PF_HD static bool psd_diag_step(const PfConeShape *cone, const double *lo,
+SP_HD static bool psd_diag_step(const SpConeShape *cone, const double *lo,
                                 const double *hi, int32_t i, double slack, Cert *d)
 {
     double best = 0.0, rate = 0.0;
@@ -1297,9 +1297,9 @@ PF_HD static bool psd_diag_step(const PfConeShape *cone, const double *lo,
     for (int32_t j = 0; j < cone->order; ++j)
     {
         if (j == i) continue;
-        const int32_t sij = pf_geometry_psd_slot(i, j);
+        const int32_t sij = sp_geometry_psd_slot(i, j);
         const double m = nearest_zero(lo[sij], hi[sij]);
-        const double top = hi[pf_geometry_psd_slot(j, j)];
+        const double top = hi[sp_geometry_psd_slot(j, j)];
         if (m == 0.0 || !isfinite(m) || !(top > 0.0) || !isfinite(top)) continue;
         const double r = m / top, gain = 0.5 * m * r;
         if (gain > best && isfinite(gain) && isfinite(r * r))
@@ -1309,29 +1309,29 @@ PF_HD static bool psd_diag_step(const PfConeShape *cone, const double *lo,
             partner = j;
         }
     }
-    const int32_t ii = pf_geometry_psd_slot(i, i);
+    const int32_t ii = sp_geometry_psd_slot(i, i);
     if (partner < 0)
     {
         put(d, ii, 1.0);
         return true;
     }
     put(d, ii, 1.0 + slack);
-    put(d, pf_geometry_psd_slot(partner, partner), 0.5 * rate * rate);
-    put(d, pf_geometry_psd_slot(i, partner), -rate);
+    put(d, sp_geometry_psd_slot(partner, partner), 0.5 * rate * rate);
+    put(d, sp_geometry_psd_slot(i, partner), -rate);
     return true;
 }
 
 /* PSD |x_ij| <= sqrt 2 (U_i U_j)^(1/2): x_ij <= a X_ii + c X_jj with 2ac = 1 +
  * slack, a = (1 + slack) (U_j / 2U_i)^(1/2), c = (U_i / 2U_j)^(1/2). */
-PF_HD static bool psd_off_step(const double *hi, int32_t slot, int32_t i, int32_t j,
+SP_HD static bool psd_off_step(const double *hi, int32_t slot, int32_t i, int32_t j,
                                bool upper, double slack, Cert *d)
 {
-    const int32_t ii = pf_geometry_psd_slot(i, i), jj = pf_geometry_psd_slot(j, j);
+    const int32_t ii = sp_geometry_psd_slot(i, i), jj = sp_geometry_psd_slot(j, j);
     const double ui = hi[ii], uj = hi[jj];
     if (!(ui > 0.0 && uj > 0.0) || !isfinite(ui) || !isfinite(uj)) return false;
     const double q = sqrt(uj) / sqrt(ui);
-    put(d, ii, (1.0 + slack) * q * PF_GEOM_SQRT1_2);
-    put(d, jj, PF_GEOM_SQRT1_2 / q);
+    put(d, ii, (1.0 + slack) * q * SP_GEOM_SQRT1_2);
+    put(d, jj, SP_GEOM_SQRT1_2 / q);
     put(d, slot, upper ? -1.0 : 1.0);
     return true;
 }
@@ -1339,7 +1339,7 @@ PF_HD static bool psd_off_step(const double *hi, int32_t slot, int32_t i, int32_
 /* EXP z >= min over y in [y_lo, y_hi] of y exp(x_lo / y), attained at y*: the
  * tangent at (x_lo, y*, y* e^r), r = x_lo / y*, d = (-1, r - 1, (1 + slack) e^-r);
  * e_z (z >= 0) when the minimum is zero or out of range. */
-PF_HD static bool exp_z_step(const double *lo, const double *hi, double slack,
+SP_HD static bool exp_z_step(const double *lo, const double *hi, double slack,
                              Cert *d)
 {
     const double xl = lo[0], yl = lo[1], yh = hi[1];
@@ -1370,7 +1370,7 @@ PF_HD static bool exp_z_step(const double *lo, const double *hi, double slack,
 
 /* EXP x <= max over y in [y_lo, y_hi] of y log(z_hi / y), attained at y* (z_hi / e
  * when inside): the same tangent at (y* r, y*, z_hi), r = log(z_hi / y*). */
-PF_HD static bool exp_x_step(const double *lo, const double *hi, double slack,
+SP_HD static bool exp_x_step(const double *lo, const double *hi, double slack,
                              Cert *d)
 {
     const double zh = hi[2], yl = lo[1], yh = hi[1];
@@ -1392,7 +1392,7 @@ PF_HD static bool exp_x_step(const double *lo, const double *hi, double slack,
 
 /* POW |z| <= B = U_x^alpha U_y^(1 - alpha): the tangent at (U_x, U_y, +-B),
  * d = ((1 + slack) alpha B / U_x, (1 + slack) (1 - alpha) B / U_y, -+1). */
-PF_HD static bool pow_z_step(const PfConeShape *cone, const double *hi, bool upper,
+SP_HD static bool pow_z_step(const SpConeShape *cone, const double *hi, bool upper,
                              double slack, Cert *d)
 {
     const double ux = hi[0], uy = hi[1], alpha = cone->alpha;
@@ -1410,7 +1410,7 @@ PF_HD static bool pow_z_step(const PfConeShape *cone, const double *hi, bool upp
  * the exponents exchanged for a = 1): the tangent at (L, U_y, +-m), d =
  * (1 + slack) (alpha m / L, (1 - alpha) m / U_y) and -sign(z) on z; e_x when m = 0.
  */
-PF_HD static bool pow_axis_step(const PfConeShape *cone, const double *lo,
+SP_HD static bool pow_axis_step(const SpConeShape *cone, const double *lo,
                                 const double *hi, int32_t a, double slack, Cert *d)
 {
     const double zn = nearest_zero(lo[2], hi[2]), other = hi[1 - a];
@@ -1436,7 +1436,7 @@ PF_HD static bool pow_axis_step(const PfConeShape *cone, const double *lo,
     return true;
 }
 
-PF_HD static bool envelope_certificate(const PfConeShape *cone, const double *lo,
+SP_HD static bool envelope_certificate(const SpConeShape *cone, const double *lo,
                                        const double *hi, int32_t slot, bool upper,
                                        double slack, Cert *d)
 {
@@ -1454,7 +1454,7 @@ PF_HD static bool envelope_certificate(const PfConeShape *cone, const double *lo
             return slot < 2 ? !upper && rsoc_axis_step(cone, lo, hi, slot, slack, d)
                             : rsoc_x_step(cone, lo, hi, slot, upper, slack, d);
         case SPRUCE_PSD:
-            pf_geometry_psd_pair(slot, &i, &j);
+            sp_geometry_psd_pair(slot, &i, &j);
             return i == j ? !upper && psd_diag_step(cone, lo, hi, i, slack, d)
                           : psd_off_step(hi, slot, i, j, upper, slack, d);
         case SPRUCE_EXP:
@@ -1470,7 +1470,7 @@ PF_HD static bool envelope_certificate(const PfConeShape *cone, const double *lo
     return false;
 }
 
-PF_HD bool pf_geometry_envelope(const PfConeShape *cone, const double *lo,
+SP_HD bool sp_geometry_envelope(const SpConeShape *cone, const double *lo,
                                 const double *hi, int32_t slot, bool upper,
                                 double slack, int32_t *d_slot, double *d_val,
                                 int32_t *d_n, double *bound)
@@ -1480,12 +1480,12 @@ PF_HD bool pf_geometry_envelope(const PfConeShape *cone, const double *lo,
     if (!(slack > 0.0) || slot < 0 || slot >= cone->dim) return false;
     if (!envelope_certificate(cone, lo, hi, slot, upper, slack, &d)) return false;
     /* d is certified before it is used: a PSD certificate has three entries, for
-     * which pf_geometry_slice_work asks 22 ints and 12 doubles. */
+     * which sp_geometry_slice_work asks 22 ints and 12 doubles. */
     int32_t ints[24];
     double doubles[16];
-    const PfGeometryWork w = {ints, doubles};
-    const PfSlice cert = {d.n, d.slot, d.val};
-    if (pf_geometry_dual(cone, cert, 1.0, w) == PF_DUAL_UNCERTIFIED ||
+    const SpGeometryWork w = {ints, doubles};
+    const SpSlice cert = {d.n, d.slot, d.val};
+    if (sp_geometry_dual(cone, cert, 1.0, w) == SP_DUAL_UNCERTIFIED ||
         !bound_from(lo, hi, &d, slot, upper, bound))
         return false;
     *d_n = d.n;
@@ -1495,9 +1495,9 @@ PF_HD bool pf_geometry_envelope(const PfConeShape *cone, const double *lo,
 /* ---- Directions ------------------------------------------------------------------
  */
 
-PF_HD PfGeometrySize pf_geometry_direction_work(const PfConeShape *cone)
+SP_HD SpGeometrySize sp_geometry_direction_work(const SpConeShape *cone)
 {
-    PfGeometrySize size = {0, 0};
+    SpGeometrySize size = {0, 0};
     if (cone->type == SPRUCE_PSD)
     {
         const int64_t m = cone->order;
@@ -1508,7 +1508,7 @@ PF_HD PfGeometrySize pf_geometry_direction_work(const PfConeShape *cone)
 }
 
 /* c'x < 0, certified: the computed sum plus a bound on its rounding error. */
-PF_HD static bool certified_negative(const double *c, const double *x, int32_t n)
+SP_HD static bool certified_negative(const double *c, const double *x, int32_t n)
 {
     double sum = 0.0, mag = 0.0;
     int32_t terms = 0;
@@ -1526,7 +1526,7 @@ PF_HD static bool certified_negative(const double *c, const double *x, int32_t n
 }
 
 /* SOC: e_t when c_t < 0, otherwise ((1 + kappa), -c_x / ||c_x||). */
-PF_HD static bool soc_direction(const PfConeShape *cone, const double *c, double *x)
+SP_HD static bool soc_direction(const SpConeShape *cone, const double *c, double *x)
 {
     if (c[0] < 0.0)
     {
@@ -1550,7 +1550,7 @@ PF_HD static bool soc_direction(const PfConeShape *cone, const double *c, double
 
 /* RSOC: e_u or e_v for a negative cost there; otherwise (a, b, -c_x / ||c_x||) with
  * 2ab = 1 + kappa, a and b minimizing c_u a + c_v b. */
-PF_HD static bool rsoc_direction(const PfConeShape *cone, const double *c, double *x)
+SP_HD static bool rsoc_direction(const SpConeShape *cone, const double *c, double *x)
 {
     for (int32_t t = 0; t < 2; ++t)
         if (c[t] < 0.0)
@@ -1594,14 +1594,14 @@ PF_HD static bool rsoc_direction(const PfConeShape *cone, const double *c, doubl
 
 /* PSD: e_ii for a negative diagonal cost; otherwise v v' + eta I, v the unit
  * eigenvector of the least eigenvalue of smat c, eta enough for the certificate. */
-PF_HD static bool psd_direction(const PfConeShape *cone, const double *c, double *x,
-                                PfGeometryWork w)
+SP_HD static bool psd_direction(const SpConeShape *cone, const double *c, double *x,
+                                SpGeometryWork w)
 {
     const int32_t m = cone->order;
     for (int32_t i = 0; i < m; ++i)
-        if (c[pf_geometry_psd_slot(i, i)] < 0.0)
+        if (c[sp_geometry_psd_slot(i, i)] < 0.0)
         {
-            x[pf_geometry_psd_slot(i, i)] = 1.0;
+            x[sp_geometry_psd_slot(i, i)] = 1.0;
             return true;
         }
     double big = 0.0;
@@ -1623,15 +1623,15 @@ PF_HD static bool psd_direction(const PfConeShape *cone, const double *c, double
         {
             const double vi = v[(int64_t) i * m + least],
                          vj = v[(int64_t) j * m + least];
-            x[pf_geometry_psd_slot(i, j)] =
-                i == j ? vi * vi + eta : (vi * vj) / PF_GEOM_SQRT1_2;
+            x[sp_geometry_psd_slot(i, j)] =
+                i == j ? vi * vi + eta : (vi * vj) / SP_GEOM_SQRT1_2;
         }
     return true;
 }
 
 /* EXP: (-1, 0, 0) for c_x > 0, e_z for c_z < 0; otherwise (r, 1, (1 + kappa) e^r)
  * with r minimizing c'x along the boundary, or far enough out when c_z = 0. */
-PF_HD static bool exp_direction(const double *c, double *x)
+SP_HD static bool exp_direction(const double *c, double *x)
 {
     const double cx = c[0], cy = c[1], cz = c[2];
     if (cx > 0.0)
@@ -1666,7 +1666,7 @@ PF_HD static bool exp_direction(const double *c, double *x)
 /* POW: e_x or e_y for a negative cost there; otherwise (a, b, -+a^alpha
  * b^(1 - alpha) / (1 + kappa)): a = alpha / c_x, b = (1 - alpha) / c_y, or a large
  * enough along an axis whose cost is zero. */
-PF_HD static bool pow_direction(double alpha, const double *c, double *x)
+SP_HD static bool pow_direction(double alpha, const double *c, double *x)
 {
     const double cx = c[0], cy = c[1], cz = c[2];
     for (int32_t t = 0; t < 2; ++t)
@@ -1694,8 +1694,8 @@ PF_HD static bool pow_direction(double alpha, const double *c, double *x)
     return true;
 }
 
-PF_HD bool pf_geometry_direction(const PfConeShape *cone, const double *c, double *x,
-                                 PfGeometryWork work)
+SP_HD bool sp_geometry_direction(const SpConeShape *cone, const double *c, double *x,
+                                 SpGeometryWork work)
 {
     const int32_t n = cone->dim;
     bool built = false;
@@ -1732,15 +1732,15 @@ PF_HD bool pf_geometry_direction(const PfConeShape *cone, const double *c, doubl
     }
     if (built)
     {
-        const PfSlice dense = {n, NULL, x};
-        PfDual member; /* K is self-dual but for EXP and POW */
+        const SpSlice dense = {n, NULL, x};
+        SpDual member; /* K is self-dual but for EXP and POW */
         if (cone->type == SPRUCE_EXP)
             member = exp_primal3(x);
         else if (cone->type == SPRUCE_POW)
             member = pow_test3(x, cone->alpha, false);
         else
-            member = pf_geometry_dual(cone, dense, 1.0, work);
-        if (member != PF_DUAL_UNCERTIFIED && certified_negative(c, x, n))
+            member = sp_geometry_dual(cone, dense, 1.0, work);
+        if (member != SP_DUAL_UNCERTIFIED && certified_negative(c, x, n))
             return true;
     }
     for (int32_t k = 0; k < n; ++k) x[k] = 0.0;

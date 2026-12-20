@@ -9,8 +9,8 @@
  * same through G and h and the membership of a cone block in its cone or dual cone,
  * from the definitions in spruce.h in long double. */
 
-#ifndef PF_TEST_CERTIFICATES_H
-#define PF_TEST_CERTIFICATES_H
+#ifndef SP_TEST_CERTIFICATES_H
+#define SP_TEST_CERTIFICATES_H
 
 #include "support.h"
 

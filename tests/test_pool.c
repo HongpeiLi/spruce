@@ -53,29 +53,29 @@ static void record_order(void *context, int32_t part, int32_t worker)
 /* One thread is no pool: the parts run in order on the caller, worker 0. */
 static int one_thread(void)
 {
-    PfPool *pool = (PfPool *) 1;
-    CHECK(pf_pool_create(&pool, 1) == PF_OK && pool == NULL);
-    CHECK(pf_pool_create(&pool, 0) == PF_OK && pool == NULL);
-    CHECK(pf_pool_workers(NULL) == 1);
+    SpPool *pool = (SpPool *) 1;
+    CHECK(sp_pool_create(&pool, 1) == SP_OK && pool == NULL);
+    CHECK(sp_pool_create(&pool, 0) == SP_OK && pool == NULL);
+    CHECK(sp_pool_workers(NULL) == 1);
     static Record r;
     memset(&r, 0, sizeof(r));
-    pf_pool_run(NULL, PARTS, record_order, &r);
+    sp_pool_run(NULL, PARTS, record_order, &r);
     CHECK(r.ran == PARTS);
     for (int32_t k = 0; k < PARTS; ++k) CHECK(r.order[k] == k && r.worker[k] == 0);
-    pf_pool_run(NULL, 0, record_order, &r);
+    sp_pool_run(NULL, 0, record_order, &r);
     CHECK(r.ran == PARTS);
-    PfRanges ranges;
-    pf_pool_ranges(NULL, &ranges, ITEMS, NULL, NULL, 0);
+    SpRanges ranges;
+    sp_pool_ranges(NULL, &ranges, ITEMS, NULL, NULL, 0);
     CHECK(ranges.parts == 1 && ranges.bound[0] == 0 && ranges.bound[1] == ITEMS);
-    pf_pool_destroy(NULL);
-    const int32_t automatic = pf_pool_automatic();
+    sp_pool_destroy(NULL);
+    const int32_t automatic = sp_pool_automatic();
     CHECK(automatic >= 1 && automatic <= 8);
 #ifdef __linux__
     /* In a build with threads, the CPUs of the process's affinity, at most 8
      * (taskset -c 0,1: 2). */
-    PfPool *two = NULL;
-    const bool threads = pf_pool_create(&two, 2) == PF_OK && two;
-    pf_pool_destroy(two);
+    SpPool *two = NULL;
+    const bool threads = sp_pool_create(&two, 2) == SP_OK && two;
+    sp_pool_destroy(two);
     cpu_set_t set;
     if (threads && sched_getaffinity(0, sizeof(set), &set) == 0)
         CHECK(automatic == (CPU_COUNT(&set) < 8 ? CPU_COUNT(&set) : 8));
@@ -90,20 +90,20 @@ static int runs(void)
     static Record r;
     for (int32_t threads = 2; threads <= 8; ++threads)
     {
-        PfPool *pool;
-        CHECK(pf_pool_create(&pool, threads) == PF_OK);
-        const int32_t workers = pf_pool_workers(pool);
+        SpPool *pool;
+        CHECK(sp_pool_create(&pool, threads) == SP_OK);
+        const int32_t workers = sp_pool_workers(pool);
         CHECK(workers == (pool ? threads : 1));
         for (int32_t run = 0; run < 300; ++run)
         {
             const int32_t parts = 1 + (run * 37) % PARTS;
             memset(&r, 0, sizeof(r));
-            pf_pool_run(pool, parts, record_part, &r);
+            sp_pool_run(pool, parts, record_part, &r);
             for (int32_t k = 0; k < PARTS; ++k)
                 CHECK(r.runs[k] == (k < parts) &&
                       (k >= parts || (r.worker[k] >= 0 && r.worker[k] < workers)));
         }
-        pf_pool_destroy(pool);
+        sp_pool_destroy(pool);
     }
     return 0;
 }
@@ -133,22 +133,22 @@ static int ranges(void)
     const int64_t counts[] = {0, 1, 3, 64, ITEMS};
     for (int32_t threads = 1; threads <= 8; ++threads)
     {
-        PfPool *pool;
-        CHECK(pf_pool_create(&pool, threads) == PF_OK);
+        SpPool *pool;
+        CHECK(sp_pool_create(&pool, threads) == SP_OK);
         const int64_t grains[] = {1, 7, 32768};
         for (int g = 0; g < 3; ++g)
         {
-            pf_pool_set_grain(pool, grains[g]);
+            sp_pool_set_grain(pool, grains[g]);
             for (int c = 0; c < 5; ++c)
                 for (int weighted = 0; weighted < 2; ++weighted)
                     for (int32_t most = 0; most <= 3; most += 3)
                     {
                         const int64_t count = counts[c];
-                        PfRanges r;
-                        pf_pool_ranges(pool, &r, count,
-                                       weighted ? pf_pool_starts : NULL, start,
+                        SpRanges r;
+                        sp_pool_ranges(pool, &r, count,
+                                       weighted ? sp_pool_starts : NULL, start,
                                        most);
-                        CHECK(r.parts >= 1 && r.parts <= 4 * pf_pool_workers(pool));
+                        CHECK(r.parts >= 1 && r.parts <= 4 * sp_pool_workers(pool));
                         CHECK(most == 0 || r.parts <= most);
                         CHECK(r.bound[0] == 0 && r.bound[r.parts] == count);
                         for (int32_t k = 0; k < r.parts; ++k)
@@ -165,7 +165,7 @@ static int ranges(void)
                         }
                     }
         }
-        pf_pool_destroy(pool);
+        sp_pool_destroy(pool);
     }
     return 0;
 }
@@ -177,7 +177,7 @@ typedef struct
 {
     const int64_t *start;
     int64_t *chosen;
-    int64_t count[PF_POOL_MOST_PARTS];
+    int64_t count[SP_POOL_MOST_PARTS];
     int32_t *seen; /* per item: the times a range held it */
 } Ordered;
 
@@ -221,24 +221,24 @@ static int ordered(void)
         if (passes(start, i)) expected[n_expected++] = i;
     for (int32_t threads = 1; threads <= 8; ++threads)
     {
-        PfPool *pool;
-        CHECK(pf_pool_create(&pool, threads) == PF_OK);
+        SpPool *pool;
+        CHECK(sp_pool_create(&pool, threads) == SP_OK);
         for (int64_t grain = 1; grain <= 4096; grain *= 8)
         {
-            pf_pool_set_grain(pool, grain);
+            sp_pool_set_grain(pool, grain);
             Ordered o = {.start = start, .chosen = chosen, .seen = seen};
             memset(seen, 0, sizeof(seen));
             memset(chosen, -1, sizeof(chosen));
-            PfRanges r;
-            pf_pool_ranges(pool, &r, ITEMS, pf_pool_starts, start, 0);
-            pf_pool_for(pool, &r, count_passing, &o);
-            CHECK(pf_pool_offsets(o.count, r.parts) == n_expected);
-            pf_pool_for(pool, &r, write_passing, &o);
+            SpRanges r;
+            sp_pool_ranges(pool, &r, ITEMS, sp_pool_starts, start, 0);
+            sp_pool_for(pool, &r, count_passing, &o);
+            CHECK(sp_pool_offsets(o.count, r.parts) == n_expected);
+            sp_pool_for(pool, &r, write_passing, &o);
             CHECK(memcmp(chosen, expected, (size_t) n_expected * sizeof(int64_t)) ==
                   0);
             for (int64_t i = 0; i < ITEMS; ++i) CHECK(seen[i] == 1);
         }
-        pf_pool_destroy(pool);
+        sp_pool_destroy(pool);
     }
     return 0;
 }
@@ -247,7 +247,7 @@ static int ordered(void)
  * loop within a part loops over its own ranges; the outer run is unaffected. */
 typedef struct
 {
-    PfPool *pool;
+    SpPool *pool;
     int32_t inner[PARTS][8]; /* per outer part: the worker of each inner part */
     int32_t outer[PARTS];    /* per outer part: its worker */
     int64_t covered[PARTS];  /* per outer part: the items its inner loop covered */
@@ -279,10 +279,10 @@ static void outer_part(void *context, int32_t part, int32_t worker)
     Nested *n = context;
     n->outer[part] = worker;
     Inner in = {n, part};
-    pf_pool_run(n->pool, 8, inner_part, &in);
-    PfRanges r;
-    pf_pool_ranges(n->pool, &r, 1000 + part, NULL, NULL, 0);
-    pf_pool_for(n->pool, &r, inner_range, &in);
+    sp_pool_run(n->pool, 8, inner_part, &in);
+    SpRanges r;
+    sp_pool_ranges(n->pool, &r, 1000 + part, NULL, NULL, 0);
+    sp_pool_for(n->pool, &r, inner_range, &in);
 }
 
 static int nested(void)
@@ -290,23 +290,23 @@ static int nested(void)
     static Nested n;
     for (int32_t threads = 1; threads <= 8; ++threads)
     {
-        PfPool *pool;
-        CHECK(pf_pool_create(&pool, threads) == PF_OK);
-        pf_pool_set_grain(pool, 1);
+        SpPool *pool;
+        CHECK(sp_pool_create(&pool, threads) == SP_OK);
+        sp_pool_set_grain(pool, 1);
         for (int32_t run = 0; run < 20; ++run)
         {
             memset(&n, -1, sizeof(n));
             memset(n.covered, 0, sizeof(n.covered));
             n.pool = pool;
-            pf_pool_run(pool, PARTS, outer_part, &n);
+            sp_pool_run(pool, PARTS, outer_part, &n);
             for (int32_t k = 0; k < PARTS; ++k)
             {
-                CHECK(n.outer[k] >= 0 && n.outer[k] < pf_pool_workers(pool));
+                CHECK(n.outer[k] >= 0 && n.outer[k] < sp_pool_workers(pool));
                 CHECK(n.covered[k] == 1000 + k);
                 for (int32_t p = 0; p < 8; ++p) CHECK(n.inner[k][p] == n.outer[k]);
             }
         }
-        pf_pool_destroy(pool);
+        sp_pool_destroy(pool);
     }
     return 0;
 }
@@ -315,8 +315,8 @@ static int nested(void)
  * heavier than all the others leaves ranges empty, which run as such. */
 typedef struct
 {
-    int32_t calls[PF_POOL_MOST_PARTS];
-    int64_t items[PF_POOL_MOST_PARTS];
+    int32_t calls[SP_POOL_MOST_PARTS];
+    int64_t items[SP_POOL_MOST_PARTS];
 } Empty;
 
 static void empty_range(void *context, int64_t begin, int64_t end, int32_t part,
@@ -329,7 +329,7 @@ static void empty_range(void *context, int64_t begin, int64_t end, int32_t part,
 }
 
 /* The calls, the items and the empty ranges of a loop. */
-static void tally(const Empty *e, const PfRanges *r, int32_t *calls, int64_t *items,
+static void tally(const Empty *e, const SpRanges *r, int32_t *calls, int64_t *items,
                   int32_t *empty)
 {
     *calls = *empty = 0;
@@ -350,33 +350,33 @@ static int empty_ranges(void)
         start[i + 1] = start[i] + (i == 10 ? 1000000 : 1);
     for (int32_t threads = 1; threads <= 8; ++threads)
     {
-        PfPool *pool;
-        CHECK(pf_pool_create(&pool, threads) == PF_OK);
-        pf_pool_set_grain(pool, 1);
-        PfRanges r;
+        SpPool *pool;
+        CHECK(sp_pool_create(&pool, threads) == SP_OK);
+        sp_pool_set_grain(pool, 1);
+        SpRanges r;
         static Empty e;
         int32_t calls, empty;
         int64_t items;
         memset(&e, 0, sizeof(e));
-        pf_pool_ranges(pool, &r, 0, pf_pool_starts, start, 0);
+        sp_pool_ranges(pool, &r, 0, sp_pool_starts, start, 0);
         CHECK(r.parts == 1 && r.bound[0] == 0 && r.bound[1] == 0);
-        pf_pool_for(pool, &r, empty_range, &e);
+        sp_pool_for(pool, &r, empty_range, &e);
         tally(&e, &r, &calls, &items, &empty);
         CHECK(calls == 1 && items == 0 && empty == 1);
         memset(&e, 0, sizeof(e));
-        pf_pool_ranges(pool, &r, 64, pf_pool_starts, start, 0);
-        pf_pool_for(pool, &r, empty_range, &e);
+        sp_pool_ranges(pool, &r, 64, sp_pool_starts, start, 0);
+        sp_pool_for(pool, &r, empty_range, &e);
         tally(&e, &r, &calls, &items, &empty);
         CHECK(calls == r.parts && items == 64);
         for (int32_t k = 0; k < r.parts; ++k) CHECK(e.calls[k] == 1);
         if (pool) CHECK(r.parts == 4 * threads && empty > 0);
-        pf_pool_run(pool, 0, NULL, NULL); /* no parts: nothing runs */
-        pf_pool_destroy(pool);
+        sp_pool_run(pool, 0, NULL, NULL); /* no parts: nothing runs */
+        sp_pool_destroy(pool);
     }
     return 0;
 }
 
-/* pf_pool_copy and pf_pool_fill write what memcpy and a loop write. */
+/* sp_pool_copy and sp_pool_fill write what memcpy and a loop write. */
 static int helpers(void)
 {
     enum
@@ -389,22 +389,22 @@ static int helpers(void)
     for (int32_t k = 0; k < BYTES; ++k) from[k] = (unsigned char) (k * 131 + 7);
     for (int32_t threads = 1; threads <= 8; ++threads)
     {
-        PfPool *pool;
-        CHECK(pf_pool_create(&pool, threads) == PF_OK);
-        pf_pool_set_grain(pool, threads % 2 ? 1 : 1000);
+        SpPool *pool;
+        CHECK(sp_pool_create(&pool, threads) == SP_OK);
+        sp_pool_set_grain(pool, threads % 2 ? 1 : 1000);
         const size_t sizes[] = {0, 1, 4095, BYTES};
         for (int s = 0; s < 4; ++s)
         {
             memset(to, 0, BYTES);
-            pf_pool_copy(pool, to, from, sizes[s]);
+            sp_pool_copy(pool, to, from, sizes[s]);
             CHECK(memcmp(to, from, sizes[s]) == 0);
             if (sizes[s] < BYTES) CHECK(to[sizes[s]] == 0);
         }
         memset(fill, 0, BYTES);
-        pf_pool_fill(pool, fill, -1, BYTES / 4 - 1);
+        sp_pool_fill(pool, fill, -1, BYTES / 4 - 1);
         for (int32_t k = 0; k < BYTES / 4 - 1; ++k) CHECK(fill[k] == -1);
         CHECK(fill[BYTES / 4 - 1] == 0);
-        pf_pool_destroy(pool);
+        sp_pool_destroy(pool);
     }
     free(from);
     free(to);
@@ -433,7 +433,7 @@ static uint64_t sort_random(uint64_t *state)
     return *state >> 33;
 }
 
-/* pf_pool_sort gives the stable order, item for item, at 1 to 8 threads with loops
+/* sp_pool_sort gives the stable order, item for item, at 1 to 8 threads with loops
  * cut finely, coarsely and by default: items of 8, 12 and 16 bytes, the key at the
  * front or behind, keys of every byte, keys that share bytes, all equal keys, and
  * empty and short arrays. */
@@ -445,11 +445,11 @@ static int sorts(void)
     for (int threads = 1; threads <= 8; ++threads)
         for (int g = 0; g < 3; ++g)
         {
-            PfPool *pool;
-            CHECK(pf_pool_create(&pool, threads) == PF_OK);
+            SpPool *pool;
+            CHECK(sp_pool_create(&pool, threads) == SP_OK);
             const int64_t grains[] = {1, 64, 32768};
-            pf_pool_set_grain(pool, grains[g]);
-            CHECK(pf_pool_grain(pool) == (pool ? grains[g] : 32768));
+            sp_pool_set_grain(pool, grains[g]);
+            CHECK(sp_pool_grain(pool) == (pool ? grains[g] : 32768));
             for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); ++c)
                 for (size_t z = 0; z < 3; ++z)
                     for (int kind = 0; kind < 4; ++kind)
@@ -479,7 +479,7 @@ static int sorts(void)
                             memcpy(expected + (size_t) k * size,
                                    items + (size_t) ref[k].index * size, size);
                         const char *sorted =
-                            pf_pool_sort(pool, items, scratch, n, size, key);
+                            sp_pool_sort(pool, items, scratch, n, size, key);
                         CHECK(sorted == items || (n >= 2 && sorted == scratch));
                         CHECK(n == 0 ||
                               memcmp(sorted, expected, (size_t) n * size) == 0);
@@ -488,7 +488,7 @@ static int sorts(void)
                         free(expected);
                         free(ref);
                     }
-            pf_pool_destroy(pool);
+            sp_pool_destroy(pool);
         }
     return 0;
 }

@@ -15,17 +15,17 @@
  * applying the update walk the same pairs with the same arithmetic, so the count is
  * exact. The count also notes the entries each row gains, the pair's row and, off
  * the diagonal, its twin's, so that the update reserves the room of every row it
- * adds to once, before it writes (pf_matrix_reserve_lines): from the substitution's
+ * adds to once, before it writes (sp_matrix_reserve_lines): from the substitution's
  * own count when its precondition made one on Q as it is, from a count made first
  * otherwise. The pairs, their order and so the order of the entries in each row are
  * those of an update that reserves entry by entry. Composing several substitutions
- * (pf_ws_quad_compose) walks the same pairs once more with the same arithmetic, into
+ * (sp_ws_quad_compose) walks the same pairs once more with the same arithmetic, into
  * an overlay that holds the entries they change, so that a block of substitutions
  * is counted exactly before any is applied.
  *
  * R += r e' and h_R += e_0 r, with r column j of R: each row of R that holds x_j
  * combines with the row of the substitution, as the rows of A do, planned and then
- * written (pf_combination_plan, matrix.h). Fill in R is not counted (design §8). */
+ * written (sp_combination_plan, matrix.h). Fill in R is not counted (design §8). */
 
 #include "maintain.h"
 
@@ -36,12 +36,12 @@
  * composing, the overlay written instead of Q. */
 typedef struct
 {
-    const PfWorkspace *ws;
-    PfWorkspace *out;
+    const SpWorkspace *ws;
+    SpWorkspace *out;
     int32_t *map;
-    PfQuadScratch *scratch;
-    const PfSubstitution *u;
-    PfQuadOverlay *overlay;
+    SpQuadScratch *scratch;
+    const SpSubstitution *u;
+    SpQuadOverlay *overlay;
     bool gains;  /* counting, note the entries each row gains */
     bool failed; /* the overlay could not grow */
 } Walk;
@@ -49,21 +49,21 @@ typedef struct
 /* Prepares the scratch: qe[t], the entry of q in the column of e's entry t; eq, the
  * entries of e with a nonzero qe; only, the entries of q whose column e lacks; and,
  * noting gains, zero gains. One pass over q through the position map. */
-static PfStatus prepare(Walk *w)
+static SpStatus prepare(Walk *w)
 {
-    const PfSubstitution *u = w->u;
-    PfQuadScratch *q = w->scratch;
-    if (pf_dbl_reserve(&q->qe, u->ne) != PF_OK ||
-        pf_int_reserve(&q->eq, u->ne) != PF_OK ||
-        pf_int_reserve(&q->only, u->nq) != PF_OK)
-        return PF_NO_MEMORY;
+    const SpSubstitution *u = w->u;
+    SpQuadScratch *q = w->scratch;
+    if (sp_dbl_reserve(&q->qe, u->ne) != SP_OK ||
+        sp_int_reserve(&q->eq, u->ne) != SP_OK ||
+        sp_int_reserve(&q->only, u->nq) != SP_OK)
+        return SP_NO_MEMORY;
     if (w->gains)
     {
         q->grow.count = q->more.count = 0;
-        if (pf_int_reserve(&q->gain, u->ne + u->nq) != PF_OK ||
-            pf_int_reserve(&q->grow, u->ne + u->nq) != PF_OK ||
-            pf_int_reserve(&q->more, u->ne + u->nq) != PF_OK)
-            return PF_NO_MEMORY;
+        if (sp_int_reserve(&q->gain, u->ne + u->nq) != SP_OK ||
+            sp_int_reserve(&q->grow, u->ne + u->nq) != SP_OK ||
+            sp_int_reserve(&q->more, u->ne + u->nq) != SP_OK)
+            return SP_NO_MEMORY;
         memset(q->gain.data, 0, (size_t) (u->ne + u->nq) * sizeof(int32_t));
     }
     int32_t *map = w->map;
@@ -88,17 +88,17 @@ static PfStatus prepare(Walk *w)
         if (map[l] != -2) q->only.data[q->only.count++] = (int32_t) s;
         map[l] = -1;
     }
-    return PF_OK;
+    return SP_OK;
 }
 
 /* Marks that column k's entries of Q changed, and keeps its tag. */
-static void quad_changed(PfWorkspace *ws, int32_t k)
+static void quad_changed(SpWorkspace *ws, int32_t k)
 {
-    if (pf_matrix_len(&ws->Q, k) > 0)
-        ws->col_tag[k] |= PF_COL_IN_Q;
+    if (sp_matrix_len(&ws->Q, k) > 0)
+        ws->col_tag[k] |= SP_COL_IN_Q;
     else
-        ws->col_tag[k] &= (PfColTag) ~PF_COL_IN_Q;
-    pf_changes_emit(&ws->changes, PF_COL_LOCKS, k);
+        ws->col_tag[k] &= (SpColTag) ~SP_COL_IN_Q;
+    sp_changes_emit(&ws->changes, SP_COL_LOCKS, k);
 }
 
 /* ---- The overlay of a composition ---------------------------------------- */
@@ -110,7 +110,7 @@ static uint64_t hash_key(int64_t key)
 }
 
 /* The slot of `key`, or the free slot where it goes. */
-static int64_t slot_of(const PfQuadOverlay *o, int64_t key)
+static int64_t slot_of(const SpQuadOverlay *o, int64_t key)
 {
     const uint64_t mask = (uint64_t) o->capacity - 1;
     uint64_t s = hash_key(key) & mask;
@@ -120,10 +120,10 @@ static int64_t slot_of(const PfQuadOverlay *o, int64_t key)
 
 /* Room for one more entry, at most half the slots taken; false when memory runs
  * out, the overlay as it was. */
-static bool overlay_room(PfQuadOverlay *o)
+static bool overlay_room(SpQuadOverlay *o)
 {
     if (2 * (o->count + 1) <= o->capacity) return true;
-    PfQuadOverlay grown = *o;
+    SpQuadOverlay grown = *o;
     grown.capacity = o->capacity > 0 ? 2 * o->capacity : 1024;
     const size_t slots = (size_t) grown.capacity;
     grown.key = malloc(slots * sizeof(int64_t));
@@ -145,12 +145,12 @@ static bool overlay_room(PfQuadOverlay *o)
             grown.value[at] = o->value[s];
             grown.magnitude[at] = o->magnitude[s];
         }
-    pf_quad_overlay_free(o);
+    sp_quad_overlay_free(o);
     *o = grown;
     return true;
 }
 
-void pf_quad_overlay_free(PfQuadOverlay *o)
+void sp_quad_overlay_free(SpQuadOverlay *o)
 {
     free(o->key);
     free(o->value);
@@ -164,13 +164,13 @@ void pf_quad_overlay_free(PfQuadOverlay *o)
 static int32_t compose_pair(Walk *w, int32_t k, int32_t l, double t1, double t2,
                             double t3)
 {
-    PfQuadOverlay *o = w->overlay;
+    SpQuadOverlay *o = w->overlay;
     if (!overlay_room(o))
     {
         w->failed = true;
         return 0;
     }
-    const PfWorkspace *ws = w->ws;
+    const SpWorkspace *ws = w->ws;
     const int64_t key = k <= l ? (int64_t) k * ws->n + l : (int64_t) l * ws->n + k;
     const int64_t s = slot_of(o, key);
     if (o->key[s] < 0)
@@ -180,17 +180,17 @@ static int32_t compose_pair(Walk *w, int32_t k, int32_t l, double t1, double t2,
         o->key[s] = key;
         o->value[s] = entry;
         o->magnitude[s] = fabs(entry);
-        o->largest_read = pf_max(o->largest_read, fabs(entry));
+        o->largest_read = sp_max(o->largest_read, fabs(entry));
         ++o->count;
     }
     const double old = o->value[s];
-    PfAcc acc = pf_acc(old);
-    pf_acc_add(&acc, t1);
-    pf_acc_add(&acc, t2);
-    pf_acc_add(&acc, t3);
-    o->value[s] = pf_acc_value(&acc, &ws->nm);
+    SpAcc acc = sp_acc(old);
+    sp_acc_add(&acc, t1);
+    sp_acc_add(&acc, t2);
+    sp_acc_add(&acc, t3);
+    o->value[s] = sp_acc_value(&acc, &ws->nm);
     o->magnitude[s] += fabs(t1) + fabs(t2) + fabs(t3);
-    o->largest = pf_max(o->largest, o->magnitude[s]);
+    o->largest = sp_max(o->largest, o->magnitude[s]);
     return (o->value[s] != 0.0) - (old != 0.0);
 }
 
@@ -205,32 +205,32 @@ static int32_t pair(Walk *w, int32_t k, int32_t l, double t1, double t2, double 
 {
     if (t1 == 0.0 && t2 == 0.0 && t3 == 0.0) return 0;
     if (w->overlay) return compose_pair(w, k, l, t1, t2, t3);
-    const PfMatrix *Q = &w->ws->Q;
+    const SpMatrix *Q = &w->ws->Q;
     int32_t *map = w->map;
     const int32_t at = map[l];
     const double old = at >= 0 ? Q->val[Q->span[k].start + at] : 0.0;
-    PfAcc acc = pf_acc(old);
-    pf_acc_add(&acc, t1);
-    pf_acc_add(&acc, t2);
-    pf_acc_add(&acc, t3);
-    const double value = pf_acc_value(&acc, &w->ws->nm);
+    SpAcc acc = sp_acc(old);
+    sp_acc_add(&acc, t1);
+    sp_acc_add(&acc, t2);
+    sp_acc_add(&acc, t3);
+    const double value = sp_acc_value(&acc, &w->ws->nm);
     if (value == old) return 0;
     const int32_t fill = (value != 0.0) - (old != 0.0);
-    PfWorkspace *ws = w->out;
+    SpWorkspace *ws = w->out;
     if (!ws) return fill;
     if (value == 0.0)
     {
         map[Q->col[Q->span[k].end - 1]] = at;
         map[l] = -1;
-        pf_matrix_remove(&ws->Q, &ws->Q, k, Q->span[k].start + at);
+        sp_matrix_remove(&ws->Q, &ws->Q, k, Q->span[k].start + at);
     }
     else if (at >= 0)
-        pf_matrix_update(&ws->Q, &ws->Q, Q->span[k].start + at, value);
+        sp_matrix_update(&ws->Q, &ws->Q, Q->span[k].start + at, value);
     else
     {
         /* rows k and l reserved for what the count found they gain */
-        pf_matrix_append(&ws->Q, &ws->Q, k, l, value);
-        map[l] = (int32_t) (pf_matrix_len(Q, k) - 1);
+        sp_matrix_append(&ws->Q, &ws->Q, k, l, value);
+        map[l] = (int32_t) (sp_matrix_len(Q, k) - 1);
     }
     quad_changed(ws, k);
     if (l != k) quad_changed(ws, l);
@@ -252,8 +252,8 @@ static inline void gained(Walk *w, int32_t fill, int64_t a, int64_t b)
  * outside e. Gains are noted per entry of e, then per entry of q. */
 static int64_t walk_row(Walk *w, int64_t t)
 {
-    const PfSubstitution *u = w->u;
-    const PfQuadScratch *q = w->scratch;
+    const SpSubstitution *u = w->u;
+    const SpQuadScratch *q = w->scratch;
     const double *qe = q->qe.data;
     const int32_t k = u->col_e[t];
     const double ek = -u->a[t] / u->pivot, qk = qe[t];
@@ -291,8 +291,8 @@ static int64_t walk_row(Walk *w, int64_t t)
  * e's columns, then those of q's. */
 static void list_gains(Walk *w)
 {
-    const PfSubstitution *u = w->u;
-    PfQuadScratch *q = w->scratch;
+    const SpSubstitution *u = w->u;
+    SpQuadScratch *q = w->scratch;
     for (int64_t s = 0; s < u->ne + u->nq; ++s)
     {
         if (q->gain.data[s] == 0) continue;
@@ -305,157 +305,157 @@ static void list_gains(Walk *w)
 /* Walks the rows of supp(e). Counting, it stops once the change is sure to exceed
  * `budget`: each pair still to come removes at most one entry, one of the rows still
  * to come. Composing, it walks them all. */
-static PfStatus walk(Walk *w, int64_t budget, int64_t *fill)
+static SpStatus walk(Walk *w, int64_t budget, int64_t *fill)
 {
     *fill = 0;
-    if (prepare(w) != PF_OK) return PF_NO_MEMORY;
-    const PfSubstitution *u = w->u;
-    const PfMatrix *Q = &w->ws->Q;
+    if (prepare(w) != SP_OK) return SP_NO_MEMORY;
+    const SpSubstitution *u = w->u;
+    const SpMatrix *Q = &w->ws->Q;
     const bool counting = !w->out && !w->overlay;
     int64_t rest = 0;
     for (int64_t t = 0; counting && t < u->ne; ++t)
-        if (u->col_e[t] != u->j) rest += pf_matrix_len(Q, u->col_e[t]);
+        if (u->col_e[t] != u->j) rest += sp_matrix_len(Q, u->col_e[t]);
     for (int64_t t = 0; t < u->ne; ++t)
     {
         const int32_t k = u->col_e[t];
         if (k == u->j) continue;
-        rest -= pf_matrix_len(Q, k);
-        pf_matrix_scatter(Q, k, w->map);
+        rest -= sp_matrix_len(Q, k);
+        sp_matrix_scatter(Q, k, w->map);
         *fill += walk_row(w, t);
-        pf_matrix_gather(Q, k, w->map);
+        sp_matrix_gather(Q, k, w->map);
         if (counting && *fill - rest > budget)
         {
             *fill -= rest;
-            return w->failed ? PF_NO_MEMORY : PF_OK;
+            return w->failed ? SP_NO_MEMORY : SP_OK;
         }
     }
     if (w->gains) list_gains(w);
-    return w->failed ? PF_NO_MEMORY : PF_OK;
+    return w->failed ? SP_NO_MEMORY : SP_OK;
 }
 
-static bool updates_quad(const PfWorkspace *ws, const PfSubstitution *u)
+static bool updates_quad(const SpWorkspace *ws, const SpSubstitution *u)
 {
     return ws->Q.rows > 0 && (u->qjj != 0.0 || u->nq > 0);
 }
 
-int64_t pf_ws_quad_fill(PfWorkspace *ws, const PfSubstitution *u, int64_t budget)
+int64_t sp_ws_quad_fill(SpWorkspace *ws, const SpSubstitution *u, int64_t budget)
 {
     if (!updates_quad(ws, u)) return 0;
     Walk w = {ws, NULL, ws->scatter, &ws->quad, u, NULL, true, false};
     int64_t fill;
-    if (walk(&w, budget, &fill) == PF_OK) return fill;
-    ws->failed = PF_NO_MEMORY;
+    if (walk(&w, budget, &fill) == SP_OK) return fill;
+    ws->failed = SP_NO_MEMORY;
     return budget + 1;
 }
 
-PfStatus pf_quad_fill(const PfWorkspace *ws, int32_t *map, PfQuadScratch *scratch,
-                      const PfSubstitution *u, int64_t budget, int64_t *fill)
+SpStatus sp_quad_fill(const SpWorkspace *ws, int32_t *map, SpQuadScratch *scratch,
+                      const SpSubstitution *u, int64_t budget, int64_t *fill)
 {
     *fill = 0;
-    if (!updates_quad(ws, u)) return PF_OK;
+    if (!updates_quad(ws, u)) return SP_OK;
     Walk w = {ws, NULL, map, scratch, u, NULL, false, false};
     return walk(&w, budget, fill);
 }
 
-void pf_quad_scratch_free(PfQuadScratch *scratch)
+void sp_quad_scratch_free(SpQuadScratch *scratch)
 {
-    pf_dbl_free(&scratch->qe);
-    pf_int_free(&scratch->eq);
-    pf_int_free(&scratch->only);
-    pf_int_free(&scratch->gain);
-    pf_int_free(&scratch->grow);
-    pf_int_free(&scratch->more);
+    sp_dbl_free(&scratch->qe);
+    sp_int_free(&scratch->eq);
+    sp_int_free(&scratch->only);
+    sp_int_free(&scratch->gain);
+    sp_int_free(&scratch->grow);
+    sp_int_free(&scratch->more);
 }
 
-void pf_ws_update_quad(PfWorkspace *ws, const PfSubstitution *u, bool counted)
+void sp_ws_update_quad(SpWorkspace *ws, const SpSubstitution *u, bool counted)
 {
     if (!updates_quad(ws, u)) return;
     int64_t fill;
     if (!counted)
     {
         Walk count = {ws, NULL, ws->scatter, &ws->quad, u, NULL, true, false};
-        if (walk(&count, INT64_MAX, &fill) != PF_OK)
+        if (walk(&count, INT64_MAX, &fill) != SP_OK)
         {
-            ws->failed = PF_NO_MEMORY;
+            ws->failed = SP_NO_MEMORY;
             return;
         }
     }
-    const PfQuadScratch *q = &ws->quad;
-    if (pf_matrix_reserve_lines(&ws->Q, q->grow.count, q->grow.data, q->more.data) !=
-        PF_OK)
+    const SpQuadScratch *q = &ws->quad;
+    if (sp_matrix_reserve_lines(&ws->Q, q->grow.count, q->grow.data, q->more.data) !=
+        SP_OK)
     {
-        ws->failed = PF_NO_MEMORY;
+        ws->failed = SP_NO_MEMORY;
         return;
     }
     Walk w = {ws, ws, ws->scatter, &ws->quad, u, NULL, false, false};
-    if (walk(&w, 0, &fill) != PF_OK) ws->failed = PF_NO_MEMORY;
+    if (walk(&w, 0, &fill) != SP_OK) ws->failed = SP_NO_MEMORY;
 }
 
-int64_t pf_ws_quad_compose(PfWorkspace *ws, const PfSubstitution *u,
-                           PfQuadOverlay *overlay)
+int64_t sp_ws_quad_compose(SpWorkspace *ws, const SpSubstitution *u,
+                           SpQuadOverlay *overlay)
 {
     if (!updates_quad(ws, u)) return 0;
     Walk w = {ws, NULL, ws->scatter, &ws->quad, u, overlay, false, false};
     int64_t fill;
-    if (walk(&w, 0, &fill) == PF_OK) return fill;
-    ws->failed = PF_NO_MEMORY;
+    if (walk(&w, 0, &fill) == SP_OK) return fill;
+    ws->failed = SP_NO_MEMORY;
     return 0;
 }
 
 /* ---- The factor term ---------------------------------------------------- */
 
 /* Marks that column k's entries of R changed, and keeps its tag. */
-static void factor_changed(PfWorkspace *ws, int32_t k)
+static void factor_changed(SpWorkspace *ws, int32_t k)
 {
-    if (pf_matrix_len(&ws->RT, k) > 0)
-        ws->col_tag[k] |= PF_COL_IN_R;
+    if (sp_matrix_len(&ws->RT, k) > 0)
+        ws->col_tag[k] |= SP_COL_IN_R;
     else
-        ws->col_tag[k] &= (PfColTag) ~PF_COL_IN_R;
-    pf_changes_emit(&ws->changes, PF_COL_LOCKS, k);
+        ws->col_tag[k] &= (SpColTag) ~SP_COL_IN_R;
+    sp_changes_emit(&ws->changes, SP_COL_LOCKS, k);
 }
 
-void pf_ws_update_factor(PfWorkspace *ws, const PfSubstitution *u)
+void sp_ws_update_factor(SpWorkspace *ws, const SpSubstitution *u)
 {
     if (ws->R.rows == 0 || u->nr == 0) return;
     /* Row t of R += -(r_t / pivot) * the row of the substitution, x_j left out. */
-    PfCombinationPlan *plan = &ws->factor_plan;
-    const PfSource source = {u->col_e, u->a, u->ne, u->j, -1};
-    pf_combination_begin(plan, &source, ws->scatter);
+    SpCombinationPlan *plan = &ws->factor_plan;
+    const SpSource source = {u->col_e, u->a, u->ne, u->j, -1};
+    sp_combination_begin(plan, &source, ws->scatter);
     bool ok = true;
     for (int64_t p = 0; p < u->nr && ok; ++p)
     {
         int64_t fill;
-        ok = pf_combination_plan(plan, &ws->R, &ws->RT, u->row_r[p],
+        ok = sp_combination_plan(plan, &ws->R, &ws->RT, u->row_r[p],
                                  -u->r[p] / u->pivot, -1, &ws->nm, NULL,
-                                 &fill) == PF_OK;
+                                 &fill) == SP_OK;
     }
-    pf_combination_end(plan);
-    if (!ok || pf_combination_reserve(&ws->RT, plan) != PF_OK)
+    sp_combination_end(plan);
+    if (!ok || sp_combination_reserve(&ws->RT, plan) != SP_OK)
     {
-        ws->failed = PF_NO_MEMORY;
+        ws->failed = SP_NO_MEMORY;
         return;
     }
     const double e0 = u->rhs / u->pivot;
     for (int64_t p = 0; p < u->nr; ++p)
     {
-        const PfPlannedRow row = plan->rows[p];
-        if (pf_combination_write(&ws->R, &ws->RT, plan, p, ws->scatter) != PF_OK)
+        const SpPlannedRow row = plan->rows[p];
+        if (sp_combination_write(&ws->R, &ws->RT, plan, p, ws->scatter) != SP_OK)
         {
-            ws->failed = PF_NO_MEMORY;
+            ws->failed = SP_NO_MEMORY;
             return;
         }
-        const PfEdit *edit = plan->edits + row.first;
+        const SpEdit *edit = plan->edits + row.first;
         for (int64_t e = 0; e < row.count; ++e) factor_changed(ws, edit[e].col);
         const int32_t t = u->row_r[p];
-        if (e0 != 0.0) ws->h_R[t] = pf_combine(ws->h_R[t], u->r[p], e0, &ws->nm);
+        if (e0 != 0.0) ws->h_R[t] = sp_combine(ws->h_R[t], u->r[p], e0, &ws->nm);
     }
 }
 
-void pf_ws_fold_factor(PfWorkspace *ws, int32_t j, double value)
+void sp_ws_fold_factor(SpWorkspace *ws, int32_t j, double value)
 {
     if (ws->R.rows == 0 || value == 0.0) return;
-    const int32_t *rows = pf_matrix_cols(&ws->RT, j);
-    const double *r = pf_matrix_vals(&ws->RT, j);
-    for (int64_t p = 0; p < pf_matrix_len(&ws->RT, j); ++p)
-        ws->h_R[rows[p]] = pf_combine(ws->h_R[rows[p]], value, r[p], &ws->nm);
+    const int32_t *rows = sp_matrix_cols(&ws->RT, j);
+    const double *r = sp_matrix_vals(&ws->RT, j);
+    for (int64_t p = 0; p < sp_matrix_len(&ws->RT, j); ++p)
+        ws->h_R[rows[p]] = sp_combine(ws->h_R[rows[p]], value, r[p], &ws->nm);
 }

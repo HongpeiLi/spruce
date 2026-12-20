@@ -5,8 +5,8 @@
 
 /* A minimal test harness: CHECK fails the current test, RUN reports and counts. */
 
-#ifndef PF_TEST_H
-#define PF_TEST_H
+#ifndef SP_TEST_H
+#define SP_TEST_H
 
 #include <stdio.h>
 

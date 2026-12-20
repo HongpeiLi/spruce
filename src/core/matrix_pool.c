@@ -18,19 +18,19 @@
 
 /* The parts a loop that counts per line may cut its items into: one per worker, and
  * no more than such counts, parts times lines, can be had for twice the work. */
-static int32_t count_parts(const PfPool *pool, int64_t work, int64_t lines)
+static int32_t count_parts(const SpPool *pool, int64_t work, int64_t lines)
 {
-    const int64_t workers = pf_pool_workers(pool);
+    const int64_t workers = sp_pool_workers(pool);
     const int64_t parts = lines > 0 ? 2 * work / lines : workers;
     return (int32_t) (parts < 1 ? 1 : parts > workers ? workers : parts);
 }
 
 typedef struct
 {
-    PfMatrix *A;
+    SpMatrix *A;
     const int64_t *start;
     bool counted, filled;
-    int64_t room[PF_POOL_MOST_PARTS]; /* per part: its room, then where it starts */
+    int64_t room[SP_POOL_MOST_PARTS]; /* per part: its room, then where it starts */
 } LayOut;
 
 static void lay_out_room(void *context, int64_t begin, int64_t end, int32_t part,
@@ -49,7 +49,7 @@ static void lay_out_spans(void *context, int64_t begin, int64_t end, int32_t par
 {
     (void) worker;
     LayOut *lay = context;
-    PfSpan *span = lay->A->span;
+    SpSpan *span = lay->A->span;
     int64_t at = lay->room[part];
     for (int64_t i = begin; i < end; ++i)
     {
@@ -64,36 +64,36 @@ static void lay_out_spans(void *context, int64_t begin, int64_t end, int32_t par
 /* lay_out in parts: the room of each part, then its spans from where the parts
  * before it end. With `filled`, each row ends at its length, the entries to be
  * placed by the caller. */
-static PfStatus lay_out_on(PfMatrix *A, int32_t rows, int32_t cols,
+static SpStatus lay_out_on(SpMatrix *A, int32_t rows, int32_t cols,
                            const int64_t *start, bool counted, bool filled,
-                           PfPool *pool)
+                           SpPool *pool)
 {
     memset(A, 0, sizeof(*A));
     A->rows = rows;
     A->cols = cols;
-    A->span = allocate(rows, sizeof(PfSpan));
-    if (!A->span) return PF_NO_MEMORY;
-    PfRanges ranges;
-    pf_pool_ranges(pool, &ranges, rows, NULL, NULL, 0);
+    A->span = allocate(rows, sizeof(SpSpan));
+    if (!A->span) return SP_NO_MEMORY;
+    SpRanges ranges;
+    sp_pool_ranges(pool, &ranges, rows, NULL, NULL, 0);
     LayOut lay = {.A = A, .start = start, .counted = counted, .filled = filled};
-    pf_pool_for(pool, &ranges, lay_out_room, &lay);
-    const int64_t room = pf_pool_offsets(lay.room, ranges.parts);
-    if (allocate_storage(A, room) != PF_OK)
+    sp_pool_for(pool, &ranges, lay_out_room, &lay);
+    const int64_t room = sp_pool_offsets(lay.room, ranges.parts);
+    if (allocate_storage(A, room) != SP_OK)
     {
-        pf_matrix_destroy(A);
-        return PF_NO_MEMORY;
+        sp_matrix_destroy(A);
+        return SP_NO_MEMORY;
     }
-    pf_pool_for(pool, &ranges, lay_out_spans, &lay);
+    sp_pool_for(pool, &ranges, lay_out_spans, &lay);
     A->used = A->held = room;
-    return PF_OK;
+    return SP_OK;
 }
 
 /* ---- The build on a pool ---- */
 
 typedef struct
 {
-    PfMatrix *A, *T;
-    const PfCsr *csr;
+    SpMatrix *A, *T;
+    const SpCsr *csr;
     int32_t parts;
     /* [parts * cols]: per part, its entries in each column, then the place of its
      * first entry in the column's line of T, which grows as the part places */
@@ -106,7 +106,7 @@ static void build_count(void *context, int64_t begin, int64_t end, int32_t part,
 {
     (void) worker;
     const Build *b = context;
-    const PfCsr *csr = b->csr;
+    const SpCsr *csr = b->csr;
     int32_t *count = b->next + (int64_t) part * csr->cols;
     memset(count, 0, (size_t) csr->cols * sizeof(int32_t));
     for (int64_t k = csr->row_start[begin]; k < csr->row_start[end]; ++k)
@@ -141,8 +141,8 @@ static void build_place(void *context, int64_t begin, int64_t end, int32_t part,
 {
     (void) worker;
     const Build *b = context;
-    PfMatrix *A = b->A, *T = b->T;
-    const PfCsr *csr = b->csr;
+    SpMatrix *A = b->A, *T = b->T;
+    const SpCsr *csr = b->csr;
     int32_t *next = b->next + (int64_t) part * csr->cols;
     for (int64_t i = begin; i < end; ++i)
     {
@@ -164,45 +164,45 @@ static void build_place(void *context, int64_t begin, int64_t end, int32_t part,
     }
 }
 
-/* pf_matrix_build on a pool. A line of T lists its rows in increasing order, as
+/* sp_matrix_build on a pool. A line of T lists its rows in increasing order, as
  * when the rows are placed in order, and the twin of an entry of T is the entry's
  * offset in its row, which the sequential pass of link_twins counts out of rows in
  * increasing column order: the same storage. */
-PfStatus pf_matrix_build_on(PfMatrix *A, PfMatrix *T, const PfCsr *csr, PfPool *pool)
+SpStatus sp_matrix_build_on(SpMatrix *A, SpMatrix *T, const SpCsr *csr, SpPool *pool)
 {
     memset(A, 0, sizeof(*A));
     memset(T, 0, sizeof(*T));
-    PfRanges rows, lines;
-    pf_pool_ranges(pool, &rows, csr->rows, pf_pool_starts, csr->row_start,
+    SpRanges rows, lines;
+    sp_pool_ranges(pool, &rows, csr->rows, sp_pool_starts, csr->row_start,
                    count_parts(pool, csr->nnz + csr->rows, csr->cols));
-    pf_pool_ranges(pool, &lines, csr->cols, NULL, NULL, 0);
+    sp_pool_ranges(pool, &lines, csr->cols, NULL, NULL, 0);
     Build b = {A,
                T,
                csr,
                rows.parts,
                allocate((int64_t) rows.parts * csr->cols, sizeof(int32_t)),
                allocate((int64_t) csr->cols + 1, sizeof(int64_t))};
-    PfStatus status = b.next && b.length ? PF_OK : PF_NO_MEMORY;
-    if (status == PF_OK)
+    SpStatus status = b.next && b.length ? SP_OK : SP_NO_MEMORY;
+    if (status == SP_OK)
     {
-        pf_pool_for(pool, &rows, build_count, &b);
-        pf_pool_for(pool, &lines, build_scan, &b);
+        sp_pool_for(pool, &rows, build_count, &b);
+        sp_pool_for(pool, &lines, build_scan, &b);
         status =
             lay_out_on(A, csr->rows, csr->cols, csr->row_start, false, true, pool);
     }
-    if (status == PF_OK)
+    if (status == SP_OK)
         status = lay_out_on(T, csr->cols, csr->rows, b.length, true, true, pool);
-    if (status == PF_OK)
+    if (status == SP_OK)
     {
-        pf_pool_for(pool, &rows, build_place, &b);
+        sp_pool_for(pool, &rows, build_place, &b);
         A->nnz = T->nnz = csr->nnz;
     }
     free(b.next);
     free(b.length);
-    if (status != PF_OK)
+    if (status != SP_OK)
     {
-        pf_matrix_destroy(A);
-        pf_matrix_destroy(T);
+        sp_matrix_destroy(A);
+        sp_matrix_destroy(T);
     }
     return status;
 }
@@ -211,7 +211,7 @@ PfStatus pf_matrix_build_on(PfMatrix *A, PfMatrix *T, const PfCsr *csr, PfPool *
 
 typedef struct
 {
-    PfMatrix *Q;
+    SpMatrix *Q;
     int32_t n;
     const int64_t *row_start;
     const int32_t *col;
@@ -222,7 +222,7 @@ typedef struct
      * that column, which grows as the part places */
     int32_t *next;
     int64_t *length;                    /* [n + 1]: length[i + 1], row i's entries */
-    int64_t strict[PF_POOL_MOST_PARTS]; /* per part: its entries off the diagonal */
+    int64_t strict[SP_POOL_MOST_PARTS]; /* per part: its entries off the diagonal */
 } Upper;
 
 static void upper_strict(void *context, int64_t begin, int64_t end, int32_t part,
@@ -276,13 +276,13 @@ static void upper_place(void *context, int64_t begin, int64_t end, int32_t part,
 {
     (void) worker;
     const Upper *u = context;
-    PfMatrix *Q = u->Q;
+    SpMatrix *Q = u->Q;
     int32_t *next = u->next ? u->next + (int64_t) part * u->n : NULL;
     for (int64_t i = begin; i < end; ++i)
     {
         const int64_t from = u->row_start[i];
         const int64_t length = u->row_start[i + 1] - from;
-        const PfSpan row = Q->span[i];
+        const SpSpan row = Q->span[i];
         const int64_t lower = row.end - row.start - length;
         for (int64_t k = 0; k < length; ++k)
         {
@@ -303,38 +303,38 @@ static void upper_place(void *context, int64_t begin, int64_t end, int32_t part,
     }
 }
 
-/* pf_matrix_from_upper on a pool: the rows taken in order put the entries (i, r),
+/* sp_matrix_from_upper on a pool: the rows taken in order put the entries (i, r),
  * r < i, into row i in the order of r, before its upper triangle, which the counts
  * per part give each part its places for. The counts are made only when the upper
  * triangle holds an entry off the diagonal. */
-PfStatus pf_matrix_from_upper_on(PfMatrix *Q, int32_t n, const int64_t *row_start,
-                                 const int32_t *col, const double *val, PfPool *pool)
+SpStatus sp_matrix_from_upper_on(SpMatrix *Q, int32_t n, const int64_t *row_start,
+                                 const int32_t *col, const double *val, SpPool *pool)
 {
     memset(Q, 0, sizeof(*Q));
     Upper *u = calloc(1, sizeof(Upper));
-    if (!u) return PF_NO_MEMORY;
+    if (!u) return SP_NO_MEMORY;
     *u = (Upper){.Q = Q, .n = n, .row_start = row_start, .col = col, .val = val};
-    PfRanges rows, lines;
-    pf_pool_ranges(pool, &rows, n, pf_pool_starts, row_start, 0);
-    pf_pool_for(pool, &rows, upper_strict, u);
-    const int64_t strict = pf_pool_offsets(u->strict, rows.parts);
+    SpRanges rows, lines;
+    sp_pool_ranges(pool, &rows, n, sp_pool_starts, row_start, 0);
+    sp_pool_for(pool, &rows, upper_strict, u);
+    const int64_t strict = sp_pool_offsets(u->strict, rows.parts);
     if (strict > 0)
-        pf_pool_ranges(pool, &rows, n, pf_pool_starts, row_start,
+        sp_pool_ranges(pool, &rows, n, sp_pool_starts, row_start,
                        count_parts(pool, row_start[n] + n, n));
-    pf_pool_ranges(pool, &lines, n, NULL, NULL, 0);
+    sp_pool_ranges(pool, &lines, n, NULL, NULL, 0);
     u->parts = rows.parts;
     u->length = allocate((int64_t) n + 1, sizeof(int64_t));
     if (strict > 0) u->next = allocate((int64_t) rows.parts * n, sizeof(int32_t));
-    PfStatus status = u->length && (strict == 0 || u->next) ? PF_OK : PF_NO_MEMORY;
-    if (status == PF_OK)
+    SpStatus status = u->length && (strict == 0 || u->next) ? SP_OK : SP_NO_MEMORY;
+    if (status == SP_OK)
     {
-        if (strict > 0) pf_pool_for(pool, &rows, upper_count, u);
-        pf_pool_for(pool, &lines, upper_scan, u);
+        if (strict > 0) sp_pool_for(pool, &rows, upper_count, u);
+        sp_pool_for(pool, &lines, upper_scan, u);
         status = lay_out_on(Q, n, n, u->length, true, true, pool);
     }
-    if (status == PF_OK)
+    if (status == SP_OK)
     {
-        pf_pool_for(pool, &rows, upper_place, u);
+        sp_pool_for(pool, &rows, upper_place, u);
         Q->nnz = row_start[n] + strict;
     }
     free(u->next);
@@ -362,7 +362,7 @@ static int64_t clamped_starts(const void *data, int64_t i)
 
 typedef struct
 {
-    PfCsr *out;
+    SpCsr *out;
     int32_t *key;       /* keyed: the input row of each output row */
     double *offset_out; /* keyed: its offset */
     int32_t cols;
@@ -372,12 +372,12 @@ typedef struct
     const double *offset; /* keyed: per input row; NULL copies every row */
     /* per part: its rows that may be kept (all without keys), then where its first
      * goes; the rows and entries it kept; its longest row; how it went */
-    int64_t first[PF_POOL_MOST_PARTS], kept[PF_POOL_MOST_PARTS];
-    int64_t entries[PF_POOL_MOST_PARTS], longest[PF_POOL_MOST_PARTS];
-    PfStatus status[PF_POOL_MOST_PARTS];
+    int64_t first[SP_POOL_MOST_PARTS], kept[SP_POOL_MOST_PARTS];
+    int64_t entries[SP_POOL_MOST_PARTS], longest[SP_POOL_MOST_PARTS];
+    SpStatus status[SP_POOL_MOST_PARTS];
 } Copy;
 
-/* A part's row starts and offsets validated, as pf_csr_copy and pf_csr_copy_keyed
+/* A part's row starts and offsets validated, as sp_csr_copy and sp_csr_copy_keyed
  * validate them, and its rows that may be kept counted. */
 static void copy_measure(void *context, int64_t begin, int64_t end, int32_t part,
                          int32_t worker)
@@ -385,13 +385,13 @@ static void copy_measure(void *context, int64_t begin, int64_t end, int32_t part
     (void) worker;
     Copy *c = context;
     int64_t kept = 0, longest = 0;
-    PfStatus status = PF_OK;
+    SpStatus status = SP_OK;
     for (int64_t i = begin; i < end; ++i)
     {
         const int64_t length = c->row_start[i + 1] - c->row_start[i];
         if (length < 0 || (c->offset && !isfinite(c->offset[i])))
         {
-            status = PF_INVALID;
+            status = SP_INVALID;
             break;
         }
         if (c->offset && length == 0 && zero_offset(c->offset[i])) continue;
@@ -405,18 +405,18 @@ static void copy_measure(void *context, int64_t begin, int64_t end, int32_t part
 
 /* A part's rows copied from where its input entries start, and, with keys, from
  * where its first row goes; a row of explicit zeros whose offset is +0 is dropped
- * once copied, as pf_csr_copy_keyed drops it. */
+ * once copied, as sp_csr_copy_keyed drops it. */
 static void copy_rows(void *context, int64_t begin, int64_t end, int32_t part,
                       int32_t worker)
 {
     (void) worker;
     Copy *c = context;
-    PfCsr *out = c->out;
+    SpCsr *out = c->out;
     int32_t *tmp_col = allocate(c->longest[part], sizeof(int32_t));
     double *tmp_val = allocate(c->longest[part], sizeof(double));
     int64_t at = c->row_start[begin], t = c->first[part];
-    PfStatus status = tmp_col && tmp_val ? PF_OK : PF_NO_MEMORY;
-    for (int64_t i = begin; status == PF_OK && i < end; ++i)
+    SpStatus status = tmp_col && tmp_val ? SP_OK : SP_NO_MEMORY;
+    for (int64_t i = begin; status == SP_OK && i < end; ++i)
     {
         const int64_t p = c->row_start[i];
         const int64_t length =
@@ -424,7 +424,7 @@ static void copy_rows(void *context, int64_t begin, int64_t end, int32_t part,
                      out->col + at, out->val + at, tmp_col, tmp_val);
         if (length < 0)
         {
-            status = PF_INVALID;
+            status = SP_INVALID;
             break;
         }
         if (c->offset)
@@ -445,9 +445,9 @@ static void copy_rows(void *context, int64_t begin, int64_t end, int32_t part,
 
 /* The parts' rows and entries moved down, in the order of the parts, to follow each
  * other: needed when a part dropped explicit zeros or rows. */
-static void copy_close_up(Copy *c, const PfRanges *ranges)
+static void copy_close_up(Copy *c, const SpRanges *ranges)
 {
-    PfCsr *out = c->out;
+    SpCsr *out = c->out;
     int64_t at = 0, t = 0; /* the entries and rows placed */
     for (int32_t k = 0; k < ranges->parts; ++k)
     {
@@ -477,25 +477,25 @@ static void copy_close_up(Copy *c, const PfRanges *ranges)
 }
 
 /* The first failure in the order of the parts. */
-static PfStatus copy_status(const Copy *c, int32_t parts)
+static SpStatus copy_status(const Copy *c, int32_t parts)
 {
     for (int32_t k = 0; k < parts; ++k)
-        if (c->status[k] != PF_OK) return c->status[k];
-    return PF_OK;
+        if (c->status[k] != SP_OK) return c->status[k];
+    return SP_OK;
 }
 
-/* pf_csr_copy (offset NULL) and pf_csr_copy_keyed on a pool: the row starts and
+/* sp_csr_copy (offset NULL) and sp_csr_copy_keyed on a pool: the row starts and
  * offsets validated in parts, which count the rows they may keep; then each part
  * copies its rows from where its input entries start, its output rows from where
  * the rows the parts before it may keep end, and the parts close up in order. */
-PfStatus pf_csr_copy_on(PfCsr *out, int32_t **key, double **offset_out, int32_t rows,
+SpStatus sp_csr_copy_on(SpCsr *out, int32_t **key, double **offset_out, int32_t rows,
                         int32_t cols, const int64_t *row_start, const int32_t *col,
-                        const double *val, const double *offset, PfPool *pool)
+                        const double *val, const double *offset, SpPool *pool)
 {
     memset(out, 0, sizeof(*out));
     const int64_t entries = row_start[rows];
     Copy *c = calloc(1, sizeof(Copy));
-    if (!c) return PF_NO_MEMORY;
+    if (!c) return SP_NO_MEMORY;
     *c = (Copy){.out = out,
                 .cols = cols,
                 .row_start = row_start,
@@ -503,32 +503,32 @@ PfStatus pf_csr_copy_on(PfCsr *out, int32_t **key, double **offset_out, int32_t 
                 .val = val,
                 .offset = offset};
     const Starts starts = {row_start, entries < 0 ? 0 : entries};
-    PfRanges ranges;
-    pf_pool_ranges(pool, &ranges, rows, clamped_starts, &starts, 0);
-    pf_pool_for(pool, &ranges, copy_measure, c);
-    PfStatus status = copy_status(c, ranges.parts);
-    const int64_t kept = pf_pool_offsets(c->first, ranges.parts);
-    if (status == PF_OK)
+    SpRanges ranges;
+    sp_pool_ranges(pool, &ranges, rows, clamped_starts, &starts, 0);
+    sp_pool_for(pool, &ranges, copy_measure, c);
+    SpStatus status = copy_status(c, ranges.parts);
+    const int64_t kept = sp_pool_offsets(c->first, ranges.parts);
+    if (status == SP_OK)
     {
         status = allocate_csr(out, (int32_t) kept, cols, entries);
         if (offset)
         {
             *key = c->key = allocate(kept, sizeof(int32_t));
             *offset_out = c->offset_out = allocate(kept, sizeof(double));
-            if (!c->key || !c->offset_out) status = PF_NO_MEMORY;
+            if (!c->key || !c->offset_out) status = SP_NO_MEMORY;
         }
     }
-    if (status == PF_OK)
+    if (status == SP_OK)
     {
         out->row_start[0] = 0;
-        pf_pool_for(pool, &ranges, copy_rows, c);
+        sp_pool_for(pool, &ranges, copy_rows, c);
         status = copy_status(c, ranges.parts);
     }
-    if (status == PF_OK) copy_close_up(c, &ranges);
+    if (status == SP_OK) copy_close_up(c, &ranges);
     free(c);
-    if (status != PF_OK)
+    if (status != SP_OK)
     {
-        pf_csr_destroy(out);
+        sp_csr_destroy(out);
         if (offset)
         {
             free(*key);
@@ -544,21 +544,21 @@ PfStatus pf_csr_copy_on(PfCsr *out, int32_t **key, double **offset_out, int32_t 
 
 typedef struct
 {
-    const PfMatrix *A, *T;
+    const SpMatrix *A, *T;
     const int32_t *row_of, *key;
     int32_t count, rows;
     const int32_t *col_map;
     int32_t cols;
     bool upper;
-    PfCsr *out;
+    SpCsr *out;
     int64_t *ends;     /* [count]: the length of output row t, then where it ends */
     int32_t *unsorted; /* [count]: per part, its unsorted rows from its first on */
     /* per part: its entries, then where its first row starts (and sum[parts]
      * where the last ends); where its rows end once copied; its unsorted rows, the
      * longest and the work of sorting them */
-    int64_t sum[PF_POOL_MOST_PARTS + 1], end[PF_POOL_MOST_PARTS];
-    int64_t n_unsorted[PF_POOL_MOST_PARTS], longest[PF_POOL_MOST_PARTS],
-        work[PF_POOL_MOST_PARTS];
+    int64_t sum[SP_POOL_MOST_PARTS + 1], end[SP_POOL_MOST_PARTS];
+    int64_t n_unsorted[SP_POOL_MOST_PARTS], longest[SP_POOL_MOST_PARTS],
+        work[SP_POOL_MOST_PARTS];
 } Emit;
 
 /* The output row of t. */
@@ -577,7 +577,7 @@ static void emit_lengths(void *context, int64_t begin, int64_t end, int32_t part
     int64_t sum = 0;
     for (int64_t t = begin; t < end; ++t)
     {
-        const PfSpan span = e->A->span[e->row_of[t]];
+        const SpSpan span = e->A->span[e->row_of[t]];
         int64_t length = span.end - span.start;
         if (e->upper)
         {
@@ -638,7 +638,7 @@ static void emit_copy(void *context, int64_t begin, int64_t end, int32_t part,
 
 /* The entries of the parts moved down to follow each other, in the order of the
  * parts, when a row lost entries. */
-static void emit_close_up(Emit *e, const PfRanges *ranges)
+static void emit_close_up(Emit *e, const SpRanges *ranges)
 {
     int64_t at = 0;
     for (int32_t k = 0; k < ranges->parts; ++k)
@@ -690,7 +690,7 @@ typedef struct
     int32_t n_unsorted;
     int64_t longest;
     int64_t *length; /* [n_unsorted + 1]: the entries of the unsorted rows before */
-    PfStatus status[PF_POOL_MOST_PARTS];
+    SpStatus status[SP_POOL_MOST_PARTS];
 } Sort;
 
 static void sort_part(void *context, int64_t begin, int64_t end, int32_t part,
@@ -701,8 +701,8 @@ static void sort_part(void *context, int64_t begin, int64_t end, int32_t part,
     const Emit *e = s->e;
     int32_t *tmp_col = allocate(s->longest, sizeof(int32_t));
     double *tmp_val = allocate(s->longest, sizeof(double));
-    s->status[part] = tmp_col && tmp_val ? PF_OK : PF_NO_MEMORY;
-    for (int64_t u = begin; s->status[part] == PF_OK && u < end; ++u)
+    s->status[part] = tmp_col && tmp_val ? SP_OK : SP_NO_MEMORY;
+    for (int64_t u = begin; s->status[part] == SP_OK && u < end; ++u)
     {
         const int32_t r = emit_row(e, e->unsorted[u]);
         const int64_t first = e->out->row_start[r];
@@ -714,17 +714,17 @@ static void sort_part(void *context, int64_t begin, int64_t end, int32_t part,
 }
 
 /* sort_rows on a pool: the rows sorted in parts of about equal entries. */
-static PfStatus sort_on(const Emit *e, int32_t n_unsorted, int64_t longest,
-                        PfPool *pool)
+static SpStatus sort_on(const Emit *e, int32_t n_unsorted, int64_t longest,
+                        SpPool *pool)
 {
     Sort *s = calloc(1, sizeof(Sort));
-    if (!s) return PF_NO_MEMORY;
+    if (!s) return SP_NO_MEMORY;
     s->e = e;
     s->n_unsorted = n_unsorted;
     s->longest = longest;
     s->length = allocate((int64_t) n_unsorted + 1, sizeof(int64_t));
-    PfStatus status = s->length ? PF_OK : PF_NO_MEMORY;
-    if (status == PF_OK)
+    SpStatus status = s->length ? SP_OK : SP_NO_MEMORY;
+    if (status == SP_OK)
     {
         s->length[0] = 0;
         for (int32_t u = 0; u < n_unsorted; ++u)
@@ -733,10 +733,10 @@ static PfStatus sort_on(const Emit *e, int32_t n_unsorted, int64_t longest,
             s->length[u + 1] =
                 s->length[u] + e->out->row_start[r + 1] - e->out->row_start[r];
         }
-        PfRanges ranges;
-        pf_pool_ranges(pool, &ranges, n_unsorted, pf_pool_starts, s->length, 0);
-        pf_pool_for(pool, &ranges, sort_part, s);
-        for (int32_t k = 0; k < ranges.parts && status == PF_OK; ++k)
+        SpRanges ranges;
+        sp_pool_ranges(pool, &ranges, n_unsorted, sp_pool_starts, s->length, 0);
+        sp_pool_for(pool, &ranges, sort_part, s);
+        for (int32_t k = 0; k < ranges.parts && status == SP_OK; ++k)
             status = s->status[k];
     }
     free(s->length);
@@ -756,7 +756,7 @@ typedef struct
     /* [parts * n_unsorted]: per part of the columns, its entries of each slot,
      * then where it writes the next */
     int64_t *next;
-    int64_t sum[PF_POOL_MOST_PARTS];
+    int64_t sum[SP_POOL_MOST_PARTS];
 } Sweep;
 
 static void sweep_lines(void *context, int64_t begin, int64_t end, int32_t part,
@@ -794,7 +794,7 @@ static void sweep_weigh(void *context, int64_t begin, int64_t end, int32_t part,
     for (int64_t c = begin; c < end; ++c)
     {
         const int32_t j = s->line[c];
-        sum += j < 0 ? 0 : pf_matrix_len(s->e->T, j);
+        sum += j < 0 ? 0 : sp_matrix_len(s->e->T, j);
     }
     s->sum[part] = sum;
 }
@@ -809,7 +809,7 @@ static void sweep_prefix(void *context, int64_t begin, int64_t end, int32_t part
     {
         const int32_t j = s->line[c];
         s->weight[c] = at;
-        at += j < 0 ? 0 : pf_matrix_len(s->e->T, j);
+        at += j < 0 ? 0 : sp_matrix_len(s->e->T, j);
     }
     if (end == s->e->cols) s->weight[end] = at;
 }
@@ -820,7 +820,7 @@ static void sweep_part(Sweep *s, int64_t begin, int64_t end, int32_t part,
                        bool write)
 {
     const Emit *e = s->e;
-    const PfMatrix *T = e->T;
+    const SpMatrix *T = e->T;
     int64_t *next = s->next + (int64_t) part * s->n_unsorted;
     if (!write) memset(next, 0, (size_t) s->n_unsorted * sizeof(int64_t));
     for (int64_t c = begin; c < end; ++c)
@@ -882,41 +882,41 @@ static void sweep_scan(void *context, int64_t begin, int64_t end, int32_t part,
  * each of which counts what it writes to each unsorted row; the counts, put
  * together in the order of the parts, tell each part where it writes, so that each
  * row meets its entries in increasing column, as in one sweep. */
-static PfStatus sweep_on(const Emit *e, int32_t n_unsorted, PfPool *pool)
+static SpStatus sweep_on(const Emit *e, int32_t n_unsorted, SpPool *pool)
 {
     Sweep *s = calloc(1, sizeof(Sweep));
-    if (!s) return PF_NO_MEMORY;
+    if (!s) return SP_NO_MEMORY;
     *s = (Sweep){.e = e, .n_unsorted = n_unsorted};
     s->slot = allocate(e->A->rows, sizeof(int32_t));
     s->line = allocate(e->cols, sizeof(int32_t));
     s->least = allocate(n_unsorted, sizeof(int32_t));
     s->weight = allocate((int64_t) e->cols + 1, sizeof(int64_t));
-    PfStatus status =
-        s->slot && s->line && s->least && s->weight ? PF_OK : PF_NO_MEMORY;
-    PfRanges lines, cols, slots, parts;
-    if (status == PF_OK)
+    SpStatus status =
+        s->slot && s->line && s->least && s->weight ? SP_OK : SP_NO_MEMORY;
+    SpRanges lines, cols, slots, parts;
+    if (status == SP_OK)
     {
-        pf_pool_fill(pool, s->slot, -1, e->A->rows);
-        pf_pool_fill(pool, s->line, -1, e->cols);
-        pf_pool_ranges(pool, &lines, e->T->rows, NULL, NULL, 0);
-        pf_pool_for(pool, &lines, sweep_lines, s);
-        pf_pool_ranges(pool, &slots, n_unsorted, NULL, NULL, 0);
-        pf_pool_for(pool, &slots, sweep_slots, s);
-        pf_pool_ranges(pool, &cols, e->cols, NULL, NULL, 0);
-        pf_pool_for(pool, &cols, sweep_weigh, s);
-        pf_pool_offsets(s->sum, cols.parts);
-        pf_pool_for(pool, &cols, sweep_prefix, s);
-        pf_pool_ranges(pool, &parts, e->cols, pf_pool_starts, s->weight,
+        sp_pool_fill(pool, s->slot, -1, e->A->rows);
+        sp_pool_fill(pool, s->line, -1, e->cols);
+        sp_pool_ranges(pool, &lines, e->T->rows, NULL, NULL, 0);
+        sp_pool_for(pool, &lines, sweep_lines, s);
+        sp_pool_ranges(pool, &slots, n_unsorted, NULL, NULL, 0);
+        sp_pool_for(pool, &slots, sweep_slots, s);
+        sp_pool_ranges(pool, &cols, e->cols, NULL, NULL, 0);
+        sp_pool_for(pool, &cols, sweep_weigh, s);
+        sp_pool_offsets(s->sum, cols.parts);
+        sp_pool_for(pool, &cols, sweep_prefix, s);
+        sp_pool_ranges(pool, &parts, e->cols, sp_pool_starts, s->weight,
                        count_parts(pool, e->T->nnz + e->cols, n_unsorted));
         s->parts = parts.parts;
         s->next = allocate((int64_t) parts.parts * n_unsorted, sizeof(int64_t));
-        if (!s->next) status = PF_NO_MEMORY;
+        if (!s->next) status = SP_NO_MEMORY;
     }
-    if (status == PF_OK)
+    if (status == SP_OK)
     {
-        pf_pool_for(pool, &parts, sweep_count, s);
-        pf_pool_for(pool, &slots, sweep_scan, s);
-        pf_pool_for(pool, &parts, sweep_write, s);
+        sp_pool_for(pool, &parts, sweep_count, s);
+        sp_pool_for(pool, &slots, sweep_scan, s);
+        sp_pool_for(pool, &parts, sweep_write, s);
     }
     free(s->slot);
     free(s->line);
@@ -932,19 +932,19 @@ static PfStatus sweep_on(const Emit *e, int32_t n_unsorted, PfPool *pool)
  * list their unsorted rows, which, put together in the order of the parts, are the
  * rows the copy in order lists. Those are sorted in parts, or swept in parts, by
  * the same choice. */
-PfStatus pf_matrix_rows_to_csr_on(const PfMatrix *A, const PfMatrix *T,
+SpStatus sp_matrix_rows_to_csr_on(const SpMatrix *A, const SpMatrix *T,
                                   const int32_t *row_of, const int32_t *key,
                                   int32_t count, int32_t rows,
                                   const int32_t *col_map, int32_t cols, bool upper,
-                                  PfCsr *out, PfPool *pool)
+                                  SpCsr *out, SpPool *pool)
 {
-    PfStatus status = allocate_csr(out, rows, cols, A->nnz);
-    if (status != PF_OK) return status;
+    SpStatus status = allocate_csr(out, rows, cols, A->nnz);
+    if (status != SP_OK) return status;
     Emit *e = calloc(1, sizeof(Emit));
     if (!e)
     {
-        pf_csr_destroy(out);
-        return PF_NO_MEMORY;
+        sp_csr_destroy(out);
+        return SP_NO_MEMORY;
     }
     *e = (Emit){.A = A,
                 .T = T,
@@ -958,21 +958,21 @@ PfStatus pf_matrix_rows_to_csr_on(const PfMatrix *A, const PfMatrix *T,
                 .out = out};
     e->ends = key ? allocate(count, sizeof(int64_t)) : out->row_start + 1;
     e->unsorted = allocate(count, sizeof(int32_t));
-    if (!e->ends || !e->unsorted) status = PF_NO_MEMORY;
+    if (!e->ends || !e->unsorted) status = SP_NO_MEMORY;
     int64_t work = 0, longest = 0;
     int32_t n_unsorted = 0;
-    if (status == PF_OK)
+    if (status == SP_OK)
     {
         out->row_start[0] = 0;
-        PfRanges ranges;
-        pf_pool_ranges(pool, &ranges, count, NULL, NULL, 0);
-        pf_pool_for(pool, &ranges, emit_lengths, e);
-        pf_pool_offsets(e->sum, ranges.parts);
-        pf_pool_for(pool, &ranges, emit_ends, e);
-        pf_pool_ranges(pool, &ranges, count, emit_weight, e, 0);
+        SpRanges ranges;
+        sp_pool_ranges(pool, &ranges, count, NULL, NULL, 0);
+        sp_pool_for(pool, &ranges, emit_lengths, e);
+        sp_pool_offsets(e->sum, ranges.parts);
+        sp_pool_for(pool, &ranges, emit_ends, e);
+        sp_pool_ranges(pool, &ranges, count, emit_weight, e, 0);
         for (int32_t k = 0; k <= ranges.parts; ++k)
             e->sum[k] = ranges.bound[k] > 0 ? e->ends[ranges.bound[k] - 1] : 0;
-        pf_pool_for(pool, &ranges, emit_copy, e);
+        sp_pool_for(pool, &ranges, emit_copy, e);
         bool short_rows = false;
         for (int32_t k = 0; k < ranges.parts; ++k)
             short_rows = short_rows || e->end[k] != e->sum[k + 1];
@@ -988,17 +988,17 @@ PfStatus pf_matrix_rows_to_csr_on(const PfMatrix *A, const PfMatrix *T,
         }
         if (key)
         {
-            pf_pool_ranges(pool, &ranges, rows, NULL, NULL, 0);
-            pf_pool_for(pool, &ranges, emit_spread, e);
+            sp_pool_ranges(pool, &ranges, rows, NULL, NULL, 0);
+            sp_pool_for(pool, &ranges, emit_spread, e);
         }
     }
     const int64_t sweep = T->nnz + T->rows + A->rows + cols;
-    if (status == PF_OK && n_unsorted > 0)
+    if (status == SP_OK && n_unsorted > 0)
         status = work > sweep ? sweep_on(e, n_unsorted, pool)
                               : sort_on(e, n_unsorted, longest, pool);
     if (key) free(e->ends);
     free(e->unsorted);
     free(e);
-    if (status != PF_OK) pf_csr_destroy(out);
+    if (status != SP_OK) sp_csr_destroy(out);
     return status;
 }

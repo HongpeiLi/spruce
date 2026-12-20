@@ -14,15 +14,15 @@
  * about a thousand puts such a pair across a boundary, and a rule then runs up to
  * six times slower in that process alone, on the same instructions.
  *
- * pf_on_stack runs its work with the stack a little below a 16 KB boundary, which
+ * sp_on_stack runs its work with the stack a little below a 16 KB boundary, which
  * is also one of 4 KB pages and of 64 KB pages: the frames of the work meet no page
  * boundary in their first 4 KB, nor in their first 16 KB under pages of 16 KB or
  * more, whoever called. The entry points of the library and the pool's workers run
  * their work through it. */
 
-#ifndef PF_STACK_H
-#define PF_STACK_H
+#ifndef SP_STACK_H
+#define SP_STACK_H
 
-void pf_on_stack(void (*work)(void *context), void *context);
+void sp_on_stack(void (*work)(void *context), void *context);
 
 #endif

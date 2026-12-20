@@ -16,27 +16,27 @@
  * A record keeps a copy of a line its primitive removes or rewrites: no later record
  * could share it. */
 
-#ifndef PF_TAPE_H
-#define PF_TAPE_H
+#ifndef SP_TAPE_H
+#define SP_TAPE_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
 typedef enum
 {
-    PF_REC_FIX = 0,
-    PF_REC_FIX_AT_INFINITY,
-    PF_REC_BOUND,
-    PF_REC_SIDE,
-    PF_REC_DROP_ROW,
-    PF_REC_SUBSTITUTE,
-    PF_REC_MERGE,
-    PF_REC_ADD_ROWS,
-    PF_REC_RESTRICT_CONE,
-    PF_REC_SPLIT_CONE,
-    PF_REC_PROJECT,
-    PF_RECORD_KINDS
-} PfRecordKind;
+    SP_REC_FIX = 0,
+    SP_REC_FIX_AT_INFINITY,
+    SP_REC_BOUND,
+    SP_REC_SIDE,
+    SP_REC_DROP_ROW,
+    SP_REC_SUBSTITUTE,
+    SP_REC_MERGE,
+    SP_REC_ADD_ROWS,
+    SP_REC_RESTRICT_CONE,
+    SP_REC_SPLIT_CONE,
+    SP_REC_PROJECT,
+    SP_RECORD_KINDS
+} SpRecordKind;
 
 typedef struct
 {
@@ -46,11 +46,11 @@ typedef struct
     int32_t count;  /* numbered from 0, as records hold them in idx */
     int64_t start_capacity;
     int64_t size, entry_capacity;
-} PfSnapshots;
+} SpSnapshots;
 
-struct PfSnapshotCache;
+struct SpSnapshotCache;
 
-typedef struct PfTape
+typedef struct SpTape
 {
     uint8_t *kind;  /* [count] */
     int64_t *start; /* [count + 1] */
@@ -58,21 +58,21 @@ typedef struct PfTape
     double *val;    /* [size] */
     int64_t count, kind_capacity;
     int64_t size, entry_capacity;
-    PfSnapshots snapshots;
+    SpSnapshots snapshots;
     /* While the workspace that writes the tape presolves: the current snapshot of
      * each row, made on first use (snapshot.c). */
-    struct PfSnapshotCache *cache;
+    struct SpSnapshotCache *cache;
     bool open, failed;
-} PfTape;
+} SpTape;
 
 typedef struct
 {
-    PfRecordKind kind;
+    SpRecordKind kind;
     const int32_t *idx;
     const double *val;
     int64_t len;
-    const PfSnapshots *snapshots; /* those of the tape, which the record refers to */
-} PfRecord;
+    const SpSnapshots *snapshots; /* those of the tape, which the record refers to */
+} SpRecord;
 
 /* The entries of a row. */
 typedef struct
@@ -80,37 +80,37 @@ typedef struct
     const int32_t *idx;
     const double *val;
     int64_t len;
-} PfLine;
+} SpLine;
 
-void pf_tape_begin(PfTape *tape, PfRecordKind kind);
-void pf_tape_push(PfTape *tape, int32_t idx, double val);
-void pf_tape_end(PfTape *tape);
+void sp_tape_begin(SpTape *tape, SpRecordKind kind);
+void sp_tape_push(SpTape *tape, int32_t idx, double val);
+void sp_tape_end(SpTape *tape);
 
 /* Appends a snapshot of the line with entries (idx[k], val[k]), k < len, and
  * returns its number; -1 when memory runs out, which fails the tape. A record may
  * be open meanwhile: snapshots have entries of their own. */
-int32_t pf_tape_snapshot(PfTape *tape, int64_t len, const int32_t *idx,
+int32_t sp_tape_snapshot(SpTape *tape, int64_t len, const int32_t *idx,
                          const double *val);
 
-static inline PfRecord pf_tape_record(const PfTape *tape, int64_t r)
+static inline SpRecord sp_tape_record(const SpTape *tape, int64_t r)
 {
     const int64_t first = tape->start[r];
-    PfRecord record = {(PfRecordKind) tape->kind[r], tape->idx + first,
+    SpRecord record = {(SpRecordKind) tape->kind[r], tape->idx + first,
                        tape->val + first, tape->start[r + 1] - first,
                        &tape->snapshots};
     return record;
 }
 
 /* Snapshot s, which the record refers to. */
-static inline PfLine pf_record_line(const PfRecord *record, int32_t s)
+static inline SpLine sp_record_line(const SpRecord *record, int32_t s)
 {
-    const PfSnapshots *snapshots = record->snapshots;
+    const SpSnapshots *snapshots = record->snapshots;
     const int64_t first = snapshots->start[s];
-    PfLine line = {snapshots->idx + first, snapshots->val + first,
+    SpLine line = {snapshots->idx + first, snapshots->val + first,
                    snapshots->start[s + 1] - first};
     return line;
 }
 
-void pf_tape_free(PfTape *tape);
+void sp_tape_free(SpTape *tape);
 
 #endif

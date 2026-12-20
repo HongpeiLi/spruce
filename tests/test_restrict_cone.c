@@ -30,7 +30,7 @@ typedef struct
     int32_t dim, order;
     double alpha;
     double sigma[10], x[10], S[10], y;
-    PfFaceKind face;
+    SpFaceKind face;
     bool affine; /* σ is a sum of unit vectors in K*: STRUCTURAL applies */
 } FaceCase;
 
@@ -44,7 +44,7 @@ static const FaceCase faces[] = {
      {0, 0, 0},
      {2, 1, -1},
      3,
-     PF_FACE_COLLAPSE,
+     SP_FACE_COLLAPSE,
      true},
     {"rsoc collapse",
      SPRUCE_RSOC,
@@ -55,7 +55,7 @@ static const FaceCase faces[] = {
      {0},
      {1, 2, 0.5, -0.5},
      2,
-     PF_FACE_COLLAPSE,
+     SP_FACE_COLLAPSE,
      true},
     {"rsoc u",
      SPRUCE_RSOC,
@@ -66,7 +66,7 @@ static const FaceCase faces[] = {
      {0},
      {1, 2, 0.5, 0},
      2,
-     PF_FACE_RSOC_U,
+     SP_FACE_RSOC_U,
      true},
     {"rsoc u, v > 0",
      SPRUCE_RSOC,
@@ -77,7 +77,7 @@ static const FaceCase faces[] = {
      {0, 1.5, 0, 0},
      {1, 0, 0, 0},
      2,
-     PF_FACE_RSOC_U,
+     SP_FACE_RSOC_U,
      true},
     {"rsoc v",
      SPRUCE_RSOC,
@@ -88,7 +88,7 @@ static const FaceCase faces[] = {
      {0},
      {2, 1, 0.5, 0.5},
      2,
-     PF_FACE_RSOC_V,
+     SP_FACE_RSOC_V,
      true},
     {"psd collapse",
      SPRUCE_PSD,
@@ -99,7 +99,7 @@ static const FaceCase faces[] = {
      {0},
      {2, 0.5 * R2, 1.5, 0.3 * R2, -0.2 * R2, 1},
      3,
-     PF_FACE_COLLAPSE,
+     SP_FACE_COLLAPSE,
      true},
     {"psd one zero diagonal",
      SPRUCE_PSD,
@@ -110,7 +110,7 @@ static const FaceCase faces[] = {
      {1, 0, 0, R2, 0, 1},
      {2, R2, 1, -2 * R2, -R2, 2},
      2,
-     PF_FACE_PSD,
+     SP_FACE_PSD,
      true},
     {"psd two zero diagonals",
      SPRUCE_PSD,
@@ -121,7 +121,7 @@ static const FaceCase faces[] = {
      {0, 0, 1.5, 0, 0, 0},
      {1, 0, 0, 0.5 * R2, 0, 1},
      2,
-     PF_FACE_PSD,
+     SP_FACE_PSD,
      true},
     {"exp collapse",
      SPRUCE_EXP,
@@ -132,7 +132,7 @@ static const FaceCase faces[] = {
      {0},
      {-1, 0.5, 2},
      2,
-     PF_FACE_COLLAPSE,
+     SP_FACE_COLLAPSE,
      false},
     {"exp y",
      SPRUCE_EXP,
@@ -143,7 +143,7 @@ static const FaceCase faces[] = {
      {0},
      {-1, 0.5, 2},
      2,
-     PF_FACE_EXP_Y,
+     SP_FACE_EXP_Y,
      true},
     {"exp yz",
      SPRUCE_EXP,
@@ -154,7 +154,7 @@ static const FaceCase faces[] = {
      {-1, 0, 0},
      {0, 1, 2},
      2,
-     PF_FACE_EXP_YZ,
+     SP_FACE_EXP_YZ,
      true},
     {"exp z",
      SPRUCE_EXP,
@@ -165,7 +165,7 @@ static const FaceCase faces[] = {
      {-1, 0, 0},
      {0, 1, 2},
      2,
-     PF_FACE_EXP_YZ,
+     SP_FACE_EXP_YZ,
      true},
     {"pow collapse",
      SPRUCE_POW,
@@ -176,7 +176,7 @@ static const FaceCase faces[] = {
      {0},
      {1, 1, 0.3},
      2,
-     PF_FACE_COLLAPSE,
+     SP_FACE_COLLAPSE,
      true},
     {"pow x",
      SPRUCE_POW,
@@ -187,7 +187,7 @@ static const FaceCase faces[] = {
      {0},
      {1, 1, 0.3},
      2,
-     PF_FACE_POW_X,
+     SP_FACE_POW_X,
      true},
     {"pow y",
      SPRUCE_POW,
@@ -198,7 +198,7 @@ static const FaceCase faces[] = {
      {1.5, 0, 0},
      {0, 1, 0},
      2,
-     PF_FACE_POW_Y,
+     SP_FACE_POW_Y,
      true},
 };
 
@@ -307,29 +307,29 @@ static int32_t face_affine_model(Conic *t, const FaceCase *c, SpruceRecovery kin
 
 /* The face's record declares what it supports: a collapse every recovery exactly,
  * a proper face standard multipliers only through the repair. */
-static bool declares(const Fixture *f, PfFaceKind face)
+static bool declares(const Fixture *f, SpFaceKind face)
 {
-    const PfRecord record = pf_tape_record(&f->tape, f->tape.count - 1);
-    const unsigned have = pf_record_capabilities(&record);
-    if (face == PF_FACE_COLLAPSE)
-        return have == (PF_CAN_PRIMAL | PF_CAN_DUAL | PF_CAN_FARKAS | PF_CAN_RAY);
-    return have == (PF_CAN_PRIMAL | PF_CAN_RAY | PF_CAN_FACE_DUAL | PF_CAN_REPAIR);
+    const SpRecord record = sp_tape_record(&f->tape, f->tape.count - 1);
+    const unsigned have = sp_record_capabilities(&record);
+    if (face == SP_FACE_COLLAPSE)
+        return have == (SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY);
+    return have == (SP_CAN_PRIMAL | SP_CAN_RAY | SP_CAN_FACE_DUAL | SP_CAN_REPAIR);
 }
 
 /* What the face leaves of the cone: the coordinates its roles keep. */
 static int32_t kept_coordinates(const FaceCase *c)
 {
-    const PfConeShape shape = {c->type, c->dim, c->order, c->alpha};
+    const SpConeShape shape = {c->type, c->dim, c->order, c->alpha};
     int32_t index[16], ints[64];
     double doubles[64];
-    const PfSlice sigma = {c->dim, NULL, c->sigma};
-    const PfFace face =
-        pf_geometry_face(&shape, sigma, 1.0, index, (PfGeometryWork){ints, doubles});
+    const SpSlice sigma = {c->dim, NULL, c->sigma};
+    const SpFace face =
+        sp_geometry_face(&shape, sigma, 1.0, index, (SpGeometryWork){ints, doubles});
     uint8_t role[16];
     for (int32_t s = 0; s < c->dim; ++s)
-        role[s] = (uint8_t) pf_geometry_role(&shape, &face, index, s);
+        role[s] = (uint8_t) sp_geometry_role(&shape, &face, index, s);
     int32_t order;
-    return pf_settle_roles(&shape, role, &order);
+    return sp_settle_roles(&shape, role, &order);
 }
 
 /* One face, direct: `move` puts the multiplier of the proof row at 0 in the reduced
@@ -341,8 +341,8 @@ static int face_direct(const FaceCase *c, SpruceRecovery kind, bool move,
     Point planted;
     face_direct_model(&f.t, c, kind, &planted);
     CHECK(fixture_open(&f) == 0);
-    const PfConeProof proof = {PF_RESTRICT_EXPOSED, 0, PF_UPPER, 0, NULL};
-    CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
+    const SpConeProof proof = {SP_RESTRICT_EXPOSED, 0, SP_UPPER, 0, NULL};
+    CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_OK && sp_ws_check(f.ws));
     CHECK(declares(&f, c->face));
     const int32_t kept = kept_coordinates(c);
     CHECK(kept == 0 ? !f.ws->cones.cone[0].live : f.ws->cones.cone[0].dim == kept);
@@ -352,7 +352,7 @@ static int face_direct(const FaceCase *c, SpruceRecovery kind, bool move,
     {
         /* the repair puts the multiplier back, but on a proper face with face
          * normals; and only as far as needed */
-        const bool skipped = normals && c->face != PF_FACE_COLLAPSE;
+        const bool skipped = normals && c->face != SP_FACE_COLLAPSE;
         CHECK(skipped ? f.out.y[0] == 0.0 : f.out.y[0] > 0.0);
         CHECK(f.out.y[0] <= c->y * (1.0 + 1e-6) + 1e-9);
     }
@@ -370,9 +370,9 @@ static int face_affine(const FaceCase *c, SpruceRecovery kind)
     /* the zero coordinates, named by their slots, have no row of G (design §6.1) */
     CHECK(f.ws->G.rows == c->dim - zero);
     for (int32_t t = 0; t < zero; ++t)
-        CHECK(pf_cone_row_at(&f.ws->cones, 0, rows[t], NULL) < 0);
-    const PfConeProof proof = {PF_RESTRICT_STRUCTURAL, -1, PF_LOWER, zero, rows};
-    CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
+        CHECK(sp_cone_row_at(&f.ws->cones, 0, rows[t], NULL) < 0);
+    const SpConeProof proof = {SP_RESTRICT_STRUCTURAL, -1, SP_LOWER, zero, rows};
+    CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_OK && sp_ws_check(f.ws));
     CHECK(declares(&f, c->face));
     CHECK(round_trip(&f, kind, &planted, -1, false) == 0);
     CHECK(!f.failed);
@@ -423,23 +423,23 @@ static int repair_fails(void)
     const int32_t index[] = {0, 1, 2, 3};
     conic_direct(&f.t, 1, &cone, index);
     CHECK(fixture_open(&f) == 0);
-    const PfConeProof proof = {PF_RESTRICT_EXPOSED, 0, PF_UPPER, 0, NULL};
-    CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
+    const SpConeProof proof = {SP_RESTRICT_EXPOSED, 0, SP_UPPER, 0, NULL};
+    CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_OK && sp_ws_check(f.ws));
     /* the reduced problem: v >= 0, v = 1, the empty row 0 <= 0 */
     CHECK(f.ws->live_cols == 1 && f.ws->col_lo[1] == 0.0 &&
           !f.ws->cones.cone[0].live);
     Reduced r;
-    CHECK(reduced_open(&f, &r) == PF_OK);
+    CHECK(reduced_open(&f, &r) == SP_OK);
     Point in;
     memset(&in, 0, sizeof(in));
     in.x[0] = 1.0;
     CHECK(point_passes(&r.view, SPRUCE_PRIMAL_DUAL, &in, &f.reduced));
-    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, false) == PF_OK && f.failed);
-    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, true) == PF_OK && !f.failed);
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, false) == SP_OK && f.failed);
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, true) == SP_OK && !f.failed);
     CHECK(f.out.x[1] == 1.0 && f.out.x[2] == 0.0 && f.out.y[0] == 0.0);
     CHECK(f.original.primal_residual <= C_TOL && f.original.dual_residual <= C_TOL);
     CHECK(f.original.dual_cone_residual > 1e-3); /* the face's normal, by design */
-    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL, &in, false) == PF_OK && !f.failed);
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL, &in, false) == SP_OK && !f.failed);
     reduced_close(&r);
     fixture_close(&f);
     return 0;
@@ -458,17 +458,17 @@ static int psd_repair_fails(void)
     const int32_t index[] = {0, 1, 2};
     conic_direct(&f.t, 1, &cone, index);
     CHECK(fixture_open(&f) == 0);
-    const PfConeProof proof = {PF_RESTRICT_EXPOSED, 0, PF_UPPER, 0, NULL};
-    CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
+    const SpConeProof proof = {SP_RESTRICT_EXPOSED, 0, SP_UPPER, 0, NULL};
+    CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_OK && sp_ws_check(f.ws));
     CHECK(!f.ws->cones.cone[0].live && f.ws->col_lo[0] == 0.0);
     Reduced r;
-    CHECK(reduced_open(&f, &r) == PF_OK);
+    CHECK(reduced_open(&f, &r) == SP_OK);
     Point in;
     memset(&in, 0, sizeof(in));
     in.x[0] = 1.0; /* X00 = 1 through the row X00 = 1, whose y is 0: S_00 = 0 */
     CHECK(point_passes(&r.view, SPRUCE_PRIMAL_DUAL, &in, &f.reduced));
-    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, false) == PF_OK && f.failed);
-    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, true) == PF_OK && !f.failed);
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, false) == SP_OK && f.failed);
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, true) == SP_OK && !f.failed);
     reduced_close(&r);
     fixture_close(&f);
     return 0;
@@ -487,7 +487,7 @@ typedef struct
     double alpha;
     int32_t rows;
     double sigma[3][6], y[3], x[6], S[6];
-    PfFaceKind face;
+    SpFaceKind face;
     int32_t kept;
 } RowsCase;
 
@@ -502,7 +502,7 @@ static const RowsCase rows_cases[] = {
      {3, 2, 1},
      {0},
      {2, 0.5 * R2, 1.5, 0.3 * R2, -0.2 * R2, 1},
-     PF_FACE_COLLAPSE,
+     SP_FACE_COLLAPSE,
      0},
     {"psd two diagonals",
      SPRUCE_PSD,
@@ -514,7 +514,7 @@ static const RowsCase rows_cases[] = {
      {2, 1},
      {0, 0, 1.5, 0, 0, 0},
      {1, 0, 0, 0.5 * R2, 0, 1},
-     PF_FACE_PSD,
+     SP_FACE_PSD,
      0},
     {"rsoc u and v",
      SPRUCE_RSOC,
@@ -526,7 +526,7 @@ static const RowsCase rows_cases[] = {
      {2, 1},
      {0},
      {1, 2, 0.5, -0.5},
-     PF_FACE_COLLAPSE,
+     SP_FACE_COLLAPSE,
      0},
     {"exp y and z",
      SPRUCE_EXP,
@@ -538,7 +538,7 @@ static const RowsCase rows_cases[] = {
      {2, 1},
      {-1, 0, 0},
      {0, 1, 2},
-     PF_FACE_EXP_YZ,
+     SP_FACE_EXP_YZ,
      0},
     {"pow x and y",
      SPRUCE_POW,
@@ -550,7 +550,7 @@ static const RowsCase rows_cases[] = {
      {1, 1},
      {0},
      {1, 1, 0.3},
-     PF_FACE_COLLAPSE,
+     SP_FACE_COLLAPSE,
      0},
 };
 
@@ -611,10 +611,10 @@ static int rows_case(const RowsCase *c, SpruceRecovery kind, bool move)
     rows_model(&f.t, c, kind, &planted);
     CHECK(fixture_open(&f) == 0);
     int32_t entries[3];
-    for (int32_t r = 0; r < c->rows; ++r) entries[r] = pf_exposed_entry(r, PF_UPPER);
-    const PfConeProof proof = {PF_RESTRICT_EXPOSED, -1, PF_UPPER, c->rows, entries};
-    CHECK(pf_exposed_face(f.ws, 0, &proof) == c->face);
-    CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
+    for (int32_t r = 0; r < c->rows; ++r) entries[r] = sp_exposed_entry(r, SP_UPPER);
+    const SpConeProof proof = {SP_RESTRICT_EXPOSED, -1, SP_UPPER, c->rows, entries};
+    CHECK(sp_exposed_face(f.ws, 0, &proof) == c->face);
+    CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_OK && sp_ws_check(f.ws));
     CHECK(declares(&f, c->face));
     CHECK(c->kept == 0 ? !f.ws->cones.cone[0].live
                        : f.ws->cones.cone[0].dim == c->kept);
@@ -655,11 +655,11 @@ static int rows_together(void)
     const int32_t *lists[] = {twice, off, lower};
     for (int32_t t = 0; t < 3; ++t)
     {
-        const PfConeProof proof = {PF_RESTRICT_EXPOSED, -1, PF_UPPER, 2, lists[t]};
-        CHECK(pf_exposed_face(f.ws, 0, &proof) == PF_FACE_NONE);
-        CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_REJECTED);
+        const SpConeProof proof = {SP_RESTRICT_EXPOSED, -1, SP_UPPER, 2, lists[t]};
+        CHECK(sp_exposed_face(f.ws, 0, &proof) == SP_FACE_NONE);
+        CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_REJECTED);
         CHECK(f.tape.count == 0 && f.ws->cones.cone[0].dim == 6 &&
-              pf_ws_check(f.ws));
+              sp_ws_check(f.ws));
     }
     fixture_close(&f);
     return 0;
@@ -696,12 +696,12 @@ static int exposed_rejects(void)
         conic_direct(&f.t, 2, cones, index);
         CHECK(fixture_open(&f) == 0);
         const int32_t k = t == 4 ? 1 : 0;
-        const PfConeProof proof = {PF_RESTRICT_EXPOSED, 0, PF_UPPER, 0, NULL};
-        CHECK(pf_restrict_cone(f.ws, k, &proof) == PF_REJECTED);
+        const SpConeProof proof = {SP_RESTRICT_EXPOSED, 0, SP_UPPER, 0, NULL};
+        CHECK(sp_restrict_cone(f.ws, k, &proof) == SP_REJECTED);
         CHECK(f.tape.count == 0 && f.ws->cones.cone[k].dim == 3 &&
-              pf_ws_check(f.ws));
-        const PfConeProof lower = {PF_RESTRICT_EXPOSED, 0, PF_LOWER, 0, NULL};
-        CHECK(pf_restrict_cone(f.ws, k, &lower) == PF_REJECTED);
+              sp_ws_check(f.ws));
+        const SpConeProof lower = {SP_RESTRICT_EXPOSED, 0, SP_LOWER, 0, NULL};
+        CHECK(sp_restrict_cone(f.ws, k, &lower) == SP_REJECTED);
         fixture_close(&f);
     }
     return 0;
@@ -720,11 +720,11 @@ static int two_cones(void)
     const int32_t index[] = {0, 1, 2, 3, 4, 5};
     conic_direct(&f.t, 2, cones, index);
     CHECK(fixture_open(&f) == 0);
-    const PfConeProof proof = {PF_RESTRICT_EXPOSED, 0, PF_LOWER, 0, NULL};
-    CHECK(pf_restrict_cone(f.ws, 1, &proof) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_row_len(f.ws, 0) == 1 && f.ws->live_cols == 3);
-    CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
-    CHECK(pf_ws_row_len(f.ws, 0) == 0 && f.ws->live_cols == 0 &&
+    const SpConeProof proof = {SP_RESTRICT_EXPOSED, 0, SP_LOWER, 0, NULL};
+    CHECK(sp_restrict_cone(f.ws, 1, &proof) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_row_len(f.ws, 0) == 1 && f.ws->live_cols == 3);
+    CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_OK && sp_ws_check(f.ws));
+    CHECK(sp_ws_row_len(f.ws, 0) == 0 && f.ws->live_cols == 0 &&
           f.ws->cones.live == 0);
     fixture_close(&f);
     return 0;
@@ -803,15 +803,15 @@ static int section_case(const SectionCase *c, bool affine, SpruceRecovery kind)
     }
     conic_plant_costs(&f.t, &p);
     CHECK(fixture_open(&f) == 0);
-    const PfConeProof proof = {PF_RESTRICT_SECTION, affine ? c->slot : 0, PF_LOWER,
+    const SpConeProof proof = {SP_RESTRICT_SECTION, affine ? c->slot : 0, SP_LOWER,
                                0, NULL};
-    CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
+    CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_OK && sp_ws_check(f.ws));
     CHECK(c->kept == 0 ? !f.ws->cones.cone[0].live
                        : f.ws->cones.cone[0].dim == c->kept);
-    if (!affine) CHECK(!pf_ws_row_live(f.ws, 0) && !pf_ws_col_live(f.ws, c->slot));
-    const PfRecord record = pf_tape_record(&f.tape, 0);
-    CHECK(pf_record_capabilities(&record) ==
-          (PF_CAN_PRIMAL | PF_CAN_DUAL | PF_CAN_FARKAS | PF_CAN_RAY));
+    if (!affine) CHECK(!sp_ws_row_live(f.ws, 0) && !sp_ws_col_live(f.ws, c->slot));
+    const SpRecord record = sp_tape_record(&f.tape, 0);
+    CHECK(sp_record_capabilities(&record) ==
+          (SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY));
     CHECK(round_trip(&f, kind, &p, -1, false) == 0 && !f.failed);
     if (kind == SPRUCE_PRIMAL_DUAL)
         CHECK(fabs(affine ? f.out.az[c->slot] : f.out.z[c->slot]) <= 1e-12);
@@ -850,12 +850,12 @@ static int section_rejects(void)
     CHECK(fixture_open(&f) == 0);
     for (int32_t i = 0; i < 2; ++i)
     {
-        const PfConeProof proof = {PF_RESTRICT_SECTION, i, PF_LOWER, 0, NULL};
-        CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_REJECTED);
+        const SpConeProof proof = {SP_RESTRICT_SECTION, i, SP_LOWER, 0, NULL};
+        CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_REJECTED);
     }
     const int32_t both[] = {2, 2};
-    const PfConeProof twice = {PF_RESTRICT_SECTION, -1, PF_LOWER, 2, both};
-    CHECK(pf_restrict_cone(f.ws, 0, &twice) == PF_REJECTED && f.tape.count == 0);
+    const SpConeProof twice = {SP_RESTRICT_SECTION, -1, SP_LOWER, 2, both};
+    CHECK(sp_restrict_cone(f.ws, 0, &twice) == SP_REJECTED && f.tape.count == 0);
     fixture_close(&f);
 
     const double G[9] = {0};
@@ -863,13 +863,13 @@ static int section_rejects(void)
     conic_init(&f.t, 0, 3, NULL, NULL, NULL);
     conic_affine(&f.t, 3, G, h, 1, &cone);
     CHECK(fixture_open(&f) == 0);
-    const PfConeProof first = {PF_RESTRICT_SECTION, 1, PF_LOWER, 0, NULL};
-    CHECK(pf_restrict_cone(f.ws, 0, &first) == PF_REJECTED);
-    const PfConeProof t0 = {PF_RESTRICT_SECTION, 0, PF_LOWER, 0, NULL};
-    CHECK(pf_restrict_cone(f.ws, 0, &t0) == PF_REJECTED && f.tape.count == 0);
-    const PfConeProof collapse = {PF_RESTRICT_STRUCTURAL, 0, PF_LOWER, 0, NULL};
-    CHECK(pf_restrict_cone(f.ws, 0, &collapse) == PF_OK && pf_ws_check(f.ws));
-    CHECK(f.ws->m == 1 && f.ws->row_lo[0] == -1e-300 && pf_ws_row_len(f.ws, 0) == 0);
+    const SpConeProof first = {SP_RESTRICT_SECTION, 1, SP_LOWER, 0, NULL};
+    CHECK(sp_restrict_cone(f.ws, 0, &first) == SP_REJECTED);
+    const SpConeProof t0 = {SP_RESTRICT_SECTION, 0, SP_LOWER, 0, NULL};
+    CHECK(sp_restrict_cone(f.ws, 0, &t0) == SP_REJECTED && f.tape.count == 0);
+    const SpConeProof collapse = {SP_RESTRICT_STRUCTURAL, 0, SP_LOWER, 0, NULL};
+    CHECK(sp_restrict_cone(f.ws, 0, &collapse) == SP_OK && sp_ws_check(f.ws));
+    CHECK(f.ws->m == 1 && f.ws->row_lo[0] == -1e-300 && sp_ws_row_len(f.ws, 0) == 0);
     fixture_close(&f);
     return 0;
 }
@@ -937,11 +937,11 @@ static int empty_case(const EmptyCase *c, SpruceRecovery kind)
     conic_direct(&f.t, 1, &cone, index);
     conic_plant_costs(&f.t, &p);
     CHECK(fixture_open(&f) == 0);
-    const PfConeProof proof = {PF_RESTRICT_EMPTY, -1, PF_LOWER, 0, NULL};
-    CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK && pf_ws_check(f.ws));
+    const SpConeProof proof = {SP_RESTRICT_EMPTY, -1, SP_LOWER, 0, NULL};
+    CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_OK && sp_ws_check(f.ws));
     CHECK(c->kept == 0 ? !f.ws->cones.cone[0].live
                        : f.ws->cones.cone[0].dim == c->kept);
-    for (int32_t s = 0; s < d; ++s) CHECK(pf_ws_col_live(f.ws, s) == !c->empty[s]);
+    for (int32_t s = 0; s < d; ++s) CHECK(sp_ws_col_live(f.ws, s) == !c->empty[s]);
     CHECK(round_trip(&f, kind, &p, -1, false) == 0 && !f.failed);
     for (int32_t s = 0; s < d; ++s)
         if (c->empty[s]) CHECK(f.out.x[s] == 0.0);
@@ -971,16 +971,16 @@ static int empty_cones(void)
         const int32_t index[] = {0, 1, 2};
         conic_direct(&f.t, 1, &cone, index);
         CHECK(fixture_open(&f) == 0);
-        const PfConeProof proof = {PF_RESTRICT_EMPTY, -1, PF_LOWER, 0, NULL};
+        const SpConeProof proof = {SP_RESTRICT_EMPTY, -1, SP_LOWER, 0, NULL};
         if (t == 1)
         {
-            CHECK(pf_prove_unbounded_cone(f.ws, 0) == PF_UNBOUNDED);
-            CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_REJECTED);
+            CHECK(sp_prove_unbounded_cone(f.ws, 0) == SP_UNBOUNDED);
+            CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_REJECTED);
         }
         else
         {
-            CHECK(pf_prove_unbounded_cone(f.ws, 0) == PF_REJECTED);
-            CHECK(pf_restrict_cone(f.ws, 0, &proof) == PF_OK &&
+            CHECK(sp_prove_unbounded_cone(f.ws, 0) == SP_REJECTED);
+            CHECK(sp_restrict_cone(f.ws, 0, &proof) == SP_OK &&
                   f.ws->live_cols == 0);
             Point p;
             memset(&p, 0, sizeof(p));

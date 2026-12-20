@@ -6,8 +6,8 @@
 /* Small problems for tests: built from dense data, with a KKT check written
  * independently of the library. */
 
-#ifndef PF_TEST_SUPPORT_H
-#define PF_TEST_SUPPORT_H
+#ifndef SP_TEST_SUPPORT_H
+#define SP_TEST_SUPPORT_H
 
 #include <spruce/spruce.h>
 

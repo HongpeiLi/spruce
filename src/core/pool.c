@@ -41,7 +41,7 @@
 /* A thread's seat: its pool and its worker index. */
 typedef struct
 {
-    struct PfPool *pool;
+    struct SpPool *pool;
     int32_t worker;
 } Seat;
 
@@ -51,7 +51,7 @@ typedef struct
  * until none is left, and leaves; the run, which takes parts too, closes the job
  * once every part is taken and no worker is in it, so that every part has
  * returned. A worker that wakes late finds the job closed, or the next one open. */
-struct PfPool
+struct SpPool
 {
     int32_t workers;
     int64_t grain;
@@ -62,14 +62,14 @@ struct PfPool
     bool stop, open;
     uint64_t job; /* jobs opened */
     int32_t active;
-    PfPoolTask task;
+    SpPoolTask task;
     void *context;
     int32_t parts;
     atomic_int next;
 };
 
 /* Takes the job's parts until none is left. */
-static void take_parts(PfPool *pool, PfPoolTask task, void *context, int32_t parts,
+static void take_parts(SpPool *pool, SpPoolTask task, void *context, int32_t parts,
                        int32_t worker)
 {
     for (;;)
@@ -86,7 +86,7 @@ static void take_parts(PfPool *pool, PfPoolTask task, void *context, int32_t par
 static void serve(void *arg)
 {
     const Seat *seat = arg;
-    PfPool *pool = seat->pool;
+    SpPool *pool = seat->pool;
     uint64_t seen = 0;
     pthread_mutex_lock(&pool->lock);
     for (;;)
@@ -96,7 +96,7 @@ static void serve(void *arg)
         if (pool->stop) break;
         seen = pool->job;
         ++pool->active;
-        const PfPoolTask task = pool->task;
+        const SpPoolTask task = pool->task;
         void *context = pool->context;
         const int32_t parts = pool->parts;
         pthread_mutex_unlock(&pool->lock);
@@ -107,15 +107,15 @@ static void serve(void *arg)
     pthread_mutex_unlock(&pool->lock);
 }
 
-/* A thread's start: serve, on a stack placed as the caller's is (pf_on_stack). */
+/* A thread's start: serve, on a stack placed as the caller's is (sp_on_stack). */
 static void *work(void *arg)
 {
-    pf_on_stack(serve, arg);
+    sp_on_stack(serve, arg);
     return NULL;
 }
 
 /* Stops the first `started` threads and frees the pool. */
-static void stop_pool(PfPool *pool, int32_t started)
+static void stop_pool(SpPool *pool, int32_t started)
 {
     pthread_mutex_lock(&pool->lock);
     pool->stop = true;
@@ -130,13 +130,13 @@ static void stop_pool(PfPool *pool, int32_t started)
     free(pool);
 }
 
-PfStatus pf_pool_create(PfPool **out, int32_t threads)
+SpStatus sp_pool_create(SpPool **out, int32_t threads)
 {
     *out = NULL;
-    if (threads <= 1) return PF_OK;
-    if (threads > PF_POOL_MOST_THREADS) threads = PF_POOL_MOST_THREADS;
-    PfPool *pool = calloc(1, sizeof(PfPool));
-    if (!pool) return PF_NO_MEMORY;
+    if (threads <= 1) return SP_OK;
+    if (threads > SP_POOL_MOST_THREADS) threads = SP_POOL_MOST_THREADS;
+    SpPool *pool = calloc(1, sizeof(SpPool));
+    if (!pool) return SP_NO_MEMORY;
     pool->threads = calloc((size_t) threads - 1, sizeof(pthread_t));
     pool->seats = calloc((size_t) threads - 1, sizeof(Seat));
     if (!pool->threads || !pool->seats || pthread_mutex_init(&pool->lock, NULL) != 0)
@@ -144,7 +144,7 @@ PfStatus pf_pool_create(PfPool **out, int32_t threads)
         free(pool->threads);
         free(pool->seats);
         free(pool);
-        return PF_NO_MEMORY;
+        return SP_NO_MEMORY;
     }
     if (pthread_cond_init(&pool->wake, NULL) != 0)
     {
@@ -152,7 +152,7 @@ PfStatus pf_pool_create(PfPool **out, int32_t threads)
         free(pool->threads);
         free(pool->seats);
         free(pool);
-        return PF_NO_MEMORY;
+        return SP_NO_MEMORY;
     }
     if (pthread_cond_init(&pool->idle, NULL) != 0)
     {
@@ -161,7 +161,7 @@ PfStatus pf_pool_create(PfPool **out, int32_t threads)
         free(pool->threads);
         free(pool->seats);
         free(pool);
-        return PF_NO_MEMORY;
+        return SP_NO_MEMORY;
     }
     pool->workers = threads;
     pool->grain = DEFAULT_GRAIN;
@@ -172,21 +172,21 @@ PfStatus pf_pool_create(PfPool **out, int32_t threads)
         if (pthread_create(&pool->threads[k], NULL, work, &pool->seats[k]) != 0)
         {
             stop_pool(pool, k);
-            return PF_NO_MEMORY;
+            return SP_NO_MEMORY;
         }
     }
     *out = pool;
-    return PF_OK;
+    return SP_OK;
 }
 
-void pf_pool_destroy(PfPool *pool)
+void sp_pool_destroy(SpPool *pool)
 {
     if (pool) stop_pool(pool, pool->workers - 1);
 }
 
 /* The worker the calling thread is in the open job: one of the pool's threads, or
  * else the job's caller, 0. */
-static int32_t worker_of(const PfPool *pool)
+static int32_t worker_of(const SpPool *pool)
 {
     const pthread_t self = pthread_self();
     for (int32_t k = 0; k < pool->workers - 1; ++k)
@@ -194,7 +194,7 @@ static int32_t worker_of(const PfPool *pool)
     return 0;
 }
 
-void pf_pool_run(PfPool *pool, int32_t parts, PfPoolTask task, void *context)
+void sp_pool_run(SpPool *pool, int32_t parts, SpPoolTask task, void *context)
 {
     if (parts <= 0) return;
     if (!pool)
@@ -226,7 +226,7 @@ void pf_pool_run(PfPool *pool, int32_t parts, PfPoolTask task, void *context)
     pthread_mutex_unlock(&pool->lock);
 }
 
-int32_t pf_pool_automatic(void)
+int32_t sp_pool_automatic(void)
 {
     long cores = 0;
 #ifdef __APPLE__
@@ -260,67 +260,67 @@ int32_t pf_pool_automatic(void)
 
 #else /* a build without threads: no pool */
 
-struct PfPool
+struct SpPool
 {
     int32_t workers;
     int64_t grain;
 };
 
-PfStatus pf_pool_create(PfPool **out, int32_t threads)
+SpStatus sp_pool_create(SpPool **out, int32_t threads)
 {
     (void) threads;
     *out = NULL;
-    return PF_OK;
+    return SP_OK;
 }
 
-void pf_pool_destroy(PfPool *pool)
+void sp_pool_destroy(SpPool *pool)
 {
     (void) pool;
 }
 
-void pf_pool_run(PfPool *pool, int32_t parts, PfPoolTask task, void *context)
+void sp_pool_run(SpPool *pool, int32_t parts, SpPoolTask task, void *context)
 {
     (void) pool;
     for (int32_t part = 0; part < parts; ++part) task(context, part, 0);
 }
 
-int32_t pf_pool_automatic(void)
+int32_t sp_pool_automatic(void)
 {
     return 1;
 }
 
 #endif
 
-int32_t pf_pool_workers(const PfPool *pool)
+int32_t sp_pool_workers(const SpPool *pool)
 {
     return pool ? pool->workers : 1;
 }
 
-void pf_pool_set_grain(PfPool *pool, int64_t grain)
+void sp_pool_set_grain(SpPool *pool, int64_t grain)
 {
     if (pool) pool->grain = grain > 1 ? grain : 1;
 }
 
-int64_t pf_pool_grain(const PfPool *pool)
+int64_t sp_pool_grain(const SpPool *pool)
 {
     return pool ? pool->grain : DEFAULT_GRAIN;
 }
 
 /* ---- Loops over ranges -------------------------------------------------- */
 
-int64_t pf_pool_starts(const void *starts, int64_t i)
+int64_t sp_pool_starts(const void *starts, int64_t i)
 {
     const int64_t *start = starts;
     return start[i] - start[0] + i;
 }
 
-static int64_t weight_at(PfPoolWeight weight, const void *data, int64_t i)
+static int64_t weight_at(SpPoolWeight weight, const void *data, int64_t i)
 {
     return weight ? weight(data, i) : i;
 }
 
-void pf_pool_ranges(const PfPool *pool, PfRanges *ranges, int64_t count,
-                    PfPoolWeight weight, const void *data, int32_t most)
+void sp_pool_ranges(const SpPool *pool, SpRanges *ranges, int64_t count,
+                    SpPoolWeight weight, const void *data, int32_t most)
 {
     if (count < 0) count = 0;
     const int64_t total = count > 0 ? weight_at(weight, data, count) : 0;
@@ -330,7 +330,7 @@ void pf_pool_ranges(const PfPool *pool, PfRanges *ranges, int64_t count,
         parts = (total - 1) / pool->grain + 1;
         const int64_t limit = 4 * (int64_t) pool->workers;
         if (parts > limit) parts = limit;
-        if (parts > PF_POOL_MOST_PARTS) parts = PF_POOL_MOST_PARTS;
+        if (parts > SP_POOL_MOST_PARTS) parts = SP_POOL_MOST_PARTS;
         if (most > 0 && parts > most) parts = most;
         if (parts > count) parts = count;
     }
@@ -357,8 +357,8 @@ void pf_pool_ranges(const PfPool *pool, PfRanges *ranges, int64_t count,
 
 typedef struct
 {
-    const PfRanges *ranges;
-    PfPoolBody body;
+    const SpRanges *ranges;
+    SpPoolBody body;
     void *context;
 } Loop;
 
@@ -369,14 +369,14 @@ static void loop_part(void *context, int32_t part, int32_t worker)
                loop->ranges->bound[part + 1], part, worker);
 }
 
-void pf_pool_for(PfPool *pool, const PfRanges *ranges, PfPoolBody body,
+void sp_pool_for(SpPool *pool, const SpRanges *ranges, SpPoolBody body,
                  void *context)
 {
     Loop loop = {ranges, body, context};
-    pf_pool_run(pool, ranges->parts, loop_part, &loop);
+    sp_pool_run(pool, ranges->parts, loop_part, &loop);
 }
 
-int64_t pf_pool_offsets(int64_t *counts, int32_t parts)
+int64_t sp_pool_offsets(int64_t *counts, int32_t parts)
 {
     int64_t total = 0;
     for (int32_t k = 0; k < parts; ++k)
@@ -399,7 +399,7 @@ typedef struct
     size_t size, key;
     int shift;
     uint32_t first;                      /* the key of the first item */
-    uint32_t differ[PF_POOL_MOST_PARTS]; /* per part: the bits its keys change */
+    uint32_t differ[SP_POOL_MOST_PARTS]; /* per part: the bits its keys change */
     int64_t *count;                      /* [parts][DIGITS]: then where each goes */
 } Sort;
 
@@ -458,12 +458,12 @@ static void sort_place(void *context, int64_t begin, int64_t end, int32_t part,
         place(s, begin, end, at, s->size);
 }
 
-void *pf_pool_sort(PfPool *pool, void *items, void *scratch, int64_t count,
+void *sp_pool_sort(SpPool *pool, void *items, void *scratch, int64_t count,
                    size_t size, size_t key)
 {
     if (count < 2) return items;
-    PfRanges ranges;
-    pf_pool_ranges(pool, &ranges, count, NULL, NULL, 0);
+    SpRanges ranges;
+    sp_pool_ranges(pool, &ranges, count, NULL, NULL, 0);
     Sort *s = malloc(sizeof(Sort));
     int64_t *counts = malloc((size_t) ranges.parts * DIGITS * sizeof(int64_t));
     if (!s || !counts)
@@ -475,13 +475,13 @@ void *pf_pool_sort(PfPool *pool, void *items, void *scratch, int64_t count,
     *s = (Sort){.from = items, .to = scratch, .size = size, .key = key};
     s->count = counts;
     s->first = key_at(items, key);
-    pf_pool_for(pool, &ranges, sort_differ, s);
+    sp_pool_for(pool, &ranges, sort_differ, s);
     uint32_t differ = 0;
     for (int32_t p = 0; p < ranges.parts; ++p) differ |= s->differ[p];
     for (s->shift = 0; s->shift < 32; s->shift += 8)
     {
         if (((differ >> s->shift) & 0xff) == 0) continue;
-        pf_pool_for(pool, &ranges, sort_count, s);
+        sp_pool_for(pool, &ranges, sort_count, s);
         /* digit by digit, part by part: where each part's items of a digit go */
         int64_t at = 0;
         for (int d = 0; d < DIGITS; ++d)
@@ -491,7 +491,7 @@ void *pf_pool_sort(PfPool *pool, void *items, void *scratch, int64_t count,
                 counts[(int64_t) p * DIGITS + d] = at;
                 at += here;
             }
-        pf_pool_for(pool, &ranges, sort_place, s);
+        sp_pool_for(pool, &ranges, sort_place, s);
         const char *swap = s->from;
         s->from = s->to;
         s->to = (char *) swap;
@@ -529,13 +529,13 @@ static int64_t bytes_weight(const void *data, int64_t i)
     return i / 16;
 }
 
-void pf_pool_copy(PfPool *pool, void *to, const void *from, size_t bytes)
+void sp_pool_copy(SpPool *pool, void *to, const void *from, size_t bytes)
 {
     if (bytes == 0) return;
-    PfRanges ranges;
-    pf_pool_ranges(pool, &ranges, (int64_t) bytes, bytes_weight, NULL, 0);
+    SpRanges ranges;
+    sp_pool_ranges(pool, &ranges, (int64_t) bytes, bytes_weight, NULL, 0);
     Block block = {to, from, NULL, 0};
-    pf_pool_for(pool, &ranges, copy_range, &block);
+    sp_pool_for(pool, &ranges, copy_range, &block);
 }
 
 static void zero_range(void *context, int64_t begin, int64_t end, int32_t part,
@@ -547,13 +547,13 @@ static void zero_range(void *context, int64_t begin, int64_t end, int32_t part,
     memset(block->to + begin, 0, (size_t) (end - begin));
 }
 
-void pf_pool_zero(PfPool *pool, void *to, size_t bytes)
+void sp_pool_zero(SpPool *pool, void *to, size_t bytes)
 {
     if (bytes == 0) return;
-    PfRanges ranges;
-    pf_pool_ranges(pool, &ranges, (int64_t) bytes, bytes_weight, NULL, 0);
+    SpRanges ranges;
+    sp_pool_ranges(pool, &ranges, (int64_t) bytes, bytes_weight, NULL, 0);
     Block block = {to, NULL, NULL, 0};
-    pf_pool_for(pool, &ranges, zero_range, &block);
+    sp_pool_for(pool, &ranges, zero_range, &block);
 }
 
 static void fill_range(void *context, int64_t begin, int64_t end, int32_t part,
@@ -573,10 +573,10 @@ static int64_t fill_weight(const void *data, int64_t i)
     return i / 4;
 }
 
-void pf_pool_fill(PfPool *pool, int32_t *to, int32_t value, int64_t count)
+void sp_pool_fill(SpPool *pool, int32_t *to, int32_t value, int64_t count)
 {
-    PfRanges ranges;
-    pf_pool_ranges(pool, &ranges, count, fill_weight, NULL, 0);
+    SpRanges ranges;
+    sp_pool_ranges(pool, &ranges, count, fill_weight, NULL, 0);
     Block block = {NULL, NULL, to, value};
-    pf_pool_for(pool, &ranges, fill_range, &block);
+    sp_pool_for(pool, &ranges, fill_range, &block);
 }

@@ -3,27 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef PF_OPTIONS_H
-#define PF_OPTIONS_H
+#ifndef SP_OPTIONS_H
+#define SP_OPTIONS_H
 
 #include "core/numerics.h"
 #include <spruce/spruce.h>
 
 typedef struct
 {
-#define PF_OPTION(key, ipm, first_order, minimum, maximum, description) double key;
+#define SP_OPTION(key, ipm, first_order, minimum, maximum, description) double key;
 #include "options.def"
-#undef PF_OPTION
-} PfOptions;
+#undef SP_OPTION
+} SpOptions;
 
 struct SpruceOptions
 {
-    PfOptions values;
+    SpOptions values;
 };
 
-void pf_options_preset(PfOptions *options, SprucePreset preset);
+void sp_options_preset(SpOptions *options, SprucePreset preset);
 
 /* The tolerances the options imply. */
-PfNumerics pf_options_numerics(const PfOptions *options);
+SpNumerics sp_options_numerics(const SpOptions *options);
 
 #endif

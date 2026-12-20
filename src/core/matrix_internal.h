@@ -8,8 +8,8 @@
  * output, and the versions on a pool that matrix.c hands its work to when it is
  * given one (design §6.6, §12.7). Not for other modules. */
 
-#ifndef PF_MATRIX_INTERNAL_H
-#define PF_MATRIX_INTERNAL_H
+#ifndef SP_MATRIX_INTERNAL_H
+#define SP_MATRIX_INTERNAL_H
 
 #include "matrix.h"
 
@@ -37,7 +37,7 @@ static inline void *allocate_zeroed(int64_t count, size_t size)
     return calloc((size_t) (count > 0 ? count : 1), size);
 }
 
-static inline void free_storage(PfMatrix *A)
+static inline void free_storage(SpMatrix *A)
 {
     free(A->col);
     free(A->val);
@@ -48,7 +48,7 @@ static inline void free_storage(PfMatrix *A)
 }
 
 /* Storage for `room` entries plus a quarter for rows that move. */
-static inline PfStatus allocate_storage(PfMatrix *A, int64_t room)
+static inline SpStatus allocate_storage(SpMatrix *A, int64_t room)
 {
     const int64_t capacity = room + room / 4 + 16;
     A->col = allocate(capacity, sizeof(int32_t));
@@ -57,11 +57,11 @@ static inline PfStatus allocate_storage(PfMatrix *A, int64_t room)
     if (!A->col || !A->val || !A->twin)
     {
         free_storage(A);
-        return PF_NO_MEMORY;
+        return SP_NO_MEMORY;
     }
     A->capacity = capacity;
     A->used = 0;
-    return PF_OK;
+    return SP_OK;
 }
 
 /* Row i's length: start[i + 1] if `counted`, else start[i + 1] - start[i]. */
@@ -144,16 +144,16 @@ static inline int64_t copy_row(const int32_t *col, const double *val, int64_t le
 }
 
 /* Room for `nnz` entries of a CSR matrix with `rows` rows. */
-static inline PfStatus allocate_csr(PfCsr *out, int32_t rows, int32_t cols,
+static inline SpStatus allocate_csr(SpCsr *out, int32_t rows, int32_t cols,
                                     int64_t nnz)
 {
-    *out = (PfCsr){rows, cols, 0, NULL, NULL, NULL};
+    *out = (SpCsr){rows, cols, 0, NULL, NULL, NULL};
     out->row_start = allocate((int64_t) rows + 1, sizeof(int64_t));
     out->col = allocate(nnz, sizeof(int32_t));
     out->val = allocate(nnz, sizeof(double));
-    if (out->row_start && out->col && out->val) return PF_OK;
-    pf_csr_destroy(out);
-    return PF_NO_MEMORY;
+    if (out->row_start && out->col && out->val) return SP_OK;
+    sp_csr_destroy(out);
+    return SP_NO_MEMORY;
 }
 
 /* An offset that leaves its row identically zero: +0, not -0, which the output must
@@ -166,12 +166,12 @@ static inline bool zero_offset(double offset)
 /* Row i of A into `out` from place `at` on, its columns renumbered and those below
  * `least` dropped; returns the place after it, and whether it came out in column
  * order. */
-static inline int64_t row_to_csr(const PfMatrix *A, int32_t i,
-                                 const int32_t *col_map, int32_t least, PfCsr *out,
+static inline int64_t row_to_csr(const SpMatrix *A, int32_t i,
+                                 const int32_t *col_map, int32_t least, SpCsr *out,
                                  int64_t at, bool *sorted)
 {
     const int64_t first = at;
-    const PfSpan span = A->span[i];
+    const SpSpan span = A->span[i];
     bool in_order = true;
     for (int64_t p = span.start; p < span.end; ++p)
     {
@@ -195,26 +195,26 @@ static inline int64_t sort_work(int64_t n)
 
 /* ---- On a pool (matrix_pool.c) ------------------------------------------- */
 
-/* pf_csr_copy (offset NULL) and pf_csr_copy_keyed on a pool, their arguments
+/* sp_csr_copy (offset NULL) and sp_csr_copy_keyed on a pool, their arguments
  * checked as they check them first. */
-PfStatus pf_csr_copy_on(PfCsr *out, int32_t **key, double **offset_out, int32_t rows,
+SpStatus sp_csr_copy_on(SpCsr *out, int32_t **key, double **offset_out, int32_t rows,
                         int32_t cols, const int64_t *row_start, const int32_t *col,
-                        const double *val, const double *offset, PfPool *pool);
+                        const double *val, const double *offset, SpPool *pool);
 
-/* pf_matrix_build on a pool, for a matrix with rows. */
-PfStatus pf_matrix_build_on(PfMatrix *A, PfMatrix *T, const PfCsr *csr,
-                            PfPool *pool);
+/* sp_matrix_build on a pool, for a matrix with rows. */
+SpStatus sp_matrix_build_on(SpMatrix *A, SpMatrix *T, const SpCsr *csr,
+                            SpPool *pool);
 
-/* pf_matrix_from_upper on a pool, for n > 0. */
-PfStatus pf_matrix_from_upper_on(PfMatrix *Q, int32_t n, const int64_t *row_start,
+/* sp_matrix_from_upper on a pool, for n > 0. */
+SpStatus sp_matrix_from_upper_on(SpMatrix *Q, int32_t n, const int64_t *row_start,
                                  const int32_t *col, const double *val,
-                                 PfPool *pool);
+                                 SpPool *pool);
 
-/* pf_matrix_to_csr and pf_matrix_to_csr_keyed on a pool. */
-PfStatus pf_matrix_rows_to_csr_on(const PfMatrix *A, const PfMatrix *T,
+/* sp_matrix_to_csr and sp_matrix_to_csr_keyed on a pool. */
+SpStatus sp_matrix_rows_to_csr_on(const SpMatrix *A, const SpMatrix *T,
                                   const int32_t *row_of, const int32_t *key,
                                   int32_t count, int32_t rows,
                                   const int32_t *col_map, int32_t cols, bool upper,
-                                  PfCsr *out, PfPool *pool);
+                                  SpCsr *out, SpPool *pool);
 
 #endif

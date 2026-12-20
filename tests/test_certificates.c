@@ -502,26 +502,26 @@ static void face_model(Model *t)
  * the workspace before the change, the columns of a direct cone, or the base
  * (`base` >= 0) and index map of an affine one, those in Z marked 1. The forms' own
  * entries follow; one stands for them here. */
-static void cone_record(PfTape *tape, int32_t k, PfRestrictForm form,
+static void cone_record(SpTape *tape, int32_t k, SpRestrictForm form,
                         SpruceConeType type, int32_t order, int32_t dim,
                         int32_t base, int32_t base_coord, const int32_t *map,
                         const char *zero)
 {
-    pf_tape_begin(tape, PF_REC_RESTRICT_CONE);
-    pf_tape_push(tape, k, 0.0);
-    pf_tape_push(tape, (int32_t) form, 0.0);
-    pf_tape_push(tape, (int32_t) type, base >= 0 ? 1.0 : 0.0);
-    pf_tape_push(tape, order, 0.0);
-    pf_tape_push(tape, dim, 0.0);
-    if (base >= 0) pf_tape_push(tape, base, (double) base_coord);
+    sp_tape_begin(tape, SP_REC_RESTRICT_CONE);
+    sp_tape_push(tape, k, 0.0);
+    sp_tape_push(tape, (int32_t) form, 0.0);
+    sp_tape_push(tape, (int32_t) type, base >= 0 ? 1.0 : 0.0);
+    sp_tape_push(tape, order, 0.0);
+    sp_tape_push(tape, dim, 0.0);
+    if (base >= 0) sp_tape_push(tape, base, (double) base_coord);
     const int32_t entries = base >= 0 && type == SPRUCE_PSD ? order : dim;
     for (int32_t e = 0; e < entries; ++e)
-        pf_tape_push(tape, map[e], zero[e] == 'Z' ? 1.0 : 0.0);
-    pf_tape_push(tape, 7, 0.0);
-    pf_tape_end(tape);
+        sp_tape_push(tape, map[e], zero[e] == 'Z' ? 1.0 : 0.0);
+    sp_tape_push(tape, 7, 0.0);
+    sp_tape_end(tape);
 }
 
-static void face_record(PfTape *tape, int32_t k, PfRestrictForm form,
+static void face_record(SpTape *tape, int32_t k, SpRestrictForm form,
                         SpruceConeType type, int32_t order, int32_t dim,
                         const int32_t *coords, const char *zero)
 {
@@ -530,57 +530,57 @@ static void face_record(PfTape *tape, int32_t k, PfRestrictForm form,
 
 /* The faces of the model, read from hand records: PSD index 0, then index 2 of what
  * is left (union: I = {0, 2}); RSOC u = 0; EXP y = 0; POW x = 0. */
-static int face_list(const Model *t, PfFaceList *list)
+static int face_list(const Model *t, SpFaceList *list)
 {
-    PfModel model;
-    PfTape tape = {0};
-    PfWorkspace *ws = NULL;
-    const PfNumerics nm = pf_numerics_default();
-    CHECK(pf_model_copy(&model, &t->p) == PF_OK);
-    CHECK(model.n_cones == 2 && pf_ws_create(&ws, &model, &nm, &tape) == PF_OK);
+    SpModel model;
+    SpTape tape = {0};
+    SpWorkspace *ws = NULL;
+    const SpNumerics nm = sp_numerics_default();
+    CHECK(sp_model_copy(&model, &t->p) == SP_OK);
+    CHECK(model.n_cones == 2 && sp_ws_create(&ws, &model, &nm, &tape) == SP_OK);
     int32_t direct_of[3];
-    pf_faces_direct_of(&t->p, direct_of);
+    sp_faces_direct_of(&t->p, direct_of);
     CHECK(direct_of[0] == 1 && direct_of[1] == 2);
-    PfFaceMap map;
-    CHECK(pf_face_map_create(&map, &model, direct_of, &ws->cones) == PF_OK);
+    SpFaceMap map;
+    CHECK(sp_face_map_create(&map, &model, direct_of, &ws->cones) == SP_OK);
     CHECK(map.cones == 4 && !map.affine[0] && !map.affine[1] && map.affine[2]);
-    PfTape records = {0};
+    SpTape records = {0};
     const int32_t psd[] = {1, 2, 3, 4, 5, 6}, rest[] = {3, 5, 6}, rsoc[] = {7, 8, 9};
     const int32_t slots[] = {0, 1, 2}; /* each affine cone's index map */
-    face_record(&records, 0, PF_RESTRICT_EXPOSED, SPRUCE_PSD, 3, 6, psd, "ZZ-Z--");
-    face_record(&records, 0, PF_RESTRICT_EXPOSED, SPRUCE_PSD, 2, 3, rest, "-ZZ");
-    face_record(&records, 1, PF_RESTRICT_EXPOSED, SPRUCE_RSOC, 0, 3, rsoc, "Z-Z");
-    cone_record(&records, 2, PF_RESTRICT_STRUCTURAL, SPRUCE_EXP, 0, 3, 0, 0, slots,
+    face_record(&records, 0, SP_RESTRICT_EXPOSED, SPRUCE_PSD, 3, 6, psd, "ZZ-Z--");
+    face_record(&records, 0, SP_RESTRICT_EXPOSED, SPRUCE_PSD, 2, 3, rest, "-ZZ");
+    face_record(&records, 1, SP_RESTRICT_EXPOSED, SPRUCE_RSOC, 0, 3, rsoc, "Z-Z");
+    cone_record(&records, 2, SP_RESTRICT_STRUCTURAL, SPRUCE_EXP, 0, 3, 0, 0, slots,
                 "-Z-");
-    cone_record(&records, 3, PF_RESTRICT_EXPOSED, SPRUCE_POW, 0, 3, 1, 3, slots,
+    cone_record(&records, 3, SP_RESTRICT_EXPOSED, SPRUCE_POW, 0, 3, 1, 3, slots,
                 "Z-Z");
     CHECK(!records.failed);
-    PfFaceBuilder builder = {0};
+    SpFaceBuilder builder = {0};
     for (int64_t r = records.count - 1; r >= 0; --r) /* any order */
     {
-        const PfRecord record = pf_tape_record(&records, r);
-        CHECK(pf_faces_add(&builder, &record, &map) == PF_OK);
+        const SpRecord record = sp_tape_record(&records, r);
+        CHECK(sp_faces_add(&builder, &record, &map) == SP_OK);
     }
     /* a record of another kind, or a cone the map does not know, is refused */
-    pf_tape_begin(&records, PF_REC_FIX);
-    pf_tape_push(&records, 0, 0.0);
-    pf_tape_end(&records);
-    face_record(&records, 9, PF_RESTRICT_EXPOSED, SPRUCE_SOC, 0, 1, rsoc, "Z");
-    const PfRecord fix = pf_tape_record(&records, 5),
-                   unknown = pf_tape_record(&records, 6);
-    CHECK(pf_faces_add(&builder, &fix, &map) == PF_INVALID);
-    CHECK(pf_faces_add(&builder, &unknown, &map) == PF_INVALID);
-    CHECK(pf_faces_finish(&builder, list) == PF_OK);
+    sp_tape_begin(&records, SP_REC_FIX);
+    sp_tape_push(&records, 0, 0.0);
+    sp_tape_end(&records);
+    face_record(&records, 9, SP_RESTRICT_EXPOSED, SPRUCE_SOC, 0, 1, rsoc, "Z");
+    const SpRecord fix = sp_tape_record(&records, 5),
+                   unknown = sp_tape_record(&records, 6);
+    CHECK(sp_faces_add(&builder, &fix, &map) == SP_INVALID);
+    CHECK(sp_faces_add(&builder, &unknown, &map) == SP_INVALID);
+    CHECK(sp_faces_finish(&builder, list) == SP_OK);
     /* ORTHANT is no face: a tape of the build's records lists none */
-    PfFaceList none;
-    CHECK(!pf_tape_has_face(&tape) && pf_faces_collect(&tape, &map, &none) == PF_OK);
+    SpFaceList none;
+    CHECK(!sp_tape_has_face(&tape) && sp_faces_collect(&tape, &map, &none) == SP_OK);
     CHECK(none.count == 0);
-    pf_faces_free(&none);
-    pf_face_map_free(&map);
-    pf_tape_free(&records);
-    pf_ws_destroy(ws);
-    pf_tape_free(&tape);
-    pf_model_free(&model);
+    sp_faces_free(&none);
+    sp_face_map_free(&map);
+    sp_tape_free(&records);
+    sp_ws_destroy(ws);
+    sp_tape_free(&tape);
+    sp_model_free(&model);
     return 0;
 }
 
@@ -612,7 +612,7 @@ static void face_point(double *y, double *z, double *affine_z)
     y[11] = -(affine_z[1] + affine_z[3] + affine_z[5]);
 }
 
-static double face_residual(const Model *t, const PfFaceList *list, const double *y,
+static double face_residual(const Model *t, const SpFaceList *list, const double *y,
                             const double *z, const double *affine_z)
 {
     SpruceResiduals r;
@@ -629,7 +629,7 @@ static int face_audit(void)
 {
     Model t;
     face_model(&t);
-    PfFaceList list;
+    SpFaceList list;
     CHECK(face_list(&t, &list) == 0);
     CHECK(list.count == 4);
     const int32_t psd[] = {0, 1, 3, 4, 5}, uv[] = {0, 2}, y_axis[] = {1};
@@ -702,7 +702,7 @@ static int face_audit(void)
           SPRUCE_INVALID);
     CHECK(spruce_evaluate_faces(&t.p, SPRUCE_FARKAS, &view, 1, NULL, &r) ==
           SPRUCE_INVALID);
-    pf_faces_free(&list);
+    sp_faces_free(&list);
     return 0;
 }
 

@@ -29,16 +29,16 @@ enum
 
 /* Scratch of exactly the size a call asks for, on the heap, so that the sanitizers
  * catch a size that is short. */
-static PfGeometryWork take(PfGeometrySize size)
+static SpGeometryWork take(SpGeometrySize size)
 {
-    PfGeometryWork w;
+    SpGeometryWork w;
     w.ints = malloc((size_t) (size.ints > 0 ? size.ints : 1) * sizeof(int32_t));
     w.doubles =
         malloc((size_t) (size.doubles > 0 ? size.doubles : 1) * sizeof(double));
     return w;
 }
 
-static void give(PfGeometryWork w)
+static void give(SpGeometryWork w)
 {
     free(w.ints);
     free(w.doubles);
@@ -98,26 +98,26 @@ static void shuffle(int32_t n, int32_t *slot, double *val)
 
 /* ---- Cones, slices, the verifier --------------------------------------------- */
 
-static PfConeShape cone_of(SpruceConeType type, int32_t dim)
+static SpConeShape cone_of(SpruceConeType type, int32_t dim)
 {
-    PfConeShape c = {type, dim, 0, 0.5};
+    SpConeShape c = {type, dim, 0, 0.5};
     return c;
 }
 
-static PfConeShape psd_of(int32_t order)
+static SpConeShape psd_of(int32_t order)
 {
-    PfConeShape c = {SPRUCE_PSD, order * (order + 1) / 2, order, 0.5};
+    SpConeShape c = {SPRUCE_PSD, order * (order + 1) / 2, order, 0.5};
     return c;
 }
 
-static PfConeShape pow_of(double alpha)
+static SpConeShape pow_of(double alpha)
 {
-    PfConeShape c = {SPRUCE_POW, 3, 0, alpha};
+    SpConeShape c = {SPRUCE_POW, 3, 0, alpha};
     return c;
 }
 
 /* Distance to K, or to K* when `dual`, by src/verify/cones.c. */
-static double distance(const PfConeShape *c, const double *v, bool dual)
+static double distance(const SpConeShape *c, const double *v, bool dual)
 {
     static double w[MAXN * MAXN + MAXN];
     SpruceCone cone;
@@ -126,62 +126,62 @@ static double distance(const PfConeShape *c, const double *v, bool dual)
     cone.dim = c->dim;
     cone.order = c->order;
     cone.alpha = c->alpha;
-    return pf_verify_cone_distance(&cone, v, dual, w);
+    return sp_verify_cone_distance(&cone, v, dual, w);
 }
 
 static double norm(const double *v, int32_t n)
 {
-    return pf_verify_norm2(v, n);
+    return sp_verify_norm2(v, n);
 }
 
-static PfSlice dense(const PfConeShape *c, const double *v)
+static SpSlice dense(const SpConeShape *c, const double *v)
 {
-    PfSlice s = {c->dim, NULL, v};
+    SpSlice s = {c->dim, NULL, v};
     return s;
 }
 
-static PfSlice sparse(int32_t n, const int32_t *slot, const double *val)
+static SpSlice sparse(int32_t n, const int32_t *slot, const double *val)
 {
-    PfSlice s = {n, slot, val};
+    SpSlice s = {n, slot, val};
     return s;
 }
 
-static void densify(const PfConeShape *c, PfSlice s, double sign, double *v)
+static void densify(const SpConeShape *c, SpSlice s, double sign, double *v)
 {
     for (int32_t k = 0; k < c->dim; ++k) v[k] = 0.0;
     for (int32_t k = 0; k < s.n; ++k) v[s.slot ? s.slot[k] : k] = sign * s.val[k];
 }
 
-static PfDual dual(const PfConeShape *c, PfSlice s, double sign)
+static SpDual dual(const SpConeShape *c, SpSlice s, double sign)
 {
-    const PfGeometryWork w = take(pf_geometry_slice_work(c, s.n));
-    const PfDual d = pf_geometry_dual(c, s, sign, w);
+    const SpGeometryWork w = take(sp_geometry_slice_work(c, s.n));
+    const SpDual d = sp_geometry_dual(c, s, sign, w);
     give(w);
     return d;
 }
 
-static unsigned support(const PfConeShape *c, PfSlice s)
+static unsigned support(const SpConeShape *c, SpSlice s)
 {
-    const PfGeometryWork w = take(pf_geometry_slice_work(c, s.n));
-    const unsigned flags = pf_geometry_support(c, s, w);
+    const SpGeometryWork w = take(sp_geometry_slice_work(c, s.n));
+    const unsigned flags = sp_geometry_support(c, s, w);
     give(w);
     return flags;
 }
 
-static PfFace face(const PfConeShape *c, PfSlice s, double sign, int32_t *index)
+static SpFace face(const SpConeShape *c, SpSlice s, double sign, int32_t *index)
 {
-    const PfGeometryWork w = take(pf_geometry_slice_work(c, s.n));
-    const PfFace f = pf_geometry_face(c, s, sign, index, w);
+    const SpGeometryWork w = take(sp_geometry_slice_work(c, s.n));
+    const SpFace f = sp_geometry_face(c, s, sign, index, w);
     give(w);
     return f;
 }
 
 /* An accepted slice lies within 1e-14 ||s|| of K*, up to the distance's own
  * rounding among subnormal numbers. */
-static int sound(const PfConeShape *c, PfSlice s, double sign)
+static int sound(const SpConeShape *c, SpSlice s, double sign)
 {
     double v[MAXD];
-    if (dual(c, s, sign) == PF_DUAL_UNCERTIFIED) return 0;
+    if (dual(c, s, sign) == SP_DUAL_UNCERTIFIED) return 0;
     densify(c, s, sign, v);
     CHECK(distance(c, v, true) <= 1e-14 * norm(v, c->dim) + 4.0 * DBL_TRUE_MIN);
     return 0;
@@ -194,7 +194,7 @@ static bool finite_all(int32_t n, const double *v)
     return true;
 }
 
-static int sound_both(const PfConeShape *c, PfSlice s)
+static int sound_both(const SpConeShape *c, SpSlice s)
 {
     CHECK(sound(c, s, 1.0) == 0);
     CHECK(sound(c, s, -1.0) == 0);
@@ -240,7 +240,7 @@ static int32_t psd_slice(int32_t n, const double *X, const int32_t *idx,
         {
             const double v = X[p * n + q] * (p == q ? 1.0 : SQRT2) * scale;
             if (v == 0.0) continue;
-            slot[k] = pf_geometry_psd_slot(idx[p], idx[q]);
+            slot[k] = sp_geometry_psd_slot(idx[p], idx[q]);
             val[k++] = v;
         }
     shuffle(k, slot, val);
@@ -257,27 +257,27 @@ static int slots(void)
         for (int32_t j = 0; j <= i; ++j, ++slot)
         {
             int32_t a, b;
-            pf_geometry_psd_pair(slot, &a, &b);
+            sp_geometry_psd_pair(slot, &a, &b);
             CHECK(a == i && b == j);
-            CHECK(pf_geometry_psd_slot(i, j) == slot &&
-                  pf_geometry_psd_slot(j, i) == slot);
+            CHECK(sp_geometry_psd_slot(i, j) == slot &&
+                  sp_geometry_psd_slot(j, i) == slot);
         }
     /* the last slot of the largest order whose dimension is an int32 */
     const int32_t top = 65534;
     const int32_t last = (int32_t) ((int64_t) top * (top + 1) / 2 + top);
     int32_t a, b;
-    pf_geometry_psd_pair(last, &a, &b);
-    CHECK(a == top && b == top && pf_geometry_psd_slot(top, top) == last);
+    sp_geometry_psd_pair(last, &a, &b);
+    CHECK(a == top && b == top && sp_geometry_psd_slot(top, top) == last);
     return 0;
 }
 
 /* ---- Certified membership ----------------------------------------------------- */
 
-/* pf_geometry_unit_dual against pf_geometry_dual on the unit slice of every slot,
- * and pf_geometry_psd_diagonal against the slots' pairs. */
+/* sp_geometry_unit_dual against sp_geometry_dual on the unit slice of every slot,
+ * and sp_geometry_psd_diagonal against the slots' pairs. */
 static int unit_duals(void)
 {
-    PfConeShape shapes[64];
+    SpConeShape shapes[64];
     int32_t n = 0;
     for (int32_t d = 1; d <= 8; ++d)
     {
@@ -294,18 +294,18 @@ static int unit_duals(void)
     for (int32_t c = 0; c < n; ++c)
         for (int32_t slot = 0; slot < shapes[c].dim; ++slot)
         {
-            const PfSlice unit = sparse(1, &slot, &one);
+            const SpSlice unit = sparse(1, &slot, &one);
             const bool certified =
-                dual(&shapes[c], unit, 1.0) != PF_DUAL_UNCERTIFIED;
-            CHECK(pf_geometry_unit_dual(&shapes[c], slot) == certified);
+                dual(&shapes[c], unit, 1.0) != SP_DUAL_UNCERTIFIED;
+            CHECK(sp_geometry_unit_dual(&shapes[c], slot) == certified);
         }
     int32_t slot = 0;
     for (int32_t i = 0; i < 2000; ++i)
         for (int32_t j = 0; j <= i; ++j, ++slot)
-            CHECK(pf_geometry_psd_diagonal(slot) == (i == j));
+            CHECK(sp_geometry_psd_diagonal(slot) == (i == j));
     const int32_t top = 65534;
-    CHECK(pf_geometry_psd_diagonal(pf_geometry_psd_slot(top, top)));
-    CHECK(!pf_geometry_psd_diagonal(pf_geometry_psd_slot(top, top - 1)));
+    CHECK(sp_geometry_psd_diagonal(sp_geometry_psd_slot(top, top)));
+    CHECK(!sp_geometry_psd_diagonal(sp_geometry_psd_slot(top, top - 1)));
     return 0;
 }
 
@@ -321,7 +321,7 @@ static int second_order(void)
         1.0,    1e-3,  1e-6, 1e-10, 1e-12, 4 * DBL_EPSILON, 0.0, -4 * DBL_EPSILON,
         -1e-12, -1e-6, -1.0};
     const int32_t dim = 60;
-    const PfConeShape c = cone_of(SPRUCE_SOC, dim);
+    const SpConeShape c = cone_of(SPRUCE_SOC, dim);
     for (int trial = 0; trial < 4000; ++trial)
     {
         const int32_t tail = 1 + trial % 30;
@@ -339,12 +339,12 @@ static int second_order(void)
         x[tail] = norm(x, tail) * (1.0 + delta);
         for (int32_t k = 0; k <= tail; ++k) val[k] = x[k] * scale;
         shuffle(tail + 1, slot, val);
-        const PfSlice s = sparse(tail + 1, slot, val);
+        const SpSlice s = sparse(tail + 1, slot, val);
         CHECK(sound_both(&c, s) == 0);
-        CHECK(dual(&c, s, -1.0) == PF_DUAL_UNCERTIFIED);
+        CHECK(dual(&c, s, -1.0) == SP_DUAL_UNCERTIFIED);
         if (delta >= 1e-12 && scale >= 1e-300)
-            CHECK(dual(&c, s, 1.0) == PF_DUAL_INTERIOR);
-        if (delta <= -1e-12) CHECK(dual(&c, s, 1.0) == PF_DUAL_UNCERTIFIED);
+            CHECK(dual(&c, s, 1.0) == SP_DUAL_INTERIOR);
+        if (delta <= -1e-12) CHECK(dual(&c, s, 1.0) == SP_DUAL_UNCERTIFIED);
     }
     /* Exact boundaries coupling three coordinates or more are refused, at any
      * scale; one tail entry compares exactly. */
@@ -355,21 +355,21 @@ static int second_order(void)
         {
             double v[4];
             for (int i = 0; i < 4; ++i) v[i] = ldexp(tuples[k][i], e);
-            const PfConeShape soc = cone_of(SPRUCE_SOC, 4);
-            CHECK(dual(&soc, dense(&soc, v), 1.0) == PF_DUAL_UNCERTIFIED);
+            const SpConeShape soc = cone_of(SPRUCE_SOC, 4);
+            CHECK(dual(&soc, dense(&soc, v), 1.0) == SP_DUAL_UNCERTIFIED);
         }
     const int32_t two[] = {7, 0};
     const double on[] = {-1.0, 1.0}, in[] = {1.0, 1.0 + DBL_EPSILON};
     const double out[] = {1.0 + DBL_EPSILON, 1.0};
-    CHECK(dual(&c, sparse(2, two, on), 1.0) == PF_DUAL_BOUNDARY);
-    CHECK(dual(&c, sparse(2, two, in), 1.0) == PF_DUAL_INTERIOR);
-    CHECK(dual(&c, sparse(2, two, out), 1.0) == PF_DUAL_UNCERTIFIED);
+    CHECK(dual(&c, sparse(2, two, on), 1.0) == SP_DUAL_BOUNDARY);
+    CHECK(dual(&c, sparse(2, two, in), 1.0) == SP_DUAL_INTERIOR);
+    CHECK(dual(&c, sparse(2, two, out), 1.0) == SP_DUAL_UNCERTIFIED);
     const double t[] = {2.0}, zero[] = {0.0};
     const int32_t head[] = {0};
-    CHECK(dual(&c, sparse(1, head, t), 1.0) == PF_DUAL_INTERIOR);
-    CHECK(dual(&c, sparse(1, head, t), -1.0) == PF_DUAL_UNCERTIFIED);
-    CHECK(dual(&c, sparse(1, head, zero), 1.0) == PF_DUAL_BOUNDARY);
-    CHECK(dual(&c, sparse(0, head, t), 1.0) == PF_DUAL_BOUNDARY);
+    CHECK(dual(&c, sparse(1, head, t), 1.0) == SP_DUAL_INTERIOR);
+    CHECK(dual(&c, sparse(1, head, t), -1.0) == SP_DUAL_UNCERTIFIED);
+    CHECK(dual(&c, sparse(1, head, zero), 1.0) == SP_DUAL_BOUNDARY);
+    CHECK(dual(&c, sparse(0, head, t), 1.0) == SP_DUAL_BOUNDARY);
     return 0;
 }
 
@@ -377,7 +377,7 @@ static int rotated(void)
 {
     const double deltas[] = {1.0, 1e-3, 1e-8, 1e-12, 0.0, -1e-12, -1e-6, -1.0};
     const int32_t dim = 40;
-    const PfConeShape c = cone_of(SPRUCE_RSOC, dim);
+    const SpConeShape c = cone_of(SPRUCE_RSOC, dim);
     for (int trial = 0; trial < 4000; ++trial)
     {
         const int32_t tail = 1 + trial % 20;
@@ -400,31 +400,31 @@ static int rotated(void)
         val[tail + 1] = q * (1.0 + delta) / (2.0 * u);
         for (int32_t k = 0; k < tail + 2; ++k) val[k] *= scale;
         shuffle(tail + 2, slot, val);
-        const PfSlice s = sparse(tail + 2, slot, val);
+        const SpSlice s = sparse(tail + 2, slot, val);
         CHECK(sound_both(&c, s) == 0);
         const bool plain = scale >= 1e-150 && finite_all(tail + 2, val);
-        if (delta >= 1e-12 && plain) CHECK(dual(&c, s, 1.0) == PF_DUAL_INTERIOR);
-        if (delta <= -1e-12 && plain) CHECK(dual(&c, s, 1.0) == PF_DUAL_UNCERTIFIED);
+        if (delta >= 1e-12 && plain) CHECK(dual(&c, s, 1.0) == SP_DUAL_INTERIOR);
+        if (delta <= -1e-12 && plain) CHECK(dual(&c, s, 1.0) == SP_DUAL_UNCERTIFIED);
     }
-    const PfConeShape r3 = cone_of(SPRUCE_RSOC, 3), r4 = cone_of(SPRUCE_RSOC, 4);
+    const SpConeShape r3 = cone_of(SPRUCE_RSOC, 3), r4 = cone_of(SPRUCE_RSOC, 4);
     const double b1[] = {1, 2, 2}, b2[] = {0.5, 1, 1}, b3[] = {2, 4.5, 3, 3};
-    CHECK(dual(&r3, dense(&r3, b1), 1.0) == PF_DUAL_UNCERTIFIED);
-    CHECK(dual(&r3, dense(&r3, b2), 1.0) == PF_DUAL_UNCERTIFIED);
-    CHECK(dual(&r4, dense(&r4, b3), 1.0) == PF_DUAL_UNCERTIFIED);
+    CHECK(dual(&r3, dense(&r3, b1), 1.0) == SP_DUAL_UNCERTIFIED);
+    CHECK(dual(&r3, dense(&r3, b2), 1.0) == SP_DUAL_UNCERTIFIED);
+    CHECK(dual(&r4, dense(&r4, b3), 1.0) == SP_DUAL_UNCERTIFIED);
     const double far[] = {1e8, 1e-8, 0}, axis[] = {3, 0, 0}, other[] = {0, 3, 0};
     const double leak[] = {3, 0, 1e-300}, neg[] = {-1, 1, 0}, zero[] = {0, 0, 0};
-    CHECK(dual(&r3, dense(&r3, far), 1.0) == PF_DUAL_INTERIOR);
-    CHECK(dual(&r3, dense(&r3, axis), 1.0) == PF_DUAL_BOUNDARY);
-    CHECK(dual(&r3, dense(&r3, other), 1.0) == PF_DUAL_BOUNDARY);
-    CHECK(dual(&r3, dense(&r3, leak), 1.0) == PF_DUAL_UNCERTIFIED);
-    CHECK(dual(&r3, dense(&r3, neg), 1.0) == PF_DUAL_UNCERTIFIED);
-    CHECK(dual(&r3, dense(&r3, zero), 1.0) == PF_DUAL_BOUNDARY);
+    CHECK(dual(&r3, dense(&r3, far), 1.0) == SP_DUAL_INTERIOR);
+    CHECK(dual(&r3, dense(&r3, axis), 1.0) == SP_DUAL_BOUNDARY);
+    CHECK(dual(&r3, dense(&r3, other), 1.0) == SP_DUAL_BOUNDARY);
+    CHECK(dual(&r3, dense(&r3, leak), 1.0) == SP_DUAL_UNCERTIFIED);
+    CHECK(dual(&r3, dense(&r3, neg), 1.0) == SP_DUAL_UNCERTIFIED);
+    CHECK(dual(&r3, dense(&r3, zero), 1.0) == SP_DUAL_BOUNDARY);
     return 0;
 }
 
 static int semidefinite(void)
 {
-    const PfConeShape c = psd_of(MAXN);
+    const SpConeShape c = psd_of(MAXN);
     for (int trial = 0; trial < 3000; ++trial)
     {
         const int32_t n = 1 + trial % 7, kind = trial / 7 % 6;
@@ -444,23 +444,23 @@ static int semidefinite(void)
         if (kind == 5 && n > 2) lambda[0] = lambda[n - 1] = 0.0; /* repeated zero */
         random_psd(n, lambda, X);
         const int32_t k = psd_slice(n, X, idx, scale, slot, val);
-        const PfSlice s = sparse(k, slot, val);
+        const SpSlice s = sparse(k, slot, val);
         CHECK(sound_both(&c, s) == 0);
         if (kind == 0 || kind == 1 || kind == 4)
-            CHECK(dual(&c, s, 1.0) == PF_DUAL_BOUNDARY);
+            CHECK(dual(&c, s, 1.0) == SP_DUAL_BOUNDARY);
         if (kind == 3 || (kind == 5 && n >= 2))
-            CHECK(dual(&c, s, 1.0) == PF_DUAL_UNCERTIFIED);
+            CHECK(dual(&c, s, 1.0) == SP_DUAL_UNCERTIFIED);
     }
     /* A full slice is interior; diagonal and zero-row slices are decided by sign. */
-    const PfConeShape p2 = psd_of(2), p3 = psd_of(3);
+    const SpConeShape p2 = psd_of(2), p3 = psd_of(3);
     const double full[] = {1, 0.5 * SQRT2, 1}, ones[] = {1, SQRT2, 1};
     const double diag[] = {1, 0, 0, 0, 0, 3}, leak[] = {1, 0, 0, 0, 0.1, 3};
     const double neg[] = {1, 0, -1e-300};
-    CHECK(dual(&p2, dense(&p2, full), 1.0) == PF_DUAL_INTERIOR);
-    CHECK(dual(&p2, dense(&p2, ones), 1.0) == PF_DUAL_UNCERTIFIED);
-    CHECK(dual(&p3, dense(&p3, diag), 1.0) == PF_DUAL_BOUNDARY);
-    CHECK(dual(&p3, dense(&p3, leak), 1.0) == PF_DUAL_UNCERTIFIED);
-    CHECK(dual(&p2, dense(&p2, neg), 1.0) == PF_DUAL_UNCERTIFIED);
+    CHECK(dual(&p2, dense(&p2, full), 1.0) == SP_DUAL_INTERIOR);
+    CHECK(dual(&p2, dense(&p2, ones), 1.0) == SP_DUAL_UNCERTIFIED);
+    CHECK(dual(&p3, dense(&p3, diag), 1.0) == SP_DUAL_BOUNDARY);
+    CHECK(dual(&p3, dense(&p3, leak), 1.0) == SP_DUAL_UNCERTIFIED);
+    CHECK(dual(&p2, dense(&p2, neg), 1.0) == SP_DUAL_UNCERTIFIED);
     /* Badly scaled: D X D with D = diag(1e100, 1, 1e-100) and a tridiagonal X. */
     const double X[] = {2, 1, 0, 1, 2, 1, 0, 1, 2}, D[] = {1e100, 1, 1e-100};
     double Y[9];
@@ -469,13 +469,13 @@ static int semidefinite(void)
     int32_t slot[16];
     double val[16];
     const int32_t k = psd_slice(3, Y, idx, 1.0, slot, val);
-    CHECK(dual(&c, sparse(k, slot, val), 1.0) == PF_DUAL_BOUNDARY);
+    CHECK(dual(&c, sparse(k, slot, val), 1.0) == SP_DUAL_BOUNDARY);
     /* The identity of the full order. */
     double I[MAXD];
     for (int32_t i = 0, t = 0; i < MAXN; ++i)
         for (int32_t j = 0; j <= i; ++j) I[t++] = i == j;
-    CHECK(dual(&c, dense(&c, I), 1.0) == PF_DUAL_INTERIOR);
-    CHECK(dual(&c, dense(&c, I), -1.0) == PF_DUAL_UNCERTIFIED);
+    CHECK(dual(&c, dense(&c, I), 1.0) == SP_DUAL_INTERIOR);
+    CHECK(dual(&c, dense(&c, I), -1.0) == SP_DUAL_UNCERTIFIED);
     return 0;
 }
 
@@ -490,7 +490,7 @@ static bool normal3(const double *v)
 
 static int exponential(void)
 {
-    const PfConeShape c = cone_of(SPRUCE_EXP, 3);
+    const SpConeShape c = cone_of(SPRUCE_EXP, 3);
     const double deltas[] = {
         1.0, 1e-3, 1e-8, 4 * DBL_EPSILON, 0.0, -4 * DBL_EPSILON, -1e-8, -1.0};
     for (int trial = 0; trial < 6000; ++trial)
@@ -500,30 +500,30 @@ static int exponential(void)
         const double u = -exp(between(-5.0, 5.0)), r = between(-40.0, 40.0);
         const double v[3] = {u * scale, r * u * scale,
                              -u * exp(r - 1.0) * (1.0 + delta) * scale};
-        const PfSlice s = dense(&c, v);
+        const SpSlice s = dense(&c, v);
         CHECK(sound_both(&c, s) == 0);
-        if (delta >= 1e-8 && normal3(v)) CHECK(dual(&c, s, 1.0) == PF_DUAL_INTERIOR);
+        if (delta >= 1e-8 && normal3(v)) CHECK(dual(&c, s, 1.0) == SP_DUAL_INTERIOR);
         if (fabs(delta) <= 4 * DBL_EPSILON && normal3(v))
-            CHECK(dual(&c, s, 1.0) != PF_DUAL_INTERIOR);
+            CHECK(dual(&c, s, 1.0) != SP_DUAL_INTERIOR);
     }
     /* Boundary rays of K*: the face {u = 0, v, w >= 0} by sign. */
     const double rays[][3] = {{0, 1, 0}, {0, 0, 1}, {0, 2, 3}, {0, 0, 0}};
     for (int k = 0; k < 4; ++k)
-        CHECK(dual(&c, dense(&c, rays[k]), 1.0) == PF_DUAL_BOUNDARY);
+        CHECK(dual(&c, dense(&c, rays[k]), 1.0) == SP_DUAL_BOUNDARY);
     const double strangers[][3] = {
         {0, -1, 1}, {1, 0, 0}, {-1, 0, 0}, {0, 1, -1e-300}, {-1e-300, 0, 0}};
     for (int k = 0; k < 5; ++k)
-        CHECK(dual(&c, dense(&c, strangers[k]), 1.0) == PF_DUAL_UNCERTIFIED);
+        CHECK(dual(&c, dense(&c, strangers[k]), 1.0) == SP_DUAL_UNCERTIFIED);
     /* The curved boundary is never certified. */
     for (double v = -30.0; v <= 30.0; v += 0.37)
     {
         const double b[3] = {-1.0, v, exp(-v - 1.0)};
-        CHECK(dual(&c, dense(&c, b), 1.0) == PF_DUAL_UNCERTIFIED);
+        CHECK(dual(&c, dense(&c, b), 1.0) == SP_DUAL_UNCERTIFIED);
         CHECK(sound(&c, dense(&c, b), 1.0) == 0);
     }
     /* exp(v / u) underflows: interior. */
     const double edge[] = {-1e-300, 1e300, 1e-300};
-    CHECK(dual(&c, dense(&c, edge), 1.0) == PF_DUAL_INTERIOR);
+    CHECK(dual(&c, dense(&c, edge), 1.0) == SP_DUAL_INTERIOR);
     CHECK(sound(&c, dense(&c, edge), 1.0) == 0);
     return 0;
 }
@@ -535,37 +535,37 @@ static int power(void)
         0.5, 1e-3, 1e-8, 4 * DBL_EPSILON, 0.0, -4 * DBL_EPSILON, -1e-8, -1.0};
     for (int trial = 0; trial < 6000; ++trial)
     {
-        const PfConeShape c = pow_of(alphas[trial % 5]);
+        const SpConeShape c = pow_of(alphas[trial % 5]);
         const double a = c.alpha, delta = deltas[trial / 5 % 8];
         const double scale = scales[trial / 40 % NSCALES];
         const double u = exp(between(-5.0, 5.0)), v = exp(between(-5.0, 5.0));
         const double w = pow(u / a, a) * pow(v / (1.0 - a), 1.0 - a) * (1.0 - delta);
         const double d[3] = {u * scale, v * scale, (trial & 1 ? w : -w) * scale};
-        const PfSlice s = dense(&c, d);
+        const SpSlice s = dense(&c, d);
         CHECK(sound_both(&c, s) == 0);
-        if (delta >= 1e-8 && normal3(d)) CHECK(dual(&c, s, 1.0) == PF_DUAL_INTERIOR);
+        if (delta >= 1e-8 && normal3(d)) CHECK(dual(&c, s, 1.0) == SP_DUAL_INTERIOR);
         if (fabs(delta) <= 4 * DBL_EPSILON && normal3(d))
-            CHECK(dual(&c, s, 1.0) != PF_DUAL_INTERIOR);
+            CHECK(dual(&c, s, 1.0) != SP_DUAL_INTERIOR);
     }
-    const PfConeShape c = pow_of(0.3);
+    const SpConeShape c = pow_of(0.3);
     const double rays[][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 0}};
     for (int k = 0; k < 3; ++k)
-        CHECK(dual(&c, dense(&c, rays[k]), 1.0) == PF_DUAL_BOUNDARY);
+        CHECK(dual(&c, dense(&c, rays[k]), 1.0) == SP_DUAL_BOUNDARY);
     const double inside[] = {1, 1, 0};
-    CHECK(dual(&c, dense(&c, inside), 1.0) == PF_DUAL_INTERIOR);
+    CHECK(dual(&c, dense(&c, inside), 1.0) == SP_DUAL_INTERIOR);
     const double strangers[][3] = {{1, 0, 1e-300}, {-1, 1, 0}, {0, 0, 1}};
     for (int k = 0; k < 3; ++k)
-        CHECK(dual(&c, dense(&c, strangers[k]), 1.0) == PF_DUAL_UNCERTIFIED);
+        CHECK(dual(&c, dense(&c, strangers[k]), 1.0) == SP_DUAL_UNCERTIFIED);
     return 0;
 }
 
 static int supports(void)
 {
-    const PfConeShape soc = cone_of(SPRUCE_SOC, 3), p2 = psd_of(2);
-    const PfConeShape ex = cone_of(SPRUCE_EXP, 3), rs = cone_of(SPRUCE_RSOC, 3);
+    const SpConeShape soc = cone_of(SPRUCE_SOC, 3), p2 = psd_of(2);
+    const SpConeShape ex = cone_of(SPRUCE_EXP, 3), rs = cone_of(SPRUCE_RSOC, 3);
     const double in[] = {2, 1, 1}, out[] = {1, 2, 0}, zero[] = {0, 0, 0};
-    const unsigned below = PF_SUPPORT_BELOW, above = PF_SUPPORT_ABOVE;
-    const unsigned interior = PF_SUPPORT_INTERIOR;
+    const unsigned below = SP_SUPPORT_BELOW, above = SP_SUPPORT_ABOVE;
+    const unsigned interior = SP_SUPPORT_INTERIOR;
     CHECK(support(&soc, dense(&soc, in)) == (below | interior));
     const double minus[] = {-2, -1, -1};
     CHECK(support(&soc, dense(&soc, minus)) == (above | interior));
@@ -583,19 +583,19 @@ static int supports(void)
     /* The support agrees with the test of both signs. */
     for (int trial = 0; trial < 2000; ++trial)
     {
-        const PfConeShape cones[] = {soc, rs, ex, pow_of(0.4), psd_of(3)};
-        const PfConeShape *c = &cones[trial % 5];
+        const SpConeShape cones[] = {soc, rs, ex, pow_of(0.4), psd_of(3)};
+        const SpConeShape *c = &cones[trial % 5];
         double v[6];
         for (int32_t k = 0; k < c->dim; ++k)
             v[k] = trial % 3 ? gauss() : fabs(gauss());
         if (c->type == SPRUCE_SOC) v[0] = (trial % 2 ? 3.0 : -3.0) + v[0];
-        const PfSlice s = dense(c, v);
+        const SpSlice s = dense(c, v);
         const unsigned f = support(c, s);
-        const PfDual up = dual(c, s, 1.0), down = dual(c, s, -1.0);
-        CHECK(((f & below) != 0) == (up != PF_DUAL_UNCERTIFIED));
-        CHECK(((f & above) != 0) == (down != PF_DUAL_UNCERTIFIED));
+        const SpDual up = dual(c, s, 1.0), down = dual(c, s, -1.0);
+        CHECK(((f & below) != 0) == (up != SP_DUAL_UNCERTIFIED));
+        CHECK(((f & above) != 0) == (down != SP_DUAL_UNCERTIFIED));
         CHECK(((f & interior) != 0) ==
-              (up == PF_DUAL_INTERIOR || down == PF_DUAL_INTERIOR));
+              (up == SP_DUAL_INTERIOR || down == SP_DUAL_INTERIOR));
     }
     return 0;
 }
@@ -603,103 +603,103 @@ static int supports(void)
 /* ---- Faces ----------------------------------------------------------------------
  */
 
-static PfFace face_of(const PfConeShape *c, const double *v, int32_t *index)
+static SpFace face_of(const SpConeShape *c, const double *v, int32_t *index)
 {
     return face(c, dense(c, v), 1.0, index);
 }
 
 /* Roles of the coordinates, one character per slot: K kept, Z zero, + and -
  * orthant coordinates. */
-static int roles(const PfConeShape *c, const PfFace *f, const int32_t *index,
+static int roles(const SpConeShape *c, const SpFace *f, const int32_t *index,
                  const char *expected)
 {
     static const char code[] = "KZ+-";
     for (int32_t k = 0; k < c->dim; ++k)
-        CHECK(code[pf_geometry_role(c, f, index, k)] == expected[k]);
+        CHECK(code[sp_geometry_role(c, f, index, k)] == expected[k]);
     return 0;
 }
 
 static int faces(void)
 {
     int32_t index[MAXN];
-    PfFace f;
+    SpFace f;
     /* any cone: sigma interior collapses it */
-    const PfConeShape soc = cone_of(SPRUCE_SOC, 3), rs = cone_of(SPRUCE_RSOC, 4);
+    const SpConeShape soc = cone_of(SPRUCE_SOC, 3), rs = cone_of(SPRUCE_RSOC, 4);
     const double soc_in[] = {2, 1, 0.5}, soc_ray[] = {1, 1, 0},
                  rs_in[] = {1, 2, 0.5, 0};
     f = face_of(&soc, soc_in, index);
-    CHECK(f.kind == PF_FACE_COLLAPSE && roles(&soc, &f, index, "ZZZ") == 0);
-    CHECK(face_of(&soc, soc_ray, index).kind == PF_FACE_NONE); /* a ray of SOC */
+    CHECK(f.kind == SP_FACE_COLLAPSE && roles(&soc, &f, index, "ZZZ") == 0);
+    CHECK(face_of(&soc, soc_ray, index).kind == SP_FACE_NONE); /* a ray of SOC */
     f = face_of(&rs, rs_in, index);
-    CHECK(f.kind == PF_FACE_COLLAPSE && roles(&rs, &f, index, "ZZZZ") == 0);
+    CHECK(f.kind == SP_FACE_COLLAPSE && roles(&rs, &f, index, "ZZZZ") == 0);
     /* RSOC axes */
     const double eu[] = {3, 0, 0, 0}, ev[] = {0, 2, 0, 0};
     f = face_of(&rs, eu, index);
-    CHECK(f.kind == PF_FACE_RSOC_U && roles(&rs, &f, index, "Z+ZZ") == 0);
+    CHECK(f.kind == SP_FACE_RSOC_U && roles(&rs, &f, index, "Z+ZZ") == 0);
     f = face_of(&rs, ev, index);
-    CHECK(f.kind == PF_FACE_RSOC_V && roles(&rs, &f, index, "+ZZZ") == 0);
-    const PfConeShape pair = cone_of(SPRUCE_RSOC, 2);
+    CHECK(f.kind == SP_FACE_RSOC_V && roles(&rs, &f, index, "+ZZZ") == 0);
+    const SpConeShape pair = cone_of(SPRUCE_RSOC, 2);
     f = face_of(&pair, eu, index);
-    CHECK(f.kind == PF_FACE_RSOC_U && roles(&pair, &f, index, "Z+") == 0);
+    CHECK(f.kind == SP_FACE_RSOC_U && roles(&pair, &f, index, "Z+") == 0);
     /* PSD: I = {1, 3} of order 4, the rest {0, 2} kept as PSD of order 2 */
-    const PfConeShape p4 = psd_of(4), p3 = psd_of(3);
+    const SpConeShape p4 = psd_of(4), p3 = psd_of(3);
     double s4[10] = {0};
-    s4[pf_geometry_psd_slot(1, 1)] = 2.0;
-    s4[pf_geometry_psd_slot(3, 3)] = 1.0;
-    s4[pf_geometry_psd_slot(3, 1)] = 0.5 * SQRT2;
+    s4[sp_geometry_psd_slot(1, 1)] = 2.0;
+    s4[sp_geometry_psd_slot(3, 3)] = 1.0;
+    s4[sp_geometry_psd_slot(3, 1)] = 0.5 * SQRT2;
     f = face_of(&p4, s4, index);
-    CHECK(f.kind == PF_FACE_PSD && f.n_index == 2 && index[0] == 1 && index[1] == 3);
+    CHECK(f.kind == SP_FACE_PSD && f.n_index == 2 && index[0] == 1 && index[1] == 3);
     /* slots: 00 10 11 20 21 22 30 31 32 33 */
     CHECK(roles(&p4, &f, index, "KZZKZKZZZZ") == 0);
-    CHECK(pf_geometry_reduced_order(&p4, &f) == 2);
+    CHECK(sp_geometry_reduced_order(&p4, &f) == 2);
     /* one index left: an orthant coordinate */
     double s3[6] = {0};
-    s3[pf_geometry_psd_slot(0, 0)] = 1.0;
-    s3[pf_geometry_psd_slot(2, 2)] = 1.0;
-    s3[pf_geometry_psd_slot(2, 0)] = -0.5;
+    s3[sp_geometry_psd_slot(0, 0)] = 1.0;
+    s3[sp_geometry_psd_slot(2, 2)] = 1.0;
+    s3[sp_geometry_psd_slot(2, 0)] = -0.5;
     f = face_of(&p3, s3, index);
-    CHECK(f.kind == PF_FACE_PSD && f.n_index == 2 &&
+    CHECK(f.kind == SP_FACE_PSD && f.n_index == 2 &&
           roles(&p3, &f, index, "ZZ+ZZZ") == 0);
-    CHECK(pf_geometry_reduced_order(&p3, &f) == 0);
+    CHECK(sp_geometry_reduced_order(&p3, &f) == 0);
     /* a single diagonal (affine STRUCTURAL e_r) */
     double e22[6] = {0};
-    e22[pf_geometry_psd_slot(2, 2)] = 1.0;
+    e22[sp_geometry_psd_slot(2, 2)] = 1.0;
     f = face_of(&p3, e22, index);
-    CHECK(f.kind == PF_FACE_PSD && f.n_index == 1 && index[0] == 2);
+    CHECK(f.kind == SP_FACE_PSD && f.n_index == 1 && index[0] == 2);
     CHECK(roles(&p3, &f, index, "KKKZZZ") == 0 &&
-          pf_geometry_reduced_order(&p3, &f) == 2);
+          sp_geometry_reduced_order(&p3, &f) == 2);
     /* definite on every index: collapse; a zero diagonal with its row: none */
     const double full[] = {2, 0.1, 3, 0, 0.2, 1};
-    CHECK(face_of(&p3, full, index).kind == PF_FACE_COLLAPSE);
+    CHECK(face_of(&p3, full, index).kind == SP_FACE_COLLAPSE);
     const double leak[] = {0, 0.1, 3, 0, 0, 1};
-    CHECK(face_of(&p3, leak, index).kind == PF_FACE_NONE);
+    CHECK(face_of(&p3, leak, index).kind == SP_FACE_NONE);
     /* EXP */
-    const PfConeShape ex = cone_of(SPRUCE_EXP, 3);
+    const SpConeShape ex = cone_of(SPRUCE_EXP, 3);
     const double ey[] = {0, 2, 0}, eyz[] = {0, 1, 3}, ez[] = {0, 0, 1};
     const double ex_in[] = {-1, 0, 1}, ex_curve[] = {-1, 0, exp(-1.0)};
     f = face_of(&ex, ey, index);
-    CHECK(f.kind == PF_FACE_EXP_Y && roles(&ex, &f, index, "-Z+") == 0);
+    CHECK(f.kind == SP_FACE_EXP_Y && roles(&ex, &f, index, "-Z+") == 0);
     f = face_of(&ex, eyz, index);
-    CHECK(f.kind == PF_FACE_EXP_YZ && roles(&ex, &f, index, "-ZZ") == 0);
-    CHECK(face_of(&ex, ez, index).kind == PF_FACE_EXP_YZ);
-    CHECK(face_of(&ex, ex_in, index).kind == PF_FACE_COLLAPSE);
-    CHECK(face_of(&ex, ex_curve, index).kind == PF_FACE_NONE);
+    CHECK(f.kind == SP_FACE_EXP_YZ && roles(&ex, &f, index, "-ZZ") == 0);
+    CHECK(face_of(&ex, ez, index).kind == SP_FACE_EXP_YZ);
+    CHECK(face_of(&ex, ex_in, index).kind == SP_FACE_COLLAPSE);
+    CHECK(face_of(&ex, ex_curve, index).kind == SP_FACE_NONE);
     /* POW */
-    const PfConeShape pw = pow_of(0.3);
+    const SpConeShape pw = pow_of(0.3);
     const double px[] = {2, 0, 0}, py[] = {0, 5, 0}, p_in[] = {1, 1, 0.5};
     f = face_of(&pw, px, index);
-    CHECK(f.kind == PF_FACE_POW_X && roles(&pw, &f, index, "Z+Z") == 0);
+    CHECK(f.kind == SP_FACE_POW_X && roles(&pw, &f, index, "Z+Z") == 0);
     f = face_of(&pw, py, index);
-    CHECK(f.kind == PF_FACE_POW_Y && roles(&pw, &f, index, "+ZZ") == 0);
-    CHECK(face_of(&pw, p_in, index).kind == PF_FACE_COLLAPSE);
+    CHECK(f.kind == SP_FACE_POW_Y && roles(&pw, &f, index, "+ZZ") == 0);
+    CHECK(face_of(&pw, p_in, index).kind == SP_FACE_COLLAPSE);
     /* a negated slice exposes from above; zero and uncertified slices nothing */
     const double neg_u[] = {-3, 0, 0, 0}, zero[] = {0, 0, 0, 0};
-    CHECK(face(&rs, dense(&rs, neg_u), -1.0, index).kind == PF_FACE_RSOC_U);
-    CHECK(face_of(&rs, neg_u, index).kind == PF_FACE_NONE);
-    CHECK(face_of(&rs, zero, index).kind == PF_FACE_NONE);
+    CHECK(face(&rs, dense(&rs, neg_u), -1.0, index).kind == SP_FACE_RSOC_U);
+    CHECK(face_of(&rs, neg_u, index).kind == SP_FACE_NONE);
+    CHECK(face_of(&rs, zero, index).kind == SP_FACE_NONE);
     /* affine STRUCTURAL: e_r of an SOC t collapses it */
     const double et[] = {1, 0, 0};
-    CHECK(face_of(&soc, et, index).kind == PF_FACE_COLLAPSE);
+    CHECK(face_of(&soc, et, index).kind == SP_FACE_COLLAPSE);
     return 0;
 }
 
@@ -709,7 +709,7 @@ static int faces(void)
 /* Membership in K*, from the definitions in spruce.h in long double: independent of
  * the library, and resolving points far out of balance, which the distances do not
  * always. PSD goes to the distance. */
-static bool in_dual(const PfConeShape *c, const double *v)
+static bool in_dual(const SpConeShape *c, const double *v)
 {
     typedef long double R;
     R sum = 0.0L;
@@ -749,7 +749,7 @@ static double backoff = 1e-4;
 
 /* S + lambda sigma lies within 1e-12 of K*, and lambda is the least: a little less
  * leaves it outside. */
-static int repaired(const PfConeShape *c, PfSlice s, double sign, const double *S,
+static int repaired(const SpConeShape *c, SpSlice s, double sign, const double *S,
                     double lambda, bool least)
 {
     double v[MAXD], b[MAXD];
@@ -768,15 +768,15 @@ static int repaired(const PfConeShape *c, PfSlice s, double sign, const double *
 }
 
 /* Classifies sign * s, repairs S along it, and checks the result. */
-static int repair_case(const PfConeShape *c, PfSlice s, double sign, const double *S,
-                       double tol, PfFaceKind kind, bool exists)
+static int repair_case(const SpConeShape *c, SpSlice s, double sign, const double *S,
+                       double tol, SpFaceKind kind, bool exists)
 {
     int32_t index[MAXN];
     double lambda = -1.0;
-    const PfFace f = face(c, s, sign, index);
+    const SpFace f = face(c, s, sign, index);
     CHECK(f.kind == kind);
-    const PfGeometryWork w = take(pf_geometry_repair_work(c));
-    const bool found = pf_geometry_repair(c, &f, index, s, sign, S, tol, &lambda, w);
+    const SpGeometryWork w = take(sp_geometry_repair_work(c));
+    const bool found = sp_geometry_repair(c, &f, index, s, sign, S, tol, &lambda, w);
     give(w);
     CHECK(found == exists);
     if (found) CHECK(repaired(c, s, sign, S, lambda, true) == 0);
@@ -788,7 +788,7 @@ static int repair_collapse(void)
     for (int trial = 0; trial < 3000; ++trial)
     {
         const int type = trial % 6;
-        PfConeShape c = cone_of(SPRUCE_SOC, 2 + trial % 9);
+        SpConeShape c = cone_of(SPRUCE_SOC, 2 + trial % 9);
         double sigma[MAXD], S[MAXD];
         const double margin = trial / 6 % 3 == 0   ? 1.0
                               : trial / 6 % 3 == 1 ? 1e-3
@@ -849,10 +849,10 @@ static int repair_collapse(void)
         for (int32_t k = 0; k < c.dim; ++k) S[k] = gauss() * scale;
         if (trial % 7 == 0) /* already in K*: lambda = 0 */
             for (int32_t k = 0; k < c.dim; ++k) S[k] = sigma[k] * scale;
-        const PfSlice s = dense(&c, sigma);
-        CHECK(dual(&c, s, 1.0) == PF_DUAL_INTERIOR);
+        const SpSlice s = dense(&c, sigma);
+        CHECK(dual(&c, s, 1.0) == SP_DUAL_INTERIOR);
         backoff = margin >= 1e-3 ? 1e-4 : 1e-2;
-        CHECK(repair_case(&c, s, 1.0, S, 0.0, PF_FACE_COLLAPSE, true) == 0);
+        CHECK(repair_case(&c, s, 1.0, S, 0.0, SP_FACE_COLLAPSE, true) == 0);
     }
     backoff = 1e-4;
     return 0;
@@ -860,7 +860,7 @@ static int repair_collapse(void)
 
 static int repair_rsoc(void)
 {
-    const PfConeShape c = cone_of(SPRUCE_RSOC, 5);
+    const SpConeShape c = cone_of(SPRUCE_RSOC, 5);
     for (int trial = 0; trial < 2000; ++trial)
     {
         const int axis = trial % 2;
@@ -868,7 +868,7 @@ static int repair_rsoc(void)
         sig[axis] = between(0.1, 3.0);
         for (int k = 0; k < 5; ++k) S[k] = gauss();
         S[1 - axis] = fabs(S[1 - axis]); /* in the dual of the face */
-        const PfFaceKind kind = axis == 0 ? PF_FACE_RSOC_U : PF_FACE_RSOC_V;
+        const SpFaceKind kind = axis == 0 ? SP_FACE_RSOC_U : SP_FACE_RSOC_V;
         CHECK(repair_case(&c, dense(&c, sig), 1.0, S, 0.0, kind, true) == 0);
         /* s_v = 0: exists only with s_x = 0 */
         S[1 - axis] = 0.0;
@@ -893,7 +893,7 @@ static int repair_psd(void)
 {
     for (int trial = 0; trial < 2000; ++trial)
     {
-        const PfConeShape c = psd_of(2 + trial % 6);
+        const SpConeShape c = psd_of(2 + trial % 6);
         const int32_t m = c.order, nI = 1 + (int32_t) (uniform() * (m - 1));
         const int32_t nJ = m - nI, rank = (int32_t) (uniform() * (nJ + 1));
         int32_t perm[MAXN], I[MAXN], J[MAXN];
@@ -918,46 +918,46 @@ static int repair_psd(void)
         for (int32_t a = 0; a < nJ; ++a)
         {
             for (int32_t b = 0; b <= a; ++b)
-                S[pf_geometry_psd_slot(J[a], J[b])] =
+                S[sp_geometry_psd_slot(J[a], J[b])] =
                     SJJ[a * nJ + b] * (a == b ? 1 : SQRT2);
             for (int32_t p = 0; p < nI; ++p)
             {
                 double t = 0.0;
                 for (int32_t b = 0; b < nJ; ++b)
                     t += SJJ[a * nJ + b] * Y[b * nI + p];
-                S[pf_geometry_psd_slot(J[a], I[p])] = t * SQRT2;
+                S[sp_geometry_psd_slot(J[a], I[p])] = t * SQRT2;
             }
         }
         for (int32_t p = 0; p < nI; ++p)
             for (int32_t q = 0; q <= p; ++q)
-                S[pf_geometry_psd_slot(I[p], I[q])] = gauss() * (p == q ? 1 : SQRT2);
-        const PfSlice s = dense(&c, sigma);
-        CHECK(repair_case(&c, s, 1.0, S, 0.0, PF_FACE_PSD, true) == 0);
+                S[sp_geometry_psd_slot(I[p], I[q])] = gauss() * (p == q ? 1 : SQRT2);
+        const SpSlice s = dense(&c, sigma);
+        CHECK(repair_case(&c, s, 1.0, S, 0.0, SP_FACE_PSD, true) == 0);
         /* the range condition fails: a coupling to a null direction of S_JJ */
         if (rank < nJ)
         {
             for (int32_t a = 0; a < nJ; ++a)
                 for (int32_t b = 0; b <= a; ++b)
-                    S[pf_geometry_psd_slot(J[a], J[b])] =
+                    S[sp_geometry_psd_slot(J[a], J[b])] =
                         a == b && a < rank ? 1.0 : 0.0; /* diag(1, .., 0, ..) */
             for (int32_t a = 0; a < nJ; ++a)
                 for (int32_t p = 0; p < nI; ++p)
-                    S[pf_geometry_psd_slot(J[a], I[p])] = a < rank ? gauss() : 0.0;
-            CHECK(repair_case(&c, s, 1.0, S, 0.0, PF_FACE_PSD, true) == 0);
-            S[pf_geometry_psd_slot(J[nJ - 1], I[0])] = 0.3;
-            CHECK(repair_case(&c, s, 1.0, S, 0.0, PF_FACE_PSD, false) == 0);
+                    S[sp_geometry_psd_slot(J[a], I[p])] = a < rank ? gauss() : 0.0;
+            CHECK(repair_case(&c, s, 1.0, S, 0.0, SP_FACE_PSD, true) == 0);
+            S[sp_geometry_psd_slot(J[nJ - 1], I[0])] = 0.3;
+            CHECK(repair_case(&c, s, 1.0, S, 0.0, SP_FACE_PSD, false) == 0);
             /* within the tolerance, relative to max |S|, it counts as zero */
             double top = 0.0;
-            S[pf_geometry_psd_slot(J[nJ - 1], I[0])] = 0.0;
+            S[sp_geometry_psd_slot(J[nJ - 1], I[0])] = 0.0;
             for (int32_t k = 0; k < c.dim; ++k) top = fmax(top, fabs(S[k]));
-            S[pf_geometry_psd_slot(J[nJ - 1], I[0])] = 1e-3 * 1e-12 * top;
-            CHECK(repair_case(&c, s, 1.0, S, 1e-12, PF_FACE_PSD, true) == 0);
+            S[sp_geometry_psd_slot(J[nJ - 1], I[0])] = 1e-3 * 1e-12 * top;
+            CHECK(repair_case(&c, s, 1.0, S, 1e-12, SP_FACE_PSD, true) == 0);
         }
         /* S_JJ not PSD: outside the dual of the face */
         if (nJ > 0)
         {
-            S[pf_geometry_psd_slot(J[0], J[0])] = -1.0;
-            CHECK(repair_case(&c, s, 1.0, S, 0.0, PF_FACE_PSD, false) == 0);
+            S[sp_geometry_psd_slot(J[0], J[0])] = -1.0;
+            CHECK(repair_case(&c, s, 1.0, S, 0.0, SP_FACE_PSD, false) == 0);
         }
     }
     return 0;
@@ -965,7 +965,7 @@ static int repair_psd(void)
 
 static int repair_exp_pow(void)
 {
-    const PfConeShape ex = cone_of(SPRUCE_EXP, 3);
+    const SpConeShape ex = cone_of(SPRUCE_EXP, 3);
     for (int trial = 0; trial < 3000; ++trial)
     {
         const double c = between(0.1, 3.0);
@@ -974,15 +974,15 @@ static int repair_exp_pow(void)
         const double ey[3] = {0, c, 0};
         double S[3] = {-fabs(gauss()) * scale, gauss() * scale,
                        fabs(gauss()) * scale};
-        CHECK(repair_case(&ex, dense(&ex, ey), 1.0, S, 0.0, PF_FACE_EXP_Y, true) ==
+        CHECK(repair_case(&ex, dense(&ex, ey), 1.0, S, 0.0, SP_FACE_EXP_Y, true) ==
               0);
         const double sx = S[0], sz = S[2];
         S[0] = 0.0; /* s_x = 0: s_y + lambda c >= 0 */
-        CHECK(repair_case(&ex, dense(&ex, ey), 1.0, S, 0.0, PF_FACE_EXP_Y, true) ==
+        CHECK(repair_case(&ex, dense(&ex, ey), 1.0, S, 0.0, SP_FACE_EXP_Y, true) ==
               0);
         S[0] = sx;
         S[2] = 0.0; /* s_x < 0, s_z = 0: none */
-        CHECK(repair_case(&ex, dense(&ex, ey), 1.0, S, 0.0, PF_FACE_EXP_Y, false) ==
+        CHECK(repair_case(&ex, dense(&ex, ey), 1.0, S, 0.0, SP_FACE_EXP_Y, false) ==
               0);
         S[2] = sz;
         /* EXP y = z = 0, sigma = (0, a, c); with a = 0 the least lambda grows as
@@ -990,20 +990,20 @@ static int repair_exp_pow(void)
         const double a = trial % 4 == 0 ? 0.0 : between(0.1, 2.0);
         const double eyz[3] = {0, a, c};
         S[1] = fmax(S[1], 20.0 * S[0]); /* s_y / s_x <= 20 */
-        CHECK(repair_case(&ex, dense(&ex, eyz), 1.0, S, 0.0, PF_FACE_EXP_YZ, true) ==
+        CHECK(repair_case(&ex, dense(&ex, eyz), 1.0, S, 0.0, SP_FACE_EXP_YZ, true) ==
               0);
         S[0] = 0.0;
         S[1] = -fabs(S[1]) - scale; /* s_y < 0: needs a > 0 */
-        CHECK(repair_case(&ex, dense(&ex, eyz), 1.0, S, 0.0, PF_FACE_EXP_YZ,
+        CHECK(repair_case(&ex, dense(&ex, eyz), 1.0, S, 0.0, SP_FACE_EXP_YZ,
                           a > 0.0) == 0);
         S[1] = -S[1];
-        CHECK(repair_case(&ex, dense(&ex, eyz), 1.0, S, 0.0, PF_FACE_EXP_YZ, true) ==
+        CHECK(repair_case(&ex, dense(&ex, eyz), 1.0, S, 0.0, SP_FACE_EXP_YZ, true) ==
               0);
         /* POW x = 0 and y = 0 */
-        const PfConeShape pw = pow_of(between(0.05, 0.95));
+        const SpConeShape pw = pow_of(between(0.05, 0.95));
         for (int axis = 0; axis < 2; ++axis)
         {
-            const PfFaceKind kind = axis == 0 ? PF_FACE_POW_X : PF_FACE_POW_Y;
+            const SpFaceKind kind = axis == 0 ? SP_FACE_POW_X : SP_FACE_POW_Y;
             double e[3] = {0, 0, 0}, P[3];
             e[axis] = c;
             for (int k = 0; k < 3; ++k) P[k] = gauss() * scale;
@@ -1017,7 +1017,7 @@ static int repair_exp_pow(void)
     }
     /* the least lambda overflows: none is finite */
     const double huge[3] = {-1.0, -1000.0, 0.0}, ez[3] = {0, 0, 1};
-    CHECK(repair_case(&ex, dense(&ex, ez), 1.0, huge, 0.0, PF_FACE_EXP_YZ, false) ==
+    CHECK(repair_case(&ex, dense(&ex, ez), 1.0, huge, 0.0, SP_FACE_EXP_YZ, false) ==
           0);
     return 0;
 }
@@ -1027,16 +1027,16 @@ static int repair_exp_pow(void)
 
 /* A step's certificate is certified by both codes, its bound is near `expect`
  * (unless NaN) and holds on every sampled point of K in the box. */
-static int check_step(const PfConeShape *c, const double *lo, const double *hi,
+static int check_step(const SpConeShape *c, const double *lo, const double *hi,
                       int32_t slot, bool upper, double expect, double tolerance)
 {
     int32_t ds[MAXD], dn;
     double dv[MAXD], bound, v[MAXD], x[MAXD];
     const bool ok =
-        pf_geometry_envelope(c, lo, hi, slot, upper, SLACK, ds, dv, &dn, &bound);
+        sp_geometry_envelope(c, lo, hi, slot, upper, SLACK, ds, dv, &dn, &bound);
     CHECK(ok);
-    const PfSlice d = sparse(dn, ds, dv);
-    CHECK(dual(c, d, 1.0) != PF_DUAL_UNCERTIFIED);
+    const SpSlice d = sparse(dn, ds, dv);
+    CHECK(dual(c, d, 1.0) != SP_DUAL_UNCERTIFIED);
     densify(c, d, 1.0, v);
     CHECK(distance(c, v, true) <= 1e-15 * norm(v, c->dim));
     double size = fabs(expect);
@@ -1090,7 +1090,7 @@ static int envelope_soc(void)
 {
     for (int trial = 0; trial < 600; ++trial)
     {
-        const PfConeShape c = cone_of(SPRUCE_SOC, 2 + trial % 5);
+        const SpConeShape c = cone_of(SPRUCE_SOC, 2 + trial % 5);
         const int32_t n = c.dim;
         double p[MAXD], lo[MAXD], hi[MAXD];
         for (int32_t k = 1; k < n; ++k) p[k] = gauss();
@@ -1111,14 +1111,14 @@ static int envelope_soc(void)
         }
     }
     /* B = 0: the tail fills T exactly; the bound stays valid */
-    const PfConeShape c = cone_of(SPRUCE_SOC, 3);
+    const SpConeShape c = cone_of(SPRUCE_SOC, 3);
     const double lo[] = {0, 3, 4}, hi[] = {5, 3.5, 4.5};
     CHECK(check_step(&c, lo, hi, 1, true, NAN, 0.0) == 0);
     /* an infinite T gives no bound on x */
-    const double open[] = {0, PF_INF, 1};
+    const double open[] = {0, SP_INF, 1};
     int32_t ds[4], dn;
     double dv[4], bound;
-    CHECK(!pf_geometry_envelope(&c, lo, open, 1, true, SLACK, ds, dv, &dn, &bound));
+    CHECK(!sp_geometry_envelope(&c, lo, open, 1, true, SLACK, ds, dv, &dn, &bound));
     return 0;
 }
 
@@ -1126,7 +1126,7 @@ static int envelope_rsoc(void)
 {
     for (int trial = 0; trial < 600; ++trial)
     {
-        const PfConeShape c = cone_of(SPRUCE_RSOC, 3 + trial % 4);
+        const SpConeShape c = cone_of(SPRUCE_RSOC, 3 + trial % 4);
         const int32_t n = c.dim;
         double p[MAXD], lo[MAXD], hi[MAXD];
         double q = 0.0;
@@ -1156,14 +1156,14 @@ static int envelope_psd(void)
 {
     for (int trial = 0; trial < 300; ++trial)
     {
-        const PfConeShape c = psd_of(2 + trial % 3);
+        const SpConeShape c = psd_of(2 + trial % 3);
         const int32_t m = c.order;
         double lambda[MAXN], X[MAXN * MAXN], p[MAXD], lo[MAXD], hi[MAXD];
         for (int32_t k = 0; k < m; ++k) lambda[k] = between(0.2, 2.0);
         random_psd(m, lambda, X);
         for (int32_t i = 0; i < m; ++i)
             for (int32_t j = 0; j <= i; ++j)
-                p[pf_geometry_psd_slot(i, j)] =
+                p[sp_geometry_psd_slot(i, j)] =
                     X[i * m + j] * (i == j ? 1.0 : SQRT2);
         box(c.dim, p, between(0.02, 0.3), box_scale(trial), lo, hi);
         for (int32_t i = 0; i < m; ++i)
@@ -1172,17 +1172,17 @@ static int envelope_psd(void)
             for (int32_t j = 0; j < m; ++j)
             {
                 if (j == i) continue;
-                const int32_t s = pf_geometry_psd_slot(i, j);
+                const int32_t s = sp_geometry_psd_slot(i, j);
                 const double t = nearest(lo[s], hi[s]);
-                best = fmax(best, t * t / (2.0 * hi[pf_geometry_psd_slot(j, j)]));
+                best = fmax(best, t * t / (2.0 * hi[sp_geometry_psd_slot(j, j)]));
             }
-            CHECK(check_step(&c, lo, hi, pf_geometry_psd_slot(i, i), false, best,
+            CHECK(check_step(&c, lo, hi, sp_geometry_psd_slot(i, i), false, best,
                              1e-8) == 0);
             for (int32_t j = 0; j < i; ++j)
             {
-                const double b = SQRT2 * sqrt(hi[pf_geometry_psd_slot(i, i)] *
-                                              hi[pf_geometry_psd_slot(j, j)]);
-                const int32_t s = pf_geometry_psd_slot(i, j);
+                const double b = SQRT2 * sqrt(hi[sp_geometry_psd_slot(i, i)] *
+                                              hi[sp_geometry_psd_slot(j, j)]);
+                const int32_t s = sp_geometry_psd_slot(i, j);
                 CHECK(check_step(&c, lo, hi, s, true, b, 1e-8) == 0);
                 CHECK(check_step(&c, lo, hi, s, false, -b, 1e-8) == 0);
             }
@@ -1193,7 +1193,7 @@ static int envelope_psd(void)
 
 static int envelope_exp(void)
 {
-    const PfConeShape c = cone_of(SPRUCE_EXP, 3);
+    const SpConeShape c = cone_of(SPRUCE_EXP, 3);
     for (int trial = 0; trial < 1500; ++trial)
     {
         double p[3], lo[3], hi[3];
@@ -1217,12 +1217,12 @@ static int envelope_exp(void)
     }
     /* boundary rays: y in [0, 0] gives z >= 0 only; an infinite z_hi no bound on x
      */
-    const double lo[] = {-1, 0, 0}, hi[] = {0, 0, 2}, open[] = {0, 1, PF_INF};
+    const double lo[] = {-1, 0, 0}, hi[] = {0, 0, 2}, open[] = {0, 1, SP_INF};
     CHECK(check_step(&c, lo, hi, 2, false, 0.0, 0.0) == 0);
     int32_t ds[3], dn;
     double dv[3], bound;
-    CHECK(!pf_geometry_envelope(&c, lo, open, 0, true, SLACK, ds, dv, &dn, &bound));
-    CHECK(!pf_geometry_envelope(&c, lo, hi, 0, true, SLACK, ds, dv, &dn, &bound));
+    CHECK(!sp_geometry_envelope(&c, lo, open, 0, true, SLACK, ds, dv, &dn, &bound));
+    CHECK(!sp_geometry_envelope(&c, lo, hi, 0, true, SLACK, ds, dv, &dn, &bound));
     return 0;
 }
 
@@ -1230,7 +1230,7 @@ static int envelope_pow(void)
 {
     for (int trial = 0; trial < 1500; ++trial)
     {
-        const PfConeShape c = pow_of(between(0.05, 0.95));
+        const SpConeShape c = pow_of(between(0.05, 0.95));
         const double a = c.alpha;
         double p[3], lo[3], hi[3];
         p[0] = between(0.3, 3.0);
@@ -1254,11 +1254,11 @@ static int envelope_pow(void)
  * -------------------------------------------------------------------- */
 
 /* For c outside K*, a direction in K with c'x < 0; none for c in K*. */
-static int direct(const PfConeShape *c, const double *cost, bool exists)
+static int direct(const SpConeShape *c, const double *cost, bool exists)
 {
     double x[MAXD];
-    const PfGeometryWork w = take(pf_geometry_direction_work(c));
-    const bool found = pf_geometry_direction(c, cost, x, w);
+    const SpGeometryWork w = take(sp_geometry_direction_work(c));
+    const bool found = sp_geometry_direction(c, cost, x, w);
     give(w);
     CHECK(found == exists);
     if (!found) return 0;
@@ -1271,9 +1271,9 @@ static int direct(const PfConeShape *c, const double *cost, bool exists)
 
 static int directions(void)
 {
-    const PfConeShape soc = cone_of(SPRUCE_SOC, 3), rs = cone_of(SPRUCE_RSOC, 3);
-    const PfConeShape p2 = psd_of(2), ex = cone_of(SPRUCE_EXP, 3), pw = pow_of(0.5);
-    const PfConeShape nn = cone_of(SPRUCE_NONNEGATIVE, 3);
+    const SpConeShape soc = cone_of(SPRUCE_SOC, 3), rs = cone_of(SPRUCE_RSOC, 3);
+    const SpConeShape p2 = psd_of(2), ex = cone_of(SPRUCE_EXP, 3), pw = pow_of(0.5);
+    const SpConeShape nn = cone_of(SPRUCE_NONNEGATIVE, 3);
     const double s1[] = {1, 2, 0}, s2[] = {-1, 0, 0}, s3[] = {3, 1, 1},
                  s4[] = {0, 0, 1};
     CHECK(direct(&soc, s1, true) == 0 && direct(&soc, s2, true) == 0);
@@ -1306,15 +1306,15 @@ static int directions(void)
      * checked. */
     for (int trial = 0; trial < 6000; ++trial)
     {
-        const PfConeShape cones[] = {
+        const SpConeShape cones[] = {
             cone_of(SPRUCE_SOC, 2 + trial % 6), cone_of(SPRUCE_RSOC, 2 + trial % 6),
             psd_of(1 + trial % 6), ex, pow_of(between(0.02, 0.98))};
-        const PfConeShape *c = &cones[trial % 5];
+        const SpConeShape *c = &cones[trial % 5];
         double cost[MAXD], x[MAXD];
         const double scale = trial % 3 == 0 ? 1.0 : trial % 3 == 1 ? 1e100 : 1e-100;
         for (int32_t k = 0; k < c->dim; ++k) cost[k] = gauss() * scale;
-        const PfGeometryWork w = take(pf_geometry_direction_work(c));
-        const bool found = pf_geometry_direction(c, cost, x, w);
+        const SpGeometryWork w = take(sp_geometry_direction_work(c));
+        const bool found = sp_geometry_direction(c, cost, x, w);
         give(w);
         const double gap = distance(c, cost, true) / norm(cost, c->dim);
         if (gap > 1e-6) CHECK(found);

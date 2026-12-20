@@ -31,7 +31,7 @@ static SpruceCone cone_of(SpruceConeType type, int32_t dim)
 static double distance(const SpruceCone *cone, const double *v, bool dual)
 {
     double work[2 * 64 * 64];
-    return pf_verify_cone_distance(cone, v, dual, work);
+    return sp_verify_cone_distance(cone, v, dual, work);
 }
 
 static int compare_doubles(const void *a, const void *b)
@@ -63,7 +63,7 @@ static void reflected(int32_t n, const double *lambda, const double *u, double *
 static int eigenvalues(void)
 {
     double a[9] = {2, 1, 0, 1, 2, 1, 0, 1, 2}, w[40];
-    pf_verify_eigenvalues(3, a, w);
+    sp_verify_eigenvalues(3, a, w);
     qsort(w, 3, sizeof(double), compare_doubles);
     CHECK(near(w[0], 2.0 - SQRT2, 1e-14) && near(w[1], 2.0, 1e-14) &&
           near(w[2], 2.0 + SQRT2, 1e-14));
@@ -82,7 +82,7 @@ static int eigenvalues(void)
         u[i] = 1.0 + (double) ((i * 37) % 11);
     }
     reflected(N, lambda, u, X);
-    pf_verify_eigenvalues(N, X, w);
+    sp_verify_eigenvalues(N, X, w);
     qsort(w, N, sizeof(double), compare_doubles);
     qsort(lambda, N, sizeof(double), compare_doubles);
     for (int32_t i = 0; i < N; ++i) CHECK(fabs(w[i] - lambda[i]) <= 1e-12);
@@ -171,7 +171,7 @@ static int semidefinite(void)
 /* ---- Exponential and power cones: brackets from sampled rays ------------------ */
 
 /* Boundary generators of a cone and of its dual, by a parameter in [0, 1]. */
-typedef void (*PfRayFn)(double s, double alpha, int side, double ray[3]);
+typedef void (*SpRayFn)(double s, double alpha, int side, double ray[3]);
 
 /* K_exp: y (rho, 1, e^rho), plus the face {(x, 0, z): x <= 0, z >= 0}. */
 static void exp_ray(double s, double alpha, int side, double ray[3])
@@ -237,7 +237,7 @@ enum
 };
 
 /* Unit rays sampled from a boundary generator. */
-static void sample(PfRayFn generator, double alpha, double (*rays)[3])
+static void sample(SpRayFn generator, double alpha, double (*rays)[3])
 {
     for (int side = 0; side < 2; ++side)
         for (int k = 0; k <= SAMPLES; ++k)
@@ -251,7 +251,7 @@ static void sample(PfRayFn generator, double alpha, double (*rays)[3])
 }
 
 /* Membership from the definitions in spruce.h, independent of the library. */
-typedef bool (*PfMemberFn)(const double v[3], double alpha);
+typedef bool (*SpMemberFn)(const double v[3], double alpha);
 
 static bool exp_member(const double v[3], double alpha)
 {
@@ -285,7 +285,7 @@ static bool pow_dual_member(const double v[3], double alpha)
  * the distance to the nearest sampled boundary ray of C, which is tight unless v
  * lies in C, where it is 0. */
 static void bracket(const double v[3], double (*rays)[3], double (*dual)[3],
-                    PfMemberFn in_cone, PfMemberFn in_dual, double alpha,
+                    SpMemberFn in_cone, SpMemberFn in_dual, double alpha,
                     double *lower, double *upper)
 {
     const double vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
@@ -302,9 +302,9 @@ static void bracket(const double v[3], double (*rays)[3], double (*dual)[3],
     *lower = in_dual(minus, alpha) ? sqrt(vv) : against;
 }
 
-static int check_brackets(const SpruceCone *cone, PfRayFn generator,
-                          PfRayFn dual_generator, PfMemberFn in_cone,
-                          PfMemberFn in_dual)
+static int check_brackets(const SpruceCone *cone, SpRayFn generator,
+                          SpRayFn dual_generator, SpMemberFn in_cone,
+                          SpMemberFn in_dual)
 {
     static double rays[RAYS][3], dual[RAYS][3];
     sample(generator, cone->alpha, rays);
@@ -362,12 +362,12 @@ static int exponential(void)
     for (int k = 0; k < 4; ++k)
     {
         double p[3], grown[3];
-        pf_verify_project_exp(points[k], p);
+        sp_verify_project_exp(points[k], p);
         /* On the boundary up to roundoff: raising z puts it inside. */
         grown[0] = p[0];
         grown[1] = p[1];
         grown[2] = p[2] + 1e-12;
-        CHECK(check_projection(points[k], p, pf_verify_in_exp(grown)) == 0);
+        CHECK(check_projection(points[k], p, sp_verify_in_exp(grown)) == 0);
     }
     return check_brackets(&cone, exp_ray, exp_dual_ray, exp_member, exp_dual_member);
 }
@@ -398,11 +398,11 @@ static int power(void)
         cone.alpha = alphas[a];
         const double v[] = {0.4, -2.0, 1.5};
         double p[3], shrunk[3];
-        pf_verify_project_pow(v, cone.alpha, p);
+        sp_verify_project_pow(v, cone.alpha, p);
         shrunk[0] = p[0];
         shrunk[1] = p[1];
         shrunk[2] = p[2] * (1.0 - 1e-12);
-        CHECK(check_projection(v, p, pf_verify_in_pow(shrunk, cone.alpha)) == 0);
+        CHECK(check_projection(v, p, sp_verify_in_pow(shrunk, cone.alpha)) == 0);
         if (check_brackets(&cone, pow_ray, pow_dual_ray, pow_member,
                            pow_dual_member))
             return 1;
@@ -452,7 +452,7 @@ static double face_bound(SpruceConeType type, const double v[3], bool dual)
         gap[0] = v[0], gap[1] = fmin(v[1], 0.0), gap[2] = fmin(v[2], 0.0);
     else
         gap[0] = fmin(v[0], 0.0), gap[1] = fmin(v[1], 0.0), gap[2] = v[2];
-    return pf_verify_norm2(gap, 3);
+    return sp_verify_norm2(gap, 3);
 }
 
 /* Entries from 1e-120 to 1e120 in every combination: a point outside the cone (or
@@ -478,7 +478,7 @@ static int exp_pow_balance(void)
             const bool member =
                 k == 0 ? wide_exp(v, dual) : wide_pow(v, pow_cone.alpha, dual);
             const double d = distance(cones[k], v, dual);
-            if (member) CHECK(d <= 1e-15 * pf_verify_norm2(v, 3));
+            if (member) CHECK(d <= 1e-15 * sp_verify_norm2(v, 3));
             if (!member) CHECK(d > 0.0);
             CHECK(d <= face_bound(cones[k]->type, v, dual) * (1.0 + 1e-15));
         }
@@ -512,7 +512,7 @@ static int rsoc_balance(void)
     CHECK(near(distance(&rsoc, deep, false), 0.25 / (2e200 / SQRT2 * SQRT2), 1e-14));
     /* the polar cone projects onto the origin; mixed signs keep their distance */
     const double polar[] = {-1e8, -1e-8, 1.4}, mixed[] = {1e8, -1e-8, 0.0};
-    CHECK(near(distance(&rsoc, polar, false), pf_verify_norm2(polar, 3), 1e-15));
+    CHECK(near(distance(&rsoc, polar, false), sp_verify_norm2(polar, 3), 1e-15));
     CHECK(near(distance(&rsoc, mixed, false), 1e-8, 1e-14));
     return 0;
 }
@@ -523,22 +523,22 @@ static int nonfinite_and_validity(void)
     const double nan[] = {1.0, NAN}, inf[] = {INFINITY, 0.0};
     CHECK(isnan(distance(&soc, nan, false)) && isnan(distance(&soc, inf, true)));
     SpruceCone cone = cone_of(SPRUCE_POW, 3);
-    CHECK(!pf_verify_cone_valid(&cone)); /* alpha = 0 */
+    CHECK(!sp_verify_cone_valid(&cone)); /* alpha = 0 */
     cone.alpha = 0.25;
-    CHECK(pf_verify_cone_valid(&cone));
+    CHECK(sp_verify_cone_valid(&cone));
     cone = cone_of(SPRUCE_PSD, 6);
     cone.order = 3;
-    CHECK(pf_verify_cone_valid(&cone) && pf_verify_cone_work(&cone) == 12);
+    CHECK(sp_verify_cone_valid(&cone) && sp_verify_cone_work(&cone) == 12);
     cone.dim = 5;
-    CHECK(!pf_verify_cone_valid(&cone));
+    CHECK(!sp_verify_cone_valid(&cone));
     cone = cone_of(SPRUCE_RSOC, 1);
-    CHECK(!pf_verify_cone_valid(&cone));
+    CHECK(!sp_verify_cone_valid(&cone));
     cone = cone_of(SPRUCE_EXP, 4);
-    CHECK(!pf_verify_cone_valid(&cone));
+    CHECK(!sp_verify_cone_valid(&cone));
     cone = cone_of((SpruceConeType) 17, 3);
-    CHECK(!pf_verify_cone_valid(&cone));
+    CHECK(!sp_verify_cone_valid(&cone));
     const double big[] = {1e300, -1e300, 1e300};
-    CHECK(near(pf_verify_norm2(big, 3), sqrt(3.0) * 1e300, 1e-15));
+    CHECK(near(sp_verify_norm2(big, 3), sqrt(3.0) * 1e300, 1e-15));
     return 0;
 }
 

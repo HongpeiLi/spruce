@@ -10,18 +10,18 @@
 #include <math.h>
 #include <stddef.h>
 
-#define PF_VERIFY_SQRT1_2 0.70710678118654752440
+#define SP_VERIFY_SQRT1_2 0.70710678118654752440
 
 /* Bisections stop at adjacent doubles; this many halvings reach them from any
  * bracket the projections use. */
-#define PF_VERIFY_BISECTIONS 4096
+#define SP_VERIFY_BISECTIONS 4096
 
 /* Exponential-cone boundary rays with |rho| beyond this lie within 1e-100 of an edge
  * of the cone, where the projection onto the face {x <= 0, y = 0, z >= 0} or the
  * origin is exact to that order; the bisection therefore stays inside. */
-#define PF_VERIFY_EXP_RANGE 1e100
+#define SP_VERIFY_EXP_RANGE 1e100
 
-double pf_verify_norm2(const double *v, int64_t n)
+double sp_verify_norm2(const double *v, int64_t n)
 {
     double scale = 0.0;
     for (int64_t i = 0; i < n; ++i)
@@ -40,7 +40,7 @@ static double distance3(const double a[3], const double b[3])
 {
     double d[3];
     for (int i = 0; i < 3; ++i) d[i] = a[i] - b[i];
-    return pf_verify_norm2(d, 3);
+    return sp_verify_norm2(d, 3);
 }
 
 /* Whether a is closer to v than b: ||v - a||^2 - ||v - b||^2 = (a - b)'(a + b - 2v)
@@ -93,7 +93,7 @@ static double soc_distance(double t, double r)
 {
     if (r <= t) return 0.0;
     if (r <= -t) return hypot(t, r);
-    return (r - t) * PF_VERIFY_SQRT1_2;
+    return (r - t) * SP_VERIFY_SQRT1_2;
 }
 
 /* The rotation (u, v) -> (t, s) = ((u + v) / sqrt 2, (u - v) / sqrt 2) is orthogonal
@@ -125,14 +125,14 @@ static double rsoc_distance(const double *v, int32_t dim)
     if (u >= 0.0 && w >= 0.0 && xx <= uv)
         distance = 0.0;
     else if (u <= 0.0 && w <= 0.0 && xx <= uv) /* the polar cone: the origin */
-        distance = pf_verify_norm2(v, dim);
+        distance = sp_verify_norm2(v, dim);
     else
     {
-        const double t = (u + w) * PF_VERIFY_SQRT1_2;
-        const double s = (u - w) * PF_VERIFY_SQRT1_2;
+        const double t = (u + w) * SP_VERIFY_SQRT1_2;
+        const double s = (u - w) * SP_VERIFY_SQRT1_2;
         const double r = sqrt(s * s + xx);
-        distance = t >= 0.0 ? (xx - uv) / (r + t) * PF_VERIFY_SQRT1_2
-                            : (r - t) * PF_VERIFY_SQRT1_2;
+        distance = t >= 0.0 ? (xx - uv) / (r + t) * SP_VERIFY_SQRT1_2
+                            : (r - t) * SP_VERIFY_SQRT1_2;
         distance = ldexp(distance, exponent);
     }
     return distance;
@@ -166,13 +166,13 @@ static double psd_distance(const double *v, int32_t order, const unsigned char *
         for (int32_t j = 0, col = 0; j <= i; ++j, ++k)
         {
             if (!keep_i || (zero && zero[(int64_t) j * (j + 1) / 2 + j])) continue;
-            const double x = v[k] / scale * (i == j ? 1.0 : PF_VERIFY_SQRT1_2);
+            const double x = v[k] / scale * (i == j ? 1.0 : SP_VERIFY_SQRT1_2);
             a[(int64_t) row * kept + col] = a[(int64_t) col * kept + row] = x;
             ++col;
         }
         row += keep_i;
     }
-    pf_verify_eigenvalues(kept, a, w);
+    sp_verify_eigenvalues(kept, a, w);
     double sum = 0.0;
     for (int32_t i = 0; i < kept; ++i)
         if (w[i] < 0.0) sum += w[i] * w[i];
@@ -182,7 +182,7 @@ static double psd_distance(const double *v, int32_t order, const unsigned char *
 /* ---- Exponential cone
  * --------------------------------------------------------------- */
 
-bool pf_verify_in_exp(const double v[3])
+bool sp_verify_in_exp(const double v[3])
 {
     const double x = v[0], y = v[1], z = v[2];
     if (y > 0.0)
@@ -196,7 +196,7 @@ bool pf_verify_in_exp(const double v[3])
     return y == 0.0 && x <= 0.0 && z >= 0.0;
 }
 
-bool pf_verify_in_exp_dual(const double v[3])
+bool sp_verify_in_exp_dual(const double v[3])
 {
     /* For u < 0, -u exp(v / u) <= e w reads (-u) exp((u - v) / (-u)) <= w, so
      * (u, v, w) is in the dual cone exactly when (u - v, -u, w) is in the cone; the
@@ -205,14 +205,14 @@ bool pf_verify_in_exp_dual(const double v[3])
     t[0] = v[0] - v[1];
     t[1] = -v[0];
     t[2] = v[2];
-    return pf_verify_in_exp(t);
+    return sp_verify_in_exp(t);
 }
 
 /* h(rho) exp(-|rho|) for v = (r0, s0, t0), where h is the projection equation of
  * Friberg (2023): v = y (rho, 1, e^rho) + mu (e^rho, (1 - rho) e^rho, -1), a point
  * of the curved boundary plus an outward normal there, exactly when h vanishes;
  * then y = a / q and mu = b exp(-rho) / q. The scaling keeps every term finite for
- * |rho| <= PF_VERIFY_EXP_RANGE and |v| <= 1. */
+ * |rho| <= SP_VERIFY_EXP_RANGE and |v| <= 1. */
 static double exp_equation(const double v[3], double rho)
 {
     const double a = (rho - 1.0) * v[0] + v[1];
@@ -248,7 +248,7 @@ static bool exp_boundary_point(const double v[3], double rho, double p[3])
  * always lie in the cone guard the extremes where the root leaves the range. */
 static void exp_project_boundary(const double v[3], double p[3])
 {
-    const double range = PF_VERIFY_EXP_RANGE;
+    const double range = SP_VERIFY_EXP_RANGE;
     double lo = v[0] > 0.0 ? 1.0 - v[1] / v[0] : -range;
     double hi = v[1] > 0.0 ? v[0] / v[1] : range;
     if (!(v[1] > 0.0)) /* the equation grows without bound as rho does */
@@ -265,7 +265,7 @@ static void exp_project_boundary(const double v[3], double p[3])
         }
     lo = fmax(lo, -range);
     hi = fmin(hi, range);
-    for (int k = 0; k < PF_VERIFY_BISECTIONS && lo < hi; ++k)
+    for (int k = 0; k < SP_VERIFY_BISECTIONS && lo < hi; ++k)
     {
         const double mid = lo + 0.5 * (hi - lo);
         if (mid <= lo || mid >= hi) break;
@@ -287,7 +287,7 @@ static void exp_project_boundary(const double v[3], double p[3])
     }
 }
 
-void pf_verify_project_exp(const double v[3], double p[3])
+void sp_verify_project_exp(const double v[3], double p[3])
 {
     /* The projection is positively homogeneous: work at unit max norm. */
     const double scale = fmax(fabs(v[0]), fmax(fabs(v[1]), fabs(v[2])));
@@ -297,9 +297,9 @@ void pf_verify_project_exp(const double v[3], double p[3])
         u[i] = scale > 0.0 ? v[i] / scale : 0.0;
         minus[i] = -u[i];
     }
-    if (pf_verify_in_exp(u))
+    if (sp_verify_in_exp(u))
         for (int i = 0; i < 3; ++i) q[i] = u[i];
-    else if (pf_verify_in_exp_dual(minus)) /* u is in the polar cone */
+    else if (sp_verify_in_exp_dual(minus)) /* u is in the polar cone */
         q[0] = q[1] = q[2] = 0.0;
     else if (u[0] <= 0.0 && u[1] <= 0.0)
     {
@@ -317,19 +317,19 @@ void pf_verify_project_exp(const double v[3], double p[3])
 /* ---- Power cone
  * --------------------------------------------------------------------- */
 
-bool pf_verify_in_pow(const double v[3], double alpha)
+bool sp_verify_in_pow(const double v[3], double alpha)
 {
     return v[0] >= 0.0 && v[1] >= 0.0 &&
            pow(v[0], alpha) * pow(v[1], 1.0 - alpha) >= fabs(v[2]);
 }
 
-bool pf_verify_in_pow_dual(const double v[3], double alpha)
+bool sp_verify_in_pow_dual(const double v[3], double alpha)
 {
     double t[3];
     t[0] = v[0] / alpha;
     t[1] = v[1] / (1.0 - alpha);
     t[2] = v[2];
-    return pf_verify_in_pow(t, alpha);
+    return sp_verify_in_pow(t, alpha);
 }
 
 /* The positive root of t^2 - b t - c = 0 for c >= 0, without cancellation. */
@@ -365,7 +365,7 @@ static double pow_equation(const double v[3], double alpha, double r)
 static void pow_project_boundary(const double v[3], double alpha, double p[3])
 {
     double lo = 0.0, hi = fabs(v[2]);
-    for (int k = 0; k < PF_VERIFY_BISECTIONS; ++k)
+    for (int k = 0; k < SP_VERIFY_BISECTIONS; ++k)
     {
         const double mid = lo + 0.5 * (hi - lo);
         if (mid <= lo || mid >= hi) break;
@@ -391,7 +391,7 @@ static void pow_project_boundary(const double v[3], double alpha, double p[3])
     }
 }
 
-void pf_verify_project_pow(const double v[3], double alpha, double p[3])
+void sp_verify_project_pow(const double v[3], double alpha, double p[3])
 {
     const double scale = fmax(fabs(v[0]), fmax(fabs(v[1]), fabs(v[2])));
     double u[3], minus[3], q[3];
@@ -400,9 +400,9 @@ void pf_verify_project_pow(const double v[3], double alpha, double p[3])
         u[i] = scale > 0.0 ? v[i] / scale : 0.0;
         minus[i] = -u[i];
     }
-    if (pf_verify_in_pow(u, alpha))
+    if (sp_verify_in_pow(u, alpha))
         for (int i = 0; i < 3; ++i) q[i] = u[i];
-    else if (pf_verify_in_pow_dual(minus, alpha)) /* u is in the polar cone */
+    else if (sp_verify_in_pow_dual(minus, alpha)) /* u is in the polar cone */
         q[0] = q[1] = q[2] = 0.0;
     else if (u[2] == 0.0)
     {
@@ -447,7 +447,7 @@ static double exp_upper(const double v[3])
 {
     const double x = v[0], y = v[1], z = v[2];
     double face[3] = {fmax(x, 0.0), y, fmin(z, 0.0)};
-    double best = pf_verify_norm2(face, 3);
+    double best = sp_verify_norm2(face, 3);
     if (y > 0.0)
     {
         const double log_z = log(y) + x / y;
@@ -468,7 +468,7 @@ static double exp_dual_upper(const double v[3])
 {
     const double u = v[0], s = v[1], w = v[2];
     double face[3] = {u, fmin(s, 0.0), fmin(w, 0.0)};
-    double best = pf_verify_norm2(face, 3);
+    double best = sp_verify_norm2(face, 3);
     if (u < 0.0)
     {
         const double log_w = log(-u) + s / u - 1.0;
@@ -490,7 +490,7 @@ static double pow_upper(const double v[3], double alpha, double a, double b)
 {
     const double x = v[0], y = v[1], z = fabs(v[2]);
     double face[3] = {fmin(x, 0.0), fmin(y, 0.0), z};
-    double best = pf_verify_norm2(face, 3);
+    double best = sp_verify_norm2(face, 3);
     if (x > 0.0 && y > 0.0)
     {
         const double log_mean = alpha * log(x / a) + (1.0 - alpha) * log(y / b);
@@ -519,7 +519,7 @@ static double bounded(double projected, double upper)
 /* ---- Dispatch
  * ----------------------------------------------------------------------- */
 
-bool pf_verify_cone_valid(const SpruceCone *cone)
+bool sp_verify_cone_valid(const SpruceCone *cone)
 {
     switch (cone->type)
     {
@@ -540,14 +540,14 @@ bool pf_verify_cone_valid(const SpruceCone *cone)
     return false;
 }
 
-int64_t pf_verify_cone_work(const SpruceCone *cone)
+int64_t sp_verify_cone_work(const SpruceCone *cone)
 {
     if (cone->type == SPRUCE_RSOC) return cone->dim; /* a face's coordinates */
     if (cone->type != SPRUCE_PSD) return 0;
     return (int64_t) cone->order * cone->order + cone->order;
 }
 
-double pf_verify_cone_distance(const SpruceCone *cone, const double *v, bool dual,
+double sp_verify_cone_distance(const SpruceCone *cone, const double *v, bool dual,
                                double *work)
 {
     for (int32_t i = 0; i < cone->dim; ++i)
@@ -559,34 +559,34 @@ double pf_verify_cone_distance(const SpruceCone *cone, const double *v, bool dua
         case SPRUCE_NONNEGATIVE:
             return nonnegative_distance(v, cone->dim);
         case SPRUCE_SOC:
-            return soc_distance(v[0], pf_verify_norm2(v + 1, cone->dim - 1));
+            return soc_distance(v[0], sp_verify_norm2(v + 1, cone->dim - 1));
         case SPRUCE_RSOC:
             return rsoc_distance(v, cone->dim);
         case SPRUCE_PSD:
             return psd_distance(v, cone->order, NULL, work);
         case SPRUCE_EXP:
-            if (dual ? pf_verify_in_exp_dual(v) : pf_verify_in_exp(v)) return 0.0;
+            if (dual ? sp_verify_in_exp_dual(v) : sp_verify_in_exp(v)) return 0.0;
             if (!dual)
             {
-                pf_verify_project_exp(v, p);
+                sp_verify_project_exp(v, p);
                 return bounded(distance3(v, p), exp_upper(v));
             }
             for (int i = 0; i < 3; ++i) minus[i] = -v[i];
-            pf_verify_project_exp(minus, p);
-            return bounded(pf_verify_norm2(p, 3), exp_dual_upper(v));
+            sp_verify_project_exp(minus, p);
+            return bounded(sp_verify_norm2(p, 3), exp_dual_upper(v));
         case SPRUCE_POW:
-            if (dual ? pf_verify_in_pow_dual(v, cone->alpha)
-                     : pf_verify_in_pow(v, cone->alpha))
+            if (dual ? sp_verify_in_pow_dual(v, cone->alpha)
+                     : sp_verify_in_pow(v, cone->alpha))
                 return 0.0;
             if (!dual)
             {
-                pf_verify_project_pow(v, cone->alpha, p);
+                sp_verify_project_pow(v, cone->alpha, p);
                 return bounded(distance3(v, p), pow_upper(v, cone->alpha, 1.0, 1.0));
             }
             for (int i = 0; i < 3; ++i) minus[i] = -v[i];
-            pf_verify_project_pow(minus, cone->alpha, p);
+            sp_verify_project_pow(minus, cone->alpha, p);
             return bounded(
-                pf_verify_norm2(p, 3),
+                sp_verify_norm2(p, 3),
                 pow_upper(v, cone->alpha, cone->alpha, 1.0 - cone->alpha));
     }
     return NAN;
@@ -600,7 +600,7 @@ static double sign_distance(const double *v, const int *s, int32_t n)
 {
     double gap[3] = {0.0, 0.0, 0.0};
     for (int32_t k = 0; k < n; ++k) gap[k] = fmin(s[k] * v[k], 0.0);
-    return pf_verify_norm2(gap, n);
+    return sp_verify_norm2(gap, n);
 }
 
 /* The face F = K ∩ {x_Z = 0} of the exponential and power cones and its dual on the
@@ -630,7 +630,7 @@ static bool face_signs(SpruceConeType type, const unsigned char *zero, int s[3])
     return true;
 }
 
-double pf_verify_face_distance(const SpruceCone *cone, const double *v,
+double sp_verify_face_distance(const SpruceCone *cone, const double *v,
                                const unsigned char *zero, double *work)
 {
     for (int32_t i = 0; i < cone->dim; ++i)
@@ -675,7 +675,7 @@ double pf_verify_face_distance(const SpruceCone *cone, const double *v,
         case SPRUCE_EXP:
         case SPRUCE_POW:
             if (!face_signs(cone->type, zero, signs))
-                return pf_verify_cone_distance(cone, v, true, work);
+                return sp_verify_cone_distance(cone, v, true, work);
             for (int k = 0; k < 3; ++k) block[k] = v[k];
             return sign_distance(block, signs, 3);
     }

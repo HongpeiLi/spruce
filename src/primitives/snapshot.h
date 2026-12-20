@@ -12,22 +12,22 @@
  * rows that changed. The subscription is made on first use, so a presolve that needs
  * no row pays nothing. A tape is written by one workspace. */
 
-#ifndef PF_SNAPSHOT_H
-#define PF_SNAPSHOT_H
+#ifndef SP_SNAPSHOT_H
+#define SP_SNAPSHOT_H
 
 #include <stdint.h>
 
-struct PfWorkspace;
-struct PfSnapshotCache;
+struct SpWorkspace;
+struct SpSnapshotCache;
 
 /* The number of a snapshot of row i as it is now; -1 when memory runs out, which
  * fails the tape. */
-int32_t pf_snapshot_row(struct PfWorkspace *ws, int32_t i);
+int32_t sp_snapshot_row(struct SpWorkspace *ws, int32_t i);
 
 /* The same for row r of G (design §7, conic proofs): rows of G have snapshots as
  * rows of A do, on the same tape, reused while the row's entries stay. */
-int32_t pf_snapshot_affine_row(struct PfWorkspace *ws, int32_t r);
+int32_t sp_snapshot_affine_row(struct SpWorkspace *ws, int32_t r);
 
-void pf_snapshot_cache_free(struct PfSnapshotCache *cache);
+void sp_snapshot_cache_free(struct SpSnapshotCache *cache);
 
 #endif

@@ -4,59 +4,59 @@
  */
 
 /* Every option of Spruce, once (design §13).
- * PF_OPTION(key, interior point, first order, minimum, maximum, description)
+ * SP_OPTION(key, interior point, first order, minimum, maximum, description)
  * Options are doubles in the key-value API; switches take 0 or 1. */
 
-PF_OPTION(feasibility_tolerance, 1e-7, 1e-6, 0.0, 1e-2,
+SP_OPTION(feasibility_tolerance, 1e-7, 1e-6, 0.0, 1e-2,
           "relative tolerance of bound and side comparisons")
-PF_OPTION(time_limit, INFINITY, INFINITY, 0.0, INFINITY,
+SP_OPTION(time_limit, INFINITY, INFINITY, 0.0, INFINITY,
           "wall-clock limit of spruce_presolve in seconds")
-PF_OPTION(expose_new_bounds, 0, 1, 0, 1,
+SP_OPTION(expose_new_bounds, 0, 1, 0, 1,
           "propagation may give an infinite bound a finite value")
-PF_OPTION(remove_dependent_rows, 1, 0, 0, 1, "remove linearly dependent equality rows")
-PF_OPTION(relax_bounds, 1, 0, 0, 1, "remove bounds that the rows imply")
-PF_OPTION(hessian_growth, 400, 64, 1, INFINITY,
+SP_OPTION(remove_dependent_rows, 1, 0, 0, 1, "remove linearly dependent equality rows")
+SP_OPTION(relax_bounds, 1, 0, 0, 1, "remove bounds that the rows imply")
+SP_OPTION(hessian_growth, 400, 64, 1, INFINITY,
           "factor by which a substitution into Q or R may grow the Hessian's entries")
-PF_OPTION(elimination_work, 16, 8, 0, INFINITY,
+SP_OPTION(elimination_work, 16, 8, 0, INFINITY,
           "work an elimination run may propose, in units of nnz(A) + nnz(Q)")
-PF_OPTION(elimination_fill, 8, 0, 0, 1024,
+SP_OPTION(elimination_fill, 8, 0, 0, 1024,
           "nonzeros an elimination that removes its row may add, per entry of the row")
-PF_OPTION(elimination_fill_budget, 1, 0, 0, INFINITY,
+SP_OPTION(elimination_fill_budget, 1, 0, 0, INFINITY,
           "growth elimination with fill may reach, in units of the input's nnz(A) + nnz(Q)")
-PF_OPTION(elimination_fill_tiny, 1e-2, 1e-2, 0, 1,
+SP_OPTION(elimination_fill_tiny, 1e-2, 1e-2, 0, 1,
           "smallest entry elimination with fill may write, relative to its row's largest")
-PF_OPTION(projection_rows, 0, 1, 0, INFINITY,
+SP_OPTION(projection_rows, 0, 1, 0, INFINITY,
           "rows a projection may add per row it removes; nonzeros never grow")
-PF_OPTION(verbose, 0, 0, 0, 2, "0 quiet, 1 summary, 2 every round")
+SP_OPTION(verbose, 0, 0, 0, 2, "0 quiet, 1 summary, 2 every round")
 
 /* Threads (design §12.7): the result is the same, bit for bit, for every value. */
-PF_OPTION(threads, 0, 0, 0, 64,
+SP_OPTION(threads, 0, 0, 0, 64,
           "threads of the presolver's pool: 0 automatic (macOS: Super and Performance cores; "
           "Linux: the process's CPUs; elsewhere: online cores; at most 8), 1 serial")
-PF_OPTION(parallel_min_nonzeros, 2e6, 2e6, 0, INFINITY,
+SP_OPTION(parallel_min_nonzeros, 2e6, 2e6, 0, INFINITY,
           "nnz(A) + nnz(Q) + nnz(G) of the input, and its columns and rows, below which the presolve runs on one thread")
 
 /* Rules: 1 runs the rule, 0 skips it. */
-PF_OPTION(rule_fixed_columns, 1, 1, 0, 1, "fix columns whose bounds coincide")
-PF_OPTION(rule_empty_rows, 1, 1, 0, 1, "drop rows without entries")
-PF_OPTION(rule_empty_columns, 1, 1, 0, 1, "fix columns without entries")
-PF_OPTION(rule_singleton_rows, 1, 1, 0, 1, "turn rows with one entry into bounds")
-PF_OPTION(rule_singleton_columns, 1, 1, 0, 1, "eliminate columns with one entry")
-PF_OPTION(rule_singleton_inequalities, 1, 1, 0, 1, "eliminate one-entry columns of inequalities by their cost")
-PF_OPTION(rule_doubleton_equations, 1, 1, 0, 1, "eliminate a column of two-entry equalities")
-PF_OPTION(rule_dual_fixing, 1, 1, 0, 1, "fix columns at the bound their cost prefers")
-PF_OPTION(rule_propagation, 1, 1, 0, 1, "tighten bounds from row activities")
-PF_OPTION(rule_redundant_rows, 1, 1, 0, 1, "drop rows and sides the bounds imply")
-PF_OPTION(rule_parallel_rows, 1, 1, 0, 1, "merge rows that are multiples of each other")
-PF_OPTION(rule_parallel_columns, 1, 1, 0, 1, "merge columns that are multiples of each other")
-PF_OPTION(rule_elimination, 1, 1, 0, 1, "eliminate columns through equality rows that imply their bounds")
-PF_OPTION(rule_block_elimination, 1, 1, 0, 1, "eliminate blocks of columns that shrink the problem only together")
-PF_OPTION(rule_projection, 1, 1, 0, 1, "project out zero-cost columns of inequality rows (Fourier-Motzkin)")
-PF_OPTION(rule_empty_cones, 1, 1, 0, 1, "project out empty cone coordinates; drop empty cones whose cost lies in the dual cone")
-PF_OPTION(rule_zero_affine, 1, 1, 0, 1, "restrict affine cones to the faces and sections of their identically zero rows")
-PF_OPTION(rule_cone_faces, 1, 1, 0, 1, "restrict cones to the faces that forcing rows expose, and to sections")
-PF_OPTION(rule_psd_split, 1, 1, 0, 1, "split PSD cones into the blocks their structurally zero coordinates leave")
+SP_OPTION(rule_fixed_columns, 1, 1, 0, 1, "fix columns whose bounds coincide")
+SP_OPTION(rule_empty_rows, 1, 1, 0, 1, "drop rows without entries")
+SP_OPTION(rule_empty_columns, 1, 1, 0, 1, "fix columns without entries")
+SP_OPTION(rule_singleton_rows, 1, 1, 0, 1, "turn rows with one entry into bounds")
+SP_OPTION(rule_singleton_columns, 1, 1, 0, 1, "eliminate columns with one entry")
+SP_OPTION(rule_singleton_inequalities, 1, 1, 0, 1, "eliminate one-entry columns of inequalities by their cost")
+SP_OPTION(rule_doubleton_equations, 1, 1, 0, 1, "eliminate a column of two-entry equalities")
+SP_OPTION(rule_dual_fixing, 1, 1, 0, 1, "fix columns at the bound their cost prefers")
+SP_OPTION(rule_propagation, 1, 1, 0, 1, "tighten bounds from row activities")
+SP_OPTION(rule_redundant_rows, 1, 1, 0, 1, "drop rows and sides the bounds imply")
+SP_OPTION(rule_parallel_rows, 1, 1, 0, 1, "merge rows that are multiples of each other")
+SP_OPTION(rule_parallel_columns, 1, 1, 0, 1, "merge columns that are multiples of each other")
+SP_OPTION(rule_elimination, 1, 1, 0, 1, "eliminate columns through equality rows that imply their bounds")
+SP_OPTION(rule_block_elimination, 1, 1, 0, 1, "eliminate blocks of columns that shrink the problem only together")
+SP_OPTION(rule_projection, 1, 1, 0, 1, "project out zero-cost columns of inequality rows (Fourier-Motzkin)")
+SP_OPTION(rule_empty_cones, 1, 1, 0, 1, "project out empty cone coordinates; drop empty cones whose cost lies in the dual cone")
+SP_OPTION(rule_zero_affine, 1, 1, 0, 1, "restrict affine cones to the faces and sections of their identically zero rows")
+SP_OPTION(rule_cone_faces, 1, 1, 0, 1, "restrict cones to the faces that forcing rows expose, and to sections")
+SP_OPTION(rule_psd_split, 1, 1, 0, 1, "split PSD cones into the blocks their structurally zero coordinates leave")
 
 /* Cones */
-PF_OPTION(proper_faces, 1, 1, 0, 1,
+SP_OPTION(proper_faces, 1, 1, 0, 1,
           "restrict cones to proper faces; 0 keeps only restrictions with exact standard multipliers")

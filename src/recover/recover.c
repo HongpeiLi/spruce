@@ -15,13 +15,13 @@ static unsigned required(SpruceRecovery kind)
     switch (kind)
     {
         case SPRUCE_PRIMAL:
-            return PF_CAN_PRIMAL;
+            return SP_CAN_PRIMAL;
         case SPRUCE_PRIMAL_DUAL:
-            return PF_CAN_PRIMAL | PF_CAN_DUAL;
+            return SP_CAN_PRIMAL | SP_CAN_DUAL;
         case SPRUCE_FARKAS:
-            return PF_CAN_FARKAS;
+            return SP_CAN_FARKAS;
         case SPRUCE_RAY:
-            return PF_CAN_RAY;
+            return SP_CAN_RAY;
     }
     return ~0u;
 }
@@ -29,31 +29,31 @@ static unsigned required(SpruceRecovery kind)
 /* With face_normals, a record of a proper face gives the normals of its face for
  * multipliers and certificates alike (design §10): a certificate whose cone part
  * lies in the dual of a face the rows force proves infeasibility as well. */
-static bool supports(const PfRecord *record, unsigned need, bool face_normals)
+static bool supports(const SpRecord *record, unsigned need, bool face_normals)
 {
-    unsigned have = pf_record_capabilities(record);
-    if (face_normals && (have & PF_CAN_FACE_DUAL))
-        have |= PF_CAN_DUAL | PF_CAN_FARKAS;
+    unsigned have = sp_record_capabilities(record);
+    if (face_normals && (have & SP_CAN_FACE_DUAL))
+        have |= SP_CAN_DUAL | SP_CAN_FARKAS;
     /* a standard request is attempted through a repair that may fail (design §10) */
-    if (have & PF_CAN_REPAIR) have |= PF_CAN_DUAL | PF_CAN_FARKAS;
+    if (have & SP_CAN_REPAIR) have |= SP_CAN_DUAL | SP_CAN_FARKAS;
     return (have & need) == need;
 }
 
-PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals)
+SpStatus sp_replay(const SpTape *tape, SpRecoverState *state, bool face_normals)
 {
     const unsigned need = required(state->kind);
     for (int64_t r = 0; r < tape->count; ++r)
     {
-        const PfRecord record = pf_tape_record(tape, r);
-        if (!supports(&record, need, face_normals)) return PF_INVALID;
+        const SpRecord record = sp_tape_record(tape, r);
+        if (!supports(&record, need, face_normals)) return SP_INVALID;
     }
     state->face_normals = face_normals;
     state->failed = false;
     for (int64_t r = tape->count - 1; r >= 0 && !state->failed; --r)
     {
-        const PfRecord record = pf_tape_record(tape, r);
-        const PfRecordOps *ops = pf_record_ops(record.kind);
-        PfUndo first = NULL, second = NULL;
+        const SpRecord record = sp_tape_record(tape, r);
+        const SpRecordOps *ops = sp_record_ops(record.kind);
+        SpUndo first = NULL, second = NULL;
         switch (state->kind)
         {
             case SPRUCE_PRIMAL:
@@ -72,10 +72,10 @@ PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals)
         if (first) first(&record, state);
         if (second) second(&record, state);
     }
-    return PF_OK;
+    return SP_OK;
 }
 
-void pf_factor_point(const PfCsr *R, const double *D, const double *h,
+void sp_factor_point(const SpCsr *R, const double *D, const double *h,
                      const double *x, double *w)
 {
     for (int32_t t = 0; t < R->rows; ++t)
@@ -88,7 +88,7 @@ void pf_factor_point(const PfCsr *R, const double *D, const double *h,
 }
 
 /* out += M' u for a CSR matrix M, its row i at u[key[i]] (key NULL: u[i]). */
-static void add_transposed(const PfCsr *M, const int32_t *key, const double *u,
+static void add_transposed(const SpCsr *M, const int32_t *key, const double *u,
                            double *out)
 {
     for (int32_t i = 0; i < M->rows; ++i)
@@ -100,9 +100,9 @@ static void add_transposed(const PfCsr *M, const int32_t *key, const double *u,
 }
 
 /* out += H x for H = Q + R'DR, with Q given by its upper triangle. */
-static void add_hessian(const PfModel *model, const double *x, double *out)
+static void add_hessian(const SpModel *model, const double *x, double *out)
 {
-    const PfCsr *Q = &model->Q;
+    const SpCsr *Q = &model->Q;
     for (int32_t i = 0; i < Q->rows; ++i)
         for (int64_t k = Q->row_start[i]; k < Q->row_start[i + 1]; ++k)
         {
@@ -110,7 +110,7 @@ static void add_hessian(const PfModel *model, const double *x, double *out)
             out[i] += Q->val[k] * x[j];
             if (j != i) out[j] += Q->val[k] * x[i];
         }
-    const PfCsr *R = &model->R;
+    const SpCsr *R = &model->R;
     for (int32_t r = 0; r < R->rows; ++r)
     {
         double rx = 0.0;
@@ -121,7 +121,7 @@ static void add_hessian(const PfModel *model, const double *x, double *out)
     }
 }
 
-void pf_derive_z(const PfModel *model, SpruceRecovery kind, const double *x,
+void sp_derive_z(const SpModel *model, SpruceRecovery kind, const double *x,
                  const double *y, const double *affine_z, double *z)
 {
     memset(z, 0, (size_t) model->n * sizeof(double));
@@ -137,12 +137,12 @@ void pf_derive_z(const PfModel *model, SpruceRecovery kind, const double *x,
 }
 
 /* The magnitudes of the terms of grad f(x) + A'y + G'affine_z per column, each term
- * as pf_derive_z adds it: D only as a factor. */
-static void term_sizes(const PfModel *model, const double *x, const double *y,
+ * as sp_derive_z adds it: D only as a factor. */
+static void term_sizes(const SpModel *model, const double *x, const double *y,
                        const double *affine_z, double *size)
 {
     for (int32_t j = 0; j < model->n; ++j) size[j] = fabs(model->c[j]);
-    const PfCsr *Q = &model->Q;
+    const SpCsr *Q = &model->Q;
     for (int32_t i = 0; i < Q->rows; ++i)
         for (int64_t k = Q->row_start[i]; k < Q->row_start[i + 1]; ++k)
         {
@@ -150,7 +150,7 @@ static void term_sizes(const PfModel *model, const double *x, const double *y,
             size[i] += fabs(Q->val[k] * x[j]);
             if (j != i) size[j] += fabs(Q->val[k] * x[i]);
         }
-    const PfCsr *R = &model->R;
+    const SpCsr *R = &model->R;
     for (int32_t r = 0; r < R->rows; ++r)
     {
         double rx = 0.0;
@@ -159,11 +159,11 @@ static void term_sizes(const PfModel *model, const double *x, const double *y,
         for (int64_t k = R->row_start[r]; k < R->row_start[r + 1]; ++k)
             size[R->col[k]] += fabs(R->val[k] * model->D[r] * rx);
     }
-    const PfCsr *A = &model->A;
+    const SpCsr *A = &model->A;
     for (int32_t i = 0; i < A->rows; ++i)
         for (int64_t k = A->row_start[i]; k < A->row_start[i + 1]; ++k)
             size[A->col[k]] += fabs(A->val[k] * y[i]);
-    const PfCsr *G = &model->G;
+    const SpCsr *G = &model->G;
     for (int32_t i = 0; affine_z && i < G->rows; ++i)
     {
         const double u = affine_z[model->g_coord ? model->g_coord[i] : i];
@@ -172,21 +172,21 @@ static void term_sizes(const PfModel *model, const double *x, const double *y,
     }
 }
 
-void pf_return_z(const PfModel *model, SpruceRecovery kind, double tolerance,
+void sp_return_z(const SpModel *model, SpruceRecovery kind, double tolerance,
                  const double *x, const double *y, const double *affine_z, double *z,
                  double *work)
 {
     if (kind != SPRUCE_PRIMAL_DUAL)
     {
-        pf_derive_z(model, kind, x, y, affine_z, z);
+        sp_derive_z(model, kind, x, y, affine_z, z);
         return;
     }
     double *derived = work, *size = work + model->n;
-    pf_derive_z(model, kind, x, y, affine_z, derived);
+    sp_derive_z(model, kind, x, y, affine_z, derived);
     term_sizes(model, x, y, affine_z, size);
     for (int32_t j = 0; j < model->n; ++j)
     {
-        const double scale = pf_max(1.0, size[j] + fabs(z[j]));
+        const double scale = sp_max(1.0, size[j] + fabs(z[j]));
         if (!(fabs(z[j] - derived[j]) <= tolerance * scale)) z[j] = derived[j];
     }
 }
