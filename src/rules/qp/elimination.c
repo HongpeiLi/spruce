@@ -135,8 +135,9 @@
  * entries where the columns read 61 million (the count is the same). Committing it
  * costs about |row i| + |row r| for each other row r of x_j, in A and in G, and, in
  * Q, (|row i| - 1)(|row i| - 1 + |Q_j|). A run spends up to elimination_work times
- * nnz(A) + nnz(Q) + nnz(G) on both, the count reckoned as read by rows; the pairs
- * beyond wait until they change again. */
+ * nnz(A) + nnz(Q) + nnz(G) on both, the count reckoned as read by rows, and a pass
+ * ends sooner once its counts stop finding pivots (select_pivots); the pairs beyond
+ * wait until they change again. */
 
 #include "schedule/rule.h"
 
@@ -147,6 +148,10 @@
 
 /* Pairs kept per column, and tried per row and per column, in one run. */
 #define PF_ELIMINATION_TRIES 2
+
+/* A pass of the selection ends once it has made, since its last choice or its
+ * start, more counts than this, and more than it made up to that choice (dry). */
+#define PF_ELIMINATION_DRY 65536
 
 enum
 {
@@ -2143,8 +2148,9 @@ static int64_t pair_weight(const void *data, int64_t k)
  * pool's grain per worker (8,192 by default, four by the tests'), on the pool, each
  * worker with its own counter, but for those the selection will pass over. A pair
  * the selection reaches is counted from its measure (count_pair); one it does not,
- * beyond the budget or passed over since, was measured for nothing. Nothing is
- * measured when memory runs out, and the selection counts. */
+ * beyond the budget or the end of a dry pass, or passed over since, was measured
+ * for nothing. Nothing is measured when memory runs out, and the selection
+ * counts. */
 static void measure_ahead(Scan *s, int64_t k)
 {
     const int32_t workers = pf_pool_workers(s->pool);
@@ -2199,11 +2205,11 @@ static bool measures_pay(Scan *s)
 /* Counts *pair (count_pair) and, when it passes and the pair at place k of the pass
  * ties with it (tied_pair; k is -1 for a loose pair), that pair too, and makes *pair
  * the one whose count is lower: 1 when *pair passes, 0 when it is refused (refuse),
- * -1 when memory runs out. One call of count_pair, so that it stays inlined. A pair
- * of the list, at place k - 1, and the pair it ties with are counted from their
- * measures when they were measured. */
+ * -1 when memory runs out; *counts grows by the counts made. One call of
+ * count_pair, so that it stays inlined. A pair of the list, at place k - 1, and the
+ * pair it ties with are counted from their measures when they were measured. */
 static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work,
-                       int64_t *chosen_net)
+                       int64_t *chosen_net, int64_t *counts)
 {
     int64_t net = 0;
     const Pair *counting = pair;
@@ -2213,6 +2219,7 @@ static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work,
         int64_t count = 0;
         uint8_t why = 0;
         const int counted = count_pair(s, counting, m, work, &count, &why);
+        ++*counts;
         if (counted < 0) return -1;
         if (first && counted == 0)
         {
@@ -2233,10 +2240,25 @@ static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work,
     return 1;
 }
 
+/* Whether a pass that has made `counted` counts, `last` of them up to its last
+ * choice, is dry: the counts since outnumber both PF_ELIMINATION_DRY and those up
+ * to the choice. The pairs come in increasing Markowitz count, and the ones that
+ * pass come early: on bdry3 (first order) the first run chose 7,988 pivots with its
+ * first 7,988 counts, then made 6.7 million more, every one refused, until its
+ * budget was spent. Over the corpora no pass made more than 17,513 refused counts
+ * before a choice (PushT NON N=100, after 129,422 counts), nor more than 12,699
+ * before its first (app1-2). */
+static inline bool dry(int64_t counted, int64_t last)
+{
+    return counted - last > (last > PF_ELIMINATION_DRY ? last : PF_ELIMINATION_DRY);
+}
+
 /* Takes the pairs in order, one per row and per column, whose fill, less the credit
- * of the row, is not positive, until the work reaches the budget, and gives each its
- * batch. A row is tried at most PF_ELIMINATION_TRIES times per run; a column, with
- * the pairs it entered and its loose ones (follow).
+ * of the row, is not positive, until the work reaches the budget or the pass runs
+ * dry (dry), and gives each its batch. A row is tried at most PF_ELIMINATION_TRIES
+ * times per run; a column, with the pairs it entered and its loose ones (follow).
+ * The pass reckons its counts in its order, whoever measured the pairs: a pool
+ * ends it where one thread does.
  *
  * Ties. The key cannot tell apart the pairs of a column whose Markowitz counts and
  * pivots agree, and the order then follows the rows. When a column's pair passes
@@ -2255,7 +2277,9 @@ static bool select_pivots(Scan *s, double budget)
     s->n_next = 0;
     s->ahead_from = s->ahead_to = 0;
     const bool ahead = measures_pay(s);
-    for (int64_t k = 0; work <= budget && (k < s->n_pairs || s->n_next > 0);)
+    int64_t counted = 0, last = 0; /* the counts made, and up to the last choice */
+    for (int64_t k = 0;
+         work <= budget && (k < s->n_pairs || s->n_next > 0) && !dry(counted, last);)
     {
         if (ahead && k >= s->ahead_to && k < s->n_pairs) measure_ahead(s, k);
         const bool listed = k < s->n_pairs &&
@@ -2266,13 +2290,15 @@ static bool select_pivots(Scan *s, double budget)
             !try_row(s, pair.row))
             continue;
         int64_t net = 0;
-        const int chosen = choose_pair(s, &pair, listed ? k : -1, &work, &net);
+        const int chosen =
+            choose_pair(s, &pair, listed ? k : -1, &work, &net, &counted);
         if (chosen < 0) return false;
         if (chosen == 0)
         {
             if (!follow(s, &pair)) return false;
             continue;
         }
+        last = counted;
         const int32_t i = pair.row;
         if (pf_grow((void **) &s->choices, &s->choice_capacity, s->n_choices + 1,
                     sizeof(Choice)) != PF_OK)
