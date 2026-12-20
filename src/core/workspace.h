@@ -164,6 +164,13 @@ void pf_ws_destroy(PfWorkspace *ws);
 PfStatus pf_ws_emit(const PfWorkspace *ws, PfModel *reduced, int32_t **col_of,
                     int32_t **row_of);
 
+/* pf_ws_emit, the reduced problem taking the workspace's bounds, costs and sides,
+ * compacted in place, and its scatter for the column map: the presolve's emission,
+ * after which the workspace is read only for its cones, R and h_R, and destroyed.
+ * The same reduced problem, bit for bit. */
+PfStatus pf_ws_emit_taking(PfWorkspace *ws, PfModel *reduced, int32_t **col_of,
+                           int32_t **row_of);
+
 /* The coordinates of the reduced problem, its rows of G in the public form, in the
  * order pf_ws_emit gives them: the live affine cones in index order, each with its
  * coordinates in slot order. `affine_of[r]` is the input coordinate of reduced

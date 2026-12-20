@@ -293,9 +293,9 @@ static void origins(PreFOSPresolver *p, PfPool *pool)
     pf_pool_for(pool, &ranges, origin_part, p);
 }
 
-static PfStatus keep_reduced(PreFOSPresolver *p, const PfWorkspace *ws)
+static PfStatus keep_reduced(PreFOSPresolver *p, PfWorkspace *ws)
 {
-    PfStatus status = pf_ws_emit(ws, &p->reduced, &p->col_of, &p->row_of);
+    PfStatus status = pf_ws_emit_taking(ws, &p->reduced, &p->col_of, &p->row_of);
     if (status == PF_OK) status = pf_ws_affine_map(ws, &p->affine_of, &p->g_reduced);
     if (status != PF_OK)
     {
