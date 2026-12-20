@@ -191,7 +191,7 @@ static void undo_primal(const PfRecord *record, PfRecoverState *s)
     double prefer = preference(&m, &w, v, s->tolerance);
     /* In a primal-dual recovery the multiplier of the merged column decides, by
      * complementarity; it is final here, as the dual undo of this record follows. */
-    if (s->kind == PREFOS_PRIMAL_DUAL)
+    if (s->kind == SPRUCE_PRIMAL_DUAL)
     {
         const double z = s->z[m.keep];
         if (z > 0.0 && pf_finite(m.k.hi))

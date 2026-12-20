@@ -8,7 +8,7 @@
 #include "support.h"
 #include "test.h"
 
-#include <PreFOS/PreFOS.h>
+#include <spruce/spruce.h>
 
 /* The trivial rules solve this problem completely:
  *   min x0 + 2 x1 - x2  s.t.  x0 = 2,  x1 >= 1,  x0 + x1 <= 10,
@@ -21,27 +21,27 @@ static int solved_by_presolve(void)
     const double rl[] = {2, 1, -INFINITY}, ru[] = {2, INFINITY, 10};
     const double cl[] = {0, 0, 0}, cu[] = {10, INFINITY, 5}, c[] = {1, 2, -1};
     test_problem(&t, 3, 3, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
-    const PreFOSProblem *reduced = prefos_reduced(p);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
+    const SpruceProblem *reduced = spruce_reduced(p);
     CHECK(reduced && reduced->n == 0 && reduced->A.rows == 0 &&
           reduced->c0 == 0.0 - 1.0);
     double x[3], y[3], z[3];
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
-    const PreFOSPointView none = {NULL, NULL, NULL, NULL};
-    PreFOSPoint original = {x, y, z, NULL};
-    CHECK(prefos_recover(p, &request, &none, &original) == PREFOS_OK);
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, 0, 1e-9};
+    const SprucePointView none = {NULL, NULL, NULL, NULL};
+    SprucePoint original = {x, y, z, NULL};
+    CHECK(spruce_recover(p, &request, &none, &original) == SPRUCE_OK);
     double value = 0.0;
-    CHECK(prefos_stat(p, "reduced_columns", &value) == PREFOS_OK && value == 0.0);
-    CHECK(prefos_stat(p, "singleton_rows.steps", &value) == PREFOS_OK &&
+    CHECK(spruce_stat(p, "reduced_columns", &value) == SPRUCE_OK && value == 0.0);
+    CHECK(spruce_stat(p, "singleton_rows.steps", &value) == SPRUCE_OK &&
           value >= 4.0);
-    CHECK(prefos_stat(p, "no_such.calls", &value) == PREFOS_INVALID);
+    CHECK(spruce_stat(p, "no_such.calls", &value) == SPRUCE_INVALID);
     CHECK(x[0] == 2.0 && x[1] == 1.0 && x[2] == 5.0);
     CHECK(y[0] == -1.0 && y[1] == -2.0 && y[2] == 0.0);
     CHECK(z[0] == 0.0 && z[1] == 0.0 && z[2] == 1.0);
     CHECK(test_kkt(&t.p, x, y, z) == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -58,28 +58,28 @@ static int reduced_core(void)
                  cu[] = {INFINITY, INFINITY, INFINITY, 9};
     const double c[] = {-1, -1, 1, 3};
     test_problem(&t, 4, 4, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
-    const PreFOSProblem *reduced = prefos_reduced(p);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
+    const SpruceProblem *reduced = spruce_reduced(p);
     CHECK(reduced && reduced->n == 2 && reduced->A.rows == 2 && reduced->A.nnz == 4);
     CHECK(reduced->c0 == 1.0 + 1.5); /* x2 = 1 and x3 = 0.5 */
     const double xr[] = {1.6, 1.2}, yr[] = {0.4, 0.2}, zr[] = {0.0, 0.0};
-    const PreFOSPointView view = {xr, yr, zr, NULL};
+    const SprucePointView view = {xr, yr, zr, NULL};
     double x[4], y[4], z[4];
-    PreFOSPoint original = {x, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    SprucePoint original = {x, y, z, NULL};
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, 0, 1e-9};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
     CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
     CHECK(x[2] == 1.0 && x[3] == 0.5 && y[2] == -1.0 && y[3] == -3.0);
     const int32_t *columns = NULL, *rows = NULL;
-    CHECK(prefos_reduced_indices(p, &columns, &rows) == PREFOS_OK);
+    CHECK(spruce_reduced_indices(p, &columns, &rows) == SPRUCE_OK);
     CHECK(columns[0] == 0 && columns[1] == 1 && rows[0] == 0 && rows[1] == 1);
-    CHECK(prefos_version() == PREFOS_VERSION);
-    prefos_release_reduced(p);
-    CHECK(prefos_reduced(p) == NULL);
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
-    prefos_free(p);
+    CHECK(spruce_version() == SPRUCE_VERSION);
+    spruce_release_reduced(p);
+    CHECK(spruce_reduced(p) == NULL);
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
+    spruce_free(p);
     return 0;
 }
 
@@ -95,58 +95,58 @@ static int farkas(void)
     const double cl[] = {0, 0, -INFINITY}, cu[] = {INFINITY, INFINITY, INFINITY};
     const double c[] = {1, 1, 1};
     test_problem(&t, 3, 3, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = NULL;
-    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
-    CHECK(o && prefos_options_set(o, "rule_parallel_rows", 0.0) == PREFOS_OK);
-    CHECK(prefos_options_set(o, "rule_parallel_columns", 0.0) == PREFOS_OK);
-    CHECK(prefos_create(&t.p, o, &p) == PREFOS_OK);
-    prefos_options_free(o);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
-    CHECK(prefos_reduced(p)->n == 2 && prefos_reduced(p)->A.rows == 2);
+    SprucePresolver *p = NULL;
+    SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
+    CHECK(o && spruce_options_set(o, "rule_parallel_rows", 0.0) == SPRUCE_OK);
+    CHECK(spruce_options_set(o, "rule_parallel_columns", 0.0) == SPRUCE_OK);
+    CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK);
+    spruce_options_free(o);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
+    CHECK(spruce_reduced(p)->n == 2 && spruce_reduced(p)->A.rows == 2);
     const double yr[] = {-1.0, 1.0}, zr[] = {0.0, 0.0};
-    const PreFOSPointView view = {NULL, yr, zr, NULL};
+    const SprucePointView view = {NULL, yr, zr, NULL};
     double y[3], z[3];
-    PreFOSPoint original = {NULL, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_FARKAS, 0, 1e-9};
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    SprucePoint original = {NULL, y, z, NULL};
+    const SpruceRequest request = {SPRUCE_FARKAS, 0, 1e-9};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
     /* A'y + z = 0, and the support value -3 + 1 = -2 < 0 proves infeasibility. */
     CHECK(y[0] == -1.0 && y[1] == 1.0 && y[2] == 0.0);
     CHECK(z[0] == 0.0 && z[1] == 0.0 && z[2] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
 static int statuses(void)
 {
     TestProblem t;
-    PreFOSPresolver *p = NULL;
+    SprucePresolver *p = NULL;
     /* The singleton row x0 >= 3 crosses the bound x0 <= 2. */
     const double A[] = {1, 0};
     const double rl[] = {3}, ru[] = {INFINITY};
     const double cl[] = {0, 0}, cu[] = {2, 1}, c[] = {0, -1};
     test_problem(&t, 1, 2, A, rl, ru, cl, cu, c);
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_INFEASIBLE); /* x0 >= 3 > 2 */
-    CHECK(prefos_reduced(p) == NULL);
-    prefos_free(p);
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_INFEASIBLE); /* x0 >= 3 > 2 */
+    CHECK(spruce_reduced(p) == NULL);
+    spruce_free(p);
     /* A badly scaled singleton row that x0 = 1 meets within its tolerance: 1e-6 x0
      * <= 0.9999e-6 implies x0 <= 0.9999 < 1, which fixes x0 at 1. */
     const double As[] = {1e-6, 0}, rls[] = {-INFINITY}, rus[] = {0.9999e-6};
     const double cls[] = {1, 0}, cus[] = {2, 1}, cs[] = {1, -1};
     test_problem(&t, 1, 2, As, rls, rus, cls, cus, cs);
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     double columns = -1.0;
-    CHECK(prefos_stat(p, "reduced_columns", &columns) == PREFOS_OK &&
+    CHECK(spruce_stat(p, "reduced_columns", &columns) == SPRUCE_OK &&
           columns == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     /* An empty column whose cost improves without limit. */
     const double rl2[] = {0}, cu2[] = {2, INFINITY};
     test_problem(&t, 1, 2, A, rl2, ru, cl, cu2, c);
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_UNBOUNDED_OR_INFEASIBLE);
-    prefos_free(p);
-    CHECK(prefos_create(NULL, NULL, &p) == PREFOS_INVALID && p == NULL);
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_UNBOUNDED_OR_INFEASIBLE);
+    spruce_free(p);
+    CHECK(spruce_create(NULL, NULL, &p) == SPRUCE_INVALID && p == NULL);
     return 0;
 }
 
@@ -183,14 +183,14 @@ static int cleanup_after_medium(void)
     c[1] = -2.0;
     TestProblem t;
     test_problem(&t, M, N, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     double steps = 0.0;
-    CHECK(prefos_stat(p, "singleton_inequalities.steps", &steps) == PREFOS_OK &&
+    CHECK(spruce_stat(p, "singleton_inequalities.steps", &steps) == SPRUCE_OK &&
           steps >= 1.0);
-    CHECK(prefos_reduced(p)->n == 5 && prefos_reduced(p)->A.rows == 10);
-    prefos_free(p);
+    CHECK(spruce_reduced(p)->n == 5 && spruce_reduced(p)->A.rows == 10);
+    spruce_free(p);
     return 0;
 }
 
@@ -201,24 +201,24 @@ static int solved_at(const TestProblem *t, double optimum, double kkt)
 {
     for (int k = 0; k < 4; ++k)
     {
-        PreFOSOptions *o = prefos_options_create(k < 2 ? PREFOS_PRESET_IPM
-                                                       : PREFOS_PRESET_FIRST_ORDER);
+        SpruceOptions *o = spruce_options_create(k < 2 ? SPRUCE_PRESET_IPM
+                                                       : SPRUCE_PRESET_FIRST_ORDER);
         CHECK(o &&
-              prefos_options_set(o, "rule_doubleton_equations", k % 2) == PREFOS_OK);
-        PreFOSPresolver *p = NULL;
-        CHECK(prefos_create(&t->p, o, &p) == PREFOS_OK);
-        prefos_options_free(o);
-        CHECK(prefos_presolve(p) == PREFOS_OK);
-        const PreFOSProblem *reduced = prefos_reduced(p);
+              spruce_options_set(o, "rule_doubleton_equations", k % 2) == SPRUCE_OK);
+        SprucePresolver *p = NULL;
+        CHECK(spruce_create(&t->p, o, &p) == SPRUCE_OK);
+        spruce_options_free(o);
+        CHECK(spruce_presolve(p) == SPRUCE_OK);
+        const SpruceProblem *reduced = spruce_reduced(p);
         CHECK(reduced && reduced->n == 0 && fabs(reduced->c0 - optimum) <= 1e-12);
         double x[T_MAX], y[T_MAX], z[T_MAX], objective = 0.0;
-        const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
-        const PreFOSPointView none = {NULL, NULL, NULL, NULL};
-        PreFOSPoint original = {x, y, z, NULL};
-        CHECK(prefos_recover(p, &request, &none, &original) == PREFOS_OK);
+        const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, 0, 1e-9};
+        const SprucePointView none = {NULL, NULL, NULL, NULL};
+        SprucePoint original = {x, y, z, NULL};
+        CHECK(spruce_recover(p, &request, &none, &original) == SPRUCE_OK);
         for (int32_t j = 0; j < t->p.n; ++j) objective += t->p.c[j] * x[j];
         CHECK(fabs(objective - optimum) <= 1e-12 && test_kkt(&t->p, x, y, z) <= kkt);
-        prefos_free(p);
+        spruce_free(p);
     }
     return 0;
 }
@@ -280,20 +280,20 @@ static int tiny_coefficient_chain(void)
 
 static int options(void)
 {
-    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_FIRST_ORDER);
+    SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_FIRST_ORDER);
     double value = 0.0;
-    CHECK(o && prefos_options_get(o, "feasibility_tolerance", &value) == PREFOS_OK);
+    CHECK(o && spruce_options_get(o, "feasibility_tolerance", &value) == SPRUCE_OK);
     CHECK(value == 1e-6);
-    CHECK(prefos_options_get(o, "expose_new_bounds", &value) == PREFOS_OK &&
+    CHECK(spruce_options_get(o, "expose_new_bounds", &value) == SPRUCE_OK &&
           value == 1.0);
-    CHECK(prefos_options_set(o, "rule_singleton_rows", 0.0) == PREFOS_OK);
-    CHECK(prefos_options_set(o, "rule_singleton_rows", 2.0) == PREFOS_INVALID);
-    CHECK(prefos_options_set(o, "no_such_option", 1.0) == PREFOS_INVALID);
-    prefos_options_free(o);
-    o = prefos_options_create(PREFOS_PRESET_IPM);
-    CHECK(prefos_options_get(o, "feasibility_tolerance", &value) == PREFOS_OK &&
+    CHECK(spruce_options_set(o, "rule_singleton_rows", 0.0) == SPRUCE_OK);
+    CHECK(spruce_options_set(o, "rule_singleton_rows", 2.0) == SPRUCE_INVALID);
+    CHECK(spruce_options_set(o, "no_such_option", 1.0) == SPRUCE_INVALID);
+    spruce_options_free(o);
+    o = spruce_options_create(SPRUCE_PRESET_IPM);
+    CHECK(spruce_options_get(o, "feasibility_tolerance", &value) == SPRUCE_OK &&
           value == 1e-7);
-    prefos_options_free(o);
+    spruce_options_free(o);
     return 0;
 }
 

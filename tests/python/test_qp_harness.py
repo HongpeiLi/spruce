@@ -371,7 +371,7 @@ class QSizes(unittest.TestCase):
              "reduced_nnz": 1, "reduced_nnz_q": 1, "reduced_nnz_total": 2,
              "presolve_seconds": 0.5, "objective_rel_diff": 0.0, "audit_max_measure": 1e-12,
              "outcome": "pass"},
-            {**base, "presolver": "prefos2-ipm", "reduced_rows": 1, "reduced_cols": 2,
+            {**base, "presolver": "spruce-ipm", "reduced_rows": 1, "reduced_cols": 2,
              "reduced_nnz": 0, "reduced_nnz_q": 3, "reduced_nnz_total": 3,
              "presolve_seconds": 0.1, "objective_rel_diff": 0.0, "audit_max_measure": 1e-12,
              "outcome": "unsolved"},
@@ -382,7 +382,7 @@ class QSizes(unittest.TestCase):
         self.assertIn("| m | 2x3 (4+4) | 1 |", text)
         self.assertIn("| 1x2 (1+1) | 0.500 |", text)
         self.assertIn("| v1-ipm | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.250 | 0.250 | 0.50 |", text)
-        self.assertIn("| prefos2-ipm | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0.375 | 0.375 | 0.10 |", text)
+        self.assertIn("| spruce-ipm | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0.375 | 0.375 | 0.10 |", text)
 
     def test_summary_of_records_without_nnz_q(self):
         records = [{key: value for key, value in record.items() if "nnz_q" not in key
@@ -392,12 +392,12 @@ class QSizes(unittest.TestCase):
         self.assertIn("| v1-ipm | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.250 | 0.250 |", text)
 
     def test_compare(self):
-        text = compare(self.records(), "v1-ipm", "prefos2-ipm")
+        text = compare(self.records(), "v1-ipm", "spruce-ipm")
         self.assertIn("| m | 2 | 3 | 4 | 4 | 8 | 1 | 2 | 1 | 1 | 2 | pass | 0.500 "
                       "| 1 | 2 | 0 | 3 | 3 | unsolved | 0.100 | +1 |", text)
         self.assertIn("smaller on 0, equal on 0, larger on 1 models", text)
         self.assertIn("Larger: m (+1).", text)
-        text = compare(self.records(), "prefos2-ipm", "v1-ipm")
+        text = compare(self.records(), "spruce-ipm", "v1-ipm")
         self.assertIn("smaller on 1, equal on 0, larger on 0 models", text)
         self.assertNotIn("Larger:", text)
 

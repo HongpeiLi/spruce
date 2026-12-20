@@ -1,8 +1,8 @@
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""Reference solves returning primal-dual points in the PreFOS 2 sign convention.
+"""Reference solves returning primal-dual points in the Spruce sign convention.
 
-PreFOS 2 (include/PreFOS/PreFOS.h), for the stored minimization:
+Spruce (include/spruce/spruce.h), for the stored minimization:
 
     grad f(x) + A'y + z = 0,   y_i <= 0 at a lower side, >= 0 at an upper side,
                                z_j <= 0 at a lower bound, >= 0 at an upper bound.
@@ -72,7 +72,7 @@ CLARABEL_FINAL = ("Solved", "PrimalInfeasible", "DualInfeasible", "MaxTime")
 # Clarabel's infeasibility tolerances (its default 1e-8) for every attempt. At 1e-8 to 1e-10
 # Clarabel stops at iteration 1 with a false DualInfeasible on feasible, strictly convex QPs
 # whose first-order presolve added large finite bounds (AUG2DCQP, AUG2DQP, QPLIB 8495, both
-# v1-fo and prefos2-fo) and calls the feasible POWELL20 primal infeasible; at 1e-12 it
+# v1-fo and spruce-fo) and calls the feasible POWELL20 primal infeasible; at 1e-12 it
 # returns AlmostSolved at -5e19 on an unbounded planted QP instead of DualInfeasible. 1e-11
 # avoids both and still certifies every planted infeasible and unbounded QP.
 CLARABEL_INFEASIBILITY_TOLERANCE = 1e-11
@@ -96,7 +96,7 @@ class Solution:
     solver: str = ""
     detail: str = ""
     info: dict = field(default_factory=dict)
-    # Clarabel's certificates, in the PreFOS 2 convention: for 'infeasible' a Farkas
+    # Clarabel's certificates, in the Spruce convention: for 'infeasible' a Farkas
     # certificate {"y", "z", "affine_z"} (A'y + z + G'affine_z = 0, negative support
     # value), for 'unbounded' a ray x (H x = 0, c'x < 0, a recession direction).
     certificate: dict | None = None
@@ -107,8 +107,8 @@ class Solution:
         return self.status == "optimal"
 
 
-def highs_duals_to_prefos(row_dual, col_dual, maximize):
-    """Map HiGHS duals to PreFOS normals for the stored minimization (see the module
+def highs_duals_to_spruce(row_dual, col_dual, maximize):
+    """Map HiGHS duals to Spruce normals for the stored minimization (see the module
     docstring)."""
     s = -1.0 if maximize else 1.0
     return -s * np.asarray(row_dual, dtype=np.float64), -s * np.asarray(col_dual, dtype=np.float64)
@@ -165,7 +165,7 @@ def _run_highs(highs, maximize, n, m):
         out.x = np.asarray(solution.col_value, dtype=np.float64)
         out.objective = s * float(info.objective_function_value)
     if solution.dual_valid and status == "optimal":
-        out.y, out.z = highs_duals_to_prefos(solution.row_dual, solution.col_dual, maximize)
+        out.y, out.z = highs_duals_to_spruce(solution.row_dual, solution.col_dual, maximize)
     if out.x is not None and out.x.shape != (n,):
         out.x = None
     if out.y is not None and out.y.shape != (m,):
@@ -184,7 +184,7 @@ def _solve_empty(model):
 
 def solve_highs(model, *, time_limit=None, threads=1, solver=None, presolve=None,
                 maximize=False, options=None):
-    """Solve an LP or QP Model with HiGHS; x, y, z in the PreFOS 2 convention.
+    """Solve an LP or QP Model with HiGHS; x, y, z in the Spruce convention.
 
     ``maximize=True`` poses the same problem to HiGHS as maximizing -f, to exercise the
     other sign rule; the returned point and objective are the same either way.
@@ -310,7 +310,7 @@ def _rsoc_matrix(dim):
 def clarabel_cone(clarabel, cone):
     """The Clarabel cone of a models.Cone. The conventions agree: SOC (t, x), RSOC through
     _rsoc_matrix, PSDTriangleConeT on the upper triangle by columns with sqrt(2)
-    off-diagonals (the same vector as PreFOS 2's row-major lower svec),
+    off-diagonals (the same vector as Spruce's row-major lower svec),
     ExponentialConeT (x, y, z) with y exp(x/y) <= z, PowerConeT(alpha) (x, y, z) with
     x^alpha y^(1-alpha) >= |z|."""
     if cone.type in ("SOC", "RSOC"):
@@ -329,7 +329,7 @@ def clarabel_cone(clarabel, cone):
 def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None, threads=None,
                    overrides=None):
     """Solve an LP, QP or conic Model (SOC, RSOC, PSD, EXP, POW, nonnegative; direct and
-    affine) with Clarabel; x, y, z, affine_z in the PreFOS 2 convention.
+    affine) with Clarabel; x, y, z, affine_z in the Spruce convention.
 
     ``tolerance`` sets the gap and feasibility tolerances; the infeasibility tolerances
     are CLARABEL_INFEASIBILITY_TOLERANCE.
@@ -442,7 +442,7 @@ def solve_clarabel(model, *, tolerance=1e-9, max_iter=500, time_limit=None, thre
     if status not in ("optimal", "infeasible"):
         return out
     # Clarabel's z: the multipliers of a solution, or, primal infeasible, a certificate
-    # A'z = 0, b'z < 0, z in K*; the blocks map both to PreFOS 2 normals alike, b'z
+    # A'z = 0, b'z < 0, z in K*; the blocks map both to Spruce normals alike, b'z
     # becoming the support value.
     w = np.asarray(result.z, dtype=np.float64)
     if status == "optimal":

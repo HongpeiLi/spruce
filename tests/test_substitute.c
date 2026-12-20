@@ -46,16 +46,16 @@ static void close_fixture(Fixture *f)
 /* Places a point of the current workspace, in reduced numbering, at its workspace
  * indices, replays the tape and derives z on the original problem. The KKT
  * violation of a primal-dual point on the reduced problem goes to reduced_kkt. */
-static PfStatus replay(Fixture *f, PreFOSRecovery kind, const double *x,
+static PfStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
                        const double *y, const double *z)
 {
     PfModel reduced;
     int32_t *col_of, *row_of;
     if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return PF_NO_MEMORY;
-    PreFOSProblem view;
-    PreFOSCone cones[1];
+    SpruceProblem view;
+    SpruceCone cones[1];
     pf_model_view(&reduced, &view, cones);
-    f->reduced_kkt = kind == PREFOS_PRIMAL_DUAL ? test_kkt(&view, x, y, z) : 0.0;
+    f->reduced_kkt = kind == SPRUCE_PRIMAL_DUAL ? test_kkt(&view, x, y, z) : 0.0;
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
     memset(f->z, 0, sizeof(f->z));
@@ -67,7 +67,7 @@ static PfStatus replay(Fixture *f, PreFOSRecovery kind, const double *x,
     for (int32_t r = 0; y && r < reduced.m; ++r) f->y[row_of[r]] = y[r];
     PfRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
     const PfStatus status = pf_replay(&f->tape, &state, false);
-    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_FARKAS)
+    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
         pf_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
     pf_model_free(&reduced);
     free(col_of);
@@ -79,7 +79,7 @@ static PfStatus replay(Fixture *f, PreFOSRecovery kind, const double *x,
  */
 static double recover(Fixture *f, const double *x, const double *y, const double *z)
 {
-    return replay(f, PREFOS_PRIMAL_DUAL, x, y, z) == PF_OK
+    return replay(f, SPRUCE_PRIMAL_DUAL, x, y, z) == PF_OK
                ? test_kkt(&f->t.p, f->x, f->y, f->z)
                : INFINITY;
 }
@@ -391,7 +391,7 @@ static int cone_partner(void)
     const double c[] = {1, 0, 0};
     test_problem(&f.t, 1, 3, A, rl, ru, cl, cu, c);
     const int32_t members[] = {1, 2};
-    const PreFOSCone soc = {PREFOS_SOC, 2, 0, 0.0, members};
+    const SpruceCone soc = {SPRUCE_SOC, 2, 0, 0.0, members};
     f.t.p.n_cones = 1;
     f.t.p.cones = &soc;
     CHECK(open_fixture(&f) == 0);
@@ -421,7 +421,7 @@ static int farkas_moved(void)
     CHECK(pf_ws_check(f.ws) && f.ws->col_lo[1] == 0.0 && f.ws->col_hi[1] == 4.0);
     /* Reduced: x1 >= 5 and x1 <= 4: y = -1 on the row, z = 1 on the moved bound. */
     const double y[] = {-1}, z[] = {1};
-    CHECK(replay(&f, PREFOS_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5 && f.y[0] == 1.0);
     close_fixture(&f);
@@ -441,7 +441,7 @@ static int farkas_kept(void)
     CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
     /* Reduced: 1 <= x0 + x1 <= 2 and x0 + x1 >= 3. */
     const double y[] = {1, -1}, z[] = {0, 0};
-    CHECK(replay(&f, PREFOS_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5 && f.z[2] == -1.0);
     close_fixture(&f);
@@ -463,7 +463,7 @@ static int farkas_dropped(void)
     CHECK(pf_ws_coef(f.ws, 1, 1) == 1.0 && pf_ws_coef(f.ws, 2, 1) == 1.0);
     /* Reduced: x1 + x2 >= 4, x1 <= 1, x2 <= 2. */
     const double y[] = {-1, 1}, z[] = {0, 1};
-    CHECK(replay(&f, PREFOS_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5);
     close_fixture(&f);
@@ -483,7 +483,7 @@ static int rays(void)
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_substitute(f.ws, 1, 0, 0) == PF_OK);
     const double d1[] = {1};
-    CHECK(replay(&f, PREFOS_RAY, d1, NULL, NULL) == PF_OK && f.x[1] == 1.0);
+    CHECK(replay(&f, SPRUCE_RAY, d1, NULL, NULL) == PF_OK && f.x[1] == 1.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     /* Kept: min -x0 - x1 s.t. x0 - x1 + x2 = 0, x2 in [0, 1]; the ray (1, 1). */
@@ -494,7 +494,7 @@ static int rays(void)
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK);
     const double d2[] = {1, 1};
-    CHECK(replay(&f, PREFOS_RAY, d2, NULL, NULL) == PF_OK && f.x[2] == 0.0);
+    CHECK(replay(&f, SPRUCE_RAY, d2, NULL, NULL) == PF_OK && f.x[2] == 0.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -1.5);
     close_fixture(&f);
     /* Moved: min -x2 s.t. x0 + x1 = 2, x0 - x2 <= 1, x0, x2 >= 0, x1 free: x1 <= 2
@@ -507,7 +507,7 @@ static int rays(void)
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && f.ws->col_hi[1] == 2.0);
     const double d3[] = {-1, 1};
-    CHECK(replay(&f, PREFOS_RAY, d3, NULL, NULL) == PF_OK && f.x[0] == 1.0);
+    CHECK(replay(&f, SPRUCE_RAY, d3, NULL, NULL) == PF_OK && f.x[0] == 1.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     return 0;
@@ -596,7 +596,7 @@ static int inequality_certificates(void)
     CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && f.ws->col_hi[1] == 4.0);
     /* Reduced: x1 >= 5 and x1 <= 4: y = -1 on the row, z = 1 on the moved bound. */
     const double y[] = {-1}, z[] = {1};
-    CHECK(replay(&f, PREFOS_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5 && f.y[0] == 1.0);
     close_fixture(&f);
@@ -609,7 +609,7 @@ static int inequality_certificates(void)
     /* Reduced: min -x1, x1 >= 0: the ray d1 = 1. */
     const double d[] = {1};
     double slope = 0.0;
-    CHECK(replay(&f, PREFOS_RAY, d, NULL, NULL) == PF_OK && f.x[0] == 1.0);
+    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == PF_OK && f.x[0] == 1.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     return 0;
@@ -761,7 +761,7 @@ static int clipped_pivot(void)
     /* A reduced point beyond the side by 2^-10 would put x0 at -2^-10: it is
      * clipped to 0, and row 0 misses its side by the same 2^-10. */
     const double beyond[] = {0, 0x1p-9 + 0x1p-20};
-    CHECK(replay(&f, PREFOS_PRIMAL, beyond, NULL, NULL) == PF_OK);
+    CHECK(replay(&f, SPRUCE_PRIMAL, beyond, NULL, NULL) == PF_OK);
     CHECK(f.x[0] == 0.0 && f.x[0] + 1024.0 * (f.x[1] + f.x[2]) - 2.0 == 0x1p-10);
     close_fixture(&f);
     /* A pivot the test accepts keeps the record of before: x0 is not clipped. */
@@ -771,7 +771,7 @@ static int clipped_pivot(void)
     CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK);
     CHECK(f.tape.count == 1 && pf_tape_record(&f.tape, 0).len == 8);
     const double beyond2[] = {0, 2.5};
-    CHECK(replay(&f, PREFOS_PRIMAL, beyond2, NULL, NULL) == PF_OK && f.x[0] == -0.5);
+    CHECK(replay(&f, SPRUCE_PRIMAL, beyond2, NULL, NULL) == PF_OK && f.x[0] == -0.5);
     close_fixture(&f);
     /* A ray: min -x1 s.t. x0 - 1024 x1 - 1024 x2 = 0, x >= 0; reduced, -1024 (x1
      * + x2) <= 0 and the ray d = (1, 0), which recovers d0 = 1024. */
@@ -782,7 +782,7 @@ static int clipped_pivot(void)
     CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK);
     const double d[] = {1, 0};
     double slope = 0.0;
-    CHECK(replay(&f, PREFOS_RAY, d, NULL, NULL) == PF_OK && f.x[0] == 1024.0);
+    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == PF_OK && f.x[0] == 1024.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     /* Of x0 - 1024 x1 = 0, x0 in [0, 1], x1 takes the bounds of x0, scaled by
@@ -793,7 +793,7 @@ static int clipped_pivot(void)
     CHECK(pf_substitute(f.ws, 0, 0, 0) == PF_OK && !pf_ws_row_live(f.ws, 0));
     CHECK(f.ws->col_lo[1] == 0.0 && f.ws->col_hi[1] == 0x1p-10);
     const double beyond4[] = {0x1p-10 + 0x1p-30};
-    CHECK(replay(&f, PREFOS_PRIMAL, beyond4, NULL, NULL) == PF_OK && f.x[0] == 1.0);
+    CHECK(replay(&f, SPRUCE_PRIMAL, beyond4, NULL, NULL) == PF_OK && f.x[0] == 1.0);
     close_fixture(&f);
     return 0;
 }

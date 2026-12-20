@@ -12,7 +12,7 @@
 
 /* Copies a sparse matrix in one pass, which sorts only unsorted rows, drops zeros
  * and rejects duplicates, out-of-range columns and nonfinite values. */
-static PfStatus copy_sparse(PfCsr *out, const PreFOSSparse *in, int32_t cols,
+static PfStatus copy_sparse(PfCsr *out, const SpruceSparse *in, int32_t cols,
                             PfPool *pool)
 {
     memset(out, 0, sizeof(*out));
@@ -139,28 +139,28 @@ static bool upper_triangle(const PfCsr *csr, PfPool *pool)
     return true;
 }
 
-static bool cone_shape_valid(const PreFOSCone *cone)
+static bool cone_shape_valid(const SpruceCone *cone)
 {
     switch (cone->type)
     {
-        case PREFOS_NONNEGATIVE:
-        case PREFOS_SOC:
+        case SPRUCE_NONNEGATIVE:
+        case SPRUCE_SOC:
             return cone->dim >= 1;
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
             return cone->dim >= 2;
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             return cone->order >= 1 && (int64_t) cone->dim == (int64_t) cone->order *
                                                                   (cone->order + 1) /
                                                                   2;
-        case PREFOS_EXP:
+        case SPRUCE_EXP:
             return cone->dim == 3;
-        case PREFOS_POW:
+        case SPRUCE_POW:
             return cone->dim == 3 && cone->alpha > 0.0 && cone->alpha < 1.0;
     }
     return false;
 }
 
-static PfStatus copy_cone(PfCone *dst, const PreFOSCone *src, bool direct)
+static PfStatus copy_cone(PfCone *dst, const SpruceCone *src, bool direct)
 {
     *dst = (PfCone) {src->type, src->dim, src->order, src->alpha, NULL};
     if (!direct) return PF_OK;
@@ -174,7 +174,7 @@ static PfStatus copy_cone(PfCone *dst, const PreFOSCone *src, bool direct)
  * in nonnegative cones. Orthants become zero lower bounds (design §5): the members
  * of a nonnegative cone keep their bounds, raised to zero, and those of the other
  * orthants, free, take the lower bound zero. */
-static PfStatus copy_direct_cones(PfModel *model, const PreFOSProblem *p)
+static PfStatus copy_direct_cones(PfModel *model, const SpruceProblem *p)
 {
     if (p->n_cones < 0 || (p->n_cones > 0 && !p->cones)) return PF_INVALID;
     uint8_t *owned = calloc((size_t) (model->n > 0 ? model->n : 1), 1);
@@ -188,7 +188,7 @@ static PfStatus copy_direct_cones(PfModel *model, const PreFOSProblem *p)
     PfStatus status = PF_OK;
     for (int32_t k = 0; k < p->n_cones && status == PF_OK; ++k)
     {
-        const PreFOSCone *cone = &p->cones[k];
+        const SpruceCone *cone = &p->cones[k];
         if (!cone_shape_valid(cone) || !cone->index)
         {
             status = PF_INVALID;
@@ -199,7 +199,7 @@ static PfStatus copy_direct_cones(PfModel *model, const PreFOSProblem *p)
             const int32_t j = cone->index[s];
             if (j < 0 || j >= model->n || owned[j])
                 status = PF_INVALID;
-            else if (cone->type != PREFOS_NONNEGATIVE &&
+            else if (cone->type != SPRUCE_NONNEGATIVE &&
                      (!(isinf(model->col_lo[j]) && model->col_lo[j] < 0) ||
                       !(isinf(model->col_hi[j]) && model->col_hi[j] > 0)))
                 status = PF_INVALID;
@@ -214,7 +214,7 @@ static PfStatus copy_direct_cones(PfModel *model, const PreFOSProblem *p)
     return status;
 }
 
-static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p,
+static PfStatus copy_affine_cones(PfModel *model, const SpruceProblem *p,
                                   PfPool *pool)
 {
     if (p->n_affine < 0 || (p->n_affine > 0 && !p->affine)) return PF_INVALID;
@@ -230,7 +230,7 @@ static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p,
     if (rows > 0)
     {
         /* the rows of G that are not identically zero, h validated with them */
-        const PreFOSSparse *G = &p->G;
+        const SpruceSparse *G = &p->G;
         if (!p->h || G->cols != model->n || !G->row_start ||
             G->nnz != G->row_start[rows])
             return PF_INVALID;
@@ -247,7 +247,7 @@ static PfStatus copy_affine_cones(PfModel *model, const PreFOSProblem *p,
     return PF_OK;
 }
 
-static PfStatus copy_objective(PfModel *model, const PreFOSProblem *p, PfPool *pool)
+static PfStatus copy_objective(PfModel *model, const SpruceProblem *p, PfPool *pool)
 {
     if (!finite_scale_on(p->c, model->n, &model->cost_scale, pool) ||
         !isfinite(p->c0))
@@ -272,12 +272,12 @@ static PfStatus copy_objective(PfModel *model, const PreFOSProblem *p, PfPool *p
     return PF_OK;
 }
 
-PfStatus pf_model_copy(PfModel *model, const PreFOSProblem *p)
+PfStatus pf_model_copy(PfModel *model, const SpruceProblem *p)
 {
     return pf_model_copy_on(model, p, NULL);
 }
 
-PfStatus pf_model_copy_on(PfModel *model, const PreFOSProblem *p, PfPool *pool)
+PfStatus pf_model_copy_on(PfModel *model, const SpruceProblem *p, PfPool *pool)
 {
     memset(model, 0, sizeof(*model));
     if (!p || p->n < 0 || p->A.rows < 0 ||
@@ -336,13 +336,13 @@ void pf_model_free(PfModel *model)
     memset(model, 0, sizeof(*model));
 }
 
-static PreFOSSparse view_sparse(const PfCsr *csr)
+static SpruceSparse view_sparse(const PfCsr *csr)
 {
-    return (PreFOSSparse) {csr->rows,      csr->cols, csr->nnz,
+    return (SpruceSparse) {csr->rows,      csr->cols, csr->nnz,
                            csr->row_start, csr->col,  csr->val};
 }
 
-void pf_model_view(const PfModel *model, PreFOSProblem *view, PreFOSCone *cones)
+void pf_model_view(const PfModel *model, SpruceProblem *view, SpruceCone *cones)
 {
     memset(view, 0, sizeof(*view));
     view->n = model->n;
@@ -361,14 +361,14 @@ void pf_model_view(const PfModel *model, PreFOSProblem *view, PreFOSCone *cones)
     for (int32_t k = 0; k < model->n_cones; ++k)
     {
         const PfCone *cone = &model->cones[k];
-        cones[k] = (PreFOSCone) {cone->type, cone->dim, cone->order, cone->alpha,
+        cones[k] = (SpruceCone) {cone->type, cone->dim, cone->order, cone->alpha,
                                  cone->index};
     }
     for (int32_t k = 0; k < model->n_affine; ++k)
     {
         const PfCone *cone = &model->affine[k];
         cones[model->n_cones + k] =
-            (PreFOSCone) {cone->type, cone->dim, cone->order, cone->alpha, NULL};
+            (SpruceCone) {cone->type, cone->dim, cone->order, cone->alpha, NULL};
     }
     view->n_cones = model->n_cones;
     view->cones = cones;

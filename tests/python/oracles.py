@@ -1,10 +1,10 @@
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""Reference presolvers (PSLP, PreFOS v1), PreFOS 2, and the end-to-end pipeline.
+"""Reference presolvers (PSLP, PreFOS v1), Spruce, and the end-to-end pipeline.
 
 Every presolver is wrapped as an *oracle*: ``oracle.presolve(model)`` returns a
 PresolveRun with the presolve status, the reduced Model, timings, and ``postsolve(x, y,
-z)`` mapping a reduced primal-dual point to the original model, both in the PreFOS 2 sign
+z)`` mapping a reduced primal-dual point to the original model, both in the Spruce sign
 convention (see solve.py). run_pipeline then does
 
     presolve -> solve the reduced model (solve.solve_model: HiGHS for LPs, Clarabel or
@@ -13,7 +13,7 @@ convention (see solve.py). run_pipeline then does
 
 and returns one flat record (a dict ready for JSON). When the reduced solve proves the
 model infeasible or unbounded with a certificate (Clarabel's), the certificate is
-recovered (PreFOS 2: FARKAS or RAY) and audited on the original model (check_certificate,
+recovered (Spruce: FARKAS or RAY) and audited on the original model (check_certificate,
 the certificate_* fields).
 
 PSLP takes LPs only; on any other model its oracle is unavailable.
@@ -29,7 +29,7 @@ documents its postsolve input as: z = c - A'y are the bound multipliers, z >= 0 
 lower bound and <= 0 at an upper bound, y >= 0 at a row's lhs and <= 0 at its rhs. That is
 HiGHS' minimization convention and the negative of ours, so
 
-    PSLP -> PreFOS:  y = -y_pslp,  z = -z_pslp      (and back the same way).
+    PSLP -> Spruce:  y = -y_pslp,  z = -z_pslp      (and back the same way).
 
 new_presolver takes no objective offset: the reduced offset counts only the fixings, so the
 reduced model's c0 is model.c0 + reduced_prob->obj_offset.
@@ -50,7 +50,7 @@ import traceback
 import numpy as np
 import scipy.sparse as sp
 
-import prefos2
+import spruce
 import prefos_v1
 from audit import (audit, certificate_passes, chainsdp_audit, chainsdp_form, farkas_audit,
                    ray_audit, relative_difference)
@@ -226,7 +226,7 @@ class PresolveRun:
     def recover_certificate(self, solution):
         """The certificate of the reduced solve in the original model: for 'infeasible'
         a Farkas certificate {"y", "z", "affine_z"}, for 'unbounded' a ray {"x"}; with
-        the faces its normals belong to (prefos2 faces), or None for standard ones.
+        the faces its normals belong to (spruce faces), or None for standard ones.
         Runs that cannot recover certificates raise NotImplementedError."""
         raise NotImplementedError(f"{self.name} does not recover certificates")
 
@@ -358,7 +358,7 @@ class PreFOSv1Run(PresolveRun):
         self.presolver = prefos_v1.Presolver(library, model, settings, dependent_rows,
                                              local_elimination)
         code = self.presolver.run()
-        # the library calls only (create + run), as for PSLP and PreFOS 2
+        # the library calls only (create + run), as for PSLP and Spruce
         self.seconds = self.presolver.create_seconds + self.presolver.run_seconds
         self.status = V1_STATUS.get(code)
         if self.status is None:
@@ -406,20 +406,20 @@ class PreFOSv1Run(PresolveRun):
             self.presolver.close()
 
 
-V2_STATUS = {prefos2.Status.INFEASIBLE: "infeasible",
-             prefos2.Status.UNBOUNDED_OR_INFEASIBLE: "unbounded_or_infeasible"}
+V2_STATUS = {spruce.Status.INFEASIBLE: "infeasible",
+             spruce.Status.UNBOUNDED_OR_INFEASIBLE: "unbounded_or_infeasible"}
 
 
-class PreFOS2Run(PresolveRun):
+class SpruceRun(PresolveRun):
     def __init__(self, name, library, model, preset, options, tolerance,
                  free_stationarity=False):
         super().__init__(name, model)
         self.tolerance = tolerance
         self.free_stationarity = free_stationarity
-        self.presolver = prefos2.Presolver(library, model, preset, options)
+        self.presolver = spruce.Presolver(library, model, preset, options)
         code = self.presolver.presolve()
         self.seconds = self.presolver.create_seconds + self.presolver.presolve_seconds
-        if code == prefos2.Status.OK:
+        if code == spruce.Status.OK:
             self.reduced = self.presolver.reduced()
             self.presolver.release_reduced()
             same = self.reduced.size(model.is_conic) == model.size()
@@ -427,16 +427,16 @@ class PreFOS2Run(PresolveRun):
         elif code in V2_STATUS:
             self.status = V2_STATUS[code]
         else:
-            raise RuntimeError(f"prefos_presolve: {library.status_string(code)}")
+            raise RuntimeError(f"spruce_presolve: {library.status_string(code)}")
 
     def postsolve(self, x, y, z):
-        point = self.presolver.recover(x=x, y=y, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
+        point = self.presolver.recover(x=x, y=y, z=z, kind=spruce.Recovery.PRIMAL_DUAL,
                                        tolerance=self.tolerance)
         return point["x"], point["y"], point["z"]
 
     def postsolve_conic(self, x, y, z, affine_z=None):
         point = self.presolver.recover(x=x, y=y, z=z, affine_z=affine_z,
-                                       kind=prefos2.Recovery.PRIMAL_DUAL,
+                                       kind=spruce.Recovery.PRIMAL_DUAL,
                                        tolerance=self.tolerance)
         return point["x"], point["y"], point["z"], point.get("affine_z")
 
@@ -444,26 +444,26 @@ class PreFOS2Run(PresolveRun):
         """postsolve_conic with free_stationarity (design §10): the point and the
         correction's report."""
         point = self.presolver.recover(x=x, y=y, z=z, affine_z=affine_z,
-                                       kind=prefos2.Recovery.PRIMAL_DUAL,
+                                       kind=spruce.Recovery.PRIMAL_DUAL,
                                        tolerance=self.tolerance, free_stationarity=True)
         return (point["x"], point["y"], point["z"], point.get("affine_z"),
                 point["free_report"])
 
     def recover_certificate(self, solution):
-        """FARKAS or RAY through prefos_recover; a Farkas certificate that standard
+        """FARKAS or RAY through spruce_recover; a Farkas certificate that standard
         multipliers cannot carry past a face (UNAVAILABLE, NUMERICAL) is recovered
-        once more with face normals, for prefos_evaluate_faces."""
+        once more with face normals, for spruce_evaluate_faces."""
         if solution.status == "unbounded":
-            point = self.presolver.recover(x=solution.ray, kind=prefos2.Recovery.RAY,
+            point = self.presolver.recover(x=solution.ray, kind=spruce.Recovery.RAY,
                                            tolerance=self.tolerance)
             return {"x": point["x"]}, None
         c = solution.certificate
         args = dict(y=c["y"], z=c["z"], affine_z=c.get("affine_z"),
-                    kind=prefos2.Recovery.FARKAS, tolerance=self.tolerance)
+                    kind=spruce.Recovery.FARKAS, tolerance=self.tolerance)
         try:
             return self.presolver.recover(**args), None
         except RuntimeError:
-            if not self.presolver.library.has("prefos_faces"):
+            if not self.presolver.library.has("spruce_faces"):
                 raise
             point = self.presolver.recover(face_normals=True, **args)
             return point, self.presolver.faces()
@@ -546,16 +546,16 @@ class PreFOSv1Oracle(Oracle):
                            self.tolerance, local)
 
 
-class PreFOS2Oracle(Oracle):
-    """PreFOS 2 with preset 'ipm' or 'fo'; Unavailable until the library has the API."""
+class SpruceOracle(Oracle):
+    """Spruce with preset 'ipm' or 'fo'; Unavailable until the library has the API."""
 
     def __init__(self, preset="ipm", path=None, options=None, tolerance=1e-7,
                  free_stationarity=False):
         if preset not in ("ipm", "fo"):
             raise ValueError("preset is 'ipm' or 'fo'")
-        self.name = f"prefos2-{preset}"
-        self.preset = prefos2.Preset.IPM if preset == "ipm" else prefos2.Preset.FIRST_ORDER
-        self.library = prefos2.Library(path)
+        self.name = f"spruce-{preset}"
+        self.preset = spruce.Preset.IPM if preset == "ipm" else spruce.Preset.FIRST_ORDER
+        self.library = spruce.Library(path)
         self.options = options or {}
         self.tolerance = tolerance
         self.free_stationarity = free_stationarity
@@ -563,16 +563,16 @@ class PreFOS2Oracle(Oracle):
     def presolve(self, model):
         if not self.library.available:
             raise Unavailable(self.library.reason())
-        return PreFOS2Run(self.name, self.library, model, self.preset, self.options,
+        return SpruceRun(self.name, self.library, model, self.preset, self.options,
                           self.tolerance, self.free_stationarity)
 
 
-ORACLE_NAMES = ("none", "pslp", "pslp-relax", "v1-ipm", "v1-fo", "v1-chainsdp", "prefos2-ipm",
-                "prefos2-fo")
+ORACLE_NAMES = ("none", "pslp", "pslp-relax", "v1-ipm", "v1-fo", "v1-chainsdp", "spruce-ipm",
+                "spruce-fo")
 
 
-def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance=1e-6,
-                prefos2_tolerance=1e-7, free_stationarity=False):
+def make_oracle(name, pslp_lib=None, v1_lib=None, spruce_lib=None, v1_tolerance=1e-6,
+                spruce_tolerance=1e-7, free_stationarity=False):
     if name == "none":
         return NoPresolve()
     if name == "pslp":
@@ -581,8 +581,8 @@ def make_oracle(name, pslp_lib=None, v1_lib=None, prefos2_lib=None, v1_tolerance
         return PSLPOracle(pslp_lib, name="pslp-relax", relax_bounds=True)
     if name in ("v1-ipm", "v1-fo", "v1-chainsdp"):
         return PreFOSv1Oracle(name[3:], v1_lib, tolerance=v1_tolerance)
-    if name in ("prefos2-ipm", "prefos2-fo"):
-        return PreFOS2Oracle(name[8:], prefos2_lib, tolerance=prefos2_tolerance,
+    if name in ("spruce-ipm", "spruce-fo"):
+        return SpruceOracle(name[8:], spruce_lib, tolerance=spruce_tolerance,
                              free_stationarity=free_stationarity)
     raise ValueError(f"unknown presolver {name!r}; choose from {', '.join(ORACLE_NAMES)}")
 
@@ -617,14 +617,14 @@ def _free_stationarity(run, model, solution, record):
 
 def _certificate_measures(model, certificate, faces=None, library=None):
     """farkas_audit or ray_audit of a certificate on ``model``; normals of faces go to
-    prefos_evaluate_faces of ``library``, its independent verification, which knows
+    spruce_evaluate_faces of ``library``, its independent verification, which knows
     faces."""
     if "x" in certificate:
         return ray_audit(model, certificate["x"])
     if faces is None:
         return farkas_audit(model, certificate["y"], certificate["z"],
                             certificate.get("affine_z"))
-    measures = prefos2.evaluate(library, model, kind=prefos2.Recovery.FARKAS,
+    measures = spruce.evaluate(library, model, kind=spruce.Recovery.FARKAS,
                                 y=certificate["y"], z=certificate["z"],
                                 affine_z=certificate.get("affine_z"), faces=faces)
     return {"residual": measures["dual_residual"],

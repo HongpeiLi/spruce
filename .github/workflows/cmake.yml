@@ -31,8 +31,8 @@ jobs:
         run: >-
           cmake -S . -B build
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-          -DPREFOS_BUILD_TESTING=ON
-          -DPREFOS_WARNINGS_AS_ERRORS=ON
+          -DSPRUCE_BUILD_TESTING=ON
+          -DSPRUCE_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build build --config ${{ matrix.build_type }} --parallel

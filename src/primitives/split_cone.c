@@ -134,7 +134,7 @@ static PfStatus partition(const PfWorkspace *ws, int32_t k, Split *p)
 {
     memset(p, 0, sizeof(*p));
     const PfConeInfo *cone = &ws->cones.cone[k];
-    if (cone->type != PREFOS_PSD || cone->order < 2) return PF_REJECTED;
+    if (cone->type != SPRUCE_PSD || cone->order < 2) return PF_REJECTED;
     p->order = cone->order;
     p->dim = cone->dim;
     const size_t order = (size_t) p->order;

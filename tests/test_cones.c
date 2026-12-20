@@ -19,16 +19,16 @@ static bool near(double value, double expected, double tolerance)
     return fabs(value - expected) <= tolerance * (1.0 + fabs(expected));
 }
 
-static PreFOSCone cone_of(PreFOSConeType type, int32_t dim)
+static SpruceCone cone_of(SpruceConeType type, int32_t dim)
 {
-    PreFOSCone cone;
+    SpruceCone cone;
     memset(&cone, 0, sizeof(cone));
     cone.type = type;
     cone.dim = dim;
     return cone;
 }
 
-static double distance(const PreFOSCone *cone, const double *v, bool dual)
+static double distance(const SpruceCone *cone, const double *v, bool dual)
 {
     double work[2 * 64 * 64];
     return pf_verify_cone_distance(cone, v, dual, work);
@@ -91,12 +91,12 @@ static int eigenvalues(void)
 
 static int orthant_and_second_order(void)
 {
-    const PreFOSCone orthant = cone_of(PREFOS_NONNEGATIVE, 4);
+    const SpruceCone orthant = cone_of(SPRUCE_NONNEGATIVE, 4);
     const double v[] = {1.0, -2.0, 0.0, -2.0};
     CHECK(near(distance(&orthant, v, false), sqrt(8.0), 1e-15));
     CHECK(distance(&orthant, v, true) == distance(&orthant, v, false));
 
-    const PreFOSCone soc = cone_of(PREFOS_SOC, 3), ray = cone_of(PREFOS_SOC, 1);
+    const SpruceCone soc = cone_of(SPRUCE_SOC, 3), ray = cone_of(SPRUCE_SOC, 1);
     const double inside[] = {5.0, 3.0, 4.0}, outside[] = {1.0, 3.0, 4.0};
     const double polar[] = {-5.0, 3.0, 4.0}, negative[] = {-1.0}, positive[] = {2.0};
     CHECK(distance(&soc, inside, false) == 0.0);
@@ -108,7 +108,7 @@ static int orthant_and_second_order(void)
 
     /* (u, v, x): ||x||^2 <= 2uv. (1, 2, 3) maps to t = 3/sqrt 2 and
      * r = ||(-1/sqrt 2, 3)|| = sqrt 9.5, so the distance is sqrt 4.75 - 1.5. */
-    const PreFOSCone rsoc = cone_of(PREFOS_RSOC, 3), pair = cone_of(PREFOS_RSOC, 2);
+    const SpruceCone rsoc = cone_of(SPRUCE_RSOC, 3), pair = cone_of(SPRUCE_RSOC, 2);
     const double boundary[] = {1.0, 2.0, 2.0}, far[] = {1.0, 2.0, 3.0};
     const double apex[] = {0.0, 0.0, 1.0}, side[] = {-1.0, 2.0, 0.0};
     const double quadrant[] = {3.0, 0.0}, below[] = {-3.0, 4.0};
@@ -133,7 +133,7 @@ static void svec(int32_t n, const double *X, double *v)
 
 static int semidefinite(void)
 {
-    PreFOSCone psd = cone_of(PREFOS_PSD, 3);
+    SpruceCone psd = cone_of(SPRUCE_PSD, 3);
     psd.order = 2;
     const double indefinite[] = {1.0, 2.0 * SQRT2, 1.0}; /* eigenvalues 3, -1 */
     const double definite[] = {2.0, SQRT2, 2.0};         /* eigenvalues 3, 1 */
@@ -250,7 +250,7 @@ static void sample(PfRayFn generator, double alpha, double (*rays)[3])
         }
 }
 
-/* Membership from the definitions in PreFOS.h, independent of the library. */
+/* Membership from the definitions in spruce.h, independent of the library. */
 typedef bool (*PfMemberFn)(const double v[3], double alpha);
 
 static bool exp_member(const double v[3], double alpha)
@@ -302,7 +302,7 @@ static void bracket(const double v[3], double (*rays)[3], double (*dual)[3],
     *lower = in_dual(minus, alpha) ? sqrt(vv) : against;
 }
 
-static int check_brackets(const PreFOSCone *cone, PfRayFn generator,
+static int check_brackets(const SpruceCone *cone, PfRayFn generator,
                           PfRayFn dual_generator, PfMemberFn in_cone,
                           PfMemberFn in_dual)
 {
@@ -341,7 +341,7 @@ static int check_projection(const double v[3], const double p[3], bool in_cone)
 
 static int exponential(void)
 {
-    const PreFOSCone cone = cone_of(PREFOS_EXP, 3);
+    const SpruceCone cone = cone_of(SPRUCE_EXP, 3);
     const double members[][3] = {
         {0, 1, 1}, {-1, 0, 0}, {1, 1, 3}, {-5, 1, 0.01}, {0, 0, 0}};
     for (int k = 0; k < 5; ++k) CHECK(distance(&cone, members[k], false) == 0.0);
@@ -374,7 +374,7 @@ static int exponential(void)
 
 static int power(void)
 {
-    PreFOSCone cone = cone_of(PREFOS_POW, 3);
+    SpruceCone cone = cone_of(SPRUCE_POW, 3);
     cone.alpha = 0.5;
     const double members[][3] = {{1, 4, 2}, {1, 1, 0.5}, {0, 3, 0}, {4, 1, -2}};
     for (int k = 0; k < 4; ++k) CHECK(distance(&cone, members[k], false) == 0.0);
@@ -413,7 +413,7 @@ static int power(void)
 /* ---- Points far out of balance ------------------------------------------------ */
 
 /* Membership in the exponential and power cones and their duals, from the
- * definitions in PreFOS.h in long double logarithms, which neither overflow nor
+ * definitions in spruce.h in long double logarithms, which neither overflow nor
  * underflow at any double scale. */
 typedef long double Wide;
 
@@ -443,12 +443,12 @@ static bool wide_pow(const double v[3], double alpha, bool dual)
 /* The distance from v to its clip onto the face of simple signs, an upper bound of
  * the distance to the cone: EXP (min(x, 0), 0, max(z, 0)), EXP* (0, max(v, 0),
  * max(w, 0)), POW and POW* (max(x, 0), max(y, 0), 0). */
-static double face_bound(PreFOSConeType type, const double v[3], bool dual)
+static double face_bound(SpruceConeType type, const double v[3], bool dual)
 {
     double gap[3];
-    if (type == PREFOS_EXP && !dual)
+    if (type == SPRUCE_EXP && !dual)
         gap[0] = fmax(v[0], 0.0), gap[1] = v[1], gap[2] = fmin(v[2], 0.0);
-    else if (type == PREFOS_EXP)
+    else if (type == SPRUCE_EXP)
         gap[0] = v[0], gap[1] = fmin(v[1], 0.0), gap[2] = fmin(v[2], 0.0);
     else
         gap[0] = fmin(v[0], 0.0), gap[1] = fmin(v[1], 0.0), gap[2] = v[2];
@@ -463,7 +463,7 @@ static double face_bound(PreFOSConeType type, const double v[3], bool dual)
  * power cone for some, wherever the projection fell far below the largest entry. */
 static int exp_pow_balance(void)
 {
-    PreFOSCone exp_cone = cone_of(PREFOS_EXP, 3), pow_cone = cone_of(PREFOS_POW, 3);
+    SpruceCone exp_cone = cone_of(SPRUCE_EXP, 3), pow_cone = cone_of(SPRUCE_POW, 3);
     srand(7);
     for (int trial = 0; trial < 200000; ++trial)
     {
@@ -472,7 +472,7 @@ static int exp_pow_balance(void)
             v[i] = (2.0 * rand() / RAND_MAX - 1.0) * pow(10.0, rand() % 241 - 120);
         const bool dual = trial % 2 == 1;
         pow_cone.alpha = 0.05 + 0.9 * rand() / RAND_MAX;
-        const PreFOSCone *cones[2] = {&exp_cone, &pow_cone};
+        const SpruceCone *cones[2] = {&exp_cone, &pow_cone};
         for (int k = 0; k < 2; ++k)
         {
             const bool member =
@@ -499,7 +499,7 @@ static int exp_pow_balance(void)
  * rounding. */
 static int rsoc_balance(void)
 {
-    const PreFOSCone rsoc = cone_of(PREFOS_RSOC, 3);
+    const SpruceCone rsoc = cone_of(SPRUCE_RSOC, 3);
     const double outside[] = {1e8, 1e-8, 1.5}, inside[] = {1e8, 1e-8, 1.4};
     const double swapped[] = {1e-8, 1e8, 1.5}, deep[] = {1e-200, 1e200, 1.5};
     /* (r - t) / sqrt 2 = (||x||^2 - 2uv) / ((r + t) sqrt 2) */
@@ -519,23 +519,23 @@ static int rsoc_balance(void)
 
 static int nonfinite_and_validity(void)
 {
-    const PreFOSCone soc = cone_of(PREFOS_SOC, 2);
+    const SpruceCone soc = cone_of(SPRUCE_SOC, 2);
     const double nan[] = {1.0, NAN}, inf[] = {INFINITY, 0.0};
     CHECK(isnan(distance(&soc, nan, false)) && isnan(distance(&soc, inf, true)));
-    PreFOSCone cone = cone_of(PREFOS_POW, 3);
+    SpruceCone cone = cone_of(SPRUCE_POW, 3);
     CHECK(!pf_verify_cone_valid(&cone)); /* alpha = 0 */
     cone.alpha = 0.25;
     CHECK(pf_verify_cone_valid(&cone));
-    cone = cone_of(PREFOS_PSD, 6);
+    cone = cone_of(SPRUCE_PSD, 6);
     cone.order = 3;
     CHECK(pf_verify_cone_valid(&cone) && pf_verify_cone_work(&cone) == 12);
     cone.dim = 5;
     CHECK(!pf_verify_cone_valid(&cone));
-    cone = cone_of(PREFOS_RSOC, 1);
+    cone = cone_of(SPRUCE_RSOC, 1);
     CHECK(!pf_verify_cone_valid(&cone));
-    cone = cone_of(PREFOS_EXP, 4);
+    cone = cone_of(SPRUCE_EXP, 4);
     CHECK(!pf_verify_cone_valid(&cone));
-    cone = cone_of((PreFOSConeType) 17, 3);
+    cone = cone_of((SpruceConeType) 17, 3);
     CHECK(!pf_verify_cone_valid(&cone));
     const double big[] = {1e300, -1e300, 1e300};
     CHECK(near(pf_verify_norm2(big, 3), sqrt(3.0) * 1e300, 1e-15));

@@ -56,7 +56,7 @@ static State *state_of(const PfContext *ctx)
 
 static bool add_psd(const PfWorkspace *ws, PfConeSet *set, int32_t k)
 {
-    if (k < 0 || !ws->cones.cone[k].live || ws->cones.cone[k].type != PREFOS_PSD ||
+    if (k < 0 || !ws->cones.cone[k].live || ws->cones.cone[k].type != SPRUCE_PSD ||
         ws->cones.cone[k].order < 2)
         return true;
     return pf_cone_set_add(set, ws->cones.count, k);

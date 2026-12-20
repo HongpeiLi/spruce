@@ -26,7 +26,7 @@
 typedef struct
 {
     const char *name;
-    PreFOSConeType type;
+    SpruceConeType type;
     int32_t dim, order;
     double alpha;
     double sigma[10], x[10], S[10], y;
@@ -36,7 +36,7 @@ typedef struct
 
 static const FaceCase faces[] = {
     {"soc collapse",
-     PREFOS_SOC,
+     SPRUCE_SOC,
      3,
      0,
      0,
@@ -47,7 +47,7 @@ static const FaceCase faces[] = {
      PF_FACE_COLLAPSE,
      true},
     {"rsoc collapse",
-     PREFOS_RSOC,
+     SPRUCE_RSOC,
      4,
      0,
      0,
@@ -58,7 +58,7 @@ static const FaceCase faces[] = {
      PF_FACE_COLLAPSE,
      true},
     {"rsoc u",
-     PREFOS_RSOC,
+     SPRUCE_RSOC,
      4,
      0,
      0,
@@ -69,7 +69,7 @@ static const FaceCase faces[] = {
      PF_FACE_RSOC_U,
      true},
     {"rsoc u, v > 0",
-     PREFOS_RSOC,
+     SPRUCE_RSOC,
      4,
      0,
      0,
@@ -80,7 +80,7 @@ static const FaceCase faces[] = {
      PF_FACE_RSOC_U,
      true},
     {"rsoc v",
-     PREFOS_RSOC,
+     SPRUCE_RSOC,
      4,
      0,
      0,
@@ -91,7 +91,7 @@ static const FaceCase faces[] = {
      PF_FACE_RSOC_V,
      true},
     {"psd collapse",
-     PREFOS_PSD,
+     SPRUCE_PSD,
      6,
      3,
      0,
@@ -102,7 +102,7 @@ static const FaceCase faces[] = {
      PF_FACE_COLLAPSE,
      true},
     {"psd one zero diagonal",
-     PREFOS_PSD,
+     SPRUCE_PSD,
      6,
      3,
      0,
@@ -113,7 +113,7 @@ static const FaceCase faces[] = {
      PF_FACE_PSD,
      true},
     {"psd two zero diagonals",
-     PREFOS_PSD,
+     SPRUCE_PSD,
      6,
      3,
      0,
@@ -124,7 +124,7 @@ static const FaceCase faces[] = {
      PF_FACE_PSD,
      true},
     {"exp collapse",
-     PREFOS_EXP,
+     SPRUCE_EXP,
      3,
      0,
      0,
@@ -135,7 +135,7 @@ static const FaceCase faces[] = {
      PF_FACE_COLLAPSE,
      false},
     {"exp y",
-     PREFOS_EXP,
+     SPRUCE_EXP,
      3,
      0,
      0,
@@ -146,7 +146,7 @@ static const FaceCase faces[] = {
      PF_FACE_EXP_Y,
      true},
     {"exp yz",
-     PREFOS_EXP,
+     SPRUCE_EXP,
      3,
      0,
      0,
@@ -157,7 +157,7 @@ static const FaceCase faces[] = {
      PF_FACE_EXP_YZ,
      true},
     {"exp z",
-     PREFOS_EXP,
+     SPRUCE_EXP,
      3,
      0,
      0,
@@ -168,7 +168,7 @@ static const FaceCase faces[] = {
      PF_FACE_EXP_YZ,
      true},
     {"pow collapse",
-     PREFOS_POW,
+     SPRUCE_POW,
      3,
      0,
      0.35,
@@ -179,7 +179,7 @@ static const FaceCase faces[] = {
      PF_FACE_COLLAPSE,
      true},
     {"pow x",
-     PREFOS_POW,
+     SPRUCE_POW,
      3,
      0,
      0.35,
@@ -190,7 +190,7 @@ static const FaceCase faces[] = {
      PF_FACE_POW_X,
      true},
     {"pow y",
-     PREFOS_POW,
+     SPRUCE_POW,
      3,
      0,
      0.35,
@@ -214,7 +214,7 @@ static double link_weight(int32_t s)
  * x in K ∩ σ^⊥, and a row l'x + x_f = rhs; FARKAS: the proof row and u'x >= 1 with
  * u = 2yσ - S, which no point of the face meets; RAY: the proof row and the cost -1
  * on x_f. */
-static void face_direct_model(Conic *t, const FaceCase *c, PreFOSRecovery kind,
+static void face_direct_model(Conic *t, const FaceCase *c, SpruceRecovery kind,
                               Point *p)
 {
     const int32_t d = c->dim, n = d + 2, b = d, f = d + 1;
@@ -222,8 +222,8 @@ static void face_direct_model(Conic *t, const FaceCase *c, PreFOSRecovery kind,
     memset(p, 0, sizeof(*p));
     for (int32_t s = 0; s < d; ++s) A[s] = 2.0 * c->sigma[s];
     A[b] = 1.0;
-    const int32_t m = kind == PREFOS_RAY ? 1 : 2;
-    if (kind == PREFOS_FARKAS)
+    const int32_t m = kind == SPRUCE_RAY ? 1 : 2;
+    if (kind == SPRUCE_FARKAS)
     {
         for (int32_t s = 0; s < d; ++s)
             A[n + s] = 2.0 * c->y * c->sigma[s] - c->S[s];
@@ -243,26 +243,26 @@ static void face_direct_model(Conic *t, const FaceCase *c, PreFOSRecovery kind,
         }
         A[n + f] = 1.0;
         rl[1] = ru[1] = rhs;
-        p->x[f] = kind == PREFOS_RAY ? 1.0 : 0.3;
+        p->x[f] = kind == SPRUCE_RAY ? 1.0 : 0.3;
         p->y[0] = c->y, p->y[1] = 0.7;
         for (int32_t s = 0; s < d; ++s) p->z[s] = -c->S[s];
         p->z[b] = -(c->y + 1.0);
     }
     conic_init(t, m, n, A, rl, ru);
     t->col_lo[b] = 0.0, t->col_hi[b] = 2.0;
-    const PreFOSCone cone = conic_cone(c->type, d, c->order, c->alpha);
+    const SpruceCone cone = conic_cone(c->type, d, c->order, c->alpha);
     int32_t index[C_MAX];
     for (int32_t s = 0; s < d; ++s) index[s] = s;
     conic_direct(t, 1, &cone, index);
-    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_PRIMAL) conic_plant_costs(t, p);
-    if (kind == PREFOS_RAY) t->c[f] = -1.0;
+    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_PRIMAL) conic_plant_costs(t, p);
+    if (kind == SPRUCE_RAY) t->c[f] = -1.0;
 }
 
 /* Affine: a column w_s per slot off σ, the rows of G g_s = w_s + h_s (h_s = 0.5 but
  * for FARKAS) and empty rows of h exactly 0 at σ's slots, and a free column f.
  * PRIMAL_DUAL: l'w + x_f = rhs; FARKAS: -S'w >= 1; RAY: the cost -1 on x_f. Returns
  * the zero rows, written to `rows`. */
-static int32_t face_affine_model(Conic *t, const FaceCase *c, PreFOSRecovery kind,
+static int32_t face_affine_model(Conic *t, const FaceCase *c, SpruceRecovery kind,
                                  Point *p, int32_t *rows)
 {
     const int32_t d = c->dim;
@@ -273,7 +273,7 @@ static int32_t face_affine_model(Conic *t, const FaceCase *c, PreFOSRecovery kin
         if (w[s] < 0) rows[zero++] = s;
     }
     const int32_t f = n++;
-    const double h0 = kind == PREFOS_FARKAS ? 0.0 : 0.5;
+    const double h0 = kind == SPRUCE_FARKAS ? 0.0 : 0.5;
     double A[C_MAX] = {0}, G[C_MAX * C_MAX] = {0}, h[C_MAX] = {0};
     double rl[1] = {1.0}, ru[1] = {INFINITY};
     memset(p, 0, sizeof(*p));
@@ -284,24 +284,24 @@ static int32_t face_affine_model(Conic *t, const FaceCase *c, PreFOSRecovery kin
         if (w[s] < 0) continue;
         G[s * n + w[s]] = 1.0;
         h[s] = h0;
-        p->x[w[s]] = c->x[s] - (kind == PREFOS_RAY ? 0.0 : h0);
-        A[w[s]] = kind == PREFOS_FARKAS ? -c->S[s] : link_weight(s);
+        p->x[w[s]] = c->x[s] - (kind == SPRUCE_RAY ? 0.0 : h0);
+        A[w[s]] = kind == SPRUCE_FARKAS ? -c->S[s] : link_weight(s);
         rhs += link_weight(s) * p->x[w[s]];
     }
-    if (kind == PREFOS_FARKAS)
+    if (kind == SPRUCE_FARKAS)
         p->y[0] = -1.0;
     else
     {
         A[f] = 1.0;
         rl[0] = ru[0] = rhs;
         p->y[0] = 0.7;
-        p->x[f] = kind == PREFOS_RAY ? 1.0 : 0.3;
+        p->x[f] = kind == SPRUCE_RAY ? 1.0 : 0.3;
     }
-    conic_init(t, kind == PREFOS_RAY ? 0 : 1, n, A, rl, ru);
-    const PreFOSCone cone = conic_cone(c->type, d, c->order, c->alpha);
+    conic_init(t, kind == SPRUCE_RAY ? 0 : 1, n, A, rl, ru);
+    const SpruceCone cone = conic_cone(c->type, d, c->order, c->alpha);
     conic_affine(t, d, G, h, 1, &cone);
-    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_PRIMAL) conic_plant_costs(t, p);
-    if (kind == PREFOS_RAY) t->c[f] = -1.0;
+    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_PRIMAL) conic_plant_costs(t, p);
+    if (kind == SPRUCE_RAY) t->c[f] = -1.0;
     return zero;
 }
 
@@ -334,7 +334,7 @@ static int32_t kept_coordinates(const FaceCase *c)
 
 /* One face, direct: `move` puts the multiplier of the proof row at 0 in the reduced
  * point, which the repair must restore (or not, with face normals). */
-static int face_direct(const FaceCase *c, PreFOSRecovery kind, bool move,
+static int face_direct(const FaceCase *c, SpruceRecovery kind, bool move,
                        bool normals)
 {
     Fixture f;
@@ -348,7 +348,7 @@ static int face_direct(const FaceCase *c, PreFOSRecovery kind, bool move,
     CHECK(kept == 0 ? !f.ws->cones.cone[0].live : f.ws->cones.cone[0].dim == kept);
     CHECK(round_trip(&f, kind, &planted, move ? 0 : -1, normals) == 0);
     CHECK(!f.failed);
-    if (move && kind != PREFOS_RAY)
+    if (move && kind != SPRUCE_RAY)
     {
         /* the repair puts the multiplier back, but on a proper face with face
          * normals; and only as far as needed */
@@ -360,7 +360,7 @@ static int face_direct(const FaceCase *c, PreFOSRecovery kind, bool move,
     return 0;
 }
 
-static int face_affine(const FaceCase *c, PreFOSRecovery kind)
+static int face_affine(const FaceCase *c, SpruceRecovery kind)
 {
     Fixture f;
     Point planted;
@@ -382,8 +382,8 @@ static int face_affine(const FaceCase *c, PreFOSRecovery kind)
 
 static int every_face(void)
 {
-    const PreFOSRecovery kinds[] = {PREFOS_PRIMAL, PREFOS_PRIMAL_DUAL, PREFOS_FARKAS,
-                                    PREFOS_RAY};
+    const SpruceRecovery kinds[] = {SPRUCE_PRIMAL, SPRUCE_PRIMAL_DUAL, SPRUCE_FARKAS,
+                                    SPRUCE_RAY};
     for (int32_t k = 0; k < N_FACES; ++k)
     {
         const FaceCase *c = &faces[k];
@@ -395,9 +395,9 @@ static int every_face(void)
                 return 1;
             }
         /* the repair, and the face normals that skip it */
-        if (face_direct(c, PREFOS_PRIMAL_DUAL, true, false) != 0 ||
-            face_direct(c, PREFOS_FARKAS, true, false) != 0 ||
-            face_direct(c, PREFOS_PRIMAL_DUAL, true, true) != 0)
+        if (face_direct(c, SPRUCE_PRIMAL_DUAL, true, false) != 0 ||
+            face_direct(c, SPRUCE_FARKAS, true, false) != 0 ||
+            face_direct(c, SPRUCE_PRIMAL_DUAL, true, true) != 0)
         {
             fprintf(stderr, "  face %s, repaired\n", c->name);
             return 1;
@@ -419,7 +419,7 @@ static int repair_fails(void)
     const double rl[] = {-INFINITY, 1}, ru[] = {0, 1};
     conic_init(&f.t, 2, 4, A, rl, ru);
     f.t.c[2] = 1.0;
-    const PreFOSCone cone = conic_cone(PREFOS_RSOC, 4, 0, 0);
+    const SpruceCone cone = conic_cone(SPRUCE_RSOC, 4, 0, 0);
     const int32_t index[] = {0, 1, 2, 3};
     conic_direct(&f.t, 1, &cone, index);
     CHECK(fixture_open(&f) == 0);
@@ -433,13 +433,13 @@ static int repair_fails(void)
     Point in;
     memset(&in, 0, sizeof(in));
     in.x[0] = 1.0;
-    CHECK(point_passes(&r.view, PREFOS_PRIMAL_DUAL, &in, &f.reduced));
-    CHECK(replay_point(&f, &r, PREFOS_PRIMAL_DUAL, &in, false) == PF_OK && f.failed);
-    CHECK(replay_point(&f, &r, PREFOS_PRIMAL_DUAL, &in, true) == PF_OK && !f.failed);
+    CHECK(point_passes(&r.view, SPRUCE_PRIMAL_DUAL, &in, &f.reduced));
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, false) == PF_OK && f.failed);
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, true) == PF_OK && !f.failed);
     CHECK(f.out.x[1] == 1.0 && f.out.x[2] == 0.0 && f.out.y[0] == 0.0);
     CHECK(f.original.primal_residual <= C_TOL && f.original.dual_residual <= C_TOL);
     CHECK(f.original.dual_cone_residual > 1e-3); /* the face's normal, by design */
-    CHECK(replay_point(&f, &r, PREFOS_PRIMAL, &in, false) == PF_OK && !f.failed);
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL, &in, false) == PF_OK && !f.failed);
     reduced_close(&r);
     fixture_close(&f);
     return 0;
@@ -454,7 +454,7 @@ static int psd_repair_fails(void)
     const double rl[] = {-INFINITY, 1}, ru[] = {0, 1};
     conic_init(&f.t, 2, 3, A, rl, ru);
     f.t.c[1] = R2; /* S_10 = 1 */
-    const PreFOSCone cone = conic_cone(PREFOS_PSD, 3, 2, 0);
+    const SpruceCone cone = conic_cone(SPRUCE_PSD, 3, 2, 0);
     const int32_t index[] = {0, 1, 2};
     conic_direct(&f.t, 1, &cone, index);
     CHECK(fixture_open(&f) == 0);
@@ -466,9 +466,9 @@ static int psd_repair_fails(void)
     Point in;
     memset(&in, 0, sizeof(in));
     in.x[0] = 1.0; /* X00 = 1 through the row X00 = 1, whose y is 0: S_00 = 0 */
-    CHECK(point_passes(&r.view, PREFOS_PRIMAL_DUAL, &in, &f.reduced));
-    CHECK(replay_point(&f, &r, PREFOS_PRIMAL_DUAL, &in, false) == PF_OK && f.failed);
-    CHECK(replay_point(&f, &r, PREFOS_PRIMAL_DUAL, &in, true) == PF_OK && !f.failed);
+    CHECK(point_passes(&r.view, SPRUCE_PRIMAL_DUAL, &in, &f.reduced));
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, false) == PF_OK && f.failed);
+    CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, true) == PF_OK && !f.failed);
     reduced_close(&r);
     fixture_close(&f);
     return 0;
@@ -482,7 +482,7 @@ static int psd_repair_fails(void)
 typedef struct
 {
     const char *name;
-    PreFOSConeType type;
+    SpruceConeType type;
     int32_t dim, order;
     double alpha;
     int32_t rows;
@@ -493,7 +493,7 @@ typedef struct
 
 static const RowsCase rows_cases[] = {
     {"psd diagonals",
-     PREFOS_PSD,
+     SPRUCE_PSD,
      6,
      3,
      0,
@@ -505,7 +505,7 @@ static const RowsCase rows_cases[] = {
      PF_FACE_COLLAPSE,
      0},
     {"psd two diagonals",
-     PREFOS_PSD,
+     SPRUCE_PSD,
      6,
      3,
      0,
@@ -517,7 +517,7 @@ static const RowsCase rows_cases[] = {
      PF_FACE_PSD,
      0},
     {"rsoc u and v",
-     PREFOS_RSOC,
+     SPRUCE_RSOC,
      4,
      0,
      0,
@@ -529,7 +529,7 @@ static const RowsCase rows_cases[] = {
      PF_FACE_COLLAPSE,
      0},
     {"exp y and z",
-     PREFOS_EXP,
+     SPRUCE_EXP,
      3,
      0,
      0,
@@ -541,7 +541,7 @@ static const RowsCase rows_cases[] = {
      PF_FACE_EXP_YZ,
      0},
     {"pow x and y",
-     PREFOS_POW,
+     SPRUCE_POW,
      3,
      0,
      0.35,
@@ -559,7 +559,7 @@ static const RowsCase rows_cases[] = {
 /* The cone's coordinates 0 .. dim - 1 and a free column f. The rows σ_r'x <= 0;
  * PRIMAL_DUAL a row l'x + x_f = rhs; FARKAS u'x >= 1 with u = Σ y_r σ_r - S; RAY
  * the cost -1 on x_f. */
-static void rows_model(Conic *t, const RowsCase *c, PreFOSRecovery kind, Point *p)
+static void rows_model(Conic *t, const RowsCase *c, SpruceRecovery kind, Point *p)
 {
     const int32_t d = c->dim, n = d + 1, f = d, P = c->rows;
     double A[4 * C_MAX] = {0}, rl[4], ru[4];
@@ -571,7 +571,7 @@ static void rows_model(Conic *t, const RowsCase *c, PreFOSRecovery kind, Point *
         p->y[r] = c->y[r];
     }
     for (int32_t s = 0; s < d; ++s) p->z[s] = -c->S[s];
-    if (kind == PREFOS_FARKAS)
+    if (kind == SPRUCE_FARKAS)
     {
         for (int32_t s = 0; s < d; ++s)
         {
@@ -581,7 +581,7 @@ static void rows_model(Conic *t, const RowsCase *c, PreFOSRecovery kind, Point *
         rl[P] = 1.0, ru[P] = INFINITY;
         p->y[P] = -1.0;
     }
-    else if (kind != PREFOS_RAY)
+    else if (kind != SPRUCE_RAY)
     {
         double rhs = 0.3;
         for (int32_t s = 0; s < d; ++s)
@@ -593,18 +593,18 @@ static void rows_model(Conic *t, const RowsCase *c, PreFOSRecovery kind, Point *
         rl[P] = ru[P] = rhs;
         p->y[P] = 0.7;
     }
-    for (int32_t s = 0; s < d; ++s) p->x[s] = kind == PREFOS_FARKAS ? 0.0 : c->x[s];
-    p->x[f] = kind == PREFOS_RAY ? 1.0 : kind == PREFOS_FARKAS ? 0.0 : 0.3;
-    conic_init(t, kind == PREFOS_RAY ? P : P + 1, n, A, rl, ru);
-    const PreFOSCone cone = conic_cone(c->type, d, c->order, c->alpha);
+    for (int32_t s = 0; s < d; ++s) p->x[s] = kind == SPRUCE_FARKAS ? 0.0 : c->x[s];
+    p->x[f] = kind == SPRUCE_RAY ? 1.0 : kind == SPRUCE_FARKAS ? 0.0 : 0.3;
+    conic_init(t, kind == SPRUCE_RAY ? P : P + 1, n, A, rl, ru);
+    const SpruceCone cone = conic_cone(c->type, d, c->order, c->alpha);
     int32_t index[C_MAX];
     for (int32_t s = 0; s < d; ++s) index[s] = s;
     conic_direct(t, 1, &cone, index);
-    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_PRIMAL) conic_plant_costs(t, p);
-    if (kind == PREFOS_RAY) t->c[f] = -1.0;
+    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_PRIMAL) conic_plant_costs(t, p);
+    if (kind == SPRUCE_RAY) t->c[f] = -1.0;
 }
 
-static int rows_case(const RowsCase *c, PreFOSRecovery kind, bool move)
+static int rows_case(const RowsCase *c, SpruceRecovery kind, bool move)
 {
     Fixture f;
     Point planted;
@@ -628,8 +628,8 @@ static int rows_case(const RowsCase *c, PreFOSRecovery kind, bool move)
 
 static int rows_together(void)
 {
-    const PreFOSRecovery kinds[] = {PREFOS_PRIMAL, PREFOS_PRIMAL_DUAL, PREFOS_FARKAS,
-                                    PREFOS_RAY};
+    const SpruceRecovery kinds[] = {SPRUCE_PRIMAL, SPRUCE_PRIMAL_DUAL, SPRUCE_FARKAS,
+                                    SPRUCE_RAY};
     for (int32_t k = 0; k < N_ROWS_CASES; ++k)
     {
         const RowsCase *c = &rows_cases[k];
@@ -639,8 +639,8 @@ static int rows_together(void)
                 fprintf(stderr, "  rows %s, recovery %d\n", c->name, (int) kinds[t]);
                 return 1;
             }
-        if (rows_case(c, PREFOS_PRIMAL_DUAL, true) != 0 ||
-            rows_case(c, PREFOS_FARKAS, true) != 0)
+        if (rows_case(c, SPRUCE_PRIMAL_DUAL, true) != 0 ||
+            rows_case(c, SPRUCE_FARKAS, true) != 0)
         {
             fprintf(stderr, "  rows %s, repaired\n", c->name);
             return 1;
@@ -649,7 +649,7 @@ static int rows_together(void)
     /* a row twice, a row off the cone, a row whose side is not 0: rejected */
     Fixture f;
     Point planted;
-    rows_model(&f.t, &rows_cases[0], PREFOS_PRIMAL_DUAL, &planted);
+    rows_model(&f.t, &rows_cases[0], SPRUCE_PRIMAL_DUAL, &planted);
     CHECK(fixture_open(&f) == 0);
     const int32_t twice[] = {0, 0}, off[] = {0, 3}, lower[] = {0, -2};
     const int32_t *lists[] = {twice, off, lower};
@@ -690,8 +690,8 @@ static int exposed_rejects(void)
         Fixture f;
         conic_init(&f.t, 1, 7, rows[t], &sides[t][0], &sides[t][1]);
         f.t.col_lo[6] = 0.0, f.t.col_hi[6] = 1.0;
-        const PreFOSCone cones[] = {conic_cone(PREFOS_SOC, 3, 0, 0),
-                                    conic_cone(PREFOS_SOC, 3, 0, 0)};
+        const SpruceCone cones[] = {conic_cone(SPRUCE_SOC, 3, 0, 0),
+                                    conic_cone(SPRUCE_SOC, 3, 0, 0)};
         const int32_t index[] = {0, 1, 2, 3, 4, 5};
         conic_direct(&f.t, 2, cones, index);
         CHECK(fixture_open(&f) == 0);
@@ -715,8 +715,8 @@ static int two_cones(void)
     const double A[] = {-1, 0, 0, -1, 0, 0};
     const double rl[] = {0}, ru[] = {INFINITY};
     conic_init(&f.t, 1, 6, A, rl, ru);
-    const PreFOSCone cones[] = {conic_cone(PREFOS_SOC, 3, 0, 0),
-                                conic_cone(PREFOS_SOC, 3, 0, 0)};
+    const SpruceCone cones[] = {conic_cone(SPRUCE_SOC, 3, 0, 0),
+                                conic_cone(SPRUCE_SOC, 3, 0, 0)};
     const int32_t index[] = {0, 1, 2, 3, 4, 5};
     conic_direct(&f.t, 2, cones, index);
     CHECK(fixture_open(&f) == 0);
@@ -735,7 +735,7 @@ static int two_cones(void)
 typedef struct
 {
     const char *name;
-    PreFOSConeType type;
+    SpruceConeType type;
     int32_t dim;
     double alpha;
     int32_t slot;      /* the coordinate held at zero */
@@ -744,17 +744,17 @@ typedef struct
 } SectionCase;
 
 static const SectionCase sections[] = {
-    {"soc tail", PREFOS_SOC, 3, 0, 2, {0, 0, 0}, {1, -0.5, 0.4}, 2},
-    {"soc tail, x inside", PREFOS_SOC, 3, 0, 2, {2, 1, 0}, {0, 0, 0}, 2},
-    {"soc to orthant", PREFOS_SOC, 2, 0, 1, {0, 0}, {1, 0.5}, 0},
-    {"rsoc tail", PREFOS_RSOC, 4, 0, 3, {0, 0, 0, 0}, {0.5, 1, -0.5, 0.3}, 3},
-    {"rsoc to orthant", PREFOS_RSOC, 3, 0, 2, {0, 0, 0}, {1, 2, 1}, 0},
-    {"pow z", PREFOS_POW, 3, 0.35, 2, {0, 0, 0}, {1, 1, 0.3}, 0},
+    {"soc tail", SPRUCE_SOC, 3, 0, 2, {0, 0, 0}, {1, -0.5, 0.4}, 2},
+    {"soc tail, x inside", SPRUCE_SOC, 3, 0, 2, {2, 1, 0}, {0, 0, 0}, 2},
+    {"soc to orthant", SPRUCE_SOC, 2, 0, 1, {0, 0}, {1, 0.5}, 0},
+    {"rsoc tail", SPRUCE_RSOC, 4, 0, 3, {0, 0, 0, 0}, {0.5, 1, -0.5, 0.3}, 3},
+    {"rsoc to orthant", SPRUCE_RSOC, 3, 0, 2, {0, 0, 0}, {1, 2, 1}, 0},
+    {"pow z", SPRUCE_POW, 3, 0.35, 2, {0, 0, 0}, {1, 1, 0.3}, 0},
 };
 
 /* Direct: the row 2 x_slot = 0 and l'x + x_f = rhs; affine: the rows of G g_s = w_s
  * + 0.5 off the slot, an empty row of h 0 at it, and l'w + x_f = rhs. */
-static int section_case(const SectionCase *c, bool affine, PreFOSRecovery kind)
+static int section_case(const SectionCase *c, bool affine, SpruceRecovery kind)
 {
     Fixture f;
     Point p;
@@ -776,7 +776,7 @@ static int section_case(const SectionCase *c, bool affine, PreFOSRecovery kind)
         A[n + d] = 1.0;
         const double rl[] = {0, rhs}, ru[] = {0, rhs};
         conic_init(&f.t, 2, n, A, rl, ru);
-        const PreFOSCone cone = conic_cone(c->type, d, 0, c->alpha);
+        const SpruceCone cone = conic_cone(c->type, d, 0, c->alpha);
         const int32_t index[] = {0, 1, 2, 3};
         conic_direct(&f.t, 1, &cone, index);
         p.x[d] = 0.3, p.y[0] = 1.25, p.y[1] = 0.7;
@@ -797,7 +797,7 @@ static int section_case(const SectionCase *c, bool affine, PreFOSRecovery kind)
         A[n - 1] = 1.0;
         const double rl[] = {rhs}, ru[] = {rhs};
         conic_init(&f.t, 1, n, A, rl, ru);
-        const PreFOSCone cone = conic_cone(c->type, d, 0, c->alpha);
+        const SpruceCone cone = conic_cone(c->type, d, 0, c->alpha);
         conic_affine(&f.t, d, G, h, 1, &cone);
         p.x[n - 1] = 0.3, p.y[0] = 0.7;
     }
@@ -813,7 +813,7 @@ static int section_case(const SectionCase *c, bool affine, PreFOSRecovery kind)
     CHECK(pf_record_capabilities(&record) ==
           (PF_CAN_PRIMAL | PF_CAN_DUAL | PF_CAN_FARKAS | PF_CAN_RAY));
     CHECK(round_trip(&f, kind, &p, -1, false) == 0 && !f.failed);
-    if (kind == PREFOS_PRIMAL_DUAL)
+    if (kind == SPRUCE_PRIMAL_DUAL)
         CHECK(fabs(affine ? f.out.az[c->slot] : f.out.z[c->slot]) <= 1e-12);
     fixture_close(&f);
     return 0;
@@ -826,7 +826,7 @@ static int every_section(void)
         for (int32_t affine = 0; affine < 2; ++affine)
             for (int32_t t = 0; t < 2; ++t)
                 if (section_case(&sections[k], affine,
-                                 t ? PREFOS_PRIMAL_DUAL : PREFOS_PRIMAL) != 0)
+                                 t ? SPRUCE_PRIMAL_DUAL : SPRUCE_PRIMAL) != 0)
                 {
                     fprintf(stderr, "  section %s (%s)\n", sections[k].name,
                             affine ? "affine" : "direct");
@@ -844,7 +844,7 @@ static int section_rejects(void)
     const double A[] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     const double rl[] = {0, 0, 0}, ru[] = {0, 1e-300, 0};
     conic_init(&f.t, 3, 3, A, rl, ru);
-    const PreFOSCone cone = conic_cone(PREFOS_SOC, 3, 0, 0);
+    const SpruceCone cone = conic_cone(SPRUCE_SOC, 3, 0, 0);
     const int32_t index[] = {0, 1, 2};
     conic_direct(&f.t, 1, &cone, index);
     CHECK(fixture_open(&f) == 0);
@@ -879,7 +879,7 @@ static int section_rejects(void)
 typedef struct
 {
     const char *name;
-    PreFOSConeType type;
+    SpruceConeType type;
     int32_t dim, order;
     double alpha;
     bool empty[6]; /* coordinates in no row, of cost 0 */
@@ -888,9 +888,9 @@ typedef struct
 } EmptyCase;
 
 static const EmptyCase empties[] = {
-    {"soc tail", PREFOS_SOC, 3, 0, 0, {0, 0, 1}, {1, 1, 0}, {1, -1, 0}, 2},
+    {"soc tail", SPRUCE_SOC, 3, 0, 0, {0, 0, 1}, {1, 1, 0}, {1, -1, 0}, 2},
     {"rsoc tail",
-     PREFOS_RSOC,
+     SPRUCE_RSOC,
      4,
      0,
      0,
@@ -898,9 +898,9 @@ static const EmptyCase empties[] = {
      {1, 0.5, 1, 0},
      {0.5, 1, -1, 0},
      3},
-    {"rsoc to orthant", PREFOS_RSOC, 3, 0, 0, {0, 0, 1}, {1, 2, 0}, {0, 0, 0}, 0},
+    {"rsoc to orthant", SPRUCE_RSOC, 3, 0, 0, {0, 0, 1}, {1, 2, 0}, {0, 0, 0}, 0},
     {"psd index",
-     PREFOS_PSD,
+     SPRUCE_PSD,
      6,
      3,
      0,
@@ -908,12 +908,12 @@ static const EmptyCase empties[] = {
      {1, 0.5 * R2, 1, 0, 0, 0},
      {0},
      3},
-    {"psd to orthant", PREFOS_PSD, 3, 2, 0, {0, 1, 1}, {2, 0, 0}, {0}, 0},
-    {"pow z", PREFOS_POW, 3, 0, 0.35, {0, 0, 1}, {1, 2, 0}, {0, 0, 0}, 0},
+    {"psd to orthant", SPRUCE_PSD, 3, 2, 0, {0, 1, 1}, {2, 0, 0}, {0}, 0},
+    {"pow z", SPRUCE_POW, 3, 0, 0.35, {0, 0, 1}, {1, 2, 0}, {0, 0, 0}, 0},
 };
 
 /* The coordinates that are not empty in l'x + x_f = rhs, the planted point there. */
-static int empty_case(const EmptyCase *c, PreFOSRecovery kind)
+static int empty_case(const EmptyCase *c, SpruceRecovery kind)
 {
     Fixture f;
     Point p;
@@ -932,7 +932,7 @@ static int empty_case(const EmptyCase *c, PreFOSRecovery kind)
     p.x[d] = 0.3, p.y[0] = 0.7;
     const double rl[] = {rhs}, ru[] = {rhs};
     conic_init(&f.t, 1, n, A, rl, ru);
-    const PreFOSCone cone = conic_cone(c->type, d, c->order, c->alpha);
+    const SpruceCone cone = conic_cone(c->type, d, c->order, c->alpha);
     const int32_t index[] = {0, 1, 2, 3, 4, 5};
     conic_direct(&f.t, 1, &cone, index);
     conic_plant_costs(&f.t, &p);
@@ -956,7 +956,7 @@ static int empty_cones(void)
     const int32_t count = (int32_t) (sizeof(empties) / sizeof(empties[0]));
     for (int32_t k = 0; k < count; ++k)
         for (int32_t t = 0; t < 2; ++t)
-            if (empty_case(&empties[k], t ? PREFOS_PRIMAL_DUAL : PREFOS_PRIMAL) != 0)
+            if (empty_case(&empties[k], t ? SPRUCE_PRIMAL_DUAL : SPRUCE_PRIMAL) != 0)
             {
                 fprintf(stderr, "  empty %s\n", empties[k].name);
                 return 1;
@@ -967,7 +967,7 @@ static int empty_cones(void)
         Fixture f;
         conic_init(&f.t, 0, 3, NULL, NULL, NULL);
         memcpy(f.t.c, costs[t], sizeof(costs[t]));
-        const PreFOSCone cone = conic_cone(PREFOS_SOC, 3, 0, 0);
+        const SpruceCone cone = conic_cone(SPRUCE_SOC, 3, 0, 0);
         const int32_t index[] = {0, 1, 2};
         conic_direct(&f.t, 1, &cone, index);
         CHECK(fixture_open(&f) == 0);
@@ -985,7 +985,7 @@ static int empty_cones(void)
             Point p;
             memset(&p, 0, sizeof(p));
             for (int32_t s = 0; s < 3; ++s) p.z[s] = -costs[t][s];
-            CHECK(round_trip(&f, PREFOS_PRIMAL_DUAL, &p, -1, false) == 0 &&
+            CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, &p, -1, false) == 0 &&
                   !f.failed);
         }
         fixture_close(&f);

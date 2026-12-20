@@ -10,7 +10,7 @@
  * candidates, implied freeness, the Markowitz order, the fill count, one plan per
  * row and column, and batches of disjoint footprints. Planted LPs and QPs: free and
  * implied-free columns eliminated, a planted KKT point of the reduced problem,
- * recovered and audited on the original by prefos_evaluate, exact and perturbed.
+ * recovered and audited on the original by spruce_evaluate, exact and perturbed.
  * Through the public interface: a problem that elimination opens up. */
 
 #include "primitives/primitives.h"
@@ -360,7 +360,7 @@ static int64_t run_rule_with(const Fixture *f, uint8_t *memo, PfRuleState **stat
                              int32_t *cols, int32_t *rows)
 {
     PfOptions options;
-    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    pf_options_preset(&options, SPRUCE_PRESET_IPM);
     int32_t all_rows[T_MAX], all_cols[T_MAX];
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
@@ -462,7 +462,7 @@ static int64_t run_first(const Fixture *f, uint8_t **memo, PfRuleState **state,
                          bool first, bool none, int32_t *cols, int32_t *rows)
 {
     PfOptions options;
-    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    pf_options_preset(&options, SPRUCE_PRESET_IPM);
     int32_t all_rows[T_MAX], all_cols[T_MAX];
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
@@ -746,7 +746,7 @@ static int64_t run_shared(const PfRule *rule, const Fixture *f, double rate,
                           int32_t *limits)
 {
     PfOptions options;
-    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    pf_options_preset(&options, SPRUCE_PRESET_IPM);
     options.elimination_fill = rate;
     options.elimination_fill_budget = budget;
     int32_t all_rows[T_MAX], all_cols[T_MAX];
@@ -841,10 +841,10 @@ static int fill_accepted(void)
           !pf_ws_col_live(f.ws, 0));
     pf_plans_free(&plans);
     PfOptions options;
-    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    pf_options_preset(&options, SPRUCE_PRESET_IPM);
     CHECK(pf_rule_elimination_with_fill.enabled(&options) &&
           options.elimination_fill > 0);
-    pf_options_preset(&options, PREFOS_PRESET_FIRST_ORDER);
+    pf_options_preset(&options, SPRUCE_PRESET_FIRST_ORDER);
     CHECK(!pf_rule_elimination_with_fill.enabled(&options) &&
           options.elimination_fill == 0.0);
     close_fixture(&f);
@@ -1193,18 +1193,18 @@ static void planted_problem(TestProblem *t, uint64_t *seed, bool quadratic,
     test_quadratic(t, Q);
 }
 
-/* Residuals of a point on a problem, through prefos_evaluate. */
-static PreFOSResiduals audit(const PreFOSProblem *p, const double *x,
+/* Residuals of a point on a problem, through spruce_evaluate. */
+static SpruceResiduals audit(const SpruceProblem *p, const double *x,
                              const double *y, const double *z)
 {
-    PreFOSResiduals r;
-    const PreFOSPointView view = {x, y, z, NULL};
-    if (prefos_evaluate(p, PREFOS_PRIMAL_DUAL, &view, &r) != PREFOS_OK)
+    SpruceResiduals r;
+    const SprucePointView view = {x, y, z, NULL};
+    if (spruce_evaluate(p, SPRUCE_PRIMAL_DUAL, &view, &r) != SPRUCE_OK)
         r.primal_residual = r.dual_residual = r.complementarity = INFINITY;
     return r;
 }
 
-static double worst(const PreFOSResiduals *r)
+static double worst(const SpruceResiduals *r)
 {
     return fmax(fmax(r->primal_residual, r->dual_residual),
                 fmax(r->dual_cone_residual, r->complementarity));
@@ -1283,18 +1283,18 @@ static int planted_case(uint64_t seed, bool quadratic, double noise, double *rat
     for (int32_t r = 0; noise > 0.0 && r < reduced.m; ++r)
         y[r] += noise * uniform(&seed, -1.0, 1.0);
     double zd[T_MAX];
-    pf_derive_z(&reduced, PREFOS_PRIMAL_DUAL, x, y, NULL, zd);
-    PreFOSProblem view;
-    PreFOSCone cones[1];
+    pf_derive_z(&reduced, SPRUCE_PRIMAL_DUAL, x, y, NULL, zd);
+    SpruceProblem view;
+    SpruceCone cones[1];
     pf_model_view(&reduced, &view, cones);
-    const PreFOSResiduals before = audit(&view, x, y, zd);
+    const SpruceResiduals before = audit(&view, x, y, zd);
     double xo[T_MAX] = {0}, yo[T_MAX] = {0}, zo[T_MAX] = {0};
     for (int32_t k = 0; k < reduced.n; ++k) xo[col_of[k]] = x[k];
     for (int32_t r = 0; r < reduced.m; ++r) yo[row_of[r]] = y[r];
-    PfRecoverState state = {PREFOS_PRIMAL_DUAL, 1e-9, xo, yo, zo, NULL};
+    PfRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, xo, yo, zo, NULL};
     CHECK(pf_replay(&f.tape, &state, false) == PF_OK);
-    pf_derive_z(&f.model, PREFOS_PRIMAL_DUAL, xo, yo, NULL, zo);
-    const PreFOSResiduals after = audit(&f.t.p, xo, yo, zo);
+    pf_derive_z(&f.model, SPRUCE_PRIMAL_DUAL, xo, yo, NULL, zo);
+    const SpruceResiduals after = audit(&f.t.p, xo, yo, zo);
     *ratio = noise > 0.0 ? worst(&after) / fmax(worst(&before), 1e-300) : 0.0;
     if (getenv("PF_TEST_VERBOSE"))
         printf("  seed %llu %s noise %g: before %.3g after %.3g\n",
@@ -1343,15 +1343,15 @@ static int through_api(void)
     test_problem(&t, 3, 4, A, rl, ru, cl, cu, c);
     for (int preset = 0; preset < 2; ++preset)
     {
-        PreFOSOptions *o = prefos_options_create(preset ? PREFOS_PRESET_FIRST_ORDER
-                                                        : PREFOS_PRESET_IPM);
-        PreFOSPresolver *p = NULL;
-        CHECK(o && prefos_create(&t.p, o, &p) == PREFOS_OK);
-        CHECK(prefos_presolve(p) == PREFOS_OK);
+        SpruceOptions *o = spruce_options_create(preset ? SPRUCE_PRESET_FIRST_ORDER
+                                                        : SPRUCE_PRESET_IPM);
+        SprucePresolver *p = NULL;
+        CHECK(o && spruce_create(&t.p, o, &p) == SPRUCE_OK);
+        CHECK(spruce_presolve(p) == SPRUCE_OK);
         double steps = 0.0;
-        CHECK(prefos_stat(p, "elimination.steps", &steps) == PREFOS_OK &&
+        CHECK(spruce_stat(p, "elimination.steps", &steps) == SPRUCE_OK &&
               steps >= 1);
-        const PreFOSProblem *r = prefos_reduced(p);
+        const SpruceProblem *r = spruce_reduced(p);
         CHECK(r && r->A.rows == 0);
         double xr[T_MAX], zr[T_MAX];
         for (int32_t k = 0; k < r->n; ++k)
@@ -1360,15 +1360,15 @@ static int through_api(void)
             zr[k] = -r->c[k];
         }
         double x[T_MAX], y[T_MAX], z[T_MAX];
-        const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
-        const PreFOSPointView view = {xr, NULL, zr, NULL};
-        PreFOSPoint out = {x, y, z, NULL};
-        CHECK(prefos_recover(p, &request, &view, &out) == PREFOS_OK);
-        const PreFOSResiduals res = audit(&t.p, x, y, z);
+        const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, false, 1e-9};
+        const SprucePointView view = {xr, NULL, zr, NULL};
+        SprucePoint out = {x, y, z, NULL};
+        CHECK(spruce_recover(p, &request, &view, &out) == SPRUCE_OK);
+        const SpruceResiduals res = audit(&t.p, x, y, z);
         CHECK(worst(&res) < 1e-12);
         CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
-        prefos_free(p);
-        prefos_options_free(o);
+        spruce_free(p);
+        spruce_options_free(o);
     }
     return 0;
 }
@@ -1395,22 +1395,22 @@ static int fill_through_schedule(void)
     fill_problem(&t, 1, 1.0, 1.0);
     for (int preset = 0; preset < 2; ++preset)
     {
-        PreFOSOptions *o = prefos_options_create(preset ? PREFOS_PRESET_FIRST_ORDER
-                                                        : PREFOS_PRESET_IPM);
+        SpruceOptions *o = spruce_options_create(preset ? SPRUCE_PRESET_FIRST_ORDER
+                                                        : SPRUCE_PRESET_IPM);
         CHECK(o != NULL);
         for (size_t k = 0; k < sizeof(off) / sizeof(off[0]); ++k)
-            CHECK(prefos_options_set(o, off[k], 0.0) == PREFOS_OK);
-        PreFOSPresolver *p = NULL;
-        CHECK(prefos_create(&t.p, o, &p) == PREFOS_OK);
-        CHECK(prefos_presolve(p) == PREFOS_OK);
+            CHECK(spruce_options_set(o, off[k], 0.0) == SPRUCE_OK);
+        SprucePresolver *p = NULL;
+        CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK);
+        CHECK(spruce_presolve(p) == SPRUCE_OK);
         double steps = -1.0, fill = -1.0;
-        CHECK(prefos_stat(p, "elimination.steps", &steps) == PREFOS_OK);
-        CHECK(prefos_stat(p, "elimination_with_fill.steps", &fill) == PREFOS_OK);
-        const PreFOSProblem *r = prefos_reduced(p);
+        CHECK(spruce_stat(p, "elimination.steps", &steps) == SPRUCE_OK);
+        CHECK(spruce_stat(p, "elimination_with_fill.steps", &fill) == SPRUCE_OK);
+        const SpruceProblem *r = spruce_reduced(p);
         CHECK(steps == 0 && fill == (preset ? 0 : 1));
         CHECK(r && r->A.rows == (preset ? 4 : 3) && r->n == (preset ? 5 : 4));
-        prefos_free(p);
-        prefos_options_free(o);
+        spruce_free(p);
+        spruce_options_free(o);
     }
     return 0;
 }
@@ -1453,23 +1453,23 @@ static int fill_chain(void)
         cl[q] = q < 2 ? -INFINITY : 0, cu[q] = q < 2 ? INFINITY : 1;
     TestProblem t;
     test_problem(&t, 10, 6, A, rl, ru, cl, cu, c);
-    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
+    SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
     CHECK(o != NULL);
     for (size_t k = 0; k < sizeof(off) / sizeof(off[0]); ++k)
-        CHECK(prefos_options_set(o, off[k], 0.0) == PREFOS_OK);
-    CHECK(prefos_options_set(o, "elimination_fill", 0.5) == PREFOS_OK);
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, o, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+        CHECK(spruce_options_set(o, off[k], 0.0) == SPRUCE_OK);
+    CHECK(spruce_options_set(o, "elimination_fill", 0.5) == SPRUCE_OK);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     /* MEDIUM: the first cycle's, then once after the chain (it was 3) */
     double plain = -1.0, fill = -1.0, calls = -1.0, medium = -1.0;
-    CHECK(prefos_stat(p, "elimination.steps", &plain) == PREFOS_OK);
-    CHECK(prefos_stat(p, "elimination_with_fill.steps", &fill) == PREFOS_OK);
-    CHECK(prefos_stat(p, "elimination_with_fill.calls", &calls) == PREFOS_OK);
-    CHECK(prefos_stat(p, "redundant_rows.calls", &medium) == PREFOS_OK);
+    CHECK(spruce_stat(p, "elimination.steps", &plain) == SPRUCE_OK);
+    CHECK(spruce_stat(p, "elimination_with_fill.steps", &fill) == SPRUCE_OK);
+    CHECK(spruce_stat(p, "elimination_with_fill.calls", &calls) == SPRUCE_OK);
+    CHECK(spruce_stat(p, "redundant_rows.calls", &medium) == SPRUCE_OK);
     CHECK(plain == 0 && fill == 2 && calls == 2 && medium == 2);
-    prefos_free(p);
-    prefos_options_free(o);
+    spruce_free(p);
+    spruce_options_free(o);
     return 0;
 }
 

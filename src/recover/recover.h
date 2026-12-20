@@ -12,10 +12,10 @@
 #include "primitives/primitives.h"
 
 /* Replays the tape on a point already placed in the workspace's index space. Returns
- * PF_INVALID (mapped to PREFOS_UNAVAILABLE) when a record does not support the
+ * PF_INVALID (mapped to SPRUCE_UNAVAILABLE) when a record does not support the
  * request. A record that supports a standard request only through a repair
  * (PF_CAN_REPAIR) attempts it; when one fails the replay stops with state->failed
- * set (mapped to PREFOS_NUMERICAL). */
+ * set (mapped to SPRUCE_NUMERICAL). */
 PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals);
 
 /* w = D(Rx + h) over the rows of R, for a point x numbered as R's columns: what the
@@ -27,7 +27,7 @@ void pf_factor_point(const PfCsr *R, const double *D, const double *h,
 /* z from stationarity on the original problem: z = -(grad f(x) + A'y + G'affine_z),
  * or for a Farkas certificate z = -(A'y + G'affine_z); affine_z over the coordinates
  * of G (PfModel.g_coord). */
-void pf_derive_z(const PfModel *model, PreFOSRecovery kind, const double *x,
+void pf_derive_z(const PfModel *model, SpruceRecovery kind, const double *x,
                  const double *y, const double *affine_z, double *z);
 
 /* The returned z (design §7, *Where the residual goes*): on entry the normals the
@@ -35,7 +35,7 @@ void pf_derive_z(const PfModel *model, PreFOSRecovery kind, const double *x,
  * f(x) + A'y + G'affine_z)_j + z_j is within `tolerance` at the scale of its terms,
  * max(1, sum of their magnitudes and |z_j|), and takes pf_derive_z's otherwise; a
  * Farkas certificate takes pf_derive_z's z. `work` holds 2 n doubles. */
-void pf_return_z(const PfModel *model, PreFOSRecovery kind, double tolerance,
+void pf_return_z(const PfModel *model, SpruceRecovery kind, double tolerance,
                  const double *x, const double *y, const double *affine_z, double *z,
                  double *work);
 

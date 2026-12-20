@@ -26,8 +26,8 @@ static PfConeInfo info_of(const PfCone *in, bool affine, int64_t first)
     memset(&cone, 0, sizeof(cone));
     cone.type = in->type;
     cone.dim = in->dim;
-    cone.order = in->type == PREFOS_PSD ? in->order : 0;
-    cone.alpha = in->type == PREFOS_POW ? in->alpha : 0.0;
+    cone.order = in->type == SPRUCE_PSD ? in->order : 0;
+    cone.alpha = in->type == SPRUCE_POW ? in->alpha : 0.0;
     cone.first = first;
     cone.affine = affine;
     cone.live = true;
@@ -100,7 +100,7 @@ PfStatus pf_cones_create(PfCones *c, const PfModel *model)
     for (int32_t a = 0; a < model->n_affine; ++a)
     {
         const PfCone *in = &model->affine[a];
-        slots += in->type == PREFOS_PSD ? in->order : in->dim;
+        slots += in->type == SPRUCE_PSD ? in->order : in->dim;
         coords += in->dim;
     }
     const int32_t rows = model->G.rows;
@@ -148,7 +148,7 @@ int32_t pf_affine_coord(const PfCones *c, int32_t k, int32_t s)
 {
     const PfConeInfo *cone = &c->cone[k];
     const int32_t *index = pf_cone_index(c, k);
-    if (cone->type != PREFOS_PSD) return cone->base_coord + index[s];
+    if (cone->type != SPRUCE_PSD) return cone->base_coord + index[s];
     int32_t i, j;
     pf_geometry_psd_pair(s, &i, &j);
     return cone->base_coord + pf_geometry_psd_slot(index[i], index[j]);
@@ -308,14 +308,14 @@ static void place(PfCones *c, int32_t k, const int32_t *old, int32_t count,
 /* The slots of a cone of this type that hold the entries keep[0 .. count) of its
  * index map, in slot order: the entries themselves, or for PSD every pair of kept
  * indices; NULL when memory runs out. */
-static int32_t *kept_slots(PreFOSConeType type, int32_t count, const int32_t *keep,
+static int32_t *kept_slots(SpruceConeType type, int32_t count, const int32_t *keep,
                            int32_t *dim)
 {
     *dim =
-        type == PREFOS_PSD ? (int32_t) ((int64_t) count * (count + 1) / 2) : count;
+        type == SPRUCE_PSD ? (int32_t) ((int64_t) count * (count + 1) / 2) : count;
     int32_t *slots = malloc((size_t) (*dim > 0 ? *dim : 1) * sizeof(int32_t));
     if (!slots) return NULL;
-    if (type != PREFOS_PSD)
+    if (type != SPRUCE_PSD)
         memcpy(slots, keep, (size_t) count * sizeof(int32_t));
     else
         for (int32_t a = 0, s = 0; a < count; ++a)
@@ -353,7 +353,7 @@ static void restrict_direct(PfWorkspace *ws, int32_t k, int32_t count,
         release(ws, old, before);
         c->coords += dim - before;
         c->cone[k].dim = dim;
-        if (c->cone[k].type == PREFOS_PSD) c->cone[k].order = count;
+        if (c->cone[k].type == SPRUCE_PSD) c->cone[k].order = count;
         count_cone(ws, k);
     }
     free(old);
@@ -387,7 +387,7 @@ static void restrict_affine(PfWorkspace *ws, int32_t k, int32_t count,
     int32_t *rows = c->row + cone->rows, kept = 0;
     int32_t *row_cone = c->row_cone, *row_slot = c->row_slot;
     const int32_t n_rows = cone->n_rows;
-    if (cone->type != PREFOS_PSD)
+    if (cone->type != SPRUCE_PSD)
         for (int32_t t = 0; t < n_rows; ++t)
         {
             const int32_t r = rows[t];
@@ -396,7 +396,7 @@ static void restrict_affine(PfWorkspace *ws, int32_t k, int32_t count,
             row_slot[r] = pos[row_slot[r]];
             rows[kept++] = r;
         }
-    for (int32_t i = 0, t = 0; cone->type == PREFOS_PSD && t < n_rows; ++i)
+    for (int32_t i = 0, t = 0; cone->type == SPRUCE_PSD && t < n_rows; ++i)
     {
         const int32_t from = pf_geometry_psd_slot(i, 0);
         const int32_t base = pf_geometry_psd_slot(pos[i], 0);
@@ -411,12 +411,12 @@ static void restrict_affine(PfWorkspace *ws, int32_t k, int32_t count,
     }
     free(pos);
     cone->n_rows = kept;
-    const int32_t dim = cone->type == PREFOS_PSD
+    const int32_t dim = cone->type == SPRUCE_PSD
                             ? (int32_t) ((int64_t) count * (count + 1) / 2)
                             : count;
     c->coords += dim - cone->dim;
     cone->dim = dim;
-    if (cone->type == PREFOS_PSD) cone->order = count;
+    if (cone->type == SPRUCE_PSD) cone->order = count;
 }
 
 void pf_ws_cone_restrict(PfWorkspace *ws, int32_t k, int32_t count,
@@ -497,7 +497,7 @@ static void split_direct(PfWorkspace *ws, int32_t k, int32_t blocks,
     {
         int32_t size;
         int32_t *slots =
-            kept_slots(PREFOS_PSD, start[b + 1] - start[b], keep + start[b], &size);
+            kept_slots(SPRUCE_PSD, start[b + 1] - start[b], keep + start[b], &size);
         if (!slots)
         {
             ws->failed = PF_NO_MEMORY;

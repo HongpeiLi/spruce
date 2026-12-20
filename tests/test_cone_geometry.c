@@ -98,7 +98,7 @@ static void shuffle(int32_t n, int32_t *slot, double *val)
 
 /* ---- Cones, slices, the verifier --------------------------------------------- */
 
-static PfConeShape cone_of(PreFOSConeType type, int32_t dim)
+static PfConeShape cone_of(SpruceConeType type, int32_t dim)
 {
     PfConeShape c = {type, dim, 0, 0.5};
     return c;
@@ -106,13 +106,13 @@ static PfConeShape cone_of(PreFOSConeType type, int32_t dim)
 
 static PfConeShape psd_of(int32_t order)
 {
-    PfConeShape c = {PREFOS_PSD, order * (order + 1) / 2, order, 0.5};
+    PfConeShape c = {SPRUCE_PSD, order * (order + 1) / 2, order, 0.5};
     return c;
 }
 
 static PfConeShape pow_of(double alpha)
 {
-    PfConeShape c = {PREFOS_POW, 3, 0, alpha};
+    PfConeShape c = {SPRUCE_POW, 3, 0, alpha};
     return c;
 }
 
@@ -120,7 +120,7 @@ static PfConeShape pow_of(double alpha)
 static double distance(const PfConeShape *c, const double *v, bool dual)
 {
     static double w[MAXN * MAXN + MAXN];
-    PreFOSCone cone;
+    SpruceCone cone;
     memset(&cone, 0, sizeof(cone));
     cone.type = c->type;
     cone.dim = c->dim;
@@ -281,12 +281,12 @@ static int unit_duals(void)
     int32_t n = 0;
     for (int32_t d = 1; d <= 8; ++d)
     {
-        shapes[n++] = cone_of(PREFOS_NONNEGATIVE, d);
-        shapes[n++] = cone_of(PREFOS_SOC, d);
-        if (d >= 2) shapes[n++] = cone_of(PREFOS_RSOC, d);
+        shapes[n++] = cone_of(SPRUCE_NONNEGATIVE, d);
+        shapes[n++] = cone_of(SPRUCE_SOC, d);
+        if (d >= 2) shapes[n++] = cone_of(SPRUCE_RSOC, d);
     }
     for (int32_t order = 1; order <= 30; ++order) shapes[n++] = psd_of(order);
-    shapes[n++] = cone_of(PREFOS_EXP, 3);
+    shapes[n++] = cone_of(SPRUCE_EXP, 3);
     shapes[n++] = pow_of(0.1);
     shapes[n++] = pow_of(0.5);
     shapes[n++] = pow_of(0.9);
@@ -321,7 +321,7 @@ static int second_order(void)
         1.0,    1e-3,  1e-6, 1e-10, 1e-12, 4 * DBL_EPSILON, 0.0, -4 * DBL_EPSILON,
         -1e-12, -1e-6, -1.0};
     const int32_t dim = 60;
-    const PfConeShape c = cone_of(PREFOS_SOC, dim);
+    const PfConeShape c = cone_of(SPRUCE_SOC, dim);
     for (int trial = 0; trial < 4000; ++trial)
     {
         const int32_t tail = 1 + trial % 30;
@@ -355,7 +355,7 @@ static int second_order(void)
         {
             double v[4];
             for (int i = 0; i < 4; ++i) v[i] = ldexp(tuples[k][i], e);
-            const PfConeShape soc = cone_of(PREFOS_SOC, 4);
+            const PfConeShape soc = cone_of(SPRUCE_SOC, 4);
             CHECK(dual(&soc, dense(&soc, v), 1.0) == PF_DUAL_UNCERTIFIED);
         }
     const int32_t two[] = {7, 0};
@@ -377,7 +377,7 @@ static int rotated(void)
 {
     const double deltas[] = {1.0, 1e-3, 1e-8, 1e-12, 0.0, -1e-12, -1e-6, -1.0};
     const int32_t dim = 40;
-    const PfConeShape c = cone_of(PREFOS_RSOC, dim);
+    const PfConeShape c = cone_of(SPRUCE_RSOC, dim);
     for (int trial = 0; trial < 4000; ++trial)
     {
         const int32_t tail = 1 + trial % 20;
@@ -406,7 +406,7 @@ static int rotated(void)
         if (delta >= 1e-12 && plain) CHECK(dual(&c, s, 1.0) == PF_DUAL_INTERIOR);
         if (delta <= -1e-12 && plain) CHECK(dual(&c, s, 1.0) == PF_DUAL_UNCERTIFIED);
     }
-    const PfConeShape r3 = cone_of(PREFOS_RSOC, 3), r4 = cone_of(PREFOS_RSOC, 4);
+    const PfConeShape r3 = cone_of(SPRUCE_RSOC, 3), r4 = cone_of(SPRUCE_RSOC, 4);
     const double b1[] = {1, 2, 2}, b2[] = {0.5, 1, 1}, b3[] = {2, 4.5, 3, 3};
     CHECK(dual(&r3, dense(&r3, b1), 1.0) == PF_DUAL_UNCERTIFIED);
     CHECK(dual(&r3, dense(&r3, b2), 1.0) == PF_DUAL_UNCERTIFIED);
@@ -490,7 +490,7 @@ static bool normal3(const double *v)
 
 static int exponential(void)
 {
-    const PfConeShape c = cone_of(PREFOS_EXP, 3);
+    const PfConeShape c = cone_of(SPRUCE_EXP, 3);
     const double deltas[] = {
         1.0, 1e-3, 1e-8, 4 * DBL_EPSILON, 0.0, -4 * DBL_EPSILON, -1e-8, -1.0};
     for (int trial = 0; trial < 6000; ++trial)
@@ -561,8 +561,8 @@ static int power(void)
 
 static int supports(void)
 {
-    const PfConeShape soc = cone_of(PREFOS_SOC, 3), p2 = psd_of(2);
-    const PfConeShape ex = cone_of(PREFOS_EXP, 3), rs = cone_of(PREFOS_RSOC, 3);
+    const PfConeShape soc = cone_of(SPRUCE_SOC, 3), p2 = psd_of(2);
+    const PfConeShape ex = cone_of(SPRUCE_EXP, 3), rs = cone_of(SPRUCE_RSOC, 3);
     const double in[] = {2, 1, 1}, out[] = {1, 2, 0}, zero[] = {0, 0, 0};
     const unsigned below = PF_SUPPORT_BELOW, above = PF_SUPPORT_ABOVE;
     const unsigned interior = PF_SUPPORT_INTERIOR;
@@ -588,7 +588,7 @@ static int supports(void)
         double v[6];
         for (int32_t k = 0; k < c->dim; ++k)
             v[k] = trial % 3 ? gauss() : fabs(gauss());
-        if (c->type == PREFOS_SOC) v[0] = (trial % 2 ? 3.0 : -3.0) + v[0];
+        if (c->type == SPRUCE_SOC) v[0] = (trial % 2 ? 3.0 : -3.0) + v[0];
         const PfSlice s = dense(c, v);
         const unsigned f = support(c, s);
         const PfDual up = dual(c, s, 1.0), down = dual(c, s, -1.0);
@@ -624,7 +624,7 @@ static int faces(void)
     int32_t index[MAXN];
     PfFace f;
     /* any cone: sigma interior collapses it */
-    const PfConeShape soc = cone_of(PREFOS_SOC, 3), rs = cone_of(PREFOS_RSOC, 4);
+    const PfConeShape soc = cone_of(SPRUCE_SOC, 3), rs = cone_of(SPRUCE_RSOC, 4);
     const double soc_in[] = {2, 1, 0.5}, soc_ray[] = {1, 1, 0},
                  rs_in[] = {1, 2, 0.5, 0};
     f = face_of(&soc, soc_in, index);
@@ -638,7 +638,7 @@ static int faces(void)
     CHECK(f.kind == PF_FACE_RSOC_U && roles(&rs, &f, index, "Z+ZZ") == 0);
     f = face_of(&rs, ev, index);
     CHECK(f.kind == PF_FACE_RSOC_V && roles(&rs, &f, index, "+ZZZ") == 0);
-    const PfConeShape pair = cone_of(PREFOS_RSOC, 2);
+    const PfConeShape pair = cone_of(SPRUCE_RSOC, 2);
     f = face_of(&pair, eu, index);
     CHECK(f.kind == PF_FACE_RSOC_U && roles(&pair, &f, index, "Z+") == 0);
     /* PSD: I = {1, 3} of order 4, the rest {0, 2} kept as PSD of order 2 */
@@ -674,7 +674,7 @@ static int faces(void)
     const double leak[] = {0, 0.1, 3, 0, 0, 1};
     CHECK(face_of(&p3, leak, index).kind == PF_FACE_NONE);
     /* EXP */
-    const PfConeShape ex = cone_of(PREFOS_EXP, 3);
+    const PfConeShape ex = cone_of(SPRUCE_EXP, 3);
     const double ey[] = {0, 2, 0}, eyz[] = {0, 1, 3}, ez[] = {0, 0, 1};
     const double ex_in[] = {-1, 0, 1}, ex_curve[] = {-1, 0, exp(-1.0)};
     f = face_of(&ex, ey, index);
@@ -706,7 +706,7 @@ static int faces(void)
 /* ---- Repair
  * ----------------------------------------------------------------------- */
 
-/* Membership in K*, from the definitions in PreFOS.h in long double: independent of
+/* Membership in K*, from the definitions in spruce.h in long double: independent of
  * the library, and resolving points far out of balance, which the distances do not
  * always. PSD goes to the distance. */
 static bool in_dual(const PfConeShape *c, const double *v)
@@ -715,23 +715,23 @@ static bool in_dual(const PfConeShape *c, const double *v)
     R sum = 0.0L;
     switch (c->type)
     {
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
             for (int32_t k = 0; k < c->dim; ++k)
                 if (v[k] < 0.0) return false;
             return true;
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
             for (int32_t k = 1; k < c->dim; ++k) sum += (R) v[k] * v[k];
             return v[0] >= 0.0 && (R) v[0] * v[0] >= sum;
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
             for (int32_t k = 2; k < c->dim; ++k) sum += (R) v[k] * v[k];
             return v[0] >= 0.0 && v[1] >= 0.0 && 2.0L * v[0] * v[1] >= sum;
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             return distance(c, v, true) == 0.0;
-        case PREFOS_EXP:
+        case SPRUCE_EXP:
             if (v[0] == 0.0) return v[1] >= 0.0 && v[2] >= 0.0;
             return v[0] < 0.0 && v[2] > 0.0 &&
                    logl(-(R) v[0]) + (R) v[1] / v[0] <= 1.0L + logl((R) v[2]);
-        case PREFOS_POW:
+        case SPRUCE_POW:
             if (v[0] < 0.0 || v[1] < 0.0) return false;
             if (v[2] == 0.0) return true;
             if (v[0] == 0.0 || v[1] == 0.0) return false;
@@ -788,7 +788,7 @@ static int repair_collapse(void)
     for (int trial = 0; trial < 3000; ++trial)
     {
         const int type = trial % 6;
-        PfConeShape c = cone_of(PREFOS_SOC, 2 + trial % 9);
+        PfConeShape c = cone_of(SPRUCE_SOC, 2 + trial % 9);
         double sigma[MAXD], S[MAXD];
         const double margin = trial / 6 % 3 == 0   ? 1.0
                               : trial / 6 % 3 == 1 ? 1e-3
@@ -803,7 +803,7 @@ static int repair_collapse(void)
         }
         else if (type == 1) /* RSOC */
         {
-            c = cone_of(PREFOS_RSOC, 3 + trial % 7);
+            c = cone_of(SPRUCE_RSOC, 3 + trial % 7);
             double q = 0.0;
             for (int32_t k = 2; k < c.dim; ++k) q += (sigma[k] = gauss()) * sigma[k];
             sigma[0] = exp(between(-3.0, 3.0));
@@ -827,7 +827,7 @@ static int repair_collapse(void)
         }
         else if (type == 3) /* EXP: u < 0 and w above -u e^(v/u) / e */
         {
-            c = cone_of(PREFOS_EXP, 3);
+            c = cone_of(SPRUCE_EXP, 3);
             sigma[0] = -exp(between(-2.0, 2.0));
             sigma[1] = between(-3.0, 3.0);
             sigma[2] = -sigma[0] * exp(sigma[1] / sigma[0] - 1.0) * (1.0 + margin);
@@ -843,7 +843,7 @@ static int repair_collapse(void)
         }
         else
         {
-            c = cone_of(PREFOS_NONNEGATIVE, 1 + trial % 5);
+            c = cone_of(SPRUCE_NONNEGATIVE, 1 + trial % 5);
             for (int32_t k = 0; k < c.dim; ++k) sigma[k] = between(0.1, 2.0);
         }
         for (int32_t k = 0; k < c.dim; ++k) S[k] = gauss() * scale;
@@ -860,7 +860,7 @@ static int repair_collapse(void)
 
 static int repair_rsoc(void)
 {
-    const PfConeShape c = cone_of(PREFOS_RSOC, 5);
+    const PfConeShape c = cone_of(SPRUCE_RSOC, 5);
     for (int trial = 0; trial < 2000; ++trial)
     {
         const int axis = trial % 2;
@@ -965,7 +965,7 @@ static int repair_psd(void)
 
 static int repair_exp_pow(void)
 {
-    const PfConeShape ex = cone_of(PREFOS_EXP, 3);
+    const PfConeShape ex = cone_of(SPRUCE_EXP, 3);
     for (int trial = 0; trial < 3000; ++trial)
     {
         const double c = between(0.1, 3.0);
@@ -1090,7 +1090,7 @@ static int envelope_soc(void)
 {
     for (int trial = 0; trial < 600; ++trial)
     {
-        const PfConeShape c = cone_of(PREFOS_SOC, 2 + trial % 5);
+        const PfConeShape c = cone_of(SPRUCE_SOC, 2 + trial % 5);
         const int32_t n = c.dim;
         double p[MAXD], lo[MAXD], hi[MAXD];
         for (int32_t k = 1; k < n; ++k) p[k] = gauss();
@@ -1111,7 +1111,7 @@ static int envelope_soc(void)
         }
     }
     /* B = 0: the tail fills T exactly; the bound stays valid */
-    const PfConeShape c = cone_of(PREFOS_SOC, 3);
+    const PfConeShape c = cone_of(SPRUCE_SOC, 3);
     const double lo[] = {0, 3, 4}, hi[] = {5, 3.5, 4.5};
     CHECK(check_step(&c, lo, hi, 1, true, NAN, 0.0) == 0);
     /* an infinite T gives no bound on x */
@@ -1126,7 +1126,7 @@ static int envelope_rsoc(void)
 {
     for (int trial = 0; trial < 600; ++trial)
     {
-        const PfConeShape c = cone_of(PREFOS_RSOC, 3 + trial % 4);
+        const PfConeShape c = cone_of(SPRUCE_RSOC, 3 + trial % 4);
         const int32_t n = c.dim;
         double p[MAXD], lo[MAXD], hi[MAXD];
         double q = 0.0;
@@ -1193,7 +1193,7 @@ static int envelope_psd(void)
 
 static int envelope_exp(void)
 {
-    const PfConeShape c = cone_of(PREFOS_EXP, 3);
+    const PfConeShape c = cone_of(SPRUCE_EXP, 3);
     for (int trial = 0; trial < 1500; ++trial)
     {
         double p[3], lo[3], hi[3];
@@ -1271,9 +1271,9 @@ static int direct(const PfConeShape *c, const double *cost, bool exists)
 
 static int directions(void)
 {
-    const PfConeShape soc = cone_of(PREFOS_SOC, 3), rs = cone_of(PREFOS_RSOC, 3);
-    const PfConeShape p2 = psd_of(2), ex = cone_of(PREFOS_EXP, 3), pw = pow_of(0.5);
-    const PfConeShape nn = cone_of(PREFOS_NONNEGATIVE, 3);
+    const PfConeShape soc = cone_of(SPRUCE_SOC, 3), rs = cone_of(SPRUCE_RSOC, 3);
+    const PfConeShape p2 = psd_of(2), ex = cone_of(SPRUCE_EXP, 3), pw = pow_of(0.5);
+    const PfConeShape nn = cone_of(SPRUCE_NONNEGATIVE, 3);
     const double s1[] = {1, 2, 0}, s2[] = {-1, 0, 0}, s3[] = {3, 1, 1},
                  s4[] = {0, 0, 1};
     CHECK(direct(&soc, s1, true) == 0 && direct(&soc, s2, true) == 0);
@@ -1307,7 +1307,7 @@ static int directions(void)
     for (int trial = 0; trial < 6000; ++trial)
     {
         const PfConeShape cones[] = {
-            cone_of(PREFOS_SOC, 2 + trial % 6), cone_of(PREFOS_RSOC, 2 + trial % 6),
+            cone_of(SPRUCE_SOC, 2 + trial % 6), cone_of(SPRUCE_RSOC, 2 + trial % 6),
             psd_of(1 + trial % 6), ex, pow_of(between(0.02, 0.98))};
         const PfConeShape *c = &cones[trial % 5];
         double cost[MAXD], x[MAXD];

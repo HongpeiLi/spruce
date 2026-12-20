@@ -19,7 +19,7 @@
 #include "core/workspace.h"
 #include "snapshot.h"
 #include "tape.h"
-#include <PreFOS/PreFOS.h>
+#include <spruce/spruce.h>
 
 /* ---- The primitives ----------------------------------------------------- */
 
@@ -377,7 +377,7 @@ PfStatus pf_prove_infeasible_affine(const PfWorkspace *ws, int32_t r);
  * tolerance, a repair that finds no multiplier (design §10), sets `failed`. */
 typedef struct
 {
-    PreFOSRecovery kind;
+    SpruceRecovery kind;
     double tolerance;
     double *x, *y, *z;
     const double *w;

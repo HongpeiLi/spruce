@@ -29,7 +29,7 @@ static int64_t pack(bool affine, int32_t cone, int32_t slot)
            ((int64_t) cone << FACE_SLOT_BITS) | slot;
 }
 
-void pf_faces_direct_of(const PreFOSProblem *problem, int32_t *direct_of)
+void pf_faces_direct_of(const SpruceProblem *problem, int32_t *direct_of)
 {
     for (int32_t k = 0, kept = 0; k < problem->n_cones; ++k)
         if (!pf_cone_orthant(problem->cones[k].type, problem->cones[k].dim))
@@ -98,7 +98,7 @@ static PfStatus add_key(PfFaceBuilder *builder, bool affine, int32_t cone,
 /* The zero slots of an affine cone's face in its base: those of its marked entries,
  * for PSD every pair of indices of the map that holds a marked one. */
 static PfStatus add_affine(PfFaceBuilder *builder, const PfRecord *record,
-                           PreFOSConeType type, int32_t entries)
+                           SpruceConeType type, int32_t entries)
 {
     const int32_t base = record->idx[FACE_HEADER];
     const int32_t *map = record->idx + FACE_HEADER + 1;
@@ -108,7 +108,7 @@ static PfStatus add_affine(PfFaceBuilder *builder, const PfRecord *record,
     for (int32_t e = 0; e < entries && status == PF_OK; ++e)
     {
         if (map[e] < 0) return PF_INVALID;
-        if (type != PREFOS_PSD)
+        if (type != SPRUCE_PSD)
         {
             if (mark[e] != 0.0) status = add_key(builder, true, base, map[e]);
             continue;
@@ -129,10 +129,10 @@ PfStatus pf_faces_add(PfFaceBuilder *builder, const PfRecord *record,
     const int32_t k = record->idx[FACE_CONE], dim = record->idx[FACE_DIM];
     const int32_t order = record->idx[FACE_ORDER];
     if (k < 0 || k >= map->cones || dim < 0 || order < 0) return PF_INVALID;
-    const PreFOSConeType type = (PreFOSConeType) record->idx[FACE_TYPE];
+    const SpruceConeType type = (SpruceConeType) record->idx[FACE_TYPE];
     if (map->affine[k])
     {
-        const int32_t entries = type == PREFOS_PSD ? order : dim;
+        const int32_t entries = type == SPRUCE_PSD ? order : dim;
         if (record->len < FACE_HEADER + 1 + entries) return PF_INVALID;
         return add_affine(builder, record, type, entries);
     }
@@ -172,7 +172,7 @@ PfStatus pf_faces_finish(PfFaceBuilder *builder, PfFaceList *list)
             ++faces;
         keys[distinct++] = keys[t];
     }
-    list->faces = malloc((size_t) (faces > 0 ? faces : 1) * sizeof(PreFOSFace));
+    list->faces = malloc((size_t) (faces > 0 ? faces : 1) * sizeof(SpruceFace));
     list->slots = malloc((size_t) (distinct > 0 ? distinct : 1) * sizeof(int32_t));
     if (!list->faces || !list->slots)
     {
@@ -186,7 +186,7 @@ PfStatus pf_faces_finish(PfFaceBuilder *builder, PfFaceList *list)
         const int64_t group = keys[t] >> FACE_SLOT_BITS;
         if (t == 0 || group != keys[t - 1] >> FACE_SLOT_BITS)
         {
-            PreFOSFace *face = &list->faces[list->count++];
+            SpruceFace *face = &list->faces[list->count++];
             face->affine = (int32_t) (group >> FACE_SLOT_BITS);
             face->cone = (int32_t) (group & mask);
             face->n_zero = 0;

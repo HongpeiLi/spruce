@@ -139,8 +139,8 @@ class MPS(unittest.TestCase):
         copy = self.path / "projects" / "corpus" / "x.mps.gz"
         copy.parent.mkdir(parents=True)
         copy.write_text("")
-        saved = os.environ.get("PREFOS_DATA_ROOT")
-        os.environ["PREFOS_DATA_ROOT"] = str(self.path)
+        saved = os.environ.get("SPRUCE_DATA_ROOT")
+        os.environ["SPRUCE_DATA_ROOT"] = str(self.path)
         try:
             self.assertEqual(data_path("/projects/corpus/x.mps.gz"), copy)
             missing = Path("/projects/corpus/y.mps.gz")
@@ -148,9 +148,9 @@ class MPS(unittest.TestCase):
             self.assertEqual(data_path(copy), copy)
         finally:
             if saved is None:
-                del os.environ["PREFOS_DATA_ROOT"]
+                del os.environ["SPRUCE_DATA_ROOT"]
             else:
-                os.environ["PREFOS_DATA_ROOT"] = saved
+                os.environ["SPRUCE_DATA_ROOT"] = saved
 
 
 class Generators(unittest.TestCase):

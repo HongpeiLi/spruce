@@ -1,9 +1,9 @@
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""PreFOS 2's reduced models as ChainSDP's input files, and ChainSDP's points back.
+"""Spruce's reduced models as ChainSDP's input files, and ChainSDP's points back.
 
 ChainSDP (GIPM) runs PreFOS v1 in memory (``chainsdp --presolve prefos``,
-apps/prefos_presolve.c). This module does the same through files, for a reduced PreFOS 2
+apps/prefos_presolve.c). This module does the same through files, for a reduced Spruce
 Model: ``write_npz`` follows build_reduced, ``read_solution`` follows reduced_point and
 ``write_original_point`` follows write_point, so that ChainSDP sees what its own route would
 give it and its audit (GIPM tools/original_audit.py) reads what its own route would write.
@@ -41,7 +41,7 @@ Back (reduced_point), with ChainSDP's (X, s, y, x_lin) and D the row scaling:
     x = bs x_lin, z = 0 on the free columns,
     x = l + bs s or u - bs s and z = -(c + A'y) on the bounded columns,
 
-which is the PreFOS 2 convention c + A'y + z = 0. ``write_solution`` writes a point of the
+which is the Spruce convention c + A'y + z = 0. ``write_solution`` writes a point of the
 form ``read_npz`` reads in ChainSDP's output format, so that a Clarabel solve of the written
 file can stand in for ChainSDP in tests.
 """
@@ -282,7 +282,7 @@ def read_chainsdp_point(path):
 
 
 def read_solution(layout, path):
-    """ChainSDP's solution NPZ at ``path`` -> the reduced point (x, y, z) in the PreFOS 2
+    """ChainSDP's solution NPZ at ``path`` -> the reduced point (x, y, z) in the Spruce
     convention (c + A'y + z = 0), as reduced_point maps it."""
     point = read_chainsdp_point(path)
     X, S, y_c = (np.asarray(point[k], dtype=np.float64).ravel() for k in ("X", "s", "y"))
@@ -405,7 +405,7 @@ def read_npz(path, name=None):
 
 
 def write_solution(path, orders, n_free, x, y, z, **scalars):
-    """A point (x, y, z) of read_npz's Model (PreFOS 2 convention) in ChainSDP's output
+    """A point (x, y, z) of read_npz's Model (Spruce convention) in ChainSDP's output
     format (src/io/npz_writer.c): dense X and s = -z, y_chainsdp = -y, x_lin."""
     x, y, z = (np.asarray(v, dtype=np.float64) for v in (x, y, z))
     X = _dense_blocks(x, orders, n_free, 1.0 / SQRT2)

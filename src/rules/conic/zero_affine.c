@@ -162,7 +162,7 @@ static void consider(const PfContext *ctx, State *s, int32_t k, int32_t slot,
 static void read_whole(const PfContext *ctx, State *s, int32_t k)
 {
     const PfWorkspace *ws = ctx->ws;
-    PfConeSet *set = ws->cones.cone[k].type == PREFOS_PSD ? &s->psd : &s->whole;
+    PfConeSet *set = ws->cones.cone[k].type == SPRUCE_PSD ? &s->psd : &s->whole;
     if (!pf_cone_set_has(set, k) && !pf_cone_set_add(set, ws->cones.count, k))
         ctx->plans->failed = true;
 }
@@ -187,7 +187,7 @@ static void gather(const PfContext *ctx, State *s)
         if (k < 0 || pf_cone_set_has(&s->psd, k) || pf_cone_set_has(&s->whole, k) ||
             !pf_ws_affine_live(ws, r) || pf_ws_affine_len(ws, r) > 0)
             continue;
-        if (c->cone[k].type == PREFOS_PSD)
+        if (c->cone[k].type == SPRUCE_PSD)
             read_whole(ctx, s, k);
         else
             consider(ctx, s, k, c->row_slot[r], r);

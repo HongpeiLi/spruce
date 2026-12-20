@@ -13,7 +13,7 @@
 /* The support value of a Farkas certificate (y, z) of the original problem, which
  * is negative when it proves infeasibility; infinite when A'y + z != 0 or when a
  * multiplier points at an infinite side or bound. */
-static double farkas_value(const PreFOSProblem *p, const double *y, const double *z)
+static double farkas_value(const SpruceProblem *p, const double *y, const double *z)
 {
     double residual[T_MAX], value = 0.0;
     memcpy(residual, z, (size_t) p->n * sizeof(double));
@@ -35,7 +35,7 @@ static double farkas_value(const PreFOSProblem *p, const double *y, const double
 
 /* c'd for a direction d in the recession cone of the feasible set of the original
  * problem; infinite when d is not in it. */
-static double ray_value(const PreFOSProblem *p, const double *d)
+static double ray_value(const SpruceProblem *p, const double *d)
 {
     double value = 0.0;
     for (int32_t i = 0; i < p->A.rows; ++i)
@@ -122,7 +122,7 @@ static int merge_case(double s, double c0, double rlo, double rhi, const double 
         CHECK(recover(&f, xr, yr, zr) < 1e-12);
         CHECK(fabs(f.x[0] + s * f.x[1] - v) <= 1e-14 * (1.0 + fabs(v)));
         /* Primal alone: inside both boxes, and a vertex stays a vertex. */
-        CHECK(scatter(&f, xr, NULL, NULL) && replay(&f, PREFOS_PRIMAL) == PF_OK);
+        CHECK(scatter(&f, xr, NULL, NULL) && replay(&f, SPRUCE_PRIMAL) == PF_OK);
         CHECK(test_distance(f.x[0], box[0], box[1]) == 0.0);
         CHECK(test_distance(f.x[1], box[2], box[3]) < 1e-14);
         CHECK(fabs(f.x[0] + s * f.x[1] - v) <= 1e-14 * (1.0 + fabs(v)));
@@ -221,7 +221,7 @@ static int merge_after_bound(void)
         {
             /* Reduced certificate: y2 = -1, z = 1, support value -6 + 4 = -2. */
             const double y[] = {0, 0, -1}, z[] = {1};
-            CHECK(scatter(&f, NULL, y, z) && replay(&f, PREFOS_FARKAS) == PF_OK);
+            CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == PF_OK);
             CHECK(f.y[1] == 1.0 && farkas_value(&f.t.p, f.y, f.z) == -2.0);
         }
         close_fixture(&f);
@@ -367,7 +367,7 @@ static int merge_farkas(void)
     CHECK(f.ws->col_lo[0] == -3.0 && f.ws->col_hi[0] == 2.0);
     /* Reduced: y = -1, z = 1, support value -10 + 2 = -8. */
     const double y[] = {-1}, z[] = {1};
-    CHECK(scatter(&f, NULL, y, z) && replay(&f, PREFOS_FARKAS) == PF_OK);
+    CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == PF_OK);
     CHECK(f.z[0] == 1.0 && f.z[1] == -1.0);
     CHECK(farkas_value(&f.t.p, f.y, f.z) == -8.0);
     close_fixture(&f);
@@ -396,7 +396,7 @@ static int merge_rays(void)
             CHECK(open_fixture(&f) == 0);
             CHECK(pf_merge(f.ws, 0, 1, s) == PF_OK && isinf(f.ws->col_hi[0]));
             const double d[] = {1};
-            CHECK(scatter(&f, d, NULL, NULL) && replay(&f, PREFOS_RAY) == PF_OK);
+            CHECK(scatter(&f, d, NULL, NULL) && replay(&f, SPRUCE_RAY) == PF_OK);
             CHECK(ray_value(&f.t.p, f.x) == -1.0);
             CHECK(swap ? (f.x[0] == 1.0 && f.x[1] == 0.0)
                        : (f.x[0] == 0.0 && f.x[1] == 1.0 / s));

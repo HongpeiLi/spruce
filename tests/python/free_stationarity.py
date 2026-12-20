@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""The free columns' share of the original audit of a PreFOS 2 + ChainSDP point, and what
+"""The free columns' share of the original audit of a Spruce + ChainSDP point, and what
 exact stationarity of the free columns would change.
 
-The point is recovered as chainsdp_e2e.py's prefos2 route does (write_npz's layout,
-read_solution, prefos_recover PRIMAL_DUAL, write_original_point, original_audit.py). With
-lam = y (PreFOS 2's sign; write_original_point writes y_chainsdp = -y and S = c + A'y on the
+The point is recovered as chainsdp_e2e.py's spruce route does (write_npz's layout,
+read_solution, spruce_recover PRIMAL_DUAL, write_original_point, original_audit.py). With
+lam = y (Spruce's sign; write_original_point writes y_chainsdp = -y and S = c + A'y on the
 blocks), the audit's complementarity splits as
 
     X.S = lam'(G X) = (dobj - pobj) - rdf'x + lam'rp,   rdf = F'lam - c,  rp = F x + G X - b
 
 (the gap, the free columns' term and the primal residual's term). Variants of y:
 
-  recovered  prefos_recover's y
+  recovered  spruce_recover's y
   kept       y + dy, dy of least norm with F_K'(y + dy) = c_K on the original free columns
              that stay free in the reduced model (normal equations of size n_free)
   all        the same on every original free column (eliminated ones keep F'y = c)
   reduced    in the reduced model, dyr of least norm with A_f'(yr + dyr) + c_f = 0 on its free
-             columns, then prefos_recover again (what a recovery option could do); z of the
+             columns, then spruce_recover again (what a recovery option could do); z of the
              bounded columns from yr + dyr, of the PSD cones ChainSDP's
   reduced_exact_z  the same with z = -(c + A'(yr + dyr)) on every column not free
 
 Each is written as ChainSDP's route writes a point (S recomputed from y) and audited.
 
-    $PY tests/python/free_stationarity.py --model NON10.npz --prefos2-lib ... --gipm-tools ... \
-        --point OUT/prefos2_reduced_point.npz [--options k=v,...] [--npz OUT/prefos2_reduced.npz]
+    $PY tests/python/free_stationarity.py --model NON10.npz --spruce-lib ... --gipm-tools ... \
+        --point OUT/spruce_reduced_point.npz [--options k=v,...] [--npz OUT/spruce_reduced.npz]
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ import scipy.sparse.linalg as spla
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chainsdp_bridge as bridge  # noqa: E402
-import prefos2  # noqa: E402
+import spruce  # noqa: E402
 from chainsdp_e2e import load_original_audit  # noqa: E402
 from models import data_path, read_sos_npz  # noqa: E402
 
@@ -89,7 +89,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True)
-    parser.add_argument("--prefos2-lib")
+    parser.add_argument("--spruce-lib")
     parser.add_argument("--gipm-tools", required=True)
     parser.add_argument("--point", required=True, help="ChainSDP's solution of the reduced NPZ")
     parser.add_argument("--npz", help="the reduced NPZ ChainSDP solved (checked byte for byte)")
@@ -104,11 +104,11 @@ def main():
     orders, n_free = bridge.sos_layout(path)
     options = dict((k, float(v)) for k, v in
                    (item.split("=") for item in args.options.split(",") if item))
-    library = prefos2.Library(args.prefos2_lib)
+    library = spruce.Library(args.spruce_lib)
     records = []
-    with prefos2.Presolver(library, sos, prefos2.Preset.IPM, options=options or None) as pre, \
+    with spruce.Presolver(library, sos, spruce.Preset.IPM, options=options or None) as pre, \
             tempfile.TemporaryDirectory() as tmp:
-        if pre.presolve() != prefos2.Status.OK:
+        if pre.presolve() != spruce.Status.OK:
             raise RuntimeError("presolve failed")
         reduced = pre.reduced()
         npz = Path(tmp) / "reduced.npz"
@@ -127,7 +127,7 @@ def main():
             z = np.array(zr)
             kinds = layout.kind != bridge.FREE if exact_z else layout.kind >= bridge.LOWER
             z[kinds] = -(layout.c + layout.A.T @ y_red)[kinds]
-            point = pre.recover(x=xr, y=y_red, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
+            point = pre.recover(x=xr, y=y_red, z=z, kind=spruce.Recovery.PRIMAL_DUAL,
                                 tolerance=args.recover_tolerance)
             return point["x"], point["y"]
 

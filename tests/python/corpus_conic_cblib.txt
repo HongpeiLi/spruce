@@ -3,7 +3,7 @@
 #
 # CBLIB, a continuous subset (65 models), read by models.read_cbf; files and the selection in
 # /projects/p53143/tqd3850/datasets/cblib (README.txt). Rule: continuous (no INT); every cone
-# representable in PreFOS 2; compressed file at most 2.5 MB (10 MB for constraint RSOC); PSD
+# representable in Spruce; compressed file at most 2.5 MB (10 MB for constraint RSOC); PSD
 # orders at most 60; per cone class and side up to a target count (SOC 10 + 10, RSOC 8 + 2, EXP
 # 26, POW 10, PSD 24), round-robin over families at evenly spaced sizes; then kept when Clarabel
 # (1e-9 with the harness' retries, 600 s, 2 threads, on nebula) ends Solved or AlmostSolved with

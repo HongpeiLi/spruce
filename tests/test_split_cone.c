@@ -8,7 +8,7 @@
  * order two or more and orthant coordinates, in PRIMAL, PRIMAL_DUAL, FARKAS and RAY;
  * what does not split. And the conic rules end to end through the public API: the
  * faces a forcing row exposes, with standard multipliers by the repair or
- * PREFOS_NUMERICAL where none exists, empty cones, zero affine coordinates and
+ * SPRUCE_NUMERICAL where none exists, empty cones, zero affine coordinates and
  * splits. */
 
 #include "conic_fixture.h"
@@ -66,7 +66,7 @@ static double link_weight(int32_t s)
  * the cross ones, g_s = w_s + 0.5 (FARKAS 0), empty rows of h 0 at the cross ones,
  * and the same last row over the w. */
 static void split_model(Conic *t, const SplitCase *c, bool affine,
-                        PreFOSRecovery kind, Point *p)
+                        SpruceRecovery kind, Point *p)
 {
     const int32_t d = c->order * (c->order + 1) / 2;
     int32_t w[10], n = 0, m = 0;
@@ -79,17 +79,17 @@ static void split_model(Conic *t, const SplitCase *c, bool affine,
         {
             A[m * n + s] = 2.0;
             rl[m] = ru[m] = 0.0;
-            p->y[m++] = kind == PREFOS_FARKAS ? 0.0 : 0.3 + 0.2 * s;
+            p->y[m++] = kind == SPRUCE_FARKAS ? 0.0 : 0.3 + 0.2 * s;
         }
-    const double h0 = kind == PREFOS_FARKAS || !affine ? 0.0 : 0.5;
+    const double h0 = kind == SPRUCE_FARKAS || !affine ? 0.0 : 0.5;
     double rhs = 0.3;
     for (int32_t s = 0; s < d; ++s)
     {
         if (w[s] < 0) continue;
-        p->x[w[s]] = c->x[s] - (kind == PREFOS_RAY ? 0.0 : h0);
+        p->x[w[s]] = c->x[s] - (kind == SPRUCE_RAY ? 0.0 : h0);
         rhs += link_weight(s) * p->x[w[s]];
     }
-    if (kind == PREFOS_FARKAS)
+    if (kind == SPRUCE_FARKAS)
     {
         /* X00 + X11 (or X00 + X22: the first block's diagonal) <= -1 */
         A[m * n + w[0]] = 1.0;
@@ -98,7 +98,7 @@ static void split_model(Conic *t, const SplitCase *c, bool affine,
         p->y[m++] = 1.0;
         memset(p->x, 0, sizeof(p->x));
     }
-    else if (kind != PREFOS_RAY)
+    else if (kind != SPRUCE_RAY)
     {
         for (int32_t s = 0; s < d; ++s)
             if (w[s] >= 0) A[m * n + w[s]] = link_weight(s);
@@ -110,16 +110,16 @@ static void split_model(Conic *t, const SplitCase *c, bool affine,
     else
         p->x[f] = 1.0;
     conic_init(t, m, n, A, rl, ru);
-    const PreFOSCone cone = conic_cone(PREFOS_PSD, d, c->order, 0);
+    const SpruceCone cone = conic_cone(SPRUCE_PSD, d, c->order, 0);
     if (affine)
     {
         double G[C_MAX * C_MAX] = {0}, h[C_MAX] = {0};
         for (int32_t s = 0; s < d; ++s)
         {
             if (w[s] >= 0) G[s * n + w[s]] = 1.0, h[s] = h0;
-            p->az[s] = kind == PREFOS_FARKAS ? 0.0 : -c->S[s];
+            p->az[s] = kind == SPRUCE_FARKAS ? 0.0 : -c->S[s];
         }
-        if (kind == PREFOS_FARKAS)
+        if (kind == SPRUCE_FARKAS)
         {
             p->az[0] = -1.0;
             p->az[c->cross[1] ? 5 : 2] = -1.0;
@@ -132,20 +132,20 @@ static void split_model(Conic *t, const SplitCase *c, bool affine,
         for (int32_t s = 0; s < d; ++s)
         {
             index[s] = s;
-            p->z[s] = kind == PREFOS_FARKAS ? 0.0 : -c->S[s];
+            p->z[s] = kind == SPRUCE_FARKAS ? 0.0 : -c->S[s];
         }
-        if (kind == PREFOS_FARKAS)
+        if (kind == SPRUCE_FARKAS)
         {
             p->z[0] = -1.0;
             p->z[c->cross[1] ? 5 : 2] = -1.0;
         }
         conic_direct(t, 1, &cone, index);
     }
-    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_PRIMAL) conic_plant_costs(t, p);
-    if (kind == PREFOS_RAY) t->c[f] = -1.0;
+    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_PRIMAL) conic_plant_costs(t, p);
+    if (kind == SPRUCE_RAY) t->c[f] = -1.0;
 }
 
-static int split_case(const SplitCase *c, bool affine, PreFOSRecovery kind)
+static int split_case(const SplitCase *c, bool affine, SpruceRecovery kind)
 {
     Fixture f;
     Point planted;
@@ -164,13 +164,13 @@ static int split_case(const SplitCase *c, bool affine, PreFOSRecovery kind)
 
 static int every_split(void)
 {
-    const PreFOSRecovery kinds[] = {PREFOS_PRIMAL, PREFOS_PRIMAL_DUAL, PREFOS_FARKAS,
-                                    PREFOS_RAY};
+    const SpruceRecovery kinds[] = {SPRUCE_PRIMAL, SPRUCE_PRIMAL_DUAL, SPRUCE_FARKAS,
+                                    SPRUCE_RAY};
     const int32_t count = (int32_t) (sizeof(splits) / sizeof(splits[0]));
     for (int32_t k = 0; k < count; ++k)
         for (int32_t affine = 0; affine < 2; ++affine)
             for (int32_t t = 0; t < 4; ++t)
-                if ((kinds[t] != PREFOS_FARKAS || splits[k].order > 2) &&
+                if ((kinds[t] != SPRUCE_FARKAS || splits[k].order > 2) &&
                     split_case(&splits[k], affine, kinds[t]) != 0)
                 {
                     fprintf(stderr, "  split %s (%s), recovery %d\n", splits[k].name,
@@ -192,7 +192,7 @@ static int no_split(void)
         const double A[] = {0, 1, 0};
         const double rl[] = {0}, ru[] = {t == 2 ? 1e-300 : 0.0};
         conic_init(&f.t, t == 1 ? 0 : 1, 3, A, rl, ru);
-        const PreFOSCone cone = conic_cone(PREFOS_PSD, 3, 2, 0);
+        const SpruceCone cone = conic_cone(SPRUCE_PSD, 3, 2, 0);
         const int32_t index[] = {0, 1, 2};
         conic_direct(&f.t, 1, &cone, index);
         CHECK(fixture_open(&f) == 0);
@@ -203,12 +203,12 @@ static int no_split(void)
     Fixture f;
     const double G[9] = {0}, h[] = {0, 1e-300, 0};
     conic_init(&f.t, 0, 3, NULL, NULL, NULL);
-    const PreFOSCone psd = conic_cone(PREFOS_PSD, 3, 2, 0);
+    const SpruceCone psd = conic_cone(SPRUCE_PSD, 3, 2, 0);
     conic_affine(&f.t, 3, G, h, 1, &psd);
     CHECK(fixture_open(&f) == 0);
     CHECK(pf_split_cone(f.ws, 0) == PF_REJECTED && f.tape.count == 0);
     fixture_close(&f);
-    const PreFOSCone soc = conic_cone(PREFOS_SOC, 3, 0, 0);
+    const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
     conic_init(&f.t, 0, 3, NULL, NULL, NULL);
     conic_affine(&f.t, 3, G, (const double[]){0, 0, 0}, 1, &soc);
     CHECK(fixture_open(&f) == 0);
@@ -220,14 +220,14 @@ static int no_split(void)
 /* ---- The rules, through the public API ------------------------------------ */
 
 /* Recovers the empty reduced point of a presolver that removed everything. */
-static PreFOSStatus recover_empty(PreFOSPresolver *p, PreFOSRecovery kind,
+static SpruceStatus recover_empty(SprucePresolver *p, SpruceRecovery kind,
                                   int face_normals, Point *out)
 {
-    const PreFOSRequest request = {kind, face_normals, 1e-9};
-    const PreFOSPointView in = {NULL, NULL, NULL, NULL};
-    PreFOSPoint point = {out->x, out->y, out->z, out->az};
+    const SpruceRequest request = {kind, face_normals, 1e-9};
+    const SprucePointView in = {NULL, NULL, NULL, NULL};
+    SprucePoint point = {out->x, out->y, out->z, out->az};
     memset(out, 0, sizeof(*out));
-    return prefos_recover(p, &request, &in, &point);
+    return spruce_recover(p, &request, &in, &point);
 }
 
 /* min X00 - X11 over PSD order 2 with X11 <= 0: the row exposes X11 = 0 (X10 = 0),
@@ -239,46 +239,46 @@ static int faces_rule(void)
     const double A[] = {0, 0, 1}, rl[] = {-INFINITY}, ru[] = {0};
     conic_init(&t, 1, 3, A, rl, ru);
     t.c[0] = 1.0, t.c[2] = -1.0;
-    const PreFOSCone cone = conic_cone(PREFOS_PSD, 3, 2, 0);
+    const SpruceCone cone = conic_cone(SPRUCE_PSD, 3, 2, 0);
     const int32_t index[] = {0, 1, 2};
     conic_direct(&t, 1, &cone, index);
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     double v;
-    CHECK(prefos_stat(p, "cone_faces.steps", &v) == PREFOS_OK && v == 1.0);
-    CHECK(prefos_stat(p, "reduced_columns", &v) == PREFOS_OK && v == 0.0);
-    CHECK(prefos_stat(p, "reduced_cones", &v) == PREFOS_OK && v == 0.0);
+    CHECK(spruce_stat(p, "cone_faces.steps", &v) == SPRUCE_OK && v == 1.0);
+    CHECK(spruce_stat(p, "reduced_columns", &v) == SPRUCE_OK && v == 0.0);
+    CHECK(spruce_stat(p, "reduced_cones", &v) == SPRUCE_OK && v == 0.0);
     Point out;
-    CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 0, &out) == PREFOS_OK);
+    CHECK(recover_empty(p, SPRUCE_PRIMAL_DUAL, 0, &out) == SPRUCE_OK);
     CHECK(fabs(out.y[0] - 1.0) <= 1e-12);
-    PreFOSResiduals r;
-    CHECK(point_passes(&t.p, PREFOS_PRIMAL_DUAL, &out, &r));
+    SpruceResiduals r;
+    CHECK(point_passes(&t.p, SPRUCE_PRIMAL_DUAL, &out, &r));
     /* face normals: the normal of the face, y = 0 */
-    CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 1, &out) == PREFOS_OK &&
+    CHECK(recover_empty(p, SPRUCE_PRIMAL_DUAL, 1, &out) == SPRUCE_OK &&
           out.y[0] == 0.0);
     /* the face list names X10 and X11, not X00, which left as an orthant; the
      * face-aware audit passes the face normals that the plain one fails */
     int32_t count;
-    const PreFOSFace *faces;
-    CHECK(prefos_faces(p, &count, &faces) == PREFOS_OK && count == 1);
+    const SpruceFace *faces;
+    CHECK(spruce_faces(p, &count, &faces) == SPRUCE_OK && count == 1);
     CHECK(faces[0].affine == 0 && faces[0].cone == 0 && faces[0].n_zero == 2 &&
           faces[0].zero[0] == 1 && faces[0].zero[1] == 2);
-    const PreFOSPointView view = {out.x, out.y, out.z, out.az};
-    CHECK(prefos_evaluate(&t.p, PREFOS_PRIMAL_DUAL, &view, &r) == PREFOS_OK &&
+    const SprucePointView view = {out.x, out.y, out.z, out.az};
+    CHECK(spruce_evaluate(&t.p, SPRUCE_PRIMAL_DUAL, &view, &r) == SPRUCE_OK &&
           r.dual_cone_residual > 1e-3);
-    CHECK(prefos_evaluate_faces(&t.p, PREFOS_PRIMAL_DUAL, &view, count, faces, &r) ==
-              PREFOS_OK &&
-          conic_passes(PREFOS_PRIMAL_DUAL, &r));
-    prefos_free(p);
+    CHECK(spruce_evaluate_faces(&t.p, SPRUCE_PRIMAL_DUAL, &view, count, faces, &r) ==
+              SPRUCE_OK &&
+          conic_passes(SPRUCE_PRIMAL_DUAL, &r));
+    spruce_free(p);
     /* proper_faces 0 keeps the face */
-    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
-    CHECK(prefos_options_set(o, "proper_faces", 0.0) == PREFOS_OK);
-    CHECK(prefos_create(&t.p, o, &p) == PREFOS_OK &&
-          prefos_presolve(p) == PREFOS_OK);
-    CHECK(prefos_stat(p, "reduced_cones", &v) == PREFOS_OK && v == 1.0);
-    prefos_free(p);
-    prefos_options_free(o);
+    SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
+    CHECK(spruce_options_set(o, "proper_faces", 0.0) == SPRUCE_OK);
+    CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK &&
+          spruce_presolve(p) == SPRUCE_OK);
+    CHECK(spruce_stat(p, "reduced_cones", &v) == SPRUCE_OK && v == 1.0);
+    spruce_free(p);
+    spruce_options_free(o);
     return 0;
 }
 
@@ -296,29 +296,29 @@ static int faces_together(void)
     for (int32_t s = 0; s < 7; ++s) A[3 * 7 + s] = s == 6 ? 1.0 : 0.5;
     conic_init(&t, 4, 7, A, rl, ru);
     for (int32_t s = 0; s < 6; ++s) t.c[s] = s == 1 || s == 4 ? R2 : -1.0;
-    const PreFOSCone cone = conic_cone(PREFOS_PSD, 6, 3, 0);
+    const SpruceCone cone = conic_cone(SPRUCE_PSD, 6, 3, 0);
     const int32_t index[] = {0, 1, 2, 3, 4, 5};
     conic_direct(&t, 1, &cone, index);
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     double v;
-    CHECK(prefos_stat(p, "cone_faces.steps", &v) == PREFOS_OK && v == 1.0);
-    CHECK(prefos_stat(p, "reduced_cones", &v) == PREFOS_OK && v == 0.0);
-    CHECK(prefos_stat(p, "reduced_columns", &v) == PREFOS_OK && v == 0.0);
+    CHECK(spruce_stat(p, "cone_faces.steps", &v) == SPRUCE_OK && v == 1.0);
+    CHECK(spruce_stat(p, "reduced_cones", &v) == SPRUCE_OK && v == 0.0);
+    CHECK(spruce_stat(p, "reduced_columns", &v) == SPRUCE_OK && v == 0.0);
     Point out;
-    CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 0, &out) == PREFOS_OK);
-    PreFOSResiduals r;
-    CHECK(point_passes(&t.p, PREFOS_PRIMAL_DUAL, &out, &r));
+    CHECK(recover_empty(p, SPRUCE_PRIMAL_DUAL, 0, &out) == SPRUCE_OK);
+    SpruceResiduals r;
+    CHECK(point_passes(&t.p, SPRUCE_PRIMAL_DUAL, &out, &r));
     int32_t count;
-    const PreFOSFace *faces;
-    CHECK(prefos_faces(p, &count, &faces) == PREFOS_OK && count == 0);
-    prefos_free(p);
+    const SpruceFace *faces;
+    CHECK(spruce_faces(p, &count, &faces) == SPRUCE_OK && count == 0);
+    spruce_free(p);
     return 0;
 }
 
 /* min x1 over RSOC (u, v, x1, x2), u <= 0, v = 1: no multiplier is attained; a
- * standard request returns PREFOS_NUMERICAL, primal and face normals succeed. */
+ * standard request returns SPRUCE_NUMERICAL, primal and face normals succeed. */
 static int numerical(void)
 {
     Conic t;
@@ -326,24 +326,24 @@ static int numerical(void)
     const double rl[] = {-INFINITY, 1}, ru[] = {0, 1};
     conic_init(&t, 2, 4, A, rl, ru);
     t.c[2] = 1.0;
-    const PreFOSCone cone = conic_cone(PREFOS_RSOC, 4, 0, 0);
+    const SpruceCone cone = conic_cone(SPRUCE_RSOC, 4, 0, 0);
     const int32_t index[] = {0, 1, 2, 3};
     conic_direct(&t, 1, &cone, index);
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     double v;
-    CHECK(prefos_stat(p, "reduced_columns", &v) == PREFOS_OK && v == 0.0);
+    CHECK(spruce_stat(p, "reduced_columns", &v) == SPRUCE_OK && v == 0.0);
     Point out;
-    CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 0, &out) == PREFOS_NUMERICAL);
-    CHECK(recover_empty(p, PREFOS_PRIMAL, 0, &out) == PREFOS_OK);
+    CHECK(recover_empty(p, SPRUCE_PRIMAL_DUAL, 0, &out) == SPRUCE_NUMERICAL);
+    CHECK(recover_empty(p, SPRUCE_PRIMAL, 0, &out) == SPRUCE_OK);
     CHECK(out.x[1] == 1.0 && out.x[0] == 0.0 && out.x[2] == 0.0);
-    CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 1, &out) == PREFOS_OK);
+    CHECK(recover_empty(p, SPRUCE_PRIMAL_DUAL, 1, &out) == SPRUCE_OK);
     int32_t count;
-    const PreFOSFace *faces;
-    CHECK(prefos_faces(p, &count, &faces) == PREFOS_OK && count == 1 &&
+    const SpruceFace *faces;
+    CHECK(spruce_faces(p, &count, &faces) == SPRUCE_OK && count == 1 &&
           faces[0].n_zero == 2 && faces[0].zero[0] == 0 && faces[0].zero[1] == 2);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -357,21 +357,21 @@ static int empty_cones_rule(void)
         Conic c;
         conic_init(&c, 0, 3, NULL, NULL, NULL);
         memcpy(c.c, costs[t], sizeof(costs[t]));
-        const PreFOSCone cone = conic_cone(PREFOS_SOC, 3, 0, 0);
+        const SpruceCone cone = conic_cone(SPRUCE_SOC, 3, 0, 0);
         const int32_t index[] = {0, 1, 2};
         conic_direct(&c, 1, &cone, index);
-        PreFOSPresolver *p = NULL;
-        CHECK(prefos_create(&c.p, NULL, &p) == PREFOS_OK);
-        CHECK(prefos_presolve(p) ==
-              (t == 0 ? PREFOS_OK : PREFOS_UNBOUNDED_OR_INFEASIBLE));
+        SprucePresolver *p = NULL;
+        CHECK(spruce_create(&c.p, NULL, &p) == SPRUCE_OK);
+        CHECK(spruce_presolve(p) ==
+              (t == 0 ? SPRUCE_OK : SPRUCE_UNBOUNDED_OR_INFEASIBLE));
         if (t == 0)
         {
             Point out;
-            PreFOSResiduals r;
-            CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 0, &out) == PREFOS_OK);
-            CHECK(point_passes(&c.p, PREFOS_PRIMAL_DUAL, &out, &r));
+            SpruceResiduals r;
+            CHECK(recover_empty(p, SPRUCE_PRIMAL_DUAL, 0, &out) == SPRUCE_OK);
+            CHECK(point_passes(&c.p, SPRUCE_PRIMAL_DUAL, &out, &r));
         }
-        prefos_free(p);
+        spruce_free(p);
     }
     return 0;
 }
@@ -387,27 +387,27 @@ static int zero_affine_rule(void)
         conic_init(&c, 0, 2, NULL, NULL, NULL);
         c.c[0] = 1.0;
         const double G[] = {0, 0, 1, 0, 0, 1}, h[] = {t == 0 ? 0.0 : -1.0, 1, 0};
-        const PreFOSCone cone = conic_cone(PREFOS_SOC, 3, 0, 0);
+        const SpruceCone cone = conic_cone(SPRUCE_SOC, 3, 0, 0);
         conic_affine(&c, 3, G, h, 1, &cone);
-        PreFOSPresolver *p = NULL;
-        CHECK(prefos_create(&c.p, NULL, &p) == PREFOS_OK);
-        CHECK(prefos_presolve(p) == (t == 0 ? PREFOS_OK : PREFOS_INFEASIBLE));
+        SprucePresolver *p = NULL;
+        CHECK(spruce_create(&c.p, NULL, &p) == SPRUCE_OK);
+        CHECK(spruce_presolve(p) == (t == 0 ? SPRUCE_OK : SPRUCE_INFEASIBLE));
         if (t == 0)
         {
             double v;
-            CHECK(prefos_stat(p, "zero_affine.steps", &v) == PREFOS_OK && v == 1.0);
-            CHECK(prefos_stat(p, "reduced_affine_dimension", &v) == PREFOS_OK &&
+            CHECK(spruce_stat(p, "zero_affine.steps", &v) == SPRUCE_OK && v == 1.0);
+            CHECK(spruce_stat(p, "reduced_affine_dimension", &v) == SPRUCE_OK &&
                   v == 0.0);
             int32_t count = -1;
-            const PreFOSFace *faces;
-            CHECK(prefos_faces(p, &count, &faces) == PREFOS_OK && count == 0);
+            const SpruceFace *faces;
+            CHECK(spruce_faces(p, &count, &faces) == SPRUCE_OK && count == 0);
             Point out;
-            PreFOSResiduals r;
-            CHECK(recover_empty(p, PREFOS_PRIMAL_DUAL, 0, &out) == PREFOS_OK);
+            SpruceResiduals r;
+            CHECK(recover_empty(p, SPRUCE_PRIMAL_DUAL, 0, &out) == SPRUCE_OK);
             CHECK(out.x[0] == -1.0 && out.x[1] == 0.0);
-            CHECK(point_passes(&c.p, PREFOS_PRIMAL_DUAL, &out, &r));
+            CHECK(point_passes(&c.p, SPRUCE_PRIMAL_DUAL, &out, &r));
         }
-        prefos_free(p);
+        spruce_free(p);
     }
     return 0;
 }
@@ -423,19 +423,19 @@ static int split_rule(void)
     double G[10 * 4] = {0}, h[10] = {0};
     G[0 * 4 + 0] = 1, G[2 * 4 + 1] = 1, G[5 * 4 + 2] = 1, G[9 * 4 + 3] = 1;
     h[1] = h[8] = 0.25 * R2;
-    const PreFOSCone cone = conic_cone(PREFOS_PSD, 10, 4, 0);
+    const SpruceCone cone = conic_cone(SPRUCE_PSD, 10, 4, 0);
     conic_affine(&c, 10, G, h, 1, &cone);
     double Q[16] = {0};
     for (int32_t j = 0; j < 4; ++j) Q[j * 4 + j] = 1.0;
     conic_quadratic(&c, Q);
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&c.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&c.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     double v;
-    CHECK(prefos_stat(p, "psd_split.steps", &v) == PREFOS_OK && v == 1.0);
-    CHECK(prefos_stat(p, "reduced_affine_cones", &v) == PREFOS_OK && v == 2.0);
-    CHECK(prefos_stat(p, "reduced_affine_dimension", &v) == PREFOS_OK && v == 6.0);
-    prefos_free(p);
+    CHECK(spruce_stat(p, "psd_split.steps", &v) == SPRUCE_OK && v == 1.0);
+    CHECK(spruce_stat(p, "reduced_affine_cones", &v) == SPRUCE_OK && v == 2.0);
+    CHECK(spruce_stat(p, "reduced_affine_dimension", &v) == SPRUCE_OK && v == 6.0);
+    spruce_free(p);
     return 0;
 }
 
@@ -446,17 +446,17 @@ static int lp_untouched(void)
     const double A[] = {1, 1}, rl[] = {0}, ru[] = {0};
     conic_init(&c, 1, 2, A, rl, ru);
     c.col_lo[0] = c.col_lo[1] = 0.0;
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&c.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&c.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     const char *keys[] = {"empty_cones.calls", "zero_affine.calls",
                           "cone_faces.calls", "psd_split.calls"};
     for (int32_t k = 0; k < 4; ++k)
     {
         double v;
-        CHECK(prefos_stat(p, keys[k], &v) == PREFOS_OK && v == 0.0);
+        CHECK(spruce_stat(p, keys[k], &v) == SPRUCE_OK && v == 0.0);
     }
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -481,7 +481,7 @@ static int first_lines(void)
     Fixture f;
     const double A[] = {1, 0, 0, 1, 0, 0, 2, 0, 0, 0}, rl[] = {1, 0}, ru[] = {1, 0};
     conic_init(&f.t, 2, 5, A, rl, ru);
-    const PreFOSCone cone = conic_cone(PREFOS_PSD, 3, 2, 0);
+    const SpruceCone cone = conic_cone(SPRUCE_PSD, 3, 2, 0);
     const int32_t index[] = {0, 1, 2};
     conic_direct(&f.t, 1, &cone, index);
     CHECK(fixture_open(&f) == 0);
@@ -511,7 +511,7 @@ static int64_t empty_cone_steps(Fixture *f, bool first, const int32_t *cols,
                                 int64_t n_cones, int32_t *steps)
 {
     PfOptions options;
-    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    pf_options_preset(&options, SPRUCE_PRESET_IPM);
     PfPlans plans = {0};
     PfRuleState *state = NULL;
     const PfContext ctx = {.ws = f->ws,
@@ -548,9 +548,9 @@ static int empty_cones_first(void)
     const double rl[] = {1}, ru[] = {1};
     conic_init(&f.t, 1, 10, A, rl, ru);
     f.t.c[4] = 1.0, f.t.c[5] = 0.5;
-    const PreFOSCone cones[] = {conic_cone(PREFOS_SOC, 3, 0, 0),
-                                conic_cone(PREFOS_SOC, 3, 0, 0),
-                                conic_cone(PREFOS_SOC, 3, 0, 0)};
+    const SpruceCone cones[] = {conic_cone(SPRUCE_SOC, 3, 0, 0),
+                                conic_cone(SPRUCE_SOC, 3, 0, 0),
+                                conic_cone(SPRUCE_SOC, 3, 0, 0)};
     const int32_t index[] = {4, 5, 6, 0, 1, 2, 7, 8, 9};
     conic_direct(&f.t, 3, cones, index);
     CHECK(fixture_open(&f) == 0);

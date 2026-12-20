@@ -10,7 +10,7 @@
  * threads (M4) and the device (M5) call it as the host does. The scratch a call
  * needs is given by the *_work functions; calls on small cones need none.
  *
- * Conventions are those of PreFOS.h: SOC (t, x), RSOC (u, v, x) with
+ * Conventions are those of spruce.h: SOC (t, x), RSOC (u, v, x) with
  * ||x||^2 <= 2uv, PSD as the row-major lower svec with sqrt 2 off the diagonal
  * (slot i(i+1)/2 + j holds X_ij, i >= j), EXP (x, y, z) with y exp(x / y) <= z,
  * POW (x, y, z) with x^alpha y^(1 - alpha) >= |z|. A vector over a cone is a slice:
@@ -19,8 +19,8 @@
 #ifndef PF_CONE_GEOMETRY_H
 #define PF_CONE_GEOMETRY_H
 
-#include "PreFOS/PreFOS.h"
 #include "core/numerics.h"
+#include "spruce/spruce.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -30,7 +30,7 @@
  * cone. */
 typedef struct
 {
-    PreFOSConeType type;
+    SpruceConeType type;
     int32_t dim;
     int32_t order;
     double alpha;
@@ -97,17 +97,17 @@ PF_HD static inline double pf_geometry_probe(const PfConeShape *cone, int32_t sl
 {
     switch (cone->type)
     {
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
             return 1.0;
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
             return slot == 0 ? 1.0 : 0.0;
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
             return slot < 2 ? 1.0 : 0.0;
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             return pf_geometry_psd_diagonal(slot) ? 1.0 : 0.0;
-        case PREFOS_EXP:
+        case SPRUCE_EXP:
             return slot == 0 ? -1.0 : 1.0; /* (-1, 1, 1): exp(-1) < 1 */
-        case PREFOS_POW:
+        case SPRUCE_POW:
             return slot < 2 ? 1.0 : 0.0;
     }
     return 0.0;
@@ -143,16 +143,16 @@ PF_HD static inline bool pf_geometry_unit_dual(const PfConeShape *cone, int32_t 
 {
     switch (cone->type)
     {
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
             return true;
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
             return slot == 0;
-        case PREFOS_RSOC:
-        case PREFOS_POW:
+        case SPRUCE_RSOC:
+        case SPRUCE_POW:
             return slot < 2;
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             return pf_geometry_psd_diagonal(slot);
-        case PREFOS_EXP:
+        case SPRUCE_EXP:
             return slot != 0;
     }
     return false;

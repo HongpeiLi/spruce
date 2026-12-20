@@ -21,7 +21,7 @@ extern const PfRule pf_rule_dependent_rows;
 static void propose(Fixture *f, PfPlans *plans)
 {
     PfOptions options;
-    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    pf_options_preset(&options, SPRUCE_PRESET_IPM);
     int32_t rows[T_MAX];
     int64_t n_rows = 0;
     for (int32_t i = 0; i < f->ws->m; ++i)
@@ -116,7 +116,7 @@ static int sum_of_rows(void)
     const double x[] = {0, 2, 1}, y[] = {0, -1}, z[] = {-1, 0, 0};
     CHECK(scatter(&f, x, y, z));
     f.y[2] = 7.0;
-    CHECK(replay(&f, PREFOS_PRIMAL_DUAL) == PF_OK && f.y[2] == 0.0);
+    CHECK(replay(&f, SPRUCE_PRIMAL_DUAL) == PF_OK && f.y[2] == 0.0);
     CHECK(test_kkt(&f.t.p, f.x, f.y, f.z) < 1e-12);
     close_fixture(&f);
     return 0;
@@ -404,7 +404,7 @@ static int farkas_round_trip(void)
     CHECK(out.status == PF_OK && out.steps == 1 && !pf_ws_row_live(f.ws, 1));
     /* y0 = 1 at the side 1 and z = (-1, -1) at the bounds 2: 1 - 4 < 0. */
     const double y[] = {1}, z[] = {-1, -1};
-    CHECK(scatter(&f, NULL, y, z) && replay(&f, PREFOS_FARKAS) == PF_OK);
+    CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == PF_OK);
     CHECK(f.y[0] == 1.0 && f.y[1] == 0.0);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) == 0.0);
     CHECK(test_support(&f.t.p, f.y, f.z) == -3.0);
@@ -425,7 +425,7 @@ static int ray_round_trip(void)
     const Outcome out = run_rule(&f, &pf_rule_dependent_rows);
     CHECK(out.status == PF_OK && out.steps == 1);
     const double d[] = {1, 1};
-    CHECK(scatter(&f, d, NULL, NULL) && replay(&f, PREFOS_RAY) == PF_OK);
+    CHECK(scatter(&f, d, NULL, NULL) && replay(&f, SPRUCE_RAY) == PF_OK);
     double slope = 0.0;
     CHECK(test_ray(&f.t.p, f.x, &slope) == 0.0 && slope == -2.0);
     close_fixture(&f);
@@ -500,7 +500,7 @@ typedef struct
     double val[R_NNZ], dense[R_ROWS][R_COLS];
     double lo[R_ROWS], hi[R_ROWS], cl[R_COLS], cu[R_COLS], c[R_COLS], x[R_COLS];
     bool dependent[R_ROWS], perturbed[R_ROWS];
-    PreFOSProblem p;
+    SpruceProblem p;
 } Random;
 
 static uint64_t next_random(uint64_t *state)
@@ -579,13 +579,13 @@ static void random_system(Random *r, uint64_t seed, bool perturb, bool level)
     }
     r->p.n = R_COLS;
     r->p.A =
-        (PreFOSSparse) {R_ROWS, R_COLS, r->start[R_ROWS], r->start, r->col, r->val};
+        (SpruceSparse) {R_ROWS, R_COLS, r->start[R_ROWS], r->start, r->col, r->val};
     r->p.row_lower = r->lo, r->p.row_upper = r->hi;
     r->p.col_lower = r->cl, r->p.col_upper = r->cu, r->p.c = r->c;
 }
 
 /* The IPM preset with every rule but this one switched off. */
-static PreFOSOptions *dependent_alone(void)
+static SpruceOptions *dependent_alone(void)
 {
     static const char *const others[] = {"rule_fixed_columns",
                                          "rule_empty_rows",
@@ -602,11 +602,11 @@ static PreFOSOptions *dependent_alone(void)
                                          "relax_bounds",
                                          "rule_projection",
                                          "rule_elimination"};
-    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
+    SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
-        if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)
+        if (spruce_options_set(o, others[k], 0.0) != SPRUCE_OK)
         {
-            prefos_options_free(o);
+            spruce_options_free(o);
             return NULL;
         }
     return o;
@@ -619,11 +619,11 @@ static int random_case(uint64_t seed, bool perturb)
 {
     static Random r;
     random_system(&r, seed, perturb, false);
-    PreFOSOptions *o = dependent_alone();
-    PreFOSPresolver *p = NULL;
-    CHECK(o && prefos_create(&r.p, o, &p) == PREFOS_OK);
-    prefos_options_free(o);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+    SpruceOptions *o = dependent_alone();
+    SprucePresolver *p = NULL;
+    CHECK(o && spruce_create(&r.p, o, &p) == SPRUCE_OK);
+    spruce_options_free(o);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     int32_t dropped = 0, rejected = 0;
     for (int32_t i = 0; i < R_ROWS; ++i)
     {
@@ -631,13 +631,13 @@ static int random_case(uint64_t seed, bool perturb)
         rejected += r.perturbed[i];
     }
     double steps = -1.0, rejections = -1.0;
-    CHECK(prefos_stat(p, "dependent_rows.steps", &steps) == PREFOS_OK);
-    CHECK(prefos_stat(p, "dependent_rows.rejected", &rejections) == PREFOS_OK);
+    CHECK(spruce_stat(p, "dependent_rows.steps", &steps) == SPRUCE_OK);
+    CHECK(spruce_stat(p, "dependent_rows.rejected", &rejections) == SPRUCE_OK);
     CHECK(steps == dropped && rejections == rejected);
-    const PreFOSProblem *reduced = prefos_reduced(p);
+    const SpruceProblem *reduced = spruce_reduced(p);
     CHECK(reduced->n == R_COLS && reduced->A.rows == R_ROWS - dropped);
     const int32_t *columns, *rows;
-    CHECK(prefos_reduced_indices(p, &columns, &rows) == PREFOS_OK);
+    CHECK(spruce_reduced_indices(p, &columns, &rows) == SPRUCE_OK);
     bool kept[R_ROWS] = {false};
     for (int32_t k = 0; k < reduced->A.rows; ++k) kept[rows[k]] = true;
     for (int32_t i = 0; i < R_ROWS; ++i)
@@ -645,10 +645,10 @@ static int random_case(uint64_t seed, bool perturb)
     double xr[R_COLS], yr[R_ROWS], zr[R_COLS], x[R_COLS], y[R_ROWS], z[R_COLS];
     for (int32_t k = 0; k < R_COLS; ++k) xr[k] = r.x[columns[k]], zr[k] = 0.0;
     for (int32_t k = 0; k < reduced->A.rows; ++k) yr[k] = 1.0 + k;
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
-    const PreFOSPointView view = {xr, yr, zr, NULL};
-    PreFOSPoint original = {x, y, z, NULL};
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, 0, 1e-9};
+    const SprucePointView view = {xr, yr, zr, NULL};
+    SprucePoint original = {x, y, z, NULL};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
     for (int32_t i = 0; i < R_ROWS; ++i)
     {
         double ax = 0.0, terms = 0.0;
@@ -660,7 +660,7 @@ static int random_case(uint64_t seed, bool perturb)
         if (!r.perturbed[i]) CHECK(fabs(ax - r.lo[i]) <= 1e-12 * (1.0 + terms));
         CHECK(kept[i] ? y[i] != 0.0 : y[i] == 0.0);
     }
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -696,7 +696,7 @@ static void shuffle_entries(PfMatrix *A, uint64_t seed)
 /* The rule's plans on problem p, every row a candidate, in a workspace of its own
  * whose rows hold their entries in increasing column order or, with a seed, in a
  * random one. */
-static int plans_of(const PreFOSProblem *p, uint64_t seed, PfPlans *plans)
+static int plans_of(const SpruceProblem *p, uint64_t seed, PfPlans *plans)
 {
     const PfNumerics nm = pf_numerics_default();
     PfModel model;
@@ -708,7 +708,7 @@ static int plans_of(const PreFOSProblem *p, uint64_t seed, PfPlans *plans)
     CHECK(rows);
     for (int32_t i = 0; i < ws->m; ++i) rows[i] = i;
     PfOptions options;
-    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    pf_options_preset(&options, SPRUCE_PRESET_IPM);
     const PfContext ctx = {ws, &options, rows, NULL, ws->m, 0, plans};
     if (seed) shuffle_entries(&ws->A, seed);
     pf_rule_dependent_rows.find(&ctx);
@@ -743,7 +743,7 @@ static bool same_plans(const PfPlans *a, const PfPlans *b)
 
 /* Whether the plans of problem p, which are `plans`, stay the same, weights bit for
  * bit, however the entries of its rows are ordered. */
-static int any_entry_order(const PreFOSProblem *p, const PfPlans *plans)
+static int any_entry_order(const SpruceProblem *p, const PfPlans *plans)
 {
     for (uint64_t seed = 1; seed <= 4; ++seed)
     {
@@ -793,9 +793,9 @@ static int distant_columns(void)
     double *c = calloc(N, sizeof(double));
     CHECK(lo && hi && c);
     for (int32_t j = 0; j < N; ++j) lo[j] = 0.0, hi[j] = 10.0;
-    PreFOSProblem p = {0};
+    SpruceProblem p = {0};
     p.n = N;
-    p.A = (PreFOSSparse){6, N, 12, start, col, val};
+    p.A = (SpruceSparse){6, N, 12, start, col, val};
     p.row_lower = p.row_upper = side;
     p.col_lower = lo, p.col_upper = hi, p.c = c;
     PfPlans plans = {0};
@@ -814,7 +814,7 @@ static int distant_columns(void)
  * ones in every row. */
 typedef struct
 {
-    PreFOSProblem p;
+    SpruceProblem p;
     int64_t *start;
     int32_t *col;
     double *val, *side, *lo, *hi, *c;
@@ -834,7 +834,7 @@ static bool system_open(System *s, int32_t rows, int32_t cols, int64_t entries)
         return false;
     for (int32_t j = 0; j < cols; ++j) s->hi[j] = 10.0;
     s->p.n = cols;
-    s->p.A = (PreFOSSparse){0, cols, 0, s->start, s->col, s->val};
+    s->p.A = (SpruceSparse){0, cols, 0, s->start, s->col, s->val};
     s->p.row_lower = s->p.row_upper = s->side;
     s->p.col_lower = s->lo, s->p.col_upper = s->hi, s->p.c = s->c;
     return true;

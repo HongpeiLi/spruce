@@ -7,7 +7,7 @@
 #define PF_OPTIONS_H
 
 #include "core/numerics.h"
-#include <PreFOS/PreFOS.h>
+#include <spruce/spruce.h>
 
 typedef struct
 {
@@ -16,12 +16,12 @@ typedef struct
 #undef PF_OPTION
 } PfOptions;
 
-struct PreFOSOptions
+struct SpruceOptions
 {
     PfOptions values;
 };
 
-void pf_options_preset(PfOptions *options, PreFOSPreset preset);
+void pf_options_preset(PfOptions *options, SprucePreset preset);
 
 /* The tolerances the options imply. */
 PfNumerics pf_options_numerics(const PfOptions *options);

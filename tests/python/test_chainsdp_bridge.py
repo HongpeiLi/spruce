@@ -27,12 +27,12 @@ import scipy.sparse as sp
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chainsdp_bridge as bridge  # noqa: E402
-import prefos2  # noqa: E402
+import spruce  # noqa: E402
 from audit import audit, chainsdp_audit  # noqa: E402
 from models import Cone, Model, read_sos_npz, svec_index  # noqa: E402
 from solve import solve_clarabel  # noqa: E402
 
-HAVE_PREFOS2 = prefos2.Library().available
+HAVE_SPRUCE = spruce.Library().available
 CHAINSDP_BIN = os.environ.get("CHAINSDP_BIN", "")
 GIPM_TOOLS = [Path(p) for p in (os.environ.get("GIPM_TOOLS", ""),
                                 "/Users/sevan/Projects/GIPM/tools", "/home/tqd3850/GIPM/tools") if p]
@@ -288,18 +288,18 @@ def chained_sos_model(path, seed=0, stages=6):
     return path
 
 
-@unittest.skipUnless(HAVE_PREFOS2, "PreFOS 2 library unavailable")
+@unittest.skipUnless(HAVE_SPRUCE, "Spruce library unavailable")
 class SosChain(unittest.TestCase):
-    """read_sos_npz -> PreFOS 2 (IPM preset) -> write_npz -> Clarabel as ChainSDP ->
-    read_solution -> prefos_recover -> write_original_point -> ChainSDP's audit."""
+    """read_sos_npz -> Spruce (IPM preset) -> write_npz -> Clarabel as ChainSDP ->
+    read_solution -> spruce_recover -> write_original_point -> ChainSDP's audit."""
 
     def chain(self, path, solver, options=None):
         model = read_sos_npz(path)
         reference = solve_clarabel(model, tolerance=1e-11)
         self.assertEqual(reference.status, "optimal")
-        library = prefos2.Library()
-        with prefos2.Presolver(library, model, prefos2.Preset.IPM, options=options) as presolver:
-            self.assertEqual(presolver.presolve(), prefos2.Status.OK)
+        library = spruce.Library()
+        with spruce.Presolver(library, model, spruce.Preset.IPM, options=options) as presolver:
+            self.assertEqual(presolver.presolve(), spruce.Status.OK)
             reduced = presolver.reduced()
             with tempfile.TemporaryDirectory() as directory:
                 npz, solution = Path(directory) / "reduced.npz", Path(directory) / "point.npz"
@@ -308,7 +308,7 @@ class SosChain(unittest.TestCase):
                 xr, yr, zr = bridge.read_solution(layout, solution)
                 reduced_audit = audit(reduced, xr, yr, zr)
                 self.assertLess(reduced_audit.max_measure(), 1e-6, reduced_audit.as_dict())
-                point = presolver.recover(x=xr, y=yr, z=zr, kind=prefos2.Recovery.PRIMAL_DUAL,
+                point = presolver.recover(x=xr, y=yr, z=zr, kind=spruce.Recovery.PRIMAL_DUAL,
                                           tolerance=1e-6)
                 x, y = point["x"], point["y"]
                 measures = chainsdp_audit(model, x, y)
@@ -357,7 +357,7 @@ class SosChain(unittest.TestCase):
                 self.assertGreater(nnz, nnz0)
 
     def test_free_stationarity_matches_python(self):
-        """prefos_recover with free_stationarity (design §10) against the harness's
+        """spruce_recover with free_stationarity (design §10) against the harness's
         chainsdp_bridge.exact_free_dual before recovery, on chains whose reduced problem
         keeps free columns (no elimination with fill): the same recovered point within
         rounding, with the reduced free columns' stationarity exact."""
@@ -365,9 +365,9 @@ class SosChain(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 path = chained_sos_model(Path(directory) / "chained.npz", seed)
                 model = read_sos_npz(path)
-                with prefos2.Presolver(prefos2.Library(), model, prefos2.Preset.IPM,
+                with spruce.Presolver(spruce.Library(), model, spruce.Preset.IPM,
                                        options={"elimination_fill": 0}) as presolver:
-                    self.assertEqual(presolver.presolve(), prefos2.Status.OK)
+                    self.assertEqual(presolver.presolve(), spruce.Status.OK)
                     reduced = presolver.reduced()
                     npz = Path(directory) / "reduced.npz"
                     solution = Path(directory) / "point.npz"
@@ -378,7 +378,7 @@ class SosChain(unittest.TestCase):
                     # Clarabel leaves the free columns stationary to rounding: a residual
                     # of 1e-7 to remove, as a solver at its tolerance leaves.
                     yr = yr + 1e-7 * np.random.default_rng(seed).standard_normal(len(yr))
-                    kind = prefos2.Recovery.PRIMAL_DUAL
+                    kind = spruce.Recovery.PRIMAL_DUAL
                     c = presolver.recover(x=xr, y=yr, z=zr, kind=kind, tolerance=1e-6,
                                           free_stationarity=True)
                     report = c["free_report"]

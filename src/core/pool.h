@@ -14,7 +14,7 @@
  * order they finish, and no floating-point sum runs across parts.
  *
  * A pool is NULL for one thread, and always in a build without threads
- * (PREFOS_THREADS off): every function below then runs its work on the caller, in
+ * (SPRUCE_THREADS off): every function below then runs its work on the caller, in
  * order. The pool is used by one caller at a time; a run started from within a part
  * runs its parts on the worker that starts it. */
 

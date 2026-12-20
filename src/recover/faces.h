@@ -38,7 +38,7 @@ typedef struct
 /* The input direct cone of each direct cone of the model, whose copy drops the
  * orthants and keeps the others in order (design §5): `direct_of` has room for the
  * input's direct cones. */
-void pf_faces_direct_of(const PreFOSProblem *problem, int32_t *direct_of);
+void pf_faces_direct_of(const SpruceProblem *problem, int32_t *direct_of);
 
 /* The map of a workspace built on `model` (its cone table, which keeps the cones
  * that went, and the model's cones), `direct_of` as pf_faces_direct_of gives it. */
@@ -52,7 +52,7 @@ void pf_face_map_free(PfFaceMap *map);
 typedef struct
 {
     int32_t count;
-    PreFOSFace *faces;
+    SpruceFace *faces;
     int32_t *slots; /* the zero slots of every face, face after face */
 } PfFaceList;
 

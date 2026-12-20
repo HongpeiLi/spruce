@@ -114,7 +114,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True)
     parser.add_argument("--v1-lib")
-    parser.add_argument("--prefos2-lib")
+    parser.add_argument("--spruce-lib")
     parser.add_argument("--variant", action="append", required=True)
     parser.add_argument("--point", action="append", required=True)
     parser.add_argument("--theta", type=float, default=1e-6)

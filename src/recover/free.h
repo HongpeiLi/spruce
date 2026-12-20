@@ -6,7 +6,7 @@
 /* Exact free stationarity (design §10): the least-norm change of the reduced y on
  * the rows of F that can take one that makes the stationarity of the reduced
  * problem's free columns exact, applied to the reduced point before the replay when
- * a PRIMAL_DUAL request asks for it (PreFOSRequest.free_stationarity). */
+ * a PRIMAL_DUAL request asks for it (SpruceRequest.free_stationarity). */
 
 #ifndef PF_RECOVER_FREE_H
 #define PF_RECOVER_FREE_H
@@ -56,6 +56,6 @@ void pf_free_destroy(PfFreeSystem *system);
  * only for memory, with the point unchanged. */
 PfStatus pf_free_correct(const PfFreeSystem *system, const PfCsr *R, const double *D,
                          const double *x, double tolerance, double *y, double *z,
-                         PreFOSFreeReport *report);
+                         SpruceFreeReport *report);
 
 #endif

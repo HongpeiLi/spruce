@@ -3,18 +3,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* prefos_evaluate: optimality and certificate measures of a point (design §10).
+/* spruce_evaluate: optimality and certificate measures of a point (design §10).
  *
  * This is the independent check of recovered solutions: it reads only the public
- * problem and the definitions of PreFOS.h and shares no code with presolve or
+ * problem and the definitions of spruce.h and shares no code with presolve or
  * recovery. Sums are compensated, without any cancellation threshold, so that the
  * residual of a nearly exact point is not drowned by the rounding of its terms. A
  * measure that cannot be computed reads +inf (objectives NaN), so a failed
  * evaluation never looks like a good point.
  *
- * Choices PreFOS.h leaves open:
+ * Choices spruce.h leaves open:
  * - a nonnegative direct cone is a zero lower bound on its columns, which are then
- *   box columns with bounds [max(l, 0), u], as PreFOS.h prescribes;
+ *   box columns with bounds [max(l, 0), u], as spruce.h prescribes;
  * - a certificate is a direction, so its measures must not depend on its length:
  *   FARKAS measures (y, z, affine_z) scaled to ||y|| + ||z|| + ||affine_z|| = 1 and
  *   RAY measures d scaled to ||d|| = 1 (infinity norms); otherwise a short enough
@@ -23,15 +23,15 @@
  *   quantity: sum_j |a_j d_j| for a row, |d_j| for a bound, ||d_k||_2 for a direct
  *   cone block, the 2-norm of the row magnitudes of G_k d for an affine block, and
  *   the largest row magnitude of Q d + R'D(R d) for H d;
- * - prefos_evaluate_faces measures the multiplier of a cone with a face against the
+ * - spruce_evaluate_faces measures the multiplier of a cone with a face against the
  *   dual of the face, K ∩ {x_zero = 0}, exactly for the faces restrict_cone makes
  *   (pf_verify_face_distance); the face list is data the presolver hands over,
  *   and nothing of recovery is read. */
 
-#include "PreFOS/PreFOS.h"
 #include "check.h"
 #include "cones.h"
 #include "core/numerics.h"
+#include "spruce/spruce.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -40,7 +40,7 @@
 
 typedef struct
 {
-    const PreFOSProblem *p;
+    const SpruceProblem *p;
     double *lower, *upper; /* column bounds, nonnegative cones folded in */
     unsigned char *conic;  /* member of a direct cone other than the orthant */
     double *ax, *ax_mag;   /* A x and the magnitude of its terms */
@@ -52,7 +52,7 @@ typedef struct
     double *block, *work;         /* one cone block; cone scratch */
     double *storage;
     PfAcc *acc; /* one accumulator per column */
-    /* Faces (prefos_evaluate_faces): per direct and per affine cone, the offset of
+    /* Faces (spruce_evaluate_faces): per direct and per affine cone, the offset of
      * its mask of zero slots in `zero`, or -1 for a cone measured whole. NULL
      * without faces. */
     int64_t *direct_face, *affine_face;
@@ -87,7 +87,7 @@ static double fail_safe(double measure)
     return isnan(measure) ? INFINITY : measure;
 }
 
-static void fail(PreFOSResiduals *r)
+static void fail(SpruceResiduals *r)
 {
     r->primal_objective = r->dual_objective = NAN;
     r->objective_gap = r->primal_residual = r->dual_residual = INFINITY;
@@ -99,7 +99,7 @@ static void fail(PreFOSResiduals *r)
 
 /* out = M v + shift (shift may be NULL); mag, if not NULL, receives the magnitude
  * sum |m_ij v_j| + |shift_i| of each row. */
-static void multiply(const PreFOSSparse *M, const double *v, const double *shift,
+static void multiply(const SpruceSparse *M, const double *v, const double *shift,
                      double *out, double *mag)
 {
     for (int32_t i = 0; i < M->rows; ++i)
@@ -113,7 +113,7 @@ static void multiply(const PreFOSSparse *M, const double *v, const double *shift
 }
 
 /* out = M' v over n columns. */
-static void multiply_transpose(const PreFOSSparse *M, const double *v, int32_t n,
+static void multiply_transpose(const SpruceSparse *M, const double *v, int32_t n,
                                PfAcc *acc, double *out)
 {
     for (int32_t j = 0; j < n; ++j) acc[j] = pf_acc(0.0);
@@ -128,7 +128,7 @@ static void multiply_transpose(const PreFOSSparse *M, const double *v, int32_t n
 static void hessian_multiply(PfVerifyWork *w, const double *v, const double *rv,
                              const double *c, double *out)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     for (int32_t j = 0; j < p->n; ++j) w->acc[j] = pf_acc(c ? c[j] : 0.0);
     for (int32_t i = 0; i < p->Q.rows; ++i)
         for (int64_t q = p->Q.row_start[i]; q < p->Q.row_start[i + 1]; ++q)
@@ -151,7 +151,7 @@ static void hessian_multiply(PfVerifyWork *w, const double *v, const double *rv,
 static void hessian_magnitude(const PfVerifyWork *w, const double *v,
                               const double *rv_mag, double *out)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     for (int32_t j = 0; j < p->n; ++j) out[j] = 0.0;
     for (int32_t i = 0; i < p->Q.rows; ++i)
         for (int64_t q = p->Q.row_start[i]; q < p->Q.row_start[i + 1]; ++q)
@@ -168,7 +168,7 @@ static void hessian_magnitude(const PfVerifyWork *w, const double *v,
 /* x'Hx = x'Qx + (Rx)'D(Rx) from the upper triangle of Q, given rx = R x. */
 static double quadratic(const PfVerifyWork *w, const double *x, const double *rx)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     PfAcc acc = pf_acc(0.0);
     for (int32_t i = 0; i < p->Q.rows; ++i)
         for (int64_t q = p->Q.row_start[i]; q < p->Q.row_start[i + 1]; ++q)
@@ -236,7 +236,7 @@ static double slack_product(double s, double v, double l, double u)
 
 /* The distance of w->block to cone k, or to its dual when dual is set: to the dual
  * of its face when `face` (an offset into w->zero) is not -1. */
-static double block_distance(PfVerifyWork *w, const PreFOSCone *cone, bool dual,
+static double block_distance(PfVerifyWork *w, const SpruceCone *cone, bool dual,
                              const int64_t *face, int32_t k)
 {
     if (dual && face && face[k] >= 0)
@@ -250,12 +250,12 @@ static double block_distance(PfVerifyWork *w, const PreFOSCone *cone, bool dual,
 static double direct_cone_violation(PfVerifyWork *w, const double *v, double sign,
                                     bool dual, bool relative)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     double worst = 0.0;
     for (int32_t k = 0; k < p->n_cones; ++k)
     {
-        const PreFOSCone *cone = &p->cones[k];
-        if (cone->type == PREFOS_NONNEGATIVE) continue;
+        const SpruceCone *cone = &p->cones[k];
+        if (cone->type == SPRUCE_NONNEGATIVE) continue;
         for (int32_t t = 0; t < cone->dim; ++t)
             w->block[t] = sign * v[cone->index[t]];
         double violation = block_distance(w, cone, dual, w->direct_face, k);
@@ -270,12 +270,12 @@ static double direct_cone_violation(PfVerifyWork *w, const double *v, double sig
 static double affine_cone_violation(PfVerifyWork *w, const double *v, double sign,
                                     const double *scale, bool dual)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     double worst = 0.0;
     int64_t row = 0;
     for (int32_t k = 0; k < p->n_affine; ++k)
     {
-        const PreFOSCone *cone = &p->affine[k];
+        const SpruceCone *cone = &p->affine[k];
         for (int32_t t = 0; t < cone->dim; ++t) w->block[t] = sign * v[row + t];
         double violation = block_distance(w, cone, dual, w->affine_face, k);
         if (scale) violation /= 1.0 + pf_verify_norm2(scale + row, cone->dim);
@@ -290,7 +290,7 @@ static double affine_cone_violation(PfVerifyWork *w, const double *v, double sig
 
 static double primal_residual(PfVerifyWork *w, const double *x)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     double worst = 0.0;
     for (int32_t i = 0; i < p->A.rows; ++i)
         worst = vmax(worst,
@@ -303,9 +303,9 @@ static double primal_residual(PfVerifyWork *w, const double *x)
 
 /* Objective and primal residual of x; leaves A x, G x + h and R x in the work and
  * returns x'Hx. */
-static double evaluate_primal(PfVerifyWork *w, const double *x, PreFOSResiduals *r)
+static double evaluate_primal(PfVerifyWork *w, const double *x, SpruceResiduals *r)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     multiply(&p->A, x, NULL, w->ax, NULL);
     multiply(&p->G, x, p->h, w->gx, NULL);
     multiply(&p->R, x, NULL, w->rx, NULL);
@@ -331,9 +331,9 @@ typedef struct
                             - affine_z'h */
 } PfVerifyDual;
 
-static double dual_cone_violation(PfVerifyWork *w, const PreFOSPointView *pt)
+static double dual_cone_violation(PfVerifyWork *w, const SprucePointView *pt)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     double worst = 0.0;
     for (int32_t i = 0; i < p->A.rows; ++i)
         worst =
@@ -345,9 +345,9 @@ static double dual_cone_violation(PfVerifyWork *w, const PreFOSPointView *pt)
     return vmax(worst, affine_cone_violation(w, pt->affine_z, -1.0, NULL, true));
 }
 
-static double support_value(const PfVerifyWork *w, const PreFOSPointView *pt)
+static double support_value(const PfVerifyWork *w, const SprucePointView *pt)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     PfAcc acc = pf_acc(0.0);
     for (int32_t i = 0; i < p->A.rows; ++i)
         pf_acc_add(&acc, support(pt->y[i], p->row_lower[i], p->row_upper[i]));
@@ -361,10 +361,10 @@ static double support_value(const PfVerifyWork *w, const PreFOSPointView *pt)
 
 /* grad is the gradient of the objective for a solution and NULL for a Farkas
  * certificate. */
-static void dual_measures(PfVerifyWork *w, const PreFOSPointView *pt,
+static void dual_measures(PfVerifyWork *w, const SprucePointView *pt,
                           const double *grad, PfVerifyDual *out)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     const int32_t n = p->n;
     multiply_transpose(&p->A, pt->y, n, w->acc, w->aty);
     multiply_transpose(&p->G, pt->affine_z, n, w->acc, w->gtz);
@@ -385,9 +385,9 @@ static void dual_measures(PfVerifyWork *w, const PreFOSPointView *pt,
     out->support = support_value(w, pt);
 }
 
-static double complementarity_sum(const PfVerifyWork *w, const PreFOSPointView *pt)
+static double complementarity_sum(const PfVerifyWork *w, const SprucePointView *pt)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     PfAcc acc = pf_acc(0.0);
     for (int32_t i = 0; i < p->A.rows; ++i)
         pf_acc_add(&acc, slack_product(pt->y[i], w->ax[i], p->row_lower[i],
@@ -398,8 +398,8 @@ static double complementarity_sum(const PfVerifyWork *w, const PreFOSPointView *
                        slack_product(pt->z[j], pt->x[j], w->lower[j], w->upper[j]));
     for (int32_t k = 0; k < p->n_cones; ++k)
     {
-        const PreFOSCone *cone = &p->cones[k];
-        if (cone->type == PREFOS_NONNEGATIVE) continue;
+        const SpruceCone *cone = &p->cones[k];
+        if (cone->type == SPRUCE_NONNEGATIVE) continue;
         PfAcc dot = pf_acc(0.0);
         for (int32_t t = 0; t < cone->dim; ++t)
             pf_acc_axpy(&dot, pt->x[cone->index[t]], pt->z[cone->index[t]]);
@@ -419,10 +419,10 @@ static double complementarity_sum(const PfVerifyWork *w, const PreFOSPointView *
 /* ---- Kinds
  * -------------------------------------------------------------------------- */
 
-static void evaluate_primal_dual(PfVerifyWork *w, const PreFOSPointView *pt,
-                                 PreFOSResiduals *r)
+static void evaluate_primal_dual(PfVerifyWork *w, const SprucePointView *pt,
+                                 SpruceResiduals *r)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     const double xhx = evaluate_primal(w, pt->x, r);
     hessian_multiply(w, pt->x, w->rx, p->c, w->hx);
     PfVerifyDual dual;
@@ -443,10 +443,10 @@ static void evaluate_primal_dual(PfVerifyWork *w, const PreFOSPointView *pt,
 
 /* For feasible x, 0 = y'Ax + z'x + affine_z'Gx <= support, so a negative support
  * value proves infeasibility once the dual residuals vanish. */
-static void evaluate_farkas(PfVerifyWork *w, const PreFOSPointView *pt,
-                            PreFOSResiduals *r)
+static void evaluate_farkas(PfVerifyWork *w, const SprucePointView *pt,
+                            SpruceResiduals *r)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     const int32_t n = p->n, m = p->A.rows, g = p->G.rows;
     double length = norm_inf(pt->y, m) + norm_inf(pt->z, n);
     length += norm_inf(pt->affine_z, g);
@@ -454,7 +454,7 @@ static void evaluate_farkas(PfVerifyWork *w, const PreFOSPointView *pt,
     for (int32_t i = 0; i < m; ++i) w->y[i] = pt->y[i] / unit;
     for (int32_t j = 0; j < n; ++j) w->z[j] = pt->z[j] / unit;
     for (int32_t i = 0; i < g; ++i) w->affine_z[i] = pt->affine_z[i] / unit;
-    PreFOSPointView scaled;
+    SprucePointView scaled;
     scaled.x = NULL;
     scaled.y = w->y;
     scaled.z = w->z;
@@ -470,7 +470,7 @@ static void evaluate_farkas(PfVerifyWork *w, const PreFOSPointView *pt,
 
 static double ray_residual(PfVerifyWork *w, const double *d)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     double worst = 0.0;
     for (int32_t i = 0; i < p->A.rows; ++i)
         worst = vmax(
@@ -486,9 +486,9 @@ static double ray_residual(PfVerifyWork *w, const double *d)
 /* d proves unboundedness (of a feasible problem) when it is a recession direction
  * with H d = 0 and c'd < 0. */
 static void evaluate_ray(PfVerifyWork *w, const double *direction,
-                         PreFOSResiduals *r)
+                         SpruceResiduals *r)
 {
-    const PreFOSProblem *p = w->p;
+    const SpruceProblem *p = w->p;
     const int32_t n = p->n;
     const double length = norm_inf(direction, n);
     if (length == 0.0) return; /* zero measures, and c'd = 0 proves nothing */
@@ -517,13 +517,13 @@ static double *carve(double **next, int64_t count)
     return start;
 }
 
-static void cone_needs(const PreFOSCone *cone, int64_t *block, int64_t *work)
+static void cone_needs(const SpruceCone *cone, int64_t *block, int64_t *work)
 {
     if (cone->dim > *block) *block = cone->dim;
     if (pf_verify_cone_work(cone) > *work) *work = pf_verify_cone_work(cone);
 }
 
-static PreFOSStatus work_create(PfVerifyWork *w, const PreFOSProblem *p)
+static SpruceStatus work_create(PfVerifyWork *w, const SpruceProblem *p)
 {
     memset(w, 0, sizeof(*w));
     w->p = p;
@@ -533,11 +533,11 @@ static PreFOSStatus work_create(PfVerifyWork *w, const PreFOSProblem *p)
     for (int32_t c = 0; c < p->n_affine; ++c)
         cone_needs(&p->affine[c], &block, &work);
     const int64_t count = 8 * n + 3 * m + 3 * g + 2 * k + block + work + 1;
-    if ((uint64_t) count > SIZE_MAX / sizeof(double)) return PREFOS_NO_MEMORY;
+    if ((uint64_t) count > SIZE_MAX / sizeof(double)) return SPRUCE_NO_MEMORY;
     w->storage = calloc((size_t) count, sizeof(double));
     w->acc = calloc((size_t) n + 1, sizeof(PfAcc));
     w->conic = calloc((size_t) n + 1, 1);
-    if (!w->storage || !w->acc || !w->conic) return PREFOS_NO_MEMORY;
+    if (!w->storage || !w->acc || !w->conic) return SPRUCE_NO_MEMORY;
     double *next = w->storage;
     w->lower = carve(&next, n);
     w->upper = carve(&next, n);
@@ -566,12 +566,12 @@ static PreFOSStatus work_create(PfVerifyWork *w, const PreFOSProblem *p)
         for (int32_t t = 0; t < p->cones[c].dim; ++t)
         {
             const int32_t j = p->cones[c].index[t];
-            if (p->cones[c].type == PREFOS_NONNEGATIVE)
+            if (p->cones[c].type == SPRUCE_NONNEGATIVE)
                 w->lower[j] = fmax(w->lower[j], 0.0);
             else
                 w->conic[j] = 1;
         }
-    return PREFOS_OK;
+    return SPRUCE_OK;
 }
 
 static void work_destroy(PfVerifyWork *w)
@@ -585,13 +585,13 @@ static void work_destroy(PfVerifyWork *w)
 }
 
 /* Whether every face names a cone of the problem and slots within it. */
-static bool faces_valid(const PreFOSProblem *p, int32_t n_faces,
-                        const PreFOSFace *faces)
+static bool faces_valid(const SpruceProblem *p, int32_t n_faces,
+                        const SpruceFace *faces)
 {
     if (n_faces < 0 || (n_faces > 0 && !faces)) return false;
     for (int32_t f = 0; f < n_faces; ++f)
     {
-        const PreFOSFace *face = &faces[f];
+        const SpruceFace *face = &faces[f];
         const int32_t count = face->affine ? p->n_affine : p->n_cones;
         if (face->cone < 0 || face->cone >= count || face->n_zero < 0 ||
             (face->n_zero > 0 && !face->zero))
@@ -606,56 +606,56 @@ static bool faces_valid(const PreFOSProblem *p, int32_t n_faces,
 
 /* One offset per cone into a mask of zero slots for the cones the faces name, the
  * union of their slots. */
-static PreFOSStatus faces_create(PfVerifyWork *w, int32_t n_faces,
-                                 const PreFOSFace *faces)
+static SpruceStatus faces_create(PfVerifyWork *w, int32_t n_faces,
+                                 const SpruceFace *faces)
 {
-    const PreFOSProblem *p = w->p;
-    if (n_faces == 0) return PREFOS_OK;
+    const SpruceProblem *p = w->p;
+    if (n_faces == 0) return SPRUCE_OK;
     w->direct_face = malloc(((size_t) p->n_cones + 1) * sizeof(int64_t));
     w->affine_face = malloc(((size_t) p->n_affine + 1) * sizeof(int64_t));
-    if (!w->direct_face || !w->affine_face) return PREFOS_NO_MEMORY;
+    if (!w->direct_face || !w->affine_face) return SPRUCE_NO_MEMORY;
     for (int32_t k = 0; k < p->n_cones; ++k) w->direct_face[k] = -1;
     for (int32_t k = 0; k < p->n_affine; ++k) w->affine_face[k] = -1;
     int64_t slots = 0;
     for (int32_t f = 0; f < n_faces; ++f)
     {
-        const PreFOSFace *face = &faces[f];
+        const SpruceFace *face = &faces[f];
         int64_t *offset = face->affine ? w->affine_face : w->direct_face;
         if (offset[face->cone] >= 0) continue;
         offset[face->cone] = slots;
         slots += face->affine ? p->affine[face->cone].dim : p->cones[face->cone].dim;
     }
     w->zero = calloc((size_t) slots + 1, 1);
-    if (!w->zero) return PREFOS_NO_MEMORY;
+    if (!w->zero) return SPRUCE_NO_MEMORY;
     for (int32_t f = 0; f < n_faces; ++f)
     {
-        const PreFOSFace *face = &faces[f];
+        const SpruceFace *face = &faces[f];
         const int64_t *offset = face->affine ? w->affine_face : w->direct_face;
         for (int32_t t = 0; t < face->n_zero; ++t)
             w->zero[offset[face->cone] + face->zero[t]] = 1;
     }
-    return PREFOS_OK;
+    return SPRUCE_OK;
 }
 
 /* ---- Entry
  * -------------------------------------------------------------------------- */
 
-static void evaluate(PfVerifyWork *w, PreFOSRecovery kind, const PreFOSPointView *pt,
-                     PreFOSResiduals *r)
+static void evaluate(PfVerifyWork *w, SpruceRecovery kind, const SprucePointView *pt,
+                     SpruceResiduals *r)
 {
     memset(r, 0, sizeof(*r));
     switch (kind)
     {
-        case PREFOS_PRIMAL:
+        case SPRUCE_PRIMAL:
             evaluate_primal(w, pt->x, r);
             break;
-        case PREFOS_PRIMAL_DUAL:
+        case SPRUCE_PRIMAL_DUAL:
             evaluate_primal_dual(w, pt, r);
             break;
-        case PREFOS_FARKAS:
+        case SPRUCE_FARKAS:
             evaluate_farkas(w, pt, r);
             break;
-        case PREFOS_RAY:
+        case SPRUCE_RAY:
             evaluate_ray(w, pt->x, r);
             break;
     }
@@ -667,35 +667,35 @@ static void evaluate(PfVerifyWork *w, PreFOSRecovery kind, const PreFOSPointView
     r->certificate_value = fail_safe(r->certificate_value);
 }
 
-PREFOS_API PreFOSStatus prefos_evaluate_faces(
-    const PreFOSProblem *problem, PreFOSRecovery kind, const PreFOSPointView *point,
-    int32_t n_faces, const PreFOSFace *faces, PreFOSResiduals *residuals)
+SPRUCE_API SpruceStatus spruce_evaluate_faces(
+    const SpruceProblem *problem, SpruceRecovery kind, const SprucePointView *point,
+    int32_t n_faces, const SpruceFace *faces, SpruceResiduals *residuals)
 {
-    if (!residuals) return PREFOS_INVALID;
+    if (!residuals) return SPRUCE_INVALID;
     fail(residuals);
-    if (!problem || !point || problem->n < 0) return PREFOS_INVALID;
+    if (!problem || !point || problem->n < 0) return SPRUCE_INVALID;
     int32_t *mark = malloc(((size_t) problem->n + 1) * sizeof(int32_t));
-    if (!mark) return PREFOS_NO_MEMORY;
+    if (!mark) return SPRUCE_NO_MEMORY;
     const bool valid = pf_verify_check_problem(problem, mark) &&
                        pf_verify_check_point(problem, kind, point) &&
                        faces_valid(problem, n_faces, faces);
     free(mark);
-    if (!valid) return PREFOS_INVALID;
+    if (!valid) return SPRUCE_INVALID;
     /* A point with a NaN or an infinite entry is not a point of the problem: its
      * measures stay at their failure values. */
-    if (!pf_verify_point_finite(problem, kind, point)) return PREFOS_OK;
+    if (!pf_verify_point_finite(problem, kind, point)) return SPRUCE_OK;
     PfVerifyWork w;
-    PreFOSStatus status = work_create(&w, problem);
-    if (status == PREFOS_OK) status = faces_create(&w, n_faces, faces);
-    if (status == PREFOS_OK) evaluate(&w, kind, point, residuals);
+    SpruceStatus status = work_create(&w, problem);
+    if (status == SPRUCE_OK) status = faces_create(&w, n_faces, faces);
+    if (status == SPRUCE_OK) evaluate(&w, kind, point, residuals);
     work_destroy(&w);
     return status;
 }
 
-PREFOS_API PreFOSStatus prefos_evaluate(const PreFOSProblem *problem,
-                                        PreFOSRecovery kind,
-                                        const PreFOSPointView *point,
-                                        PreFOSResiduals *residuals)
+SPRUCE_API SpruceStatus spruce_evaluate(const SpruceProblem *problem,
+                                        SpruceRecovery kind,
+                                        const SprucePointView *point,
+                                        SpruceResiduals *residuals)
 {
-    return prefos_evaluate_faces(problem, kind, point, 0, NULL, residuals);
+    return spruce_evaluate_faces(problem, kind, point, 0, NULL, residuals);
 }

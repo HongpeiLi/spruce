@@ -46,10 +46,10 @@ static const PfOptionInfo *find(const char *key)
     return NULL;
 }
 
-void pf_options_preset(PfOptions *options, PreFOSPreset preset)
+void pf_options_preset(PfOptions *options, SprucePreset preset)
 {
     for (int k = 0; k < OPTION_COUNT; ++k)
-        *slot(options, &option_table[k]) = preset == PREFOS_PRESET_FIRST_ORDER
+        *slot(options, &option_table[k]) = preset == SPRUCE_PRESET_FIRST_ORDER
                                                ? option_table[k].first_order
                                                : option_table[k].ipm;
 }
@@ -62,36 +62,36 @@ PfNumerics pf_options_numerics(const PfOptions *options)
     return nm;
 }
 
-PreFOSOptions *prefos_options_create(PreFOSPreset preset)
+SpruceOptions *spruce_options_create(SprucePreset preset)
 {
-    if (preset != PREFOS_PRESET_IPM && preset != PREFOS_PRESET_FIRST_ORDER)
+    if (preset != SPRUCE_PRESET_IPM && preset != SPRUCE_PRESET_FIRST_ORDER)
         return NULL;
-    PreFOSOptions *options = malloc(sizeof(PreFOSOptions));
+    SpruceOptions *options = malloc(sizeof(SpruceOptions));
     if (options) pf_options_preset(&options->values, preset);
     return options;
 }
 
-PreFOSStatus prefos_options_set(PreFOSOptions *options, const char *key,
+SpruceStatus spruce_options_set(SpruceOptions *options, const char *key,
                                 double value)
 {
     const PfOptionInfo *info = find(key);
     if (!options || !info || isnan(value) || value < info->minimum ||
         value > info->maximum)
-        return PREFOS_INVALID;
+        return SPRUCE_INVALID;
     *slot(&options->values, info) = value;
-    return PREFOS_OK;
+    return SPRUCE_OK;
 }
 
-PreFOSStatus prefos_options_get(const PreFOSOptions *options, const char *key,
+SpruceStatus spruce_options_get(const SpruceOptions *options, const char *key,
                                 double *value)
 {
     const PfOptionInfo *info = find(key);
-    if (!options || !info || !value) return PREFOS_INVALID;
+    if (!options || !info || !value) return SPRUCE_INVALID;
     *value = read_slot(&options->values, info);
-    return PREFOS_OK;
+    return SPRUCE_OK;
 }
 
-void prefos_options_free(PreFOSOptions *options)
+void spruce_options_free(SpruceOptions *options)
 {
     free(options);
 }

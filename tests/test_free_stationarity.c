@@ -12,7 +12,7 @@
 #include "support.h"
 #include "test.h"
 
-#include <PreFOS/PreFOS.h>
+#include <spruce/spruce.h>
 
 #include <stdlib.h>
 
@@ -39,19 +39,19 @@ static const char *const RULES[] = {"rule_fixed_columns",
                                     "relax_bounds"};
 
 /* A presolver of `problem` with every rule off, or all but fixed columns. */
-static PreFOSPresolver *bare(const PreFOSProblem *problem, int fixed_columns)
+static SprucePresolver *bare(const SpruceProblem *problem, int fixed_columns)
 {
-    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
-    PreFOSPresolver *p = NULL;
+    SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
+    SprucePresolver *p = NULL;
     if (!o) return NULL;
     for (size_t k = 0; k < sizeof(RULES) / sizeof(RULES[0]); ++k)
-        prefos_options_set(o, RULES[k], 0.0);
-    if (fixed_columns) prefos_options_set(o, "rule_fixed_columns", 1.0);
-    if (prefos_create(problem, o, &p) != PREFOS_OK) p = NULL;
-    prefos_options_free(o);
-    if (p && prefos_presolve(p) != PREFOS_OK)
+        spruce_options_set(o, RULES[k], 0.0);
+    if (fixed_columns) spruce_options_set(o, "rule_fixed_columns", 1.0);
+    if (spruce_create(problem, o, &p) != SPRUCE_OK) p = NULL;
+    spruce_options_free(o);
+    if (p && spruce_presolve(p) != SPRUCE_OK)
     {
-        prefos_free(p);
+        spruce_free(p);
         p = NULL;
     }
     return p;
@@ -60,21 +60,21 @@ static PreFOSPresolver *bare(const PreFOSProblem *problem, int fixed_columns)
 typedef struct
 {
     double x[T_MAX], y[T_MAX], z[T_MAX];
-    PreFOSFreeReport report;
-    PreFOSStatus status;
+    SpruceFreeReport report;
+    SpruceStatus status;
 } Recovered;
 
-static Recovered recover(const PreFOSPresolver *p, PreFOSRecovery kind, int on,
+static Recovered recover(const SprucePresolver *p, SpruceRecovery kind, int on,
                          double tolerance, const double *x, const double *y,
                          const double *z)
 {
     Recovered r;
     memset(&r, 0xAB, sizeof(r)); /* every output entry must be written */
-    PreFOSRequest request = {kind, 0, tolerance, on, &r.report};
-    const PreFOSPointView in = {x, y, z, NULL};
-    PreFOSPoint out = {kind == PREFOS_FARKAS ? NULL : r.x, r.y, r.z, NULL};
-    if (kind == PREFOS_FARKAS) memset(r.x, 0, sizeof(r.x));
-    r.status = prefos_recover(p, &request, &in, &out);
+    SpruceRequest request = {kind, 0, tolerance, on, &r.report};
+    const SprucePointView in = {x, y, z, NULL};
+    SprucePoint out = {kind == SPRUCE_FARKAS ? NULL : r.x, r.y, r.z, NULL};
+    if (kind == SPRUCE_FARKAS) memset(r.x, 0, sizeof(r.x));
+    r.status = spruce_recover(p, &request, &in, &out);
     return r;
 }
 
@@ -115,12 +115,12 @@ static int lp_exact(void)
 {
     TestProblem t;
     lp(&t, 0);
-    PreFOSPresolver *p = bare(&t.p, 0);
-    CHECK(p && prefos_reduced(p)->n == 4 && prefos_reduced(p)->A.rows == 3);
-    const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 10.0, LP_X, LP_Y, LP_Z);
-    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
-    const Recovered plain = recover(p, PREFOS_PRIMAL_DUAL, 0, 0.1, LP_X, LP_Y, LP_Z);
-    CHECK(off.status == PREFOS_OK && on.status == PREFOS_OK);
+    SprucePresolver *p = bare(&t.p, 0);
+    CHECK(p && spruce_reduced(p)->n == 4 && spruce_reduced(p)->A.rows == 3);
+    const Recovered off = recover(p, SPRUCE_PRIMAL_DUAL, 0, 10.0, LP_X, LP_Y, LP_Z);
+    const Recovered on = recover(p, SPRUCE_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    const Recovered plain = recover(p, SPRUCE_PRIMAL_DUAL, 0, 0.1, LP_X, LP_Y, LP_Z);
+    CHECK(off.status == SPRUCE_OK && on.status == SPRUCE_OK);
     /* r_F stays in stationarity within the tolerance, and goes into z beyond it */
     CHECK(off.z[0] == 0.0 && off.z[1] == 0.0);
     CHECK(near(plain.z[0], -1.5, 1e-15) && near(plain.z[1], 2.5, 1e-15));
@@ -129,19 +129,19 @@ static int lp_exact(void)
     CHECK(fabs(on.z[0]) <= 1e-15 && fabs(on.z[1]) <= 1e-15);
     CHECK(near(on.z[2], -2.0, 1e-14) && near(on.z[3], -3.0, 1e-14));
     for (int j = 0; j < 4; ++j) CHECK(on.x[j] == LP_X[j]);
-    const PreFOSFreeReport *r = &on.report;
+    const SpruceFreeReport *r = &on.report;
     CHECK(r->columns == 2 && r->rows == 3 && r->applied && !r->refused);
     CHECK(r->iterations >= 1 && r->iterations <= 3);
     CHECK(near(r->residual, 2.5, 1e-15) && r->residual_after <= 1e-15);
     CHECK(near(r->step, 13.0 / 6.0, 1e-14) && near(r->move, 2.5, 1e-14));
     /* the request alone changes nothing without the flag */
     CHECK(off.report.applied == (int32_t) 0xABABABAB);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
 /* Two reports alike but for their time. */
-static bool same_report(const PreFOSFreeReport *a, const PreFOSFreeReport *b)
+static bool same_report(const SpruceFreeReport *a, const SpruceFreeReport *b)
 {
     return a->columns == b->columns && a->rows == b->rows &&
            a->iterations == b->iterations && a->applied == b->applied &&
@@ -157,31 +157,31 @@ static int lp_released(void)
 {
     TestProblem t;
     lp(&t, 0);
-    PreFOSPresolver *held = bare(&t.p, 0), *p = bare(&t.p, 0);
+    SprucePresolver *held = bare(&t.p, 0), *p = bare(&t.p, 0);
     CHECK(held && p);
     const Recovered reference =
-        recover(held, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
-    CHECK(reference.status == PREFOS_OK && reference.report.applied);
-    prefos_release_reduced(p);
-    CHECK(prefos_reduced(p) == NULL);
+        recover(held, SPRUCE_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(reference.status == SPRUCE_OK && reference.report.applied);
+    spruce_release_reduced(p);
+    CHECK(spruce_reduced(p) == NULL);
     const Recovered first =
-        recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+        recover(p, SPRUCE_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
     CHECK(same(&reference, &first, 4, 3));
     CHECK(same_report(&reference.report, &first.report));
-    prefos_release_reduced(p);
+    spruce_release_reduced(p);
     const Recovered again =
-        recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+        recover(p, SPRUCE_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
     CHECK(same(&reference, &again, 4, 3));
-    CHECK(prefos_presolve(p) == PREFOS_OK && prefos_reduced(p) != NULL);
+    CHECK(spruce_presolve(p) == SPRUCE_OK && spruce_reduced(p) != NULL);
     const Recovered presolved =
-        recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+        recover(p, SPRUCE_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
     CHECK(same(&reference, &presolved, 4, 3));
-    prefos_release_reduced(held);
+    spruce_release_reduced(held);
     const Recovered after =
-        recover(held, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+        recover(held, SPRUCE_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
     CHECK(same(&reference, &after, 4, 3));
-    prefos_free(held);
-    prefos_free(p);
+    spruce_free(held);
+    spruce_free(p);
     return 0;
 }
 
@@ -191,20 +191,20 @@ static int lp_refused_and_farkas(void)
 {
     TestProblem t;
     lp(&t, 0);
-    PreFOSPresolver *p = bare(&t.p, 0);
+    SprucePresolver *p = bare(&t.p, 0);
     CHECK(p);
-    const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 1.0, LP_X, LP_Y, LP_Z);
-    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 1.0, LP_X, LP_Y, LP_Z);
-    CHECK(on.status == PREFOS_OK && same(&off, &on, 4, 3));
+    const Recovered off = recover(p, SPRUCE_PRIMAL_DUAL, 0, 1.0, LP_X, LP_Y, LP_Z);
+    const Recovered on = recover(p, SPRUCE_PRIMAL_DUAL, 1, 1.0, LP_X, LP_Y, LP_Z);
+    CHECK(on.status == SPRUCE_OK && same(&off, &on, 4, 3));
     CHECK(on.report.refused && !on.report.applied &&
           near(on.report.move, 2.5, 1e-14));
     CHECK(near(on.report.residual, 2.5, 1e-15) && on.report.residual_after <= 1e-15);
-    const Recovered farkas_off = recover(p, PREFOS_FARKAS, 0, 1.0, NULL, LP_Y, LP_Z);
-    const Recovered farkas_on = recover(p, PREFOS_FARKAS, 1, 1.0, NULL, LP_Y, LP_Z);
-    CHECK(farkas_on.status == PREFOS_OK && same(&farkas_off, &farkas_on, 4, 3));
-    const PreFOSFreeReport zero = {0};
+    const Recovered farkas_off = recover(p, SPRUCE_FARKAS, 0, 1.0, NULL, LP_Y, LP_Z);
+    const Recovered farkas_on = recover(p, SPRUCE_FARKAS, 1, 1.0, NULL, LP_Y, LP_Z);
+    CHECK(farkas_on.status == SPRUCE_OK && same(&farkas_off, &farkas_on, 4, 3));
+    const SpruceFreeReport zero = {0};
     CHECK(memcmp(&farkas_on.report, &zero, sizeof(zero)) == 0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -214,14 +214,14 @@ static int no_free_columns(void)
 {
     TestProblem t;
     lp(&t, 1);
-    PreFOSPresolver *p = bare(&t.p, 0);
+    SprucePresolver *p = bare(&t.p, 0);
     CHECK(p);
-    const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 10.0, LP_X, LP_Y, LP_Z);
-    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
-    CHECK(on.status == PREFOS_OK && same(&off, &on, 4, 3));
-    const PreFOSFreeReport zero = {0};
+    const Recovered off = recover(p, SPRUCE_PRIMAL_DUAL, 0, 10.0, LP_X, LP_Y, LP_Z);
+    const Recovered on = recover(p, SPRUCE_PRIMAL_DUAL, 1, 10.0, LP_X, LP_Y, LP_Z);
+    CHECK(on.status == SPRUCE_OK && same(&off, &on, 4, 3));
+    const SpruceFreeReport zero = {0};
     CHECK(memcmp(&on.report, &zero, sizeof(zero)) == 0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -237,22 +237,22 @@ static int inequality_rows(void)
     const double rl[] = {1, 2}, ru[] = {INFINITY, 2};
     const double cl[] = {-INFINITY, 0}, cu[] = {INFINITY, INFINITY}, c[] = {1, 1};
     test_problem(&t, 2, 2, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = bare(&t.p, 0);
+    SprucePresolver *p = bare(&t.p, 0);
     CHECK(p);
     const double slack[] = {-0.5, 2}, y[] = {-0.5, 0.1}, z[] = {0, -0.6};
-    const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 0.1, slack, y, z);
-    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.1, slack, y, z);
-    CHECK(on.status == PREFOS_OK && same(&off, &on, 2, 2));
+    const Recovered off = recover(p, SPRUCE_PRIMAL_DUAL, 0, 0.1, slack, y, z);
+    const Recovered on = recover(p, SPRUCE_PRIMAL_DUAL, 1, 0.1, slack, y, z);
+    CHECK(on.status == SPRUCE_OK && same(&off, &on, 2, 2));
     CHECK(on.report.columns == 1 && on.report.rows == 0 && !on.report.applied);
     CHECK(on.report.residual == 0.5 && on.report.residual_after == 0.5);
     const double met[] = {-1, 2 + 1e-9};
-    const Recovered at = recover(p, PREFOS_PRIMAL_DUAL, 1, 1e-8, met, y, z);
-    CHECK(at.status == PREFOS_OK && at.report.rows == 1 && at.report.refused);
-    const Recovered moved = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.5, met, y, z);
-    CHECK(moved.status == PREFOS_OK && moved.report.applied);
+    const Recovered at = recover(p, SPRUCE_PRIMAL_DUAL, 1, 1e-8, met, y, z);
+    CHECK(at.status == SPRUCE_OK && at.report.rows == 1 && at.report.refused);
+    const Recovered moved = recover(p, SPRUCE_PRIMAL_DUAL, 1, 0.5, met, y, z);
+    CHECK(moved.status == SPRUCE_OK && moved.report.applied);
     CHECK(moved.y[0] == -1.0 && moved.report.move == 0.5);
     CHECK(moved.report.residual_after == 0.0 && moved.z[0] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -268,11 +268,11 @@ static int rank_deficient(void)
                  cu[] = {INFINITY, INFINITY, INFINITY};
     const double c[] = {1, 3, 0};
     test_problem(&t, 2, 3, A, b, b, cl, cu, c);
-    PreFOSPresolver *p = bare(&t.p, 0);
-    CHECK(p && prefos_reduced(p)->n == 3);
+    SprucePresolver *p = bare(&t.p, 0);
+    CHECK(p && spruce_reduced(p)->n == 3);
     const double x[] = {0.1, 0.2, 0.7}, y[] = {0, 0}, z[] = {0, 0, 0};
-    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 1.0, x, y, z);
-    CHECK(on.status == PREFOS_OK && on.report.applied);
+    const Recovered on = recover(p, SPRUCE_PRIMAL_DUAL, 1, 1.0, x, y, z);
+    CHECK(on.status == SPRUCE_OK && on.report.applied);
     CHECK(near(on.y[0], -0.4, 1e-14) && near(on.y[1], -0.8, 1e-14));
     /* what A_F cannot reach, (-1, 1), is within the tolerance at its scale (3 and
      * 5): it stays in stationarity, z_F as the correction set it */
@@ -280,7 +280,7 @@ static int rank_deficient(void)
     CHECK(on.report.residual == 3.0 && near(on.report.residual_after, 1.0, 1e-14));
     CHECK(near(on.report.move, 0.4, 1e-14)); /* z_2 moves by -(dy0 - dy1) */
     CHECK(on.report.iterations <= 2);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -303,15 +303,15 @@ static int qp_exact(void)
     test_quadratic(&t, Q);
     const double R[] = {1, 0, 0, 1, 1, 0, 1, 1, 0, 0}, D[] = {-1.5, 0.8};
     test_factor(&t, 2, R, D);
-    PreFOSPresolver *p = bare(&t.p, 1);
-    CHECK(p && prefos_reduced(p)->n == 4 && prefos_reduced(p)->R.rows == 2);
-    CHECK(prefos_reduced(p)->c[0] == 1.0 - 3.0); /* c + R'D h_R, h_R = (2, 0) */
+    SprucePresolver *p = bare(&t.p, 1);
+    CHECK(p && spruce_reduced(p)->n == 4 && spruce_reduced(p)->R.rows == 2);
+    CHECK(spruce_reduced(p)->c[0] == 1.0 - 3.0); /* c + R'D h_R, h_R = (2, 0) */
     const double x[] = {0.3, 0.9, 0.2, 0.4}, y[] = {0.7, -1.1, 0.25};
     const double z[] = {0, 0, -0.3, -0.1};
-    const Recovered off = recover(p, PREFOS_PRIMAL_DUAL, 0, 0.5, x, y, z);
-    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.5, x, y, z);
-    const Recovered plain = recover(p, PREFOS_PRIMAL_DUAL, 0, 1e-9, x, y, z);
-    CHECK(off.status == PREFOS_OK && on.status == PREFOS_OK && on.report.applied);
+    const Recovered off = recover(p, SPRUCE_PRIMAL_DUAL, 0, 0.5, x, y, z);
+    const Recovered on = recover(p, SPRUCE_PRIMAL_DUAL, 1, 0.5, x, y, z);
+    const Recovered plain = recover(p, SPRUCE_PRIMAL_DUAL, 0, 1e-9, x, y, z);
+    CHECK(off.status == SPRUCE_OK && on.status == SPRUCE_OK && on.report.applied);
     CHECK(on.report.columns == 2 && on.report.rows == 2);
     CHECK(fabs(plain.z[0]) > 0.1 || fabs(plain.z[1]) > 0.1); /* r_F, beyond 1e-9 */
     CHECK(fabs(on.z[0]) <= 1e-14 && fabs(on.z[1]) <= 1e-14);
@@ -319,10 +319,10 @@ static int qp_exact(void)
     CHECK(on.y[2] == off.y[2]); /* x leaves the inequality row slack: y stays */
     for (int j = 0; j < 5; ++j) CHECK(on.x[j] == off.x[j]);
     /* released before recovering: the kept system holds Q's and R's parts */
-    prefos_release_reduced(p);
-    const Recovered released = recover(p, PREFOS_PRIMAL_DUAL, 1, 0.5, x, y, z);
+    spruce_release_reduced(p);
+    const Recovered released = recover(p, SPRUCE_PRIMAL_DUAL, 1, 0.5, x, y, z);
     CHECK(same(&on, &released, 5, 3) && same_report(&on.report, &released.report));
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -339,19 +339,19 @@ static int cone_move(void)
     const double c[] = {1, 0, 0, 0};
     test_problem(&t, 2, 4, A, b, b, cl, cu, c);
     const int32_t members[] = {1, 2, 3};
-    const PreFOSCone soc = {PREFOS_SOC, 3, 0, 0.0, members};
+    const SpruceCone soc = {SPRUCE_SOC, 3, 0, 0.0, members};
     t.p.n_cones = 1;
     t.p.cones = &soc;
-    PreFOSPresolver *p = bare(&t.p, 0);
-    CHECK(p && prefos_reduced(p)->n == 4 && prefos_reduced(p)->n_cones == 1);
+    SprucePresolver *p = bare(&t.p, 0);
+    CHECK(p && spruce_reduced(p)->n == 4 && spruce_reduced(p)->n_cones == 1);
     const double x[] = {0.5, 0.5, -0.5, 0.1}, y[] = {2, -0.5}, z[] = {0, -2, 0.5, 0};
-    const Recovered on = recover(p, PREFOS_PRIMAL_DUAL, 1, 1.0, x, y, z);
-    CHECK(on.status == PREFOS_OK && on.report.applied);
+    const Recovered on = recover(p, SPRUCE_PRIMAL_DUAL, 1, 1.0, x, y, z);
+    CHECK(on.status == SPRUCE_OK && on.report.applied);
     CHECK(near(on.report.move, 1.25 * sqrt(2.0) / 2.0, 1e-14));
     CHECK(near(on.y[0], 0.75, 1e-14) && near(on.y[1], -1.75, 1e-14));
     CHECK(fabs(on.z[0]) <= 1e-15 && near(on.z[1], -0.75, 1e-14));
     CHECK(near(on.z[2], 1.75, 1e-14) && on.z[3] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -366,21 +366,21 @@ static int residual_placement(void)
 {
     TestProblem t;
     lp(&t, 1);
-    PreFOSPresolver *p = bare(&t.p, 0);
+    SprucePresolver *p = bare(&t.p, 0);
     CHECK(p);
     const double y[] = {-1.2 + 1e-9, 1.8 + 1e-4, 0.2}, z[] = {0, 0, -2, -3};
-    const Recovered kept = recover(p, PREFOS_PRIMAL_DUAL, 0, 1e-7, LP_X, y, z);
-    const Recovered derived = recover(p, PREFOS_PRIMAL_DUAL, 0, 0.0, LP_X, y, z);
-    CHECK(kept.status == PREFOS_OK && derived.status == PREFOS_OK);
+    const Recovered kept = recover(p, SPRUCE_PRIMAL_DUAL, 0, 1e-7, LP_X, y, z);
+    const Recovered derived = recover(p, SPRUCE_PRIMAL_DUAL, 0, 0.0, LP_X, y, z);
+    CHECK(kept.status == SPRUCE_OK && derived.status == SPRUCE_OK);
     CHECK(kept.z[0] == 0.0 && near(kept.z[1], -1e-4, 1e-9));
     CHECK(near(derived.z[0], -1e-9, 1e-6) && derived.z[1] == kept.z[1]);
     CHECK(kept.z[2] == -2.0 && near(kept.z[3], -3.0 - 1e-4, 1e-9)); /* x2 as x0 */
     for (int i = 0; i < 3; ++i) CHECK(kept.y[i] == y[i] && derived.y[i] == y[i]);
-    const Recovered farkas = recover(p, PREFOS_FARKAS, 0, 1e-7, NULL, y, z);
-    const Recovered farkas0 = recover(p, PREFOS_FARKAS, 0, 0.0, NULL, y, z);
-    CHECK(farkas.status == PREFOS_OK && same(&farkas, &farkas0, 4, 3));
+    const Recovered farkas = recover(p, SPRUCE_FARKAS, 0, 1e-7, NULL, y, z);
+    const Recovered farkas0 = recover(p, SPRUCE_FARKAS, 0, 0.0, NULL, y, z);
+    CHECK(farkas.status == SPRUCE_OK && same(&farkas, &farkas0, 4, 3));
     CHECK(near(farkas.z[0], 1.0, 1e-8)); /* -(y0 + y2) */
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 

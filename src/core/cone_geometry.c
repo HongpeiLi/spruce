@@ -461,7 +461,7 @@ PF_HD static PfDual psd_dual(const PfConeShape *cone, PfSlice s, double sign,
 PF_HD PfGeometrySize pf_geometry_slice_work(const PfConeShape *cone, int32_t n)
 {
     PfGeometrySize size = {0, 0};
-    if (cone->type != PREFOS_PSD) return size;
+    if (cone->type != SPRUCE_PSD) return size;
     const int64_t k = n < cone->order ? n : cone->order;
     size.ints = 6 * (int64_t) n + 4;
     size.doubles = k * k + k;
@@ -475,17 +475,17 @@ PF_HD PfDual pf_geometry_dual(const PfConeShape *cone, PfSlice s, double sign,
     int32_t n_index;
     switch (cone->type)
     {
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
             return nonnegative_dual(cone, s, sign);
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
             return soc_dual(s, sign);
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
             return rsoc_dual(s, sign);
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             return psd_dual(cone, s, sign, work, NULL, &n_index);
-        case PREFOS_EXP:
+        case SPRUCE_EXP:
             return read3(s, sign, v) ? exp_dual3(v) : PF_DUAL_UNCERTIFIED;
-        case PREFOS_POW:
+        case SPRUCE_POW:
             return read3(s, sign, v) ? pow_test3(v, cone->alpha, true)
                                      : PF_DUAL_UNCERTIFIED;
     }
@@ -529,7 +529,7 @@ PF_HD PfFace pf_geometry_face(const PfConeShape *cone, PfSlice s, double sign,
 {
     PfFace face = {PF_FACE_NONE, 0};
     int32_t n_index = 0;
-    const PfDual d = cone->type == PREFOS_PSD
+    const PfDual d = cone->type == SPRUCE_PSD
                          ? psd_dual(cone, s, sign, work, index, &n_index)
                          : pf_geometry_dual(cone, s, sign, work);
     if (d == PF_DUAL_UNCERTIFIED) return face;
@@ -542,26 +542,26 @@ PF_HD PfFace pf_geometry_face(const PfConeShape *cone, PfSlice s, double sign,
     /* A boundary member is decided by signs: its nonzero coordinates name the
      * face. */
     double v[3] = {0.0, 0.0, 0.0};
-    if (cone->type != PREFOS_PSD)
+    if (cone->type != SPRUCE_PSD)
         for (int32_t k = 0; k < s.n; ++k)
             if (slot_at(s, k) < 3) v[slot_at(s, k)] = sign * s.val[k];
     switch (cone->type)
     {
-        case PREFOS_RSOC: /* the tail is zero */
+        case SPRUCE_RSOC: /* the tail is zero */
             if (v[0] > 0.0 && v[1] == 0.0) face.kind = PF_FACE_RSOC_U;
             if (v[1] > 0.0 && v[0] == 0.0) face.kind = PF_FACE_RSOC_V;
             break;
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             if (n_index > 0) face.kind = PF_FACE_PSD;
             face.n_index = n_index;
             break;
-        case PREFOS_EXP: /* (0, a, c), a, c >= 0 */
+        case SPRUCE_EXP: /* (0, a, c), a, c >= 0 */
             if (v[2] > 0.0)
                 face.kind = PF_FACE_EXP_YZ;
             else if (v[1] > 0.0)
                 face.kind = PF_FACE_EXP_Y;
             break;
-        case PREFOS_POW: /* z = 0 and x or y zero */
+        case SPRUCE_POW: /* z = 0 and x or y zero */
             if (v[0] > 0.0) face.kind = PF_FACE_POW_X;
             if (v[1] > 0.0) face.kind = PF_FACE_POW_Y;
             break;
@@ -622,7 +622,7 @@ PF_HD PfRole pf_geometry_role(const PfConeShape *cone, const PfFace *face,
 
 PF_HD int32_t pf_geometry_reduced_order(const PfConeShape *cone, const PfFace *face)
 {
-    if (cone->type != PREFOS_PSD) return 0;
+    if (cone->type != SPRUCE_PSD) return 0;
     if (face->kind == PF_FACE_NONE) return cone->order;
     if (face->kind != PF_FACE_PSD) return 0;
     const int32_t left = cone->order - face->n_index;
@@ -702,7 +702,7 @@ PF_HD static double smat_entry(const double *svec, int32_t i, int32_t j)
 PF_HD PfGeometrySize pf_geometry_repair_work(const PfConeShape *cone)
 {
     PfGeometrySize size = {0, (int64_t) cone->dim + 8};
-    if (cone->type == PREFOS_PSD)
+    if (cone->type == SPRUCE_PSD)
     {
         const int64_t m = cone->order;
         size.ints = 6 * (int64_t) cone->dim + 4 + m;
@@ -895,7 +895,7 @@ PF_HD static double quadric_estimate(const PfConeShape *cone, PfSlice s, double 
     for (int32_t k = 0; k < s.n; ++k) big = fmax(big, fabs(s.val[k]));
     if (!(big > 0.0) || !(scale > 0.0)) return 0.0;
     const int es = exponent_of(scale), eg = exponent_of(big);
-    const int32_t head = cone->type == PREFOS_SOC ? 1 : 2;
+    const int32_t head = cone->type == SPRUCE_SOC ? 1 : 2;
     double g[2] = {0.0, 0.0}, cross = 0.0, gg = 0.0, ss = 0.0;
     for (int32_t k = 0; k < s.n; ++k)
     {
@@ -939,18 +939,18 @@ PF_HD static bool collapse_repair(const PfConeShape *cone, PfSlice s, double sig
     double estimate = 0.0;
     switch (cone->type)
     {
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
             for (int32_t k = 0; k < s.n; ++k)
             {
                 const double v = sign * s.val[k], t = S[slot_at(s, k)];
                 if (v > 0.0 && t < 0.0) estimate = fmax(estimate, -t / v);
             }
             break;
-        case PREFOS_SOC:
-        case PREFOS_RSOC:
+        case SPRUCE_SOC:
+        case SPRUCE_RSOC:
             estimate = quadric_estimate(cone, s, sign, S, scale);
             break;
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             if (!psd_lambda(cone, NULL, 0, s, sign, S, 0.0, &estimate, w))
                 estimate = 0.0;
             break;
@@ -1443,27 +1443,27 @@ PF_HD static bool envelope_certificate(const PfConeShape *cone, const double *lo
     int32_t i, j;
     switch (cone->type)
     {
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
             if (upper) return false;
             put(d, slot, 1.0);
             return true;
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
             return slot == 0 ? !upper && soc_t_step(cone, lo, hi, slack, d)
                              : soc_x_step(cone, lo, hi, slot, upper, slack, d);
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
             return slot < 2 ? !upper && rsoc_axis_step(cone, lo, hi, slot, slack, d)
                             : rsoc_x_step(cone, lo, hi, slot, upper, slack, d);
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             pf_geometry_psd_pair(slot, &i, &j);
             return i == j ? !upper && psd_diag_step(cone, lo, hi, i, slack, d)
                           : psd_off_step(hi, slot, i, j, upper, slack, d);
-        case PREFOS_EXP:
+        case SPRUCE_EXP:
             if (slot == 0) return upper && exp_x_step(lo, hi, slack, d);
             if (upper) return false;
             if (slot == 2) return exp_z_step(lo, hi, slack, d);
             put(d, 1, 1.0); /* y >= 0 */
             return true;
-        case PREFOS_POW:
+        case SPRUCE_POW:
             if (slot == 2) return pow_z_step(cone, hi, upper, slack, d);
             return !upper && pow_axis_step(cone, lo, hi, slot, slack, d);
     }
@@ -1498,7 +1498,7 @@ PF_HD bool pf_geometry_envelope(const PfConeShape *cone, const double *lo,
 PF_HD PfGeometrySize pf_geometry_direction_work(const PfConeShape *cone)
 {
     PfGeometrySize size = {0, 0};
-    if (cone->type == PREFOS_PSD)
+    if (cone->type == SPRUCE_PSD)
     {
         const int64_t m = cone->order;
         size.ints = 6 * (int64_t) cone->dim + 4;
@@ -1706,7 +1706,7 @@ PF_HD bool pf_geometry_direction(const PfConeShape *cone, const double *c, doubl
     }
     switch (cone->type)
     {
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
             for (int32_t k = 0; k < n && !built; ++k)
                 if (c[k] < 0.0)
                 {
@@ -1714,19 +1714,19 @@ PF_HD bool pf_geometry_direction(const PfConeShape *cone, const double *c, doubl
                     built = true;
                 }
             break;
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
             built = soc_direction(cone, c, x);
             break;
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
             built = rsoc_direction(cone, c, x);
             break;
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             built = psd_direction(cone, c, x, work);
             break;
-        case PREFOS_EXP:
+        case SPRUCE_EXP:
             built = exp_direction(c, x);
             break;
-        case PREFOS_POW:
+        case SPRUCE_POW:
             built = pow_direction(cone->alpha, c, x);
             break;
     }
@@ -1734,9 +1734,9 @@ PF_HD bool pf_geometry_direction(const PfConeShape *cone, const double *c, doubl
     {
         const PfSlice dense = {n, NULL, x};
         PfDual member; /* K is self-dual but for EXP and POW */
-        if (cone->type == PREFOS_EXP)
+        if (cone->type == SPRUCE_EXP)
             member = exp_primal3(x);
-        else if (cone->type == PREFOS_POW)
+        else if (cone->type == SPRUCE_POW)
             member = pow_test3(x, cone->alpha, false);
         else
             member = pf_geometry_dual(cone, dense, 1.0, work);

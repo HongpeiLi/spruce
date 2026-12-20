@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* PreFOS 2: a presolver for linear, quadratic and conic optimization problems.
+/* Spruce: a presolver for linear, quadratic and conic optimization problems.
  *
  *   minimize    ½ x'Qx + ½ (Rx)'D(Rx) + c'x + c0
  *   subject to  row_lower <= Ax <= row_upper
@@ -17,51 +17,51 @@
  * upper side; the same holds for z_j and the bounds of column j; and -z restricted
  * to a direct cone lies in its dual cone. See docs/design.md. */
 
-#ifndef PREFOS_H
-#define PREFOS_H
+#ifndef SPRUCE_H
+#define SPRUCE_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#if defined(_WIN32) && defined(PREFOS_SHARED)
-#if defined(PREFOS_BUILDING)
-#define PREFOS_API __declspec(dllexport)
+#if defined(_WIN32) && defined(SPRUCE_SHARED)
+#if defined(SPRUCE_BUILDING)
+#define SPRUCE_API __declspec(dllexport)
 #else
-#define PREFOS_API __declspec(dllimport)
+#define SPRUCE_API __declspec(dllimport)
 #endif
 #elif defined(__GNUC__) || defined(__clang__)
-#define PREFOS_API __attribute__((visibility("default")))
+#define SPRUCE_API __attribute__((visibility("default")))
 #else
-#define PREFOS_API
+#define SPRUCE_API
 #endif
 
-#define PREFOS_VERSION_MAJOR 2
-#define PREFOS_VERSION_MINOR 0
-#define PREFOS_VERSION_PATCH 0
-#define PREFOS_VERSION                                                              \
-    (10000 * PREFOS_VERSION_MAJOR + 100 * PREFOS_VERSION_MINOR +                    \
-     PREFOS_VERSION_PATCH)
+#define SPRUCE_VERSION_MAJOR 2
+#define SPRUCE_VERSION_MINOR 0
+#define SPRUCE_VERSION_PATCH 0
+#define SPRUCE_VERSION                                                              \
+    (10000 * SPRUCE_VERSION_MAJOR + 100 * SPRUCE_VERSION_MINOR +                    \
+     SPRUCE_VERSION_PATCH)
 
 #ifdef __cplusplus
 extern "C"
 {
 #endif
 
-    /* PREFOS_VERSION of the library; compare with the header's to catch a mismatch.
+    /* SPRUCE_VERSION of the library; compare with the header's to catch a mismatch.
      */
-    PREFOS_API int prefos_version(void);
+    SPRUCE_API int spruce_version(void);
 
     typedef enum
     {
-        PREFOS_OK = 0,
-        PREFOS_INFEASIBLE,              /* presolve proved the problem infeasible */
-        PREFOS_UNBOUNDED_OR_INFEASIBLE, /* presolve found an improving ray */
-        PREFOS_INVALID,                 /* invalid argument or model */
-        PREFOS_NO_MEMORY,
-        PREFOS_UNAVAILABLE, /* the reductions do not support the requested recovery
+        SPRUCE_OK = 0,
+        SPRUCE_INFEASIBLE,              /* presolve proved the problem infeasible */
+        SPRUCE_UNBOUNDED_OR_INFEASIBLE, /* presolve found an improving ray */
+        SPRUCE_INVALID,                 /* invalid argument or model */
+        SPRUCE_NO_MEMORY,
+        SPRUCE_UNAVAILABLE, /* the reductions do not support the requested recovery
                              */
-        PREFOS_NUMERICAL    /* recovery could not meet the requested tolerance */
-    } PreFOSStatus;
+        SPRUCE_NUMERICAL    /* recovery could not meet the requested tolerance */
+    } SpruceStatus;
 
     /* ---- Problem data
      * ------------------------------------------------------------------ */
@@ -77,29 +77,29 @@ extern "C"
         const int64_t *row_start; /* rows + 1 */
         const int32_t *col;
         const double *val;
-    } PreFOSSparse;
+    } SpruceSparse;
 
     typedef enum
     {
-        PREFOS_NONNEGATIVE = 0, /* x >= 0 */
-        PREFOS_SOC,             /* (t, x):    ||x|| <= t */
-        PREFOS_RSOC,            /* (u, v, x): ||x||^2 <= 2uv, u >= 0, v >= 0 */
-        PREFOS_PSD, /* svec(X), X positive semidefinite (row-major lower triangle,
+        SPRUCE_NONNEGATIVE = 0, /* x >= 0 */
+        SPRUCE_SOC,             /* (t, x):    ||x|| <= t */
+        SPRUCE_RSOC,            /* (u, v, x): ||x||^2 <= 2uv, u >= 0, v >= 0 */
+        SPRUCE_PSD, /* svec(X), X positive semidefinite (row-major lower triangle,
                        off-diagonal entries scaled by sqrt(2)) */
-        PREFOS_EXP, /* (x, y, z): y exp(x / y) <= z, y > 0, or x <= 0, y = 0, z >= 0
+        SPRUCE_EXP, /* (x, y, z): y exp(x / y) <= z, y > 0, or x <= 0, y = 0, z >= 0
                      */
-        PREFOS_POW  /* (x, y, z): x^alpha y^(1 - alpha) >= |z|, x >= 0, y >= 0 */
-    } PreFOSConeType;
+        SPRUCE_POW  /* (x, y, z): x^alpha y^(1 - alpha) >= |z|, x >= 0, y >= 0 */
+    } SpruceConeType;
 
     typedef struct
     {
-        PreFOSConeType type;
+        SpruceConeType type;
         int32_t dim;
         int32_t order; /* PSD: matrix order, with dim = order (order + 1) / 2 */
         double alpha;  /* POW: exponent in (0, 1) */
         const int32_t
             *index; /* direct cones: member columns in cone order; affine: NULL */
-    } PreFOSCone;
+    } SpruceCone;
 
     /* Bounds are given for every column; members of a direct cone other than the
      * nonnegative orthant must have bounds (-inf, inf). A nonnegative cone is
@@ -109,95 +109,95 @@ extern "C"
     typedef struct
     {
         int32_t n;
-        PreFOSSparse A;
+        SpruceSparse A;
         const double *row_lower, *row_upper; /* +-INFINITY for absent sides */
         const double *col_lower, *col_upper;
         const double *c;
         double c0;
-        PreFOSSparse Q;  /* n x n, symmetric, given by its upper triangle */
-        PreFOSSparse R;  /* k x n */
+        SpruceSparse Q;  /* n x n, symmetric, given by its upper triangle */
+        SpruceSparse R;  /* k x n */
         const double *D; /* k finite weights of either sign */
         int32_t n_cones;
-        const PreFOSCone *cones;
-        PreFOSSparse G; /* rows grouped by affine cone, in the order of `affine` */
+        const SpruceCone *cones;
+        SpruceSparse G; /* rows grouped by affine cone, in the order of `affine` */
         const double *h;
         int32_t n_affine;
-        const PreFOSCone *affine;
-    } PreFOSProblem;
+        const SpruceCone *affine;
+    } SpruceProblem;
 
     /* ---- Options
      * ------------------------------------------------------------------------ */
 
     typedef enum
     {
-        PREFOS_PRESET_IPM = 0,    /* interior-point solvers */
-        PREFOS_PRESET_FIRST_ORDER /* first-order solvers */
-    } PreFOSPreset;
+        SPRUCE_PRESET_IPM = 0,    /* interior-point solvers */
+        SPRUCE_PRESET_FIRST_ORDER /* first-order solvers */
+    } SprucePreset;
 
-    typedef struct PreFOSOptions PreFOSOptions;
+    typedef struct SpruceOptions SpruceOptions;
 
-    PREFOS_API PreFOSOptions *prefos_options_create(PreFOSPreset preset);
-    PREFOS_API PreFOSStatus prefos_options_set(PreFOSOptions *options,
+    SPRUCE_API SpruceOptions *spruce_options_create(SprucePreset preset);
+    SPRUCE_API SpruceStatus spruce_options_set(SpruceOptions *options,
                                                const char *key, double value);
-    PREFOS_API PreFOSStatus prefos_options_get(const PreFOSOptions *options,
+    SPRUCE_API SpruceStatus spruce_options_get(const SpruceOptions *options,
                                                const char *key, double *value);
-    PREFOS_API void prefos_options_free(PreFOSOptions *options);
+    SPRUCE_API void spruce_options_free(SpruceOptions *options);
 
     /* ---- Presolve
      * ----------------------------------------------------------------------- */
 
-    typedef struct PreFOSPresolver PreFOSPresolver;
+    typedef struct SprucePresolver SprucePresolver;
 
     /* Copies the problem and the options; nothing the caller passes is retained.
      * NULL options select the interior-point preset.
      *
-     * prefos_create and prefos_presolve run on threads of their own when the
+     * spruce_create and spruce_presolve run on threads of their own when the
      * problem has nnz(A) + nnz(Q) + nnz(G), or columns and rows, of
      * `parallel_min_nonzeros` (2e6) or more: `threads` of them (0, the default:
      * the Super and Performance cores on macOS, the CPUs of the process's
      * affinity on Linux, the online cores elsewhere, at most 8; 1: none). The
      * threads live only during the call, and every result is the same, bit for
      * bit, whatever their number. A presolver is used by one thread at a time. */
-    PREFOS_API PreFOSStatus prefos_create(const PreFOSProblem *problem,
-                                          const PreFOSOptions *options,
-                                          PreFOSPresolver **presolver);
+    SPRUCE_API SpruceStatus spruce_create(const SpruceProblem *problem,
+                                          const SpruceOptions *options,
+                                          SprucePresolver **presolver);
 
-    PREFOS_API PreFOSStatus prefos_presolve(PreFOSPresolver *presolver);
+    SPRUCE_API SpruceStatus spruce_presolve(SprucePresolver *presolver);
 
-    /* The reduced problem, owned by the presolver; NULL before prefos_presolve
+    /* The reduced problem, owned by the presolver; NULL before spruce_presolve
      * succeeds. */
-    PREFOS_API const PreFOSProblem *prefos_reduced(const PreFOSPresolver *presolver);
+    SPRUCE_API const SpruceProblem *spruce_reduced(const SprucePresolver *presolver);
 
     /* Frees the reduced problem after the caller has copied it; recovery stays
      * available. What recovery may read of it (the free columns' system, design
      * §10) is kept first; without memory for that, the reduced problem stays, as if
-     * not released (prefos_reduced still returns it), until prefos_presolve or
-     * prefos_free. */
-    PREFOS_API void prefos_release_reduced(PreFOSPresolver *presolver);
+     * not released (spruce_reduced still returns it), until spruce_presolve or
+     * spruce_free. */
+    SPRUCE_API void spruce_release_reduced(SprucePresolver *presolver);
 
     /* Where the reduced problem comes from: columns[k] is the input column of
      * reduced column k, rows[r] the input row of reduced row r or -1 for a row the
      * presolve generated, among them the rows of G that became rows of A (affine
      * coordinates of orthants, and those faces and splits leave). Valid until the
-     * next prefos_presolve or prefos_free, also after prefos_release_reduced. */
-    PREFOS_API PreFOSStatus prefos_reduced_indices(const PreFOSPresolver *presolver,
+     * next spruce_presolve or spruce_free, also after spruce_release_reduced. */
+    SPRUCE_API SpruceStatus spruce_reduced_indices(const SprucePresolver *presolver,
                                                    const int32_t **columns,
                                                    const int32_t **rows);
 
     /* affine_rows[r] is the input row of G of reduced row r of G; rows of G keep
      * their input index through the presolve, so that this map, like the others,
      * places a reduced point in the input's numbering. Valid as
-     * prefos_reduced_indices; affine_rows may be NULL when the reduced problem has
+     * spruce_reduced_indices; affine_rows may be NULL when the reduced problem has
      * no rows of G. */
-    PREFOS_API PreFOSStatus prefos_reduced_affine_indices(
-        const PreFOSPresolver *presolver, const int32_t **affine_rows);
+    SPRUCE_API SpruceStatus spruce_reduced_affine_indices(
+        const SprucePresolver *presolver, const int32_t **affine_rows);
 
     /* A proper face of a cone of the input problem to which the presolve reduced it
      * (design §7, restrict_cone): the points of the cone whose `zero` slots vanish,
      * F = K ∩ {x_zero = 0}. The rows that expose it force every feasible point onto
      * it, so normals to F serve as well as normals to K, and its dual F* =
-     * cl(K* + span e_zero), larger than K*, holds the normals PREFOS_PRIMAL_DUAL and
-     * PREFOS_FARKAS recover with face_normals. Several faces of one cone (later
+     * cl(K* + span e_zero), larger than K*, holds the normals SPRUCE_PRIMAL_DUAL and
+     * SPRUCE_FARKAS recover with face_normals. Several faces of one cone (later
      * faces of the face, faces of the blocks of a split) are listed as one, the
      * union of their zero slots. */
     typedef struct
@@ -207,29 +207,29 @@ extern "C"
         int32_t n_zero; /* number of zero slots */
         const int32_t
             *zero; /* the zero slots, increasing, each below the cone's dim */
-    } PreFOSFace;
+    } SpruceFace;
 
     /* The proper faces of the last presolve, at most one per input cone, in the
      * order of the input's direct cones, then its affine cones. Valid as
-     * prefos_reduced_indices; *faces may be NULL when *count is 0. */
-    PREFOS_API PreFOSStatus prefos_faces(const PreFOSPresolver *presolver,
-                                         int32_t *count, const PreFOSFace **faces);
+     * spruce_reduced_indices; *faces may be NULL when *count is 0. */
+    SPRUCE_API SpruceStatus spruce_faces(const SprucePresolver *presolver,
+                                         int32_t *count, const SpruceFace **faces);
 
-    PREFOS_API void prefos_free(PreFOSPresolver *presolver);
+    SPRUCE_API void spruce_free(SprucePresolver *presolver);
 
     /* ---- Recovery
      * ----------------------------------------------------------------------- */
 
     typedef enum
     {
-        PREFOS_PRIMAL = 0,  /* x */
-        PREFOS_PRIMAL_DUAL, /* x, y, z, affine_z */
-        PREFOS_FARKAS,      /* infeasibility certificate y, z, affine_z: A'y + z +
+        SPRUCE_PRIMAL = 0,  /* x */
+        SPRUCE_PRIMAL_DUAL, /* x, y, z, affine_z */
+        SPRUCE_FARKAS,      /* infeasibility certificate y, z, affine_z: A'y + z +
                                G'affine_z = 0 */
-        PREFOS_RAY          /* recession direction x: unboundedness certificate */
-    } PreFOSRecovery;
+        SPRUCE_RAY          /* recession direction x: unboundedness certificate */
+    } SpruceRecovery;
 
-    /* What the correction of free stationarity did (PreFOSRequest.free_stationarity,
+    /* What the correction of free stationarity did (SpruceRequest.free_stationarity,
      * design §10). F is the set of the reduced problem's free columns: both bounds
      * infinite, in no direct cone and in no row of G, so that their normal z is 0.
      */
@@ -253,15 +253,15 @@ extern "C"
          * change is refused when it exceeds the request's tolerance */
         double move;
         double seconds; /* the correction's, the build of its system included */
-    } PreFOSFreeReport;
+    } SpruceFreeReport;
 
     typedef struct
     {
-        PreFOSRecovery kind;
+        SpruceRecovery kind;
         /* Nonzero: accept, where the presolve reduced a cone to a proper face,
-         * normals to that face (PreFOSFace) in place of standard multipliers, for
-         * PRIMAL_DUAL and FARKAS. They pass prefos_evaluate_faces with the list of
-         * prefos_faces, not prefos_evaluate. */
+         * normals to that face (SpruceFace) in place of standard multipliers, for
+         * PRIMAL_DUAL and FARKAS. They pass spruce_evaluate_faces with the list of
+         * spruce_faces, not spruce_evaluate. */
         int face_normals;
         /* feasibility tolerance of the reduced point: the scale at which an inverse
          * judges what the reduced point leaves, such as whether the repair of a
@@ -281,8 +281,8 @@ extern "C"
         int free_stationarity;
         /* Optional: written with what that correction did whenever
          * free_stationarity is set (zero for the other kinds). */
-        PreFOSFreeReport *free_report;
-    } PreFOSRequest;
+        SpruceFreeReport *free_report;
+    } SpruceRequest;
 
     /* A point of a problem in its own dimensions: x and z have n entries, y one per
      * row of A, affine_z one per row of G. Vectors a request does not use may be
@@ -290,13 +290,13 @@ extern "C"
     typedef struct
     {
         double *x, *y, *z, *affine_z;
-    } PreFOSPoint;
+    } SprucePoint;
 
     /* The same, read-only. */
     typedef struct
     {
         const double *x, *y, *z, *affine_z;
-    } PreFOSPointView;
+    } SprucePointView;
 
     /* Maps a point of the reduced problem to the input problem.
      *
@@ -309,7 +309,7 @@ extern "C"
      * affine_z) with A'y + z + G'affine_z = 0, y and z normal to the sides and
      * bounds they point to, -z on a direct cone and -affine_z in the dual cones,
      * and a negative support value, and returns one of the input problem with the
-     * same support value (prefos_evaluate, PREFOS_FARKAS). RAY takes a recession
+     * same support value (spruce_evaluate, SPRUCE_FARKAS). RAY takes a recession
      * direction of the reduced problem with H x = 0 and c'x < 0 and returns one of
      * the input problem with the same slope.
      *
@@ -323,19 +323,19 @@ extern "C"
      * A free column's normal is zero, so the residual of its stationarity at the
      * reduced point becomes a dual infeasibility of the input. With
      * free_stationarity, PRIMAL_DUAL removes it on the reduced problem first (see
-     * PreFOSRequest); the reduced point itself is not modified.
+     * SpruceRequest); the reduced point itself is not modified.
      *
-     * Returns PREFOS_UNAVAILABLE when a reduction does not support the request (a
+     * Returns SPRUCE_UNAVAILABLE when a reduction does not support the request (a
      * proper face, for standard multipliers, supports them only through a repair),
-     * PREFOS_NUMERICAL when a repair finds no standard multiplier at the request's
+     * SPRUCE_NUMERICAL when a repair finds no standard multiplier at the request's
      * tolerance: the reduced point's multiplier of a face lies too far from the
      * cone's dual to be moved into it (design §10; face_normals returns the face's
-     * normal instead), and PREFOS_INVALID for a missing vector. Original vectors are
-     * written only on PREFOS_OK. */
-    PREFOS_API PreFOSStatus prefos_recover(const PreFOSPresolver *presolver,
-                                           const PreFOSRequest *request,
-                                           const PreFOSPointView *reduced,
-                                           PreFOSPoint *original);
+     * normal instead), and SPRUCE_INVALID for a missing vector. Original vectors are
+     * written only on SPRUCE_OK. */
+    SPRUCE_API SpruceStatus spruce_recover(const SprucePresolver *presolver,
+                                           const SpruceRequest *request,
+                                           const SprucePointView *reduced,
+                                           SprucePoint *original);
 
     /* ---- Evaluation
      * --------------------------------------------------------------------- */
@@ -351,7 +351,7 @@ extern "C"
      * with |y| + |z| + |affine_z| = 1 for FARKAS, |x| = 1 for RAY (infinity norms).
      * Normals recovered with face_normals belong to an exposed face, so their
      * dual_cone_residual against the original cones may be positive by design;
-     * prefos_evaluate_faces measures them against the faces. */
+     * spruce_evaluate_faces measures them against the faces. */
     typedef struct
     {
         double primal_objective;
@@ -368,33 +368,33 @@ extern "C"
         /* FARKAS: the support value, negative for a certificate of infeasibility.
          * RAY: c'x / (|c| |x|), negative for a certificate of unboundedness. */
         double certificate_value;
-    } PreFOSResiduals;
+    } SpruceResiduals;
 
-    /* Returns PREFOS_INVALID for an invalid problem or a missing vector, with every
-     * measure +inf; a point with nonfinite entries gives PREFOS_OK and +inf
+    /* Returns SPRUCE_INVALID for an invalid problem or a missing vector, with every
+     * measure +inf; a point with nonfinite entries gives SPRUCE_OK and +inf
      * measures. A problem with crossed sides or bounds is valid, and infeasible. */
-    PREFOS_API PreFOSStatus prefos_evaluate(const PreFOSProblem *problem,
-                                            PreFOSRecovery kind,
-                                            const PreFOSPointView *point,
-                                            PreFOSResiduals *residuals);
+    SPRUCE_API SpruceStatus spruce_evaluate(const SpruceProblem *problem,
+                                            SpruceRecovery kind,
+                                            const SprucePointView *point,
+                                            SpruceResiduals *residuals);
 
-    /* prefos_evaluate for normals recovered with face_normals: the multipliers of
-     * the cones that `faces` lists (prefos_faces of a presolve of this problem) are
+    /* spruce_evaluate for normals recovered with face_normals: the multipliers of
+     * the cones that `faces` lists (spruce_faces of a presolve of this problem) are
      * measured against the duals of their faces, F* = cl(K* + span e_zero), instead
      * of K*, in dual_cone_residual. Each face must name a cone of the problem and
      * slots within it; several faces of one cone count as their union. With no
-     * faces it is prefos_evaluate. */
-    PREFOS_API PreFOSStatus prefos_evaluate_faces(const PreFOSProblem *problem,
-                                                  PreFOSRecovery kind,
-                                                  const PreFOSPointView *point,
+     * faces it is spruce_evaluate. */
+    SPRUCE_API SpruceStatus spruce_evaluate_faces(const SpruceProblem *problem,
+                                                  SpruceRecovery kind,
+                                                  const SprucePointView *point,
                                                   int32_t n_faces,
-                                                  const PreFOSFace *faces,
-                                                  PreFOSResiduals *residuals);
+                                                  const SpruceFace *faces,
+                                                  SpruceResiduals *residuals);
 
     /* ---- Statistics
      * --------------------------------------------------------------------- */
 
-    /* A statistic of the last presolve, by key (design §13); PREFOS_INVALID for an
+    /* A statistic of the last presolve, by key (design §13); SPRUCE_INVALID for an
      * unknown key.
      *
      * The problem, input and reduced (prefix "reduced_"):
@@ -412,7 +412,7 @@ extern "C"
      * The run:
      *   "seconds", "rounds"   the presolve's time and level rounds
      *   "records"             the reductions on the tape, which recovery replays
-     *   "faces"               input cones reduced to a proper face (prefos_faces)
+     *   "faces"               input cones reduced to a proper face (spruce_faces)
      *   "support_tests"       cone slices tested for support (design §6.8)
      * Per rule, by its name ("propagation", "elimination", ...):
      *   "<rule>.calls", "<rule>.plans", "<rule>.steps" (steps committed),
@@ -421,10 +421,10 @@ extern "C"
      * Per primitive, by its name ("fix", "bound", "side", "drop_row", "substitute",
      * "merge", "fix_at_infinity", "project", "restrict_cone", ...):
      *   "<primitive>.records" (its records on the tape) */
-    PREFOS_API PreFOSStatus prefos_stat(const PreFOSPresolver *presolver,
+    SPRUCE_API SpruceStatus spruce_stat(const SprucePresolver *presolver,
                                         const char *key, double *value);
 
-    PREFOS_API const char *prefos_status_string(PreFOSStatus status);
+    SPRUCE_API const char *spruce_status_string(SpruceStatus status);
 
 #ifdef __cplusplus
 }

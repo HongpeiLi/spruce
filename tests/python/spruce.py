@@ -1,28 +1,28 @@
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""ctypes binding of the PreFOS 2 public API (include/PreFOS/PreFOS.h).
+"""ctypes binding of the Spruce public API (include/spruce/spruce.h).
 
 The library path comes from the ``path`` argument, else the environment variable
-PREFOS2_LIB, else /scratch/tqd3850/prefos-v2/release/libPreFOS.so.
+SPRUCE_LIB, else /scratch/tqd3850/prefos-v2/release/libspruce.so.
 
 The library may predate parts of the API: while the presolve functions are being written
 only the header exists. Loading never fails: a missing file or symbol is recorded,
 ``Library.available`` (the presolve path) or ``Library.complete`` (every function) is
 False, ``Library.reason()`` says why, and any call that needs a missing symbol raises
-PreFOS2Unavailable naming it.
+SpruceUnavailable naming it.
 
 Layer by layer:
 
-* structures and enums mirror the header one to one (test_prefos2_binding.py compares
+* structures and enums mirror the header one to one (test_spruce_binding.py compares
   sizes, offsets and enum values with the header through a compiled probe);
-* ``Problem`` builds a PreFOSProblem from a models.Model and keeps every array alive for
+* ``Problem`` builds a SpruceProblem from a models.Model and keeps every array alive for
   as long as the structure exists (``int64`` row starts, ``int32`` columns, the upper
   triangle of Q, cone index arrays);
-* ``read_problem`` copies a PreFOSProblem (for instance the reduced problem) back into a
+* ``read_problem`` copies a SpruceProblem (for instance the reduced problem) back into a
   Model with numpy/scipy arrays;
 * ``Presolver`` wraps create / presolve / reduced / release_reduced / recover (PRIMAL,
-  PRIMAL_DUAL, FARKAS, RAY) / faces / free, and ``evaluate`` wraps prefos_evaluate and,
-  with faces, prefos_evaluate_faces.
+  PRIMAL_DUAL, FARKAS, RAY) / faces / free, and ``evaluate`` wraps spruce_evaluate and,
+  with faces, spruce_evaluate_faces.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ import scipy.sparse as sp
 
 from models import CONE_TYPES, Cone, Model, canonical_csr
 
-DEFAULT_LIBRARY = "/scratch/tqd3850/prefos-v2/release/libPreFOS.so"
+DEFAULT_LIBRARY = "/scratch/tqd3850/prefos-v2/release/libspruce.so"
 
 
 class Status(enum.IntEnum):
@@ -73,14 +73,14 @@ class Recovery(enum.IntEnum):
 
 # C enumerator names, for the header comparison in the tests.
 ENUMS = {
-    "PreFOSStatus": (Status, "PREFOS_"),
-    "PreFOSConeType": (ConeType, "PREFOS_"),
-    "PreFOSPreset": (Preset, "PREFOS_PRESET_"),
-    "PreFOSRecovery": (Recovery, "PREFOS_"),
+    "SpruceStatus": (Status, "SPRUCE_"),
+    "SpruceConeType": (ConeType, "SPRUCE_"),
+    "SprucePreset": (Preset, "SPRUCE_PRESET_"),
+    "SpruceRecovery": (Recovery, "SPRUCE_"),
 }
 
 
-class PreFOSSparse(ct.Structure):
+class SpruceSparse(ct.Structure):
     _fields_ = [
         ("rows", ct.c_int32),
         ("cols", ct.c_int32),
@@ -91,7 +91,7 @@ class PreFOSSparse(ct.Structure):
     ]
 
 
-class PreFOSCone(ct.Structure):
+class SpruceCone(ct.Structure):
     _fields_ = [
         ("type", ct.c_int),
         ("dim", ct.c_int32),
@@ -101,29 +101,29 @@ class PreFOSCone(ct.Structure):
     ]
 
 
-class PreFOSProblem(ct.Structure):
+class SpruceProblem(ct.Structure):
     _fields_ = [
         ("n", ct.c_int32),
-        ("A", PreFOSSparse),
+        ("A", SpruceSparse),
         ("row_lower", ct.POINTER(ct.c_double)),
         ("row_upper", ct.POINTER(ct.c_double)),
         ("col_lower", ct.POINTER(ct.c_double)),
         ("col_upper", ct.POINTER(ct.c_double)),
         ("c", ct.POINTER(ct.c_double)),
         ("c0", ct.c_double),
-        ("Q", PreFOSSparse),
-        ("R", PreFOSSparse),
+        ("Q", SpruceSparse),
+        ("R", SpruceSparse),
         ("D", ct.POINTER(ct.c_double)),
         ("n_cones", ct.c_int32),
-        ("cones", ct.POINTER(PreFOSCone)),
-        ("G", PreFOSSparse),
+        ("cones", ct.POINTER(SpruceCone)),
+        ("G", SpruceSparse),
         ("h", ct.POINTER(ct.c_double)),
         ("n_affine", ct.c_int32),
-        ("affine", ct.POINTER(PreFOSCone)),
+        ("affine", ct.POINTER(SpruceCone)),
     ]
 
 
-class PreFOSFreeReport(ct.Structure):
+class SpruceFreeReport(ct.Structure):
     _fields_ = [
         ("columns", ct.c_int32),
         ("rows", ct.c_int32),
@@ -138,17 +138,17 @@ class PreFOSFreeReport(ct.Structure):
     ]
 
 
-class PreFOSRequest(ct.Structure):
+class SpruceRequest(ct.Structure):
     _fields_ = [
         ("kind", ct.c_int),
         ("face_normals", ct.c_int),
         ("tolerance", ct.c_double),
         ("free_stationarity", ct.c_int),
-        ("free_report", ct.POINTER(PreFOSFreeReport)),
+        ("free_report", ct.POINTER(SpruceFreeReport)),
     ]
 
 
-class PreFOSPoint(ct.Structure):
+class SprucePoint(ct.Structure):
     _fields_ = [
         ("x", ct.POINTER(ct.c_double)),
         ("y", ct.POINTER(ct.c_double)),
@@ -157,11 +157,11 @@ class PreFOSPoint(ct.Structure):
     ]
 
 
-class PreFOSPointView(ct.Structure):
-    _fields_ = PreFOSPoint._fields_
+class SprucePointView(ct.Structure):
+    _fields_ = SprucePoint._fields_
 
 
-class PreFOSResiduals(ct.Structure):
+class SpruceResiduals(ct.Structure):
     _fields_ = [
         ("primal_objective", ct.c_double),
         ("dual_objective", ct.c_double),
@@ -174,7 +174,7 @@ class PreFOSResiduals(ct.Structure):
     ]
 
 
-class PreFOSFace(ct.Structure):
+class SpruceFace(ct.Structure):
     _fields_ = [
         ("affine", ct.c_int32),
         ("cone", ct.c_int32),
@@ -184,53 +184,53 @@ class PreFOSFace(ct.Structure):
 
 
 STRUCTS = {
-    "PreFOSSparse": PreFOSSparse,
-    "PreFOSCone": PreFOSCone,
-    "PreFOSProblem": PreFOSProblem,
-    "PreFOSFreeReport": PreFOSFreeReport,
-    "PreFOSRequest": PreFOSRequest,
-    "PreFOSPoint": PreFOSPoint,
-    "PreFOSPointView": PreFOSPointView,
-    "PreFOSResiduals": PreFOSResiduals,
-    "PreFOSFace": PreFOSFace,
+    "SpruceSparse": SpruceSparse,
+    "SpruceCone": SpruceCone,
+    "SpruceProblem": SpruceProblem,
+    "SpruceFreeReport": SpruceFreeReport,
+    "SpruceRequest": SpruceRequest,
+    "SprucePoint": SprucePoint,
+    "SprucePointView": SprucePointView,
+    "SpruceResiduals": SpruceResiduals,
+    "SpruceFace": SpruceFace,
 }
 
-_problem_p = ct.POINTER(PreFOSProblem)
+_problem_p = ct.POINTER(SpruceProblem)
 _void_pp = ct.POINTER(ct.c_void_p)
 FUNCTIONS = {
-    "prefos_options_create": (ct.c_void_p, [ct.c_int]),
-    "prefos_options_set": (ct.c_int, [ct.c_void_p, ct.c_char_p, ct.c_double]),
-    "prefos_options_get": (ct.c_int, [ct.c_void_p, ct.c_char_p, ct.POINTER(ct.c_double)]),
-    "prefos_options_free": (None, [ct.c_void_p]),
-    "prefos_create": (ct.c_int, [_problem_p, ct.c_void_p, _void_pp]),
-    "prefos_presolve": (ct.c_int, [ct.c_void_p]),
-    "prefos_reduced": (_problem_p, [ct.c_void_p]),
-    "prefos_release_reduced": (None, [ct.c_void_p]),
-    "prefos_free": (None, [ct.c_void_p]),
-    "prefos_recover": (ct.c_int, [ct.c_void_p, ct.POINTER(PreFOSRequest),
-                                  ct.POINTER(PreFOSPointView), ct.POINTER(PreFOSPoint)]),
-    "prefos_evaluate": (ct.c_int, [_problem_p, ct.c_int, ct.POINTER(PreFOSPointView),
-                                   ct.POINTER(PreFOSResiduals)]),
-    "prefos_status_string": (ct.c_char_p, [ct.c_int]),
-    "prefos_version": (ct.c_int, []),
-    "prefos_stat": (ct.c_int, [ct.c_void_p, ct.c_char_p, ct.POINTER(ct.c_double)]),
-    "prefos_reduced_indices": (ct.c_int, [ct.c_void_p, ct.POINTER(ct.POINTER(ct.c_int32)),
+    "spruce_options_create": (ct.c_void_p, [ct.c_int]),
+    "spruce_options_set": (ct.c_int, [ct.c_void_p, ct.c_char_p, ct.c_double]),
+    "spruce_options_get": (ct.c_int, [ct.c_void_p, ct.c_char_p, ct.POINTER(ct.c_double)]),
+    "spruce_options_free": (None, [ct.c_void_p]),
+    "spruce_create": (ct.c_int, [_problem_p, ct.c_void_p, _void_pp]),
+    "spruce_presolve": (ct.c_int, [ct.c_void_p]),
+    "spruce_reduced": (_problem_p, [ct.c_void_p]),
+    "spruce_release_reduced": (None, [ct.c_void_p]),
+    "spruce_free": (None, [ct.c_void_p]),
+    "spruce_recover": (ct.c_int, [ct.c_void_p, ct.POINTER(SpruceRequest),
+                                  ct.POINTER(SprucePointView), ct.POINTER(SprucePoint)]),
+    "spruce_evaluate": (ct.c_int, [_problem_p, ct.c_int, ct.POINTER(SprucePointView),
+                                   ct.POINTER(SpruceResiduals)]),
+    "spruce_status_string": (ct.c_char_p, [ct.c_int]),
+    "spruce_version": (ct.c_int, []),
+    "spruce_stat": (ct.c_int, [ct.c_void_p, ct.c_char_p, ct.POINTER(ct.c_double)]),
+    "spruce_reduced_indices": (ct.c_int, [ct.c_void_p, ct.POINTER(ct.POINTER(ct.c_int32)),
                                           ct.POINTER(ct.POINTER(ct.c_int32))]),
-    "prefos_reduced_affine_indices": (ct.c_int, [ct.c_void_p,
+    "spruce_reduced_affine_indices": (ct.c_int, [ct.c_void_p,
                                                  ct.POINTER(ct.POINTER(ct.c_int32))]),
-    "prefos_faces": (ct.c_int, [ct.c_void_p, ct.POINTER(ct.c_int32),
-                                ct.POINTER(ct.POINTER(PreFOSFace))]),
-    "prefos_evaluate_faces": (ct.c_int, [_problem_p, ct.c_int, ct.POINTER(PreFOSPointView),
-                                         ct.c_int32, ct.POINTER(PreFOSFace),
-                                         ct.POINTER(PreFOSResiduals)]),
+    "spruce_faces": (ct.c_int, [ct.c_void_p, ct.POINTER(ct.c_int32),
+                                ct.POINTER(ct.POINTER(SpruceFace))]),
+    "spruce_evaluate_faces": (ct.c_int, [_problem_p, ct.c_int, ct.POINTER(SprucePointView),
+                                         ct.c_int32, ct.POINTER(SpruceFace),
+                                         ct.POINTER(SpruceResiduals)]),
 }
-PRESOLVE_FUNCTIONS = ("prefos_options_create", "prefos_options_set", "prefos_options_free",
-                      "prefos_create", "prefos_presolve", "prefos_reduced", "prefos_free",
-                      "prefos_recover")
+PRESOLVE_FUNCTIONS = ("spruce_options_create", "spruce_options_set", "spruce_options_free",
+                      "spruce_create", "spruce_presolve", "spruce_reduced", "spruce_free",
+                      "spruce_recover")
 
 
-class PreFOS2Unavailable(RuntimeError):
-    """The PreFOS 2 library, or a function a call needs, is not available."""
+class SpruceUnavailable(RuntimeError):
+    """The Spruce library, or a function a call needs, is not available."""
 
 
 def status_name(code):
@@ -241,10 +241,10 @@ def status_name(code):
 
 
 class Library:
-    """The PreFOS 2 shared library. Never raises on load; see ``available``."""
+    """The Spruce shared library. Never raises on load; see ``available``."""
 
     def __init__(self, path=None):
-        self.path = str(path or os.environ.get("PREFOS2_LIB") or DEFAULT_LIBRARY)
+        self.path = str(path or os.environ.get("SPRUCE_LIB") or DEFAULT_LIBRARY)
         self.error = None
         self.missing = []
         self.functions = {}
@@ -268,7 +268,7 @@ class Library:
     @property
     def available(self):
         """The presolve path (options, create, presolve, reduced, recover, free) is
-        present; prefos_evaluate and prefos_release_reduced are optional."""
+        present; spruce_evaluate and spruce_release_reduced are optional."""
         return self.error is None and self.has(*PRESOLVE_FUNCTIONS)
 
     @property
@@ -293,15 +293,15 @@ class Library:
         names = names or tuple(FUNCTIONS)
         absent = [name for name in names if name not in self.functions]
         if self.error or absent:
-            raise PreFOS2Unavailable(self.error or f"{self.path} lacks {', '.join(absent)}")
+            raise SpruceUnavailable(self.error or f"{self.path} lacks {', '.join(absent)}")
 
     def call(self, name, *args):
         self.require(name)
         return self.functions[name](*args)
 
     def status_string(self, code):
-        if "prefos_status_string" in self.functions:
-            text = self.functions["prefos_status_string"](int(code))
+        if "spruce_status_string" in self.functions:
+            text = self.functions["spruce_status_string"](int(code))
             if text:
                 return text.decode()
         return status_name(code)
@@ -315,7 +315,7 @@ def _as_pointer(array, c_type):
 
 
 class Problem:
-    """A PreFOSProblem describing a Model. The arrays it points to live as long as this
+    """A SpruceProblem describing a Model. The arrays it points to live as long as this
     object; pass ``ct.byref(problem.struct)`` (or ``problem.pointer``) to the library.
 
     Absent matrices (Q, R, G, or A without rows) have rows = 0, cols = n, nnz = 0, a
@@ -324,10 +324,10 @@ class Problem:
 
     def __init__(self, model):
         if model.n >= 2**31 or model.m >= 2**31:
-            raise ValueError("PreFOS 2 takes at most 2^31 - 1 rows and columns")
+            raise ValueError("Spruce takes at most 2^31 - 1 rows and columns")
         self.model = model
         self.keep = []
-        s = self.struct = PreFOSProblem()
+        s = self.struct = SpruceProblem()
         n = model.n
         s.n = n
         s.A = self.sparse(model.A, n)
@@ -359,7 +359,7 @@ class Problem:
         return _as_pointer(array, ct.c_double)
 
     def sparse(self, matrix, cols=None):
-        view = PreFOSSparse()
+        view = SpruceSparse()
         if matrix is None or matrix.shape[0] == 0:
             start = np.zeros(1, dtype=np.int64)
             self.keep.append(start)
@@ -380,8 +380,8 @@ class Problem:
 
     def cones(self, cones):
         if not cones:
-            return ct.POINTER(PreFOSCone)()
-        array = (PreFOSCone * len(cones))()
+            return ct.POINTER(SpruceCone)()
+        array = (SpruceCone * len(cones))()
         for slot, cone in zip(array, cones):
             slot.type = int(ConeType[cone.type])
             slot.dim = cone.dim
@@ -392,14 +392,14 @@ class Problem:
                 self.keep.append(index)
                 slot.index = _as_pointer(index, ct.c_int32)
         self.keep.append(array)
-        return ct.cast(array, ct.POINTER(PreFOSCone))
+        return ct.cast(array, ct.POINTER(SpruceCone))
 
 
 def _vector(pointer, length, dtype=np.float64):
     if length == 0:
         return np.zeros(0, dtype=dtype)
     if not pointer:
-        raise ValueError("NULL array in a PreFOSProblem with a nonzero length")
+        raise ValueError("NULL array in a SpruceProblem with a nonzero length")
     return np.ctypeslib.as_array(pointer, shape=(length,)).astype(dtype, copy=True)
 
 
@@ -425,10 +425,10 @@ def _read_cones(pointer, count, direct):
 
 
 def read_problem(problem, name=""):
-    """Copy a PreFOSProblem (a structure or a pointer to one) into a Model."""
+    """Copy a SpruceProblem (a structure or a pointer to one) into a Model."""
     if isinstance(problem, ct._Pointer):
         if not problem:
-            raise ValueError("NULL PreFOSProblem")
+            raise ValueError("NULL SpruceProblem")
         problem = problem.contents
     n = int(problem.n)
     A = read_sparse(problem.A, n)
@@ -466,7 +466,7 @@ def read_problem(problem, name=""):
 
 
 class _Points:
-    """Owns the arrays behind a PreFOSPoint or PreFOSPointView."""
+    """Owns the arrays behind a SprucePoint or SprucePointView."""
 
     def __init__(self, struct_type, sizes, values=None):
         self.struct = struct_type()
@@ -474,7 +474,7 @@ class _Points:
         values = values or {}
         for name, size in sizes.items():
             given = values.get(name)
-            if size is None or (given is None and struct_type is PreFOSPointView):
+            if size is None or (given is None and struct_type is SprucePointView):
                 continue  # NULL: unused by the request, or the vector is absent
             array = (np.zeros(size) if given is None
                      else np.ascontiguousarray(given, dtype=np.float64))
@@ -501,9 +501,9 @@ def point_sizes(model, kind):
 
 
 def _face_array(faces):
-    """A PreFOSFace array of faces given as (affine, cone, zero slots), and what keeps
+    """A SpruceFace array of faces given as (affine, cone, zero slots), and what keeps
     its slot arrays alive."""
-    array = (PreFOSFace * max(1, len(faces)))()
+    array = (SpruceFace * max(1, len(faces)))()
     keep = [array]
     for slot, (affine, cone, zero) in zip(array, faces):
         zero = np.ascontiguousarray(zero, dtype=np.int32)
@@ -516,35 +516,35 @@ def _face_array(faces):
 
 def evaluate(library, model, kind=Recovery.PRIMAL_DUAL, x=None, y=None, z=None,
              affine_z=None, problem=None, faces=None):
-    """prefos_evaluate of a point on ``model`` (or on an existing ``problem`` structure,
-    e.g. the reduced one). Returns the PreFOSResiduals fields as a dict. With ``faces``,
+    """spruce_evaluate of a point on ``model`` (or on an existing ``problem`` structure,
+    e.g. the reduced one). Returns the SpruceResiduals fields as a dict. With ``faces``,
     a list of (affine, cone, zero slots) as Presolver.faces() gives it,
-    prefos_evaluate_faces measures the normals of those cones against their faces."""
-    library.require("prefos_evaluate" if faces is None else "prefos_evaluate_faces")
+    spruce_evaluate_faces measures the normals of those cones against their faces."""
+    library.require("spruce_evaluate" if faces is None else "spruce_evaluate_faces")
     problem = problem if problem is not None else Problem(model)
-    point = _Points(PreFOSPointView, point_sizes(model, kind),
+    point = _Points(SprucePointView, point_sizes(model, kind),
                     {"x": x, "y": y, "z": z, "affine_z": affine_z})
-    residuals = PreFOSResiduals()
+    residuals = SpruceResiduals()
     if faces is None:
-        status = library.call("prefos_evaluate", ct.byref(problem.struct), int(kind),
+        status = library.call("spruce_evaluate", ct.byref(problem.struct), int(kind),
                               ct.byref(point.struct), ct.byref(residuals))
     else:
         array, _keep = _face_array(faces)
-        status = library.call("prefos_evaluate_faces", ct.byref(problem.struct), int(kind),
+        status = library.call("spruce_evaluate_faces", ct.byref(problem.struct), int(kind),
                               ct.byref(point.struct), len(faces), array,
                               ct.byref(residuals))
     if status != Status.OK:
-        raise RuntimeError(f"prefos_evaluate: {library.status_string(status)}")
-    return {name: float(getattr(residuals, name)) for name, _ in PreFOSResiduals._fields_}
+        raise RuntimeError(f"spruce_evaluate: {library.status_string(status)}")
+    return {name: float(getattr(residuals, name)) for name, _ in SpruceResiduals._fields_}
 
 
 # ---- the presolver ------------------------------------------------------------------------
 
 
 class Presolver:
-    """One PreFOS 2 presolve of a Model. Use as a context manager or call close().
+    """One Spruce presolve of a Model. Use as a context manager or call close().
 
-    Options are given by key (``prefos_options_set``); prefos_create copies them.
+    Options are given by key (``spruce_options_set``); spruce_create copies them.
     """
 
     def __init__(self, library, model, preset=Preset.IPM, options=None):
@@ -552,23 +552,23 @@ class Presolver:
         self.library = library
         self.model = model
         self.handle = ct.c_void_p()
-        self.options = ct.c_void_p(library.call("prefos_options_create", int(preset)))
+        self.options = ct.c_void_p(library.call("spruce_options_create", int(preset)))
         if not self.options:
-            raise RuntimeError("prefos_options_create returned NULL")
+            raise RuntimeError("spruce_options_create returned NULL")
         try:
             for key, value in (options or {}).items():
-                status = library.call("prefos_options_set", self.options, key.encode(),
+                status = library.call("spruce_options_set", self.options, key.encode(),
                                       float(value))
                 if status != Status.OK:
                     raise ValueError(f"option {key}={value}: {library.status_string(status)}")
             self.problem = Problem(model)
             start = time.perf_counter()
-            status = library.call("prefos_create", ct.byref(self.problem.struct), self.options,
+            status = library.call("spruce_create", ct.byref(self.problem.struct), self.options,
                                   ct.byref(self.handle))
             self.create_seconds = time.perf_counter() - start
             if status != Status.OK:
                 self.handle = ct.c_void_p()
-                raise RuntimeError(f"prefos_create: {library.status_string(status)}")
+                raise RuntimeError(f"spruce_create: {library.status_string(status)}")
         except Exception:
             self.close()
             raise
@@ -578,7 +578,7 @@ class Presolver:
     def presolve(self):
         """Run the presolve; returns a Status (or the raw code if unknown)."""
         start = time.perf_counter()
-        code = self.library.call("prefos_presolve", self.handle)
+        code = self.library.call("spruce_presolve", self.handle)
         self.presolve_seconds = time.perf_counter() - start
         try:
             return Status(code)
@@ -587,59 +587,59 @@ class Presolver:
 
     def reduced(self):
         """The reduced problem as a Model (copied)."""
-        pointer = self.library.call("prefos_reduced", self.handle)
+        pointer = self.library.call("spruce_reduced", self.handle)
         if not pointer:
-            raise RuntimeError("prefos_reduced returned NULL (presolve not run or failed)")
+            raise RuntimeError("spruce_reduced returned NULL (presolve not run or failed)")
         model = read_problem(pointer, name=self.model.name)
         self.reduced_sizes = {"n": model.n, "m": model.m,
                               "g_rows": model.G.shape[0] if model.G is not None else None}
         return model
 
     def stat(self, key):
-        """prefos_stat: a statistic of the last presolve, or None if unknown."""
-        if not self.library.has("prefos_stat"):
+        """spruce_stat: a statistic of the last presolve, or None if unknown."""
+        if not self.library.has("spruce_stat"):
             return None
         value = ct.c_double()
-        status = self.library.call("prefos_stat", self.handle, key.encode(), ct.byref(value))
+        status = self.library.call("spruce_stat", self.handle, key.encode(), ct.byref(value))
         return value.value if status == Status.OK else None
 
     def reduced_indices(self):
         """Input column of each reduced column, input row (or -1) of each reduced row."""
-        self.library.require("prefos_reduced_indices")
+        self.library.require("spruce_reduced_indices")
         if self.reduced_sizes is None:
             raise RuntimeError("call reduced() first")
         columns, rows = ct.POINTER(ct.c_int32)(), ct.POINTER(ct.c_int32)()
-        status = self.library.call("prefos_reduced_indices", self.handle, ct.byref(columns),
+        status = self.library.call("spruce_reduced_indices", self.handle, ct.byref(columns),
                                    ct.byref(rows))
         if status != Status.OK:
-            raise RuntimeError(f"prefos_reduced_indices: {self.library.status_string(status)}")
+            raise RuntimeError(f"spruce_reduced_indices: {self.library.status_string(status)}")
         n, m = self.reduced_sizes["n"], self.reduced_sizes["m"]
         return (np.ctypeslib.as_array(columns, (n,)).copy() if n else np.zeros(0, np.int32),
                 np.ctypeslib.as_array(rows, (m,)).copy() if m else np.zeros(0, np.int32))
 
     def reduced_affine_indices(self):
         """Input row of G of each reduced row of G."""
-        self.library.require("prefos_reduced_affine_indices")
+        self.library.require("spruce_reduced_affine_indices")
         if self.reduced_sizes is None:
             raise RuntimeError("call reduced() first")
         rows = ct.POINTER(ct.c_int32)()
-        status = self.library.call("prefos_reduced_affine_indices", self.handle,
+        status = self.library.call("spruce_reduced_affine_indices", self.handle,
                                    ct.byref(rows))
         if status != Status.OK:
-            raise RuntimeError(f"prefos_reduced_affine_indices: "
+            raise RuntimeError(f"spruce_reduced_affine_indices: "
                                f"{self.library.status_string(status)}")
         g = self.reduced_sizes["g_rows"] or 0
         return np.ctypeslib.as_array(rows, (g,)).copy() if g else np.zeros(0, np.int32)
 
     def faces(self):
-        """The proper faces of the presolve (prefos_faces) as a list of (affine, cone,
+        """The proper faces of the presolve (spruce_faces) as a list of (affine, cone,
         zero slots), in the input's numbering; for evaluate(..., faces=...)."""
-        self.library.require("prefos_faces")
-        count, faces = ct.c_int32(), ct.POINTER(PreFOSFace)()
-        status = self.library.call("prefos_faces", self.handle, ct.byref(count),
+        self.library.require("spruce_faces")
+        count, faces = ct.c_int32(), ct.POINTER(SpruceFace)()
+        status = self.library.call("spruce_faces", self.handle, ct.byref(count),
                                    ct.byref(faces))
         if status != Status.OK:
-            raise RuntimeError(f"prefos_faces: {self.library.status_string(status)}")
+            raise RuntimeError(f"spruce_faces: {self.library.status_string(status)}")
         out = []
         for k in range(count.value):
             face = faces[k]
@@ -649,47 +649,47 @@ class Presolver:
         return out
 
     def release_reduced(self):
-        if self.library.has("prefos_release_reduced"):
-            self.library.call("prefos_release_reduced", self.handle)
+        if self.library.has("spruce_release_reduced"):
+            self.library.call("spruce_release_reduced", self.handle)
 
     def recover(self, x=None, y=None, z=None, affine_z=None, kind=Recovery.PRIMAL_DUAL,
                 tolerance=1e-7, face_normals=False, free_stationarity=False):
-        """prefos_recover of a reduced point; returns the original point as a dict:
+        """spruce_recover of a reduced point; returns the original point as a dict:
         x, y, z, affine_z for PRIMAL_DUAL; y, z, affine_z of a Farkas certificate for
         FARKAS (x unused); the ray x for RAY (only x read). affine_z is returned when
         the original problem has rows of G. With ``free_stationarity`` the request
         asks for the correction of the reduced free columns' stationarity (design
-        §10), and the dict has its PreFOSFreeReport as ``free_report`` (a dict).
+        §10), and the dict has its SpruceFreeReport as ``free_report`` (a dict).
 
         Call reduced() first (it records the reduced dimensions)."""
         if self.reduced_sizes is None:
             raise RuntimeError("call reduced() before recover()")
         sizes = self.reduced_sizes
-        reduced = _Points(PreFOSPointView,
+        reduced = _Points(SprucePointView,
                           {"x": sizes["n"], "y": sizes["m"], "z": sizes["n"],
                            "affine_z": sizes["g_rows"]},
                           {"x": x, "y": y, "z": z, "affine_z": affine_z})
-        original = _Points(PreFOSPoint, point_sizes(self.model, kind))
-        report = PreFOSFreeReport()
-        request = PreFOSRequest(int(kind), int(bool(face_normals)), float(tolerance),
+        original = _Points(SprucePoint, point_sizes(self.model, kind))
+        report = SpruceFreeReport()
+        request = SpruceRequest(int(kind), int(bool(face_normals)), float(tolerance),
                                 int(bool(free_stationarity)),
                                 ct.pointer(report) if free_stationarity else None)
-        status = self.library.call("prefos_recover", self.handle, ct.byref(request),
+        status = self.library.call("spruce_recover", self.handle, ct.byref(request),
                                    ct.byref(reduced.struct), ct.byref(original.struct))
         if status != Status.OK:
-            raise RuntimeError(f"prefos_recover: {self.library.status_string(status)}")
+            raise RuntimeError(f"spruce_recover: {self.library.status_string(status)}")
         result = original.result()
         if free_stationarity:
             result["free_report"] = {name: getattr(report, name)
-                                     for name, _ in PreFOSFreeReport._fields_}
+                                     for name, _ in SpruceFreeReport._fields_}
         return result
 
     def close(self):
         if getattr(self, "handle", None):
-            self.library.call("prefos_free", self.handle)
+            self.library.call("spruce_free", self.handle)
             self.handle = ct.c_void_p()
         if getattr(self, "options", None):
-            self.library.call("prefos_options_free", self.options)
+            self.library.call("spruce_options_free", self.options)
             self.options = ct.c_void_p()
 
     def __enter__(self):

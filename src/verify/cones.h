@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Euclidean distances to the cones of PreFOS and to their dual cones.
+/* Euclidean distances to the cones of Spruce and to their dual cones.
  *
  * Every distance is exact up to roundoff: closed forms for the nonnegative orthant
  * and the second-order cones, eigenvalues for the PSD cone, and projections for the
@@ -16,21 +16,21 @@
 #ifndef PF_VERIFY_CONES_H
 #define PF_VERIFY_CONES_H
 
-#include "PreFOS/PreFOS.h"
+#include "spruce/spruce.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
 /* Whether type, dim, order and alpha describe a cone. */
-bool pf_verify_cone_valid(const PreFOSCone *cone);
+bool pf_verify_cone_valid(const SpruceCone *cone);
 
 /* Doubles of scratch space that pf_verify_cone_distance and pf_verify_face_distance
  * need for the cone. */
-int64_t pf_verify_cone_work(const PreFOSCone *cone);
+int64_t pf_verify_cone_work(const SpruceCone *cone);
 
 /* Distance from v (cone->dim entries) to the cone, or to its dual cone when `dual`
  * is set; NaN when an entry of v is not finite. */
-double pf_verify_cone_distance(const PreFOSCone *cone, const double *v, bool dual,
+double pf_verify_cone_distance(const SpruceCone *cone, const double *v, bool dual,
                                double *work);
 
 /* Distance from v to the dual of the face F = K ∩ {x_Z = 0} of the cone, Z the slots
@@ -42,7 +42,7 @@ double pf_verify_cone_distance(const PreFOSCone *cone, const double *v, bool dua
  * of a smaller face or of K, which only overstates the distance (a PSD
  * off-diagonal in Z without its diagonal, EXP x = 0 alone). `work` holds
  * pf_verify_cone_work doubles. */
-double pf_verify_face_distance(const PreFOSCone *cone, const double *v,
+double pf_verify_face_distance(const SpruceCone *cone, const double *v,
                                const unsigned char *zero, double *work);
 
 /* Euclidean projections onto the exponential cone and onto the power cone with

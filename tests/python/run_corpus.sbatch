@@ -8,18 +8,18 @@
 #   mkdir -p /scratch/$USER/prefos-v2/runs/slurm          # once: Slurm writes logs there
 #   sbatch tests/python/run_corpus.sbatch                  # regression corpus, 8 shards
 #   CORPUS=tests/python/corpus_smoke.txt sbatch --array=0 tests/python/run_corpus.sbatch
-#   PRESOLVERS=none,pslp,prefos2-ipm,prefos2-fo sbatch tests/python/run_corpus.sbatch
-#   CORPUS=tests/python/corpus_qp_mm.txt PRESOLVERS=none,v1-ipm,v1-fo,prefos2-ipm,prefos2-fo \
+#   PRESOLVERS=none,pslp,spruce-ipm,spruce-fo sbatch tests/python/run_corpus.sbatch
+#   CORPUS=tests/python/corpus_qp_mm.txt PRESOLVERS=none,v1-ipm,v1-fo,spruce-ipm,spruce-fo \
 #       sbatch tests/python/run_corpus.sbatch              # QPs: Clarabel unless QP_SOLVER=highs
 #
 # Afterwards:  python tests/python/run_corpus.py --summarize $OUT/shard-*.jsonl
 #
 # Environment knobs: HARNESS (tests/python of a checkout), PY, CORPUS, OUT, PRESOLVERS,
-# SOLVE_TIME_LIMIT, MODEL_TIMEOUT, HIGHS_THREADS, QP_SOLVER, PREFOS2_LIB, PSLP_LIB,
+# SOLVE_TIME_LIMIT, MODEL_TIMEOUT, HIGHS_THREADS, QP_SOLVER, SPRUCE_LIB, PSLP_LIB,
 # PREFOS_V1_LIB.
 #SBATCH --account=p53143
 #SBATCH --partition=short
-#SBATCH --job-name=prefos2-corpus
+#SBATCH --job-name=spruce-corpus
 #SBATCH --array=0-7
 #SBATCH --time=04:00:00
 #SBATCH --nodes=1
@@ -36,7 +36,7 @@ if [ -z "${HARNESS:-}" ]; then
     elif [ -f "$SLURM_SUBMIT_DIR/tests/python/run_corpus.py" ]; then
         HARNESS=$SLURM_SUBMIT_DIR/tests/python
     else
-        echo "submit from a PreFOS 2 checkout or set HARNESS to its tests/python" >&2
+        echo "submit from a Spruce checkout or set HARNESS to its tests/python" >&2
         exit 2
     fi
 fi
@@ -54,7 +54,7 @@ echo "host $(hostname)  shard $INDEX/$SHARDS  corpus $CORPUS  out $OUT"
 srun --ntasks=1 --cpus-per-task="${SLURM_CPUS_PER_TASK:-4}" \
     "$PY" "$HARNESS/run_corpus.py" \
     --list "$CORPUS" --shard-index "$INDEX" --shard-count "$SHARDS" \
-    --presolvers "${PRESOLVERS:-none,pslp,v1-ipm,v1-fo,prefos2-ipm,prefos2-fo}" \
+    --presolvers "${PRESOLVERS:-none,pslp,v1-ipm,v1-fo,spruce-ipm,spruce-fo}" \
     --solve-time-limit "${SOLVE_TIME_LIMIT:-900}" \
     --model-timeout "${MODEL_TIMEOUT:-2700}" \
     --threads "${HIGHS_THREADS:-1}" \

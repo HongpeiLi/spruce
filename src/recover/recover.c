@@ -10,17 +10,17 @@
 #include <math.h>
 #include <string.h>
 
-static unsigned required(PreFOSRecovery kind)
+static unsigned required(SpruceRecovery kind)
 {
     switch (kind)
     {
-        case PREFOS_PRIMAL:
+        case SPRUCE_PRIMAL:
             return PF_CAN_PRIMAL;
-        case PREFOS_PRIMAL_DUAL:
+        case SPRUCE_PRIMAL_DUAL:
             return PF_CAN_PRIMAL | PF_CAN_DUAL;
-        case PREFOS_FARKAS:
+        case SPRUCE_FARKAS:
             return PF_CAN_FARKAS;
-        case PREFOS_RAY:
+        case SPRUCE_RAY:
             return PF_CAN_RAY;
     }
     return ~0u;
@@ -56,16 +56,16 @@ PfStatus pf_replay(const PfTape *tape, PfRecoverState *state, bool face_normals)
         PfUndo first = NULL, second = NULL;
         switch (state->kind)
         {
-            case PREFOS_PRIMAL:
+            case SPRUCE_PRIMAL:
                 first = ops->primal;
                 break;
-            case PREFOS_PRIMAL_DUAL:
+            case SPRUCE_PRIMAL_DUAL:
                 first = ops->primal, second = ops->dual;
                 break;
-            case PREFOS_FARKAS:
+            case SPRUCE_FARKAS:
                 first = ops->farkas;
                 break;
-            case PREFOS_RAY:
+            case SPRUCE_RAY:
                 first = ops->ray;
                 break;
         }
@@ -121,11 +121,11 @@ static void add_hessian(const PfModel *model, const double *x, double *out)
     }
 }
 
-void pf_derive_z(const PfModel *model, PreFOSRecovery kind, const double *x,
+void pf_derive_z(const PfModel *model, SpruceRecovery kind, const double *x,
                  const double *y, const double *affine_z, double *z)
 {
     memset(z, 0, (size_t) model->n * sizeof(double));
-    if (kind == PREFOS_PRIMAL_DUAL)
+    if (kind == SPRUCE_PRIMAL_DUAL)
     {
         for (int32_t j = 0; j < model->n; ++j) z[j] = model->c[j];
         add_hessian(model, x, z);
@@ -172,11 +172,11 @@ static void term_sizes(const PfModel *model, const double *x, const double *y,
     }
 }
 
-void pf_return_z(const PfModel *model, PreFOSRecovery kind, double tolerance,
+void pf_return_z(const PfModel *model, SpruceRecovery kind, double tolerance,
                  const double *x, const double *y, const double *affine_z, double *z,
                  double *work)
 {
-    if (kind != PREFOS_PRIMAL_DUAL)
+    if (kind != SPRUCE_PRIMAL_DUAL)
     {
         pf_derive_z(model, kind, x, y, affine_z, z);
         return;

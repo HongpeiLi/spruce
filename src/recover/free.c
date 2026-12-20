@@ -532,7 +532,7 @@ static void factor_point(const PfCsr *R, const double *D, const double *x, doubl
  * the work vectors. */
 static void correct(const PfFreeSystem *s, const int32_t *use, int32_t ne,
                     const double *g, double *r, const double *size, double tolerance,
-                    double *y, double *z, double *w, PreFOSFreeReport *report)
+                    double *y, double *z, double *w, SpruceFreeReport *report)
 {
     const int32_t nf = s->n_free;
     double *dy = w, *e = dy + ne, *q = e + nf, *t = q + nf, *p = t + ne;
@@ -556,10 +556,10 @@ static void correct(const PfFreeSystem *s, const int32_t *use, int32_t ne,
 
 PfStatus pf_free_correct(const PfFreeSystem *s, const PfCsr *R, const double *D,
                          const double *x, double tolerance, double *y, double *z,
-                         PreFOSFreeReport *out)
+                         SpruceFreeReport *out)
 {
     const double start = pf_seconds();
-    PreFOSFreeReport report = {0};
+    SpruceFreeReport report = {0};
     report.columns = s->n_free;
     const int32_t nf = s->n_free, nr = s->n_rows;
     /* g, size, r, u, then the solve's dy, e, q, t, p, dz and sums */

@@ -33,7 +33,7 @@ static double support_term(double v, double lo, double hi)
 /* The largest violation of a Farkas certificate (y, z) of p: A'y + z = 0 and the
  * signs. *value receives its support value, negative when it proves infeasibility.
  */
-static double farkas_violation(const PreFOSProblem *p, const double *y,
+static double farkas_violation(const SpruceProblem *p, const double *y,
                                const double *z, double *value)
 {
     double worst = 0.0, residual[T_MAX];
@@ -64,7 +64,7 @@ static double recession_violation(double v, double lo, double hi)
 
 /* The largest violation of a recession direction d of p, a linear problem: rows and
  * bounds. *slope receives c'd, negative when d proves unboundedness. */
-static double ray_violation(const PreFOSProblem *p, const double *d, double *slope)
+static double ray_violation(const SpruceProblem *p, const double *d, double *slope)
 {
     double worst = 0.0;
     *slope = 0.0;
@@ -89,7 +89,7 @@ static double ray_violation(const PreFOSProblem *p, const double *d, double *slo
 
 /* Only the trivial rules run, so that the other rules cannot change the reduced
  * problems these tests solve by hand. */
-static PreFOSOptions *trivial_options(void)
+static SpruceOptions *trivial_options(void)
 {
     static const char *const others[] = {
         "rule_singleton_columns", "rule_doubleton_equations",
@@ -97,25 +97,25 @@ static PreFOSOptions *trivial_options(void)
         "rule_parallel_rows",     "rule_parallel_columns",
         "relax_bounds",           "remove_dependent_rows",
         "rule_projection"};
-    PreFOSOptions *o = prefos_options_create(PREFOS_PRESET_IPM);
+    SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
-        if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)
+        if (spruce_options_set(o, others[k], 0.0) != SPRUCE_OK)
         {
-            prefos_options_free(o);
+            spruce_options_free(o);
             return NULL;
         }
     return o;
 }
 
 /* A presolver that has presolved t with the trivial rules, or NULL. */
-static PreFOSPresolver *presolved(const TestProblem *t)
+static SprucePresolver *presolved(const TestProblem *t)
 {
-    PreFOSOptions *o = trivial_options();
-    PreFOSPresolver *p = NULL;
-    const bool created = o && prefos_create(&t->p, o, &p) == PREFOS_OK;
-    prefos_options_free(o);
-    if (created && prefos_presolve(p) == PREFOS_OK) return p;
-    prefos_free(p);
+    SpruceOptions *o = trivial_options();
+    SprucePresolver *p = NULL;
+    const bool created = o && spruce_create(&t->p, o, &p) == SPRUCE_OK;
+    spruce_options_free(o);
+    if (created && spruce_presolve(p) == SPRUCE_OK) return p;
+    spruce_free(p);
     return NULL;
 }
 
@@ -136,21 +136,21 @@ static int fix_finite_bounds(void)
     const double cl[] = {0, 0, 1, 0, -1}, cu[] = {10, 10, 10, 1, 5};
     const double c[] = {1, 1, 2, -1, 0};
     test_problem(&t, 3, 5, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = presolved(&t);
+    SprucePresolver *p = presolved(&t);
     CHECK(p != NULL);
-    const PreFOSProblem *r = prefos_reduced(p);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r->n == 2 && r->A.rows == 2 && r->c0 == 1.0);
     CHECK(r->row_upper[0] == 5.0 && r->row_lower[1] == 2.0);
     const double xr[] = {0, 1}, yr[] = {0, -0.5}, zr[] = {-0.5, 0};
-    const PreFOSPointView view = {xr, yr, zr, NULL};
+    const SprucePointView view = {xr, yr, zr, NULL};
     double x[5], y[3], z[5];
-    PreFOSPoint original = {x, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    SprucePoint original = {x, y, z, NULL};
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, false, 1e-9};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
     CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
     CHECK(x[2] == 1.0 && x[3] == 1.0 && x[4] == -1.0);
     CHECK(z[2] == -2.0 && z[3] == 1.5 && z[4] == 0.0); /* normals of the bounds */
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -175,21 +175,21 @@ static int fix_at_infinity_rule(void)
     const double cl[] = {0, 0, -INFINITY, 0}, cu[] = {10, 10, 3, INFINITY};
     const double c[] = {1, 2, 0, 0};
     test_problem(&t, 5, 4, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = presolved(&t);
+    SprucePresolver *p = presolved(&t);
     CHECK(p != NULL);
-    const PreFOSProblem *r = prefos_reduced(p);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r->n == 2 && r->A.rows == 1 && r->row_lower[0] == 1.0);
     const double xr[] = {1, 0}, yr[] = {-1}, zr[] = {0, -1};
-    const PreFOSPointView view = {xr, yr, zr, NULL};
+    const SprucePointView view = {xr, yr, zr, NULL};
     double x[4], y[5], z[4];
-    PreFOSPoint original = {x, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    SprucePoint original = {x, y, z, NULL};
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, false, 1e-9};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
     CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
     CHECK(x[2] == -2.0 && x[3] == 0.0);
     CHECK(y[1] == 0.0 && y[2] == 0.0 && y[3] == 0.0 && y[4] == 0.0);
     CHECK(z[2] == 0.0 && z[3] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -211,18 +211,18 @@ static int cascade(void)
     const double cl[] = {0, 0, -INFINITY, 0}, cu[] = {10, INFINITY, INFINITY, 10};
     const double c[] = {1, 1, 0, 2};
     test_problem(&t, 3, 4, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = presolved(&t);
+    SprucePresolver *p = presolved(&t);
     CHECK(p != NULL);
-    CHECK(prefos_reduced(p)->n == 2 && prefos_reduced(p)->A.rows == 2);
+    CHECK(spruce_reduced(p)->n == 2 && spruce_reduced(p)->A.rows == 2);
     const double xr[] = {1, 0}, yr[] = {0, -1}, zr[] = {0, -1};
-    const PreFOSPointView view = {xr, yr, zr, NULL};
+    const SprucePointView view = {xr, yr, zr, NULL};
     double x[4], y[3], z[4];
-    PreFOSPoint original = {x, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    SprucePoint original = {x, y, z, NULL};
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, false, 1e-9};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
     CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
     CHECK(x[1] == 0.0 && x[2] == 0.0); /* x2 <= x1 */
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -231,25 +231,25 @@ static int cascade(void)
 static int unbounded(void)
 {
     TestProblem t;
-    PreFOSPresolver *p = NULL;
+    SprucePresolver *p = NULL;
     /* min x0 - x1  s.t.  x0 + x1 >= 1,  x0 in [0, 5], x1 in [0, inf): x1 goes up. */
     const double A[] = {1, 1};
     const double rl[] = {1}, ru[] = {INFINITY};
     const double cl[] = {0, 0}, cu[] = {5, INFINITY}, c[] = {1, -1};
     test_problem(&t, 1, 2, A, rl, ru, cl, cu, c);
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_UNBOUNDED_OR_INFEASIBLE);
-    CHECK(prefos_reduced(p) == NULL);
-    prefos_free(p);
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_UNBOUNDED_OR_INFEASIBLE);
+    CHECK(spruce_reduced(p) == NULL);
+    spruce_free(p);
     /* min x1  s.t.  x0 - x1 >= 0,  x0 in [0, 1], x1 free: x1 goes down (x0 is fixed
      * at 1 on the way). */
     const double A2[] = {1, -1};
     const double rl2[] = {0}, cl2[] = {0, -INFINITY}, cu2[] = {1, INFINITY};
     const double c2[] = {0, 1};
     test_problem(&t, 1, 2, A2, rl2, ru, cl2, cu2, c2);
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_UNBOUNDED_OR_INFEASIBLE);
-    prefos_free(p);
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_UNBOUNDED_OR_INFEASIBLE);
+    spruce_free(p);
     return 0;
 }
 
@@ -266,18 +266,18 @@ static int quadratic_skipped(void)
     test_problem(&t, 1, 2, A, rl, ru, cl, cu, c);
     const double Q[] = {1, 0, 0, 0};
     test_quadratic(&t, Q);
-    PreFOSPresolver *p = presolved(&t);
+    SprucePresolver *p = presolved(&t);
     CHECK(p != NULL);
-    const PreFOSProblem *r = prefos_reduced(p);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r->n == 0 && r->c0 == -12.5);
-    const PreFOSPointView view = {NULL, NULL, NULL, NULL};
+    const SprucePointView view = {NULL, NULL, NULL, NULL};
     double x[2], y[1], z[2];
-    PreFOSPoint original = {x, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    SprucePoint original = {x, y, z, NULL};
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, false, 1e-9};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
     CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
     CHECK(x[0] == -5.0 && x[1] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -290,14 +290,14 @@ static int left_alone(void)
     const double rl[] = {2}, ru[] = {2};
     const double cl[] = {0, 0, 0}, cu[] = {5, 5, 5}, c[] = {1, 1, -1};
     test_problem(&t, 1, 3, A, rl, ru, cl, cu, c);
-    PreFOSOptions *o = trivial_options();
-    PreFOSPresolver *p = NULL;
-    CHECK(o && prefos_options_set(o, "rule_empty_columns", 0.0) == PREFOS_OK);
-    CHECK(prefos_create(&t.p, o, &p) == PREFOS_OK);
-    prefos_options_free(o);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
-    CHECK(prefos_reduced(p)->n == 3 && prefos_reduced(p)->A.rows == 1);
-    prefos_free(p);
+    SpruceOptions *o = trivial_options();
+    SprucePresolver *p = NULL;
+    CHECK(o && spruce_options_set(o, "rule_empty_columns", 0.0) == SPRUCE_OK);
+    CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK);
+    spruce_options_free(o);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
+    CHECK(spruce_reduced(p)->n == 3 && spruce_reduced(p)->A.rows == 1);
+    spruce_free(p);
     return 0;
 }
 
@@ -317,18 +317,18 @@ static int farkas_round_trip(void)
                  cu[] = {INFINITY, INFINITY, INFINITY, 10};
     const double c[] = {1, 1, 0, 1};
     test_problem(&t, 4, 4, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = presolved(&t);
+    SprucePresolver *p = presolved(&t);
     CHECK(p != NULL);
-    CHECK(prefos_reduced(p)->n == 2 && prefos_reduced(p)->A.rows == 2);
+    CHECK(spruce_reduced(p)->n == 2 && spruce_reduced(p)->A.rows == 2);
     const double yr[] = {-1, 1}, zr[] = {0, 0};
-    const PreFOSPointView view = {NULL, yr, zr, NULL};
+    const SprucePointView view = {NULL, yr, zr, NULL};
     double y[4], z[4], value;
-    PreFOSPoint original = {NULL, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_FARKAS, false, 1e-9};
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    SprucePoint original = {NULL, y, z, NULL};
+    const SpruceRequest request = {SPRUCE_FARKAS, false, 1e-9};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
     CHECK(farkas_violation(&t.p, y, z, &value) < 1e-12 && value == -2.0);
     CHECK(y[2] == 0.0 && y[3] == 0.0 && z[2] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -352,18 +352,18 @@ static int ray_round_trip(void)
     const double cu[] = {INFINITY, INFINITY, INFINITY, 3, 7};
     const double c[] = {-1, -1, 0, -1, 0};
     test_problem(&t, 5, 5, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = presolved(&t);
+    SprucePresolver *p = presolved(&t);
     CHECK(p != NULL);
-    CHECK(prefos_reduced(p)->n == 2 && prefos_reduced(p)->A.rows == 2);
+    CHECK(spruce_reduced(p)->n == 2 && spruce_reduced(p)->A.rows == 2);
     const double dr[] = {1, 1};
-    const PreFOSPointView view = {dr, NULL, NULL, NULL};
+    const SprucePointView view = {dr, NULL, NULL, NULL};
     double d[5], slope;
-    PreFOSPoint original = {d, NULL, NULL, NULL};
-    const PreFOSRequest request = {PREFOS_RAY, false, 1e-9};
-    CHECK(prefos_recover(p, &request, &view, &original) == PREFOS_OK);
+    SprucePoint original = {d, NULL, NULL, NULL};
+    const SpruceRequest request = {SPRUCE_RAY, false, 1e-9};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
     CHECK(ray_violation(&t.p, d, &slope) == 0.0 && slope == -2.0);
     CHECK(d[2] == -2.0 && d[3] == 0.0 && d[4] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -410,9 +410,9 @@ static double recover(Fixture *f, const double *x, const double *y, const double
         f->z[col_of[k]] = z[k];
     }
     for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    PfRecoverState state = {PREFOS_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
+    PfRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
     const PfStatus status = pf_replay(&f->tape, &state, false);
-    pf_derive_z(&f->model, PREFOS_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
+    pf_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
     pf_model_free(&reduced);
     free(col_of);
     free(row_of);

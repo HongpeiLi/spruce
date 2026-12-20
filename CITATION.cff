@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 cff-version: 1.2.0
-message: "If you use PreFOS, please cite this software."
-title: "PreFOS: A Presolver for First-Order Solvers"
+message: "If you use Spruce, please cite this software."
+title: "Spruce: A Presolver for Linear, Quadratic and Conic Optimization"
 type: software
 authors:
   - family-names: Li

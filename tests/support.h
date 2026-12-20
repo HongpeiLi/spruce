@@ -9,7 +9,7 @@
 #ifndef PF_TEST_SUPPORT_H
 #define PF_TEST_SUPPORT_H
 
-#include <PreFOS/PreFOS.h>
+#include <spruce/spruce.h>
 
 #include <math.h>
 #include <string.h>
@@ -23,7 +23,7 @@ typedef struct
     double val[T_MAX * T_MAX], q_val[T_MAX * T_MAX], r_val[T_MAX * T_MAX];
     double row_lo[T_MAX], row_hi[T_MAX], col_lo[T_MAX], col_hi[T_MAX], c[T_MAX];
     double D[T_MAX];
-    PreFOSProblem p;
+    SpruceProblem p;
 } TestProblem;
 
 /* A dense m x n (row-major) matrix in CSR, zeros skipped. */
@@ -56,7 +56,7 @@ static inline void test_problem(TestProblem *t, int32_t m, int32_t n,
     memcpy(t->col_hi, col_hi, (size_t) n * sizeof(double));
     memcpy(t->c, c, (size_t) n * sizeof(double));
     t->p.n = n;
-    t->p.A = (PreFOSSparse) {m, n, t->start[m], t->start, t->col, t->val};
+    t->p.A = (SpruceSparse) {m, n, t->start[m], t->start, t->col, t->val};
     t->p.row_lower = t->row_lo;
     t->p.row_upper = t->row_hi;
     t->p.col_lower = t->col_lo;
@@ -72,7 +72,7 @@ static inline void test_quadratic(TestProblem *t, const double *Q)
     for (int32_t i = 0; i < n; ++i)
         for (int32_t j = i; j < n; ++j) upper[i * n + j] = Q[i * n + j];
     test_csr(n, n, upper, t->q_start, t->q_col, t->q_val);
-    t->p.Q = (PreFOSSparse) {n, n, t->q_start[n], t->q_start, t->q_col, t->q_val};
+    t->p.Q = (SpruceSparse) {n, n, t->q_start[n], t->q_start, t->q_col, t->q_val};
 }
 
 /* Adds (Rx)'D(Rx) / 2 with R given densely, `rows` x n. */
@@ -83,7 +83,7 @@ static inline void test_factor(TestProblem *t, int32_t rows, const double *R,
     test_csr(rows, n, R, t->r_start, t->r_col, t->r_val);
     memcpy(t->D, D, (size_t) rows * sizeof(double));
     t->p.R =
-        (PreFOSSparse) {rows, n, t->r_start[rows], t->r_start, t->r_col, t->r_val};
+        (SpruceSparse) {rows, n, t->r_start[rows], t->r_start, t->r_col, t->r_val};
     t->p.D = t->D;
 }
 
@@ -94,8 +94,8 @@ static inline double test_distance(double v, double lo, double hi)
 
 /* The largest violation of primal feasibility, stationarity, sign and
  * complementarity of (x, y, z) for an LP or QP (Q, R and D) without cones, in the
- * convention of PreFOS.h. */
-static inline double test_kkt(const PreFOSProblem *p, const double *x,
+ * convention of spruce.h. */
+static inline double test_kkt(const SpruceProblem *p, const double *x,
                               const double *y, const double *z)
 {
     const int32_t n = p->n, m = p->A.rows;

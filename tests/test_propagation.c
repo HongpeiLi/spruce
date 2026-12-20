@@ -29,7 +29,7 @@ typedef struct
     PfPlans plans;
 } Fixture;
 
-static int open_fixture(Fixture *f, PreFOSPreset preset)
+static int open_fixture(Fixture *f, SprucePreset preset)
 {
     memset(&f->tape, 0, sizeof(f->tape));
     memset(&f->plans, 0, sizeof(f->plans));
@@ -85,9 +85,9 @@ static int32_t proof_of(const Fixture *f, int64_t r)
 /* Options for the public interface with the rules other parts of milestone M1
  * implement switched off, so the reduced problems depend on the rules under test.
  */
-static PreFOSOptions *options_for(PreFOSPreset preset)
+static SpruceOptions *options_for(SprucePreset preset)
 {
-    PreFOSOptions *o = prefos_options_create(preset);
+    SpruceOptions *o = spruce_options_create(preset);
     const char *others[] = {"rule_dual_fixing",
                             "rule_singleton_columns",
                             "rule_singleton_inequalities",
@@ -96,32 +96,32 @@ static PreFOSOptions *options_for(PreFOSPreset preset)
                             "rule_parallel_columns",
                             "rule_projection"};
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
-        if (prefos_options_set(o, others[k], 0.0) != PREFOS_OK)
+        if (spruce_options_set(o, others[k], 0.0) != SPRUCE_OK)
         {
-            prefos_options_free(o);
+            spruce_options_free(o);
             return NULL;
         }
     return o;
 }
 
-static PreFOSStatus presolve(const TestProblem *t, PreFOSOptions *o,
-                             PreFOSPresolver **p)
+static SpruceStatus presolve(const TestProblem *t, SpruceOptions *o,
+                             SprucePresolver **p)
 {
-    PreFOSStatus status = o ? prefos_create(&t->p, o, p) : PREFOS_NO_MEMORY;
-    prefos_options_free(o);
-    return status == PREFOS_OK ? prefos_presolve(*p) : status;
+    SpruceStatus status = o ? spruce_create(&t->p, o, p) : SPRUCE_NO_MEMORY;
+    spruce_options_free(o);
+    return status == SPRUCE_OK ? spruce_presolve(*p) : status;
 }
 
 /* Recovers a primal-dual point of the original problem from a solution of the
  * reduced one and returns its KKT violation. */
-static double round_trip(const PreFOSPresolver *p, const PreFOSProblem *original,
+static double round_trip(const SprucePresolver *p, const SpruceProblem *original,
                          const double *x, const double *y, const double *z,
                          double *ox, double *oy, double *oz)
 {
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
-    const PreFOSPointView view = {x, y, z, NULL};
-    PreFOSPoint point = {ox, oy, oz, NULL};
-    if (prefos_recover(p, &request, &view, &point) != PREFOS_OK) return INFINITY;
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, false, 1e-9};
+    const SprucePointView view = {x, y, z, NULL};
+    SprucePoint point = {ox, oy, oz, NULL};
+    if (spruce_recover(p, &request, &view, &point) != SPRUCE_OK) return INFINITY;
     return test_kkt(original, ox, oy, oz);
 }
 
@@ -144,7 +144,7 @@ static int chain(void)
 {
     Fixture f;
     chain_problem(&f.t);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 4 && f.tape.count == 4);
     CHECK(f.ws->col_hi[0] == 4.0 && f.ws->col_hi[1] == 3.0);
@@ -166,9 +166,9 @@ static int chain_recovery(void)
 {
     TestProblem t;
     chain_problem(&t);
-    PreFOSPresolver *p = NULL;
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
-    const PreFOSProblem *r = prefos_reduced(p);
+    SprucePresolver *p = NULL;
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_FIRST_ORDER), &p) == SPRUCE_OK);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r && r->n == 4 && r->A.rows == 3);
     CHECK(r->col_upper[0] == 4.0 && r->col_upper[1] == 3.0 &&
           r->col_upper[2] == 3.0 && r->col_upper[3] == 3.0);
@@ -177,7 +177,7 @@ static int chain_recovery(void)
     CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
     CHECK(oy[0] == -1.0 && oy[1] == -1.0 && oy[2] == 1.0);
     CHECK(oz[0] == -1.0 && oz[3] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -195,40 +195,40 @@ static int exposure(void)
 {
     TestProblem t;
     exposure_problem(&t);
-    PreFOSPresolver *p = NULL;
+    SprucePresolver *p = NULL;
     /* First order: every implied bound. */
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
-    CHECK(prefos_reduced(p)->col_upper[0] == 4.0 &&
-          prefos_reduced(p)->col_upper[1] == 3.0);
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_FIRST_ORDER), &p) == SPRUCE_OK);
+    CHECK(spruce_reduced(p)->col_upper[0] == 4.0 &&
+          spruce_reduced(p)->col_upper[1] == 3.0);
     /* The optimum x1 = 3 sits at the new bound; its multiplier moves to r0. */
     const double x[] = {1, 3}, y[] = {0}, z[] = {0, 1};
     double ox[2], oy[1], oz[2];
     CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
     CHECK(oy[0] == 1.0 && oz[0] == -1.0 && oz[1] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     /* Interior point without bound relaxation: finite bounds tighten, the infinite
      * one stays. The same with the switch set on the first-order preset. */
-    PreFOSOptions *o = options_for(PREFOS_PRESET_IPM);
-    CHECK(o && prefos_options_set(o, "relax_bounds", 0.0) == PREFOS_OK);
-    CHECK(presolve(&t, o, &p) == PREFOS_OK);
-    CHECK(prefos_reduced(p)->col_upper[0] == 4.0 &&
-          isinf(prefos_reduced(p)->col_upper[1]));
-    prefos_free(p);
-    o = options_for(PREFOS_PRESET_FIRST_ORDER);
-    CHECK(o && prefos_options_set(o, "expose_new_bounds", 0.0) == PREFOS_OK);
-    CHECK(presolve(&t, o, &p) == PREFOS_OK);
-    CHECK(prefos_reduced(p)->col_upper[0] == 4.0 &&
-          isinf(prefos_reduced(p)->col_upper[1]));
-    prefos_free(p);
+    SpruceOptions *o = options_for(SPRUCE_PRESET_IPM);
+    CHECK(o && spruce_options_set(o, "relax_bounds", 0.0) == SPRUCE_OK);
+    CHECK(presolve(&t, o, &p) == SPRUCE_OK);
+    CHECK(spruce_reduced(p)->col_upper[0] == 4.0 &&
+          isinf(spruce_reduced(p)->col_upper[1]));
+    spruce_free(p);
+    o = options_for(SPRUCE_PRESET_FIRST_ORDER);
+    CHECK(o && spruce_options_set(o, "expose_new_bounds", 0.0) == SPRUCE_OK);
+    CHECK(presolve(&t, o, &p) == SPRUCE_OK);
+    CHECK(spruce_reduced(p)->col_upper[0] == 4.0 &&
+          isinf(spruce_reduced(p)->col_upper[1]));
+    spruce_free(p);
     /* The interior-point preset also removes x0 <= 4 at the end, which r0 implies.
      * The multiplier of the optimum then belongs to r0 already. */
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_OK);
-    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_IPM), &p) == SPRUCE_OK);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r->n == 2 && isinf(r->col_upper[0]) && isinf(r->col_upper[1]));
     CHECK(r->col_lower[0] == 1.0 && r->col_lower[1] == 0.0);
     const double y2[] = {1}, z2[] = {-1, 0};
     CHECK(round_trip(p, &t.p, x, y2, z2, ox, oy, oz) < 1e-12);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -248,27 +248,27 @@ static int fixing(void)
 {
     Fixture f;
     forcing_problem(&f.t, 2.0);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
     CHECK(f.ws->col_hi[0] == 2.0 && f.ws->col_hi[1] == 0.0 && f.tape.count == 2);
     close_fixture(&f);
     forcing_problem(&f.t, 3.0);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
     CHECK(isinf(f.ws->col_hi[0]) && f.ws->col_hi[1] == 1.0 && f.tape.count == 1);
     close_fixture(&f);
     TestProblem t;
     forcing_problem(&t, 2.0);
-    PreFOSPresolver *p = NULL;
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_OK);
-    const PreFOSProblem *r = prefos_reduced(p);
+    SprucePresolver *p = NULL;
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_IPM), &p) == SPRUCE_OK);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r && r->n == 0 && r->A.rows == 0 && r->c0 == -2.0);
     /* x0 = 2 is pushed up by its cost: the normal of x0 <= 2 belongs to r0. */
     double ox[2], oy[1], oz[2];
     CHECK(round_trip(p, &t.p, NULL, NULL, NULL, ox, oy, oz) < 1e-12);
     CHECK(ox[0] == 2.0 && ox[1] == 0.0 && oy[0] == 1.0);
     CHECK(oz[0] == 0.0 && oz[1] == -2.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -284,7 +284,7 @@ static int tolerance_fix(void)
     const double rl[] = {-INFINITY}, ru[] = {1};
     const double cl[] = {0, 1 + 1e-8}, cu[] = {5, 5}, c[] = {0, 0};
     test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_FIRST_ORDER) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_FIRST_ORDER) == 0);
     CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
     CHECK(f.ws->col_hi[0] == 5.0 && f.ws->col_hi[1] == f.ws->col_lo[1]);
     CHECK(pf_ws_check(f.ws));
@@ -302,7 +302,7 @@ static int dedupe(void)
     const double rl[] = {-INFINITY, -INFINITY}, ru[] = {6, 4};
     const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {0, 0, 0};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_FIRST_ORDER) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_FIRST_ORDER) == 0);
     CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK);
     CHECK(f.plans.n_plans == 3 && f.tape.count == 3);
     CHECK(f.ws->col_hi[0] == 4.0 && f.ws->col_hi[1] == 4.0 &&
@@ -315,7 +315,7 @@ static int dedupe(void)
     close_fixture(&f);
     const double tie[] = {4, 4};
     test_problem(&f.t, 2, 3, A, rl, tie, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_FIRST_ORDER) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_FIRST_ORDER) == 0);
     CHECK(apply_rule(&f, &pf_rule_propagation) == PF_OK && f.tape.count == 3);
     for (int64_t r = 0; r < f.tape.count; ++r)
         CHECK(pf_tape_record(&f.tape, r).idx[0] != 0 || proof_of(&f, r) == 0);
@@ -334,35 +334,35 @@ static int limits(void)
     const double cl[] = {1, 0, 0, 0}, cu[] = {10, 1e20, 1, INFINITY};
     const double c[] = {0, 0, 0, 0};
     test_problem(&t, 2, 4, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = NULL;
+    SprucePresolver *p = NULL;
     /* A huge bound tightens to a usable one; x3 <= 1e16 is too large to propose. */
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
-    CHECK(prefos_reduced(p)->col_upper[1] == 3.0 &&
-          isinf(prefos_reduced(p)->col_upper[3]));
-    prefos_free(p);
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_FIRST_ORDER), &p) == SPRUCE_OK);
+    CHECK(spruce_reduced(p)->col_upper[1] == 3.0 &&
+          isinf(spruce_reduced(p)->col_upper[3]));
+    spruce_free(p);
     /* A huge bound counts as infinite for the interior-point preset. */
-    PreFOSOptions *o = options_for(PREFOS_PRESET_IPM);
-    CHECK(o && prefos_options_set(o, "relax_bounds", 0.0) == PREFOS_OK);
-    CHECK(presolve(&t, o, &p) == PREFOS_OK);
-    CHECK(prefos_reduced(p)->col_upper[0] == 4.0 &&
-          prefos_reduced(p)->col_upper[1] == 1e20);
-    prefos_free(p);
-    o = options_for(PREFOS_PRESET_FIRST_ORDER);
-    CHECK(o && prefos_options_set(o, "rule_propagation", 0.0) == PREFOS_OK);
-    CHECK(presolve(&t, o, &p) == PREFOS_OK);
-    CHECK(prefos_reduced(p)->col_upper[0] == 10.0);
-    prefos_free(p);
+    SpruceOptions *o = options_for(SPRUCE_PRESET_IPM);
+    CHECK(o && spruce_options_set(o, "relax_bounds", 0.0) == SPRUCE_OK);
+    CHECK(presolve(&t, o, &p) == SPRUCE_OK);
+    CHECK(spruce_reduced(p)->col_upper[0] == 4.0 &&
+          spruce_reduced(p)->col_upper[1] == 1e20);
+    spruce_free(p);
+    o = options_for(SPRUCE_PRESET_FIRST_ORDER);
+    CHECK(o && spruce_options_set(o, "rule_propagation", 0.0) == SPRUCE_OK);
+    CHECK(presolve(&t, o, &p) == SPRUCE_OK);
+    CHECK(spruce_reduced(p)->col_upper[0] == 10.0);
+    spruce_free(p);
     /* x1 in a second-order cone with x2 (both free): r0 would bound x1 only. */
     t.col_lo[1] = t.col_lo[2] = -INFINITY;
     t.col_hi[1] = t.col_hi[2] = INFINITY;
     const int32_t members[] = {2, 1};
-    const PreFOSCone soc = {PREFOS_SOC, 2, 0, 0.0, members};
+    const SpruceCone soc = {SPRUCE_SOC, 2, 0, 0.0, members};
     t.p.n_cones = 1;
     t.p.cones = &soc;
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
-    CHECK(isinf(prefos_reduced(p)->col_upper[1]) &&
-          prefos_reduced(p)->col_upper[0] == 10.0);
-    prefos_free(p);
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_FIRST_ORDER), &p) == SPRUCE_OK);
+    CHECK(isinf(spruce_reduced(p)->col_upper[1]) &&
+          spruce_reduced(p)->col_upper[0] == 10.0);
+    spruce_free(p);
     return 0;
 }
 
@@ -375,16 +375,16 @@ static int cycle(void)
     const double rl[] = {-INFINITY, -INFINITY}, ru[] = {0, 1};
     const double cl[] = {0, 0}, cu[] = {100, 100}, c[] = {-1, -1};
     test_problem(&t, 2, 2, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = NULL;
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
-    const PreFOSProblem *r = prefos_reduced(p);
+    SprucePresolver *p = NULL;
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_FIRST_ORDER), &p) == SPRUCE_OK);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r->col_upper[0] < 100.0 && r->col_upper[1] < 100.0);
     CHECK(r->col_upper[0] >= 1.0 && r->col_upper[1] >= 2.0);
     /* The optimum (1, 2), where both rows hold with y = (4, 3). */
     const double x[] = {1, 2}, y[] = {4, 3}, z[] = {0, 0};
     double ox[2], oy[2], oz[2];
     CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -412,14 +412,14 @@ static void infeasible_row_problem(TestProblem *t)
 static int infeasibility(void)
 {
     TestProblem t;
-    PreFOSPresolver *p = NULL;
+    SprucePresolver *p = NULL;
     unreachable_problem(&t);
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_INFEASIBLE);
-    CHECK(prefos_reduced(p) == NULL);
-    prefos_free(p);
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_IPM), &p) == SPRUCE_INFEASIBLE);
+    CHECK(spruce_reduced(p) == NULL);
+    spruce_free(p);
     Fixture f;
     unreachable_problem(&f.t);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_propagation) == PF_INFEASIBLE);
     close_fixture(&f);
     /* x0 <= 1 from r0 and x0 >= 2 from r1 cross:
@@ -428,16 +428,16 @@ static int infeasibility(void)
     const double bl[] = {-INFINITY, 2}, bu[] = {1, INFINITY};
     const double dl[] = {-10, 0, 0}, du[] = {10, 10, 10}, d[] = {0, 0, 0};
     test_problem(&t, 2, 3, B, bl, bu, dl, du, d);
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_INFEASIBLE);
-    prefos_free(p);
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_IPM), &p) == SPRUCE_INFEASIBLE);
+    spruce_free(p);
     /* Without propagation, the redundant-row rule sees x0 + x1 >= 5 > 4. */
     infeasible_row_problem(&t);
-    PreFOSOptions *o = options_for(PREFOS_PRESET_IPM);
-    CHECK(o && prefos_options_set(o, "rule_propagation", 0.0) == PREFOS_OK);
-    CHECK(presolve(&t, o, &p) == PREFOS_INFEASIBLE);
-    prefos_free(p);
+    SpruceOptions *o = options_for(SPRUCE_PRESET_IPM);
+    CHECK(o && spruce_options_set(o, "rule_propagation", 0.0) == SPRUCE_OK);
+    CHECK(presolve(&t, o, &p) == SPRUCE_INFEASIBLE);
+    spruce_free(p);
     infeasible_row_problem(&f.t);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_redundant_rows) == PF_INFEASIBLE);
     close_fixture(&f);
     return 0;
@@ -459,7 +459,7 @@ static int redundant_rows(void)
     const double ru[] = {10, 1, 3, 0, INFINITY};
     const double cl[] = {0, 0}, cu[] = {2, 2}, c[] = {0, 0};
     test_problem(&f.t, 5, 2, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_redundant_rows) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.tape.count == 3 && f.ws->live_rows == 3);
     CHECK(!pf_ws_row_live(f.ws, 0) && !pf_ws_row_live(f.ws, 4));
@@ -480,16 +480,16 @@ static int redundant_recovery(void)
     const double rl[] = {-INFINITY, -10}, ru[] = {10, 1};
     const double cl[] = {0, 0}, cu[] = {2, 2}, c[] = {-1, -1};
     test_problem(&t, 2, 2, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = NULL;
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
-    const PreFOSProblem *r = prefos_reduced(p);
+    SprucePresolver *p = NULL;
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_FIRST_ORDER), &p) == SPRUCE_OK);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r->n == 2 && r->A.rows == 1 && isinf(r->row_lower[0]) &&
           r->row_upper[0] == 1.0);
     const double x[] = {2, 2}, y[] = {0}, z[] = {1, 1};
     double ox[2], oy[2], oz[2];
     CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
     CHECK(oy[0] == 0.0 && oy[1] == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -514,7 +514,7 @@ static int relax_bounds(void)
     const double cl[] = {0, 0, 0, 0, 1, 0, 0, 0}, cu[] = {1, 1, 0.5, 2, 1, 3, 1, 1};
     const double c[] = {0, 0, 0, 0, 0, 0, 0, 0};
     test_problem(&f.t, 5, 8, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 1 && f.tape.count == 6);
     const double inf = INFINITY;
@@ -540,7 +540,7 @@ static int relax_needed(void)
     const double rl[] = {-INFINITY, 0}, ru[] = {1, INFINITY};
     const double cl[] = {0, 0, 0}, cu[] = {1, 1, 1}, c[] = {0, 0, 0};
     test_problem(&f.t, 2, 3, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.tape.count == 2);
     CHECK(isinf(f.ws->col_hi[0]) && isinf(f.ws->col_hi[2]));
@@ -550,7 +550,7 @@ static int relax_needed(void)
     const double bl[] = {-INFINITY, -INFINITY}, bu[] = {1, 1};
     const double dl[] = {0, 0, 0, 0}, du[] = {1, 1, 1, 1}, d[] = {0, 0, 0, 0};
     test_problem(&f.t, 2, 4, B, bl, bu, dl, du, d);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.tape.count == 4);
     for (int32_t j = 0; j < 4; ++j) CHECK(isinf(f.ws->col_hi[j]));
@@ -561,7 +561,7 @@ static int relax_needed(void)
     const double C[] = {1, 1, 0, 0, 0, -1, 1, 0, 0, 0, 1, 1};
     const double el[] = {-INFINITY, -INFINITY, -INFINITY}, eu[] = {1, 0, 5};
     test_problem(&f.t, 3, 4, C, el, eu, dl, du, d);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 1 && f.tape.count == 2);
     CHECK(isinf(f.ws->col_hi[0]) && isinf(f.ws->col_hi[1]) &&
@@ -581,7 +581,7 @@ static int relax_shortest_first(void)
     const double rl[] = {-INFINITY, -INFINITY, -INFINITY}, ru[] = {0, 0, 5};
     const double cl[] = {0, 0, 0}, cu[] = {1, 1, 1}, c[] = {0, 0, 0};
     test_problem(&f.t, 3, 3, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK);
     CHECK(pf_ws_check(f.ws) && f.plans.n_plans == 1 && f.tape.count == 2);
     CHECK(isinf(f.ws->col_lo[1]) && isinf(f.ws->col_hi[1]));
@@ -601,20 +601,20 @@ static int relax_recovery(void)
     const double rl[] = {-INFINITY}, ru[] = {1};
     const double cl[] = {0, 0}, cu[] = {1, 1}, c[] = {0, -1};
     test_problem(&t, 1, 2, A, rl, ru, cl, cu, c);
-    PreFOSPresolver *p = NULL;
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_IPM), &p) == PREFOS_OK);
-    const PreFOSProblem *r = prefos_reduced(p);
+    SprucePresolver *p = NULL;
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_IPM), &p) == SPRUCE_OK);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r->n == 2 && isinf(r->col_upper[0]) && isinf(r->col_upper[1]));
     CHECK(r->col_lower[0] == 0.0 && r->col_lower[1] == 0.0);
     const double x[] = {0, 1}, y[] = {1}, z[] = {-1, 0};
     double ox[2], oy[1], oz[2];
     CHECK(round_trip(p, &t.p, x, y, z, ox, oy, oz) < 1e-12);
-    prefos_free(p);
+    spruce_free(p);
     /* The first-order preset keeps the bounds. */
-    CHECK(presolve(&t, options_for(PREFOS_PRESET_FIRST_ORDER), &p) == PREFOS_OK);
-    CHECK(prefos_reduced(p)->col_upper[0] == 1.0 &&
-          prefos_reduced(p)->col_upper[1] == 1.0);
-    prefos_free(p);
+    CHECK(presolve(&t, options_for(SPRUCE_PRESET_FIRST_ORDER), &p) == SPRUCE_OK);
+    CHECK(spruce_reduced(p)->col_upper[0] == 1.0 &&
+          spruce_reduced(p)->col_upper[1] == 1.0);
+    spruce_free(p);
     return 0;
 }
 
@@ -654,7 +654,7 @@ static int relax_refused(void)
     const double rl[] = {-INFINITY, -INFINITY, -INFINITY}, ru[] = {1, 10, 1};
     const double cl[] = {0, 0, 0, 2}, cu[] = {1, 1, 5, 2}, c[] = {0, 0, 0, 0};
     test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     const int32_t wrong[] = {2, 3, -1, 4, 2};
     CHECK(pf_relax_bounds(f.ws, 5, wrong) == PF_REJECTED);
     CHECK(f.tape.count == 0 && f.ws->col_hi[2] == 5.0);
@@ -697,7 +697,7 @@ static int relax_chain(void)
     const double cl[] = {0, 0, 0, 0}, cu[] = {1, 1, 1, 1}, c[] = {0, 0, 0, 0};
     const double inf = INFINITY;
     test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     const int32_t up[] = {0, 1, 2, 3};
     CHECK(pf_relax_bounds(f.ws, 4, up) == PF_OK && pf_ws_check(f.ws));
     const double lo_up[] = {0, -inf, 0, -inf}, hi_up[] = {inf, 1, inf, 1};
@@ -710,7 +710,7 @@ static int relax_chain(void)
     CHECK(pf_relax_bounds(f.ws, 4, up) == PF_REJECTED && f.tape.count == 4);
     close_fixture(&f);
     test_problem(&f.t, 3, 4, A, rl, ru, cl, cu, c);
-    CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+    CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     const int32_t from_x1[] = {1, 0, 2, 3};
     CHECK(pf_relax_bounds(f.ws, 4, from_x1) == PF_OK && pf_ws_check(f.ws));
     const double lo_x1[] = {0, -inf, 0, -inf}, hi_x1[] = {1, inf, 1, 1};
@@ -875,8 +875,8 @@ static int relax_random(void)
         Fixture ref, f;
         test_problem(&ref.t, m, n, A, rl, ru, cl, cu, c);
         test_problem(&f.t, m, n, A, rl, ru, cl, cu, c);
-        CHECK(open_fixture(&ref, PREFOS_PRESET_IPM) == 0);
-        CHECK(open_fixture(&f, PREFOS_PRESET_IPM) == 0);
+        CHECK(open_fixture(&ref, SPRUCE_PRESET_IPM) == 0);
+        CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
         CHECK(apply_rule(&f, &pf_rule_relax_bounds) == PF_OK && pf_ws_check(f.ws));
         if (f.plans.n_steps > 0)
         {
