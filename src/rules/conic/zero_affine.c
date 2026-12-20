@@ -153,7 +153,7 @@ static void consider(const PfContext *ctx, State *s, int32_t k, int32_t slot,
 {
     if (r >= 0 && pf_ws_affine_len(ctx->ws, r) > 0) return;
     const PfConeShape shape = pf_cone_shape(ctx->ws, k);
-    classify(ctx, s, k, slot, r, pf_unit_dual(&shape, slot),
+    classify(ctx, s, k, slot, r, pf_geometry_unit_dual(&shape, slot),
              pf_section_slot(&shape, slot));
 }
 

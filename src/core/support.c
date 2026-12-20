@@ -492,25 +492,10 @@ bool pf_support_covers(const PfWorkspace *ws, bool affine, int32_t i,
     return r && supported(ws, affine, i, l, r, toward);
 }
 
-/* e_r in K_k*, by cone_geometry on the slice of one entry. */
-static bool unit_dual(const PfWorkspace *ws, int32_t r)
+bool pf_support_unit(const PfWorkspace *ws, int32_t r)
 {
     const int32_t k = pf_cone_of_row(&ws->cones, r);
     if (k < 0 || !ws->cones.cone[k].live) return false;
     const PfConeShape shape = shape_of(&ws->cones.cone[k]);
-    const int32_t slot = ws->cones.row_slot[r];
-    const double one = 1.0;
-    const PfSlice unit = {1, &slot, &one};
-    /* A slice of one entry needs a few ints and doubles, even for PSD. */
-    int32_t ints[16];
-    double doubles[4];
-    const PfGeometrySize need = pf_geometry_slice_work(&shape, 1);
-    if (need.ints > 16 || need.doubles > 4) return false;
-    const PfGeometryWork work = {ints, doubles};
-    return pf_geometry_dual(&shape, unit, 1.0, work) != PF_DUAL_UNCERTIFIED;
-}
-
-bool pf_support_unit(const PfWorkspace *ws, int32_t r)
-{
-    return unit_dual(ws, r);
+    return pf_geometry_unit_dual(&shape, ws->cones.row_slot[r]);
 }
