@@ -10,12 +10,19 @@
  * caller. In a build without threads every pool is NULL, and the same checks hold.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* sched_getaffinity, CPU_COUNT */
+#endif
+
 #include "core/pool.h"
 #include "test.h"
 
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 
 #define PARTS 200
 #define ITEMS 5000
@@ -63,6 +70,16 @@ static int one_thread(void)
     pf_pool_destroy(NULL);
     const int32_t automatic = pf_pool_automatic();
     CHECK(automatic >= 1 && automatic <= 8);
+#ifdef __linux__
+    /* In a build with threads, the CPUs of the process's affinity, at most 8
+     * (taskset -c 0,1: 2). */
+    PfPool *two = NULL;
+    const bool threads = pf_pool_create(&two, 2) == PF_OK && two;
+    pf_pool_destroy(two);
+    cpu_set_t set;
+    if (threads && sched_getaffinity(0, sizeof(set), &set) == 0)
+        CHECK(automatic == (CPU_COUNT(&set) < 8 ? CPU_COUNT(&set) : 8));
+#endif
     return 0;
 }
 

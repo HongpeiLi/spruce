@@ -4,7 +4,11 @@
  */
 
 /* The pool on POSIX threads (design §12.7). Apple's headers declare everything by
- * default; elsewhere the build is strict C11, which hides POSIX. */
+ * default; elsewhere the build is strict C11, which hides POSIX, and on Linux the
+ * process's affinity (sched_getaffinity, CPU_COUNT) is a GNU extension. */
+#if defined(PREFOS_THREADS) && defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #if defined(PREFOS_THREADS) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -23,6 +27,9 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
+#endif
+#ifdef __linux__
+#include <sched.h>
 #endif
 #endif
 
@@ -236,6 +243,13 @@ int32_t pf_pool_automatic(void)
             if (sysctlbyname(name, &count, &size, NULL, 0) == 0 && count > 0)
                 cores += count;
         }
+#endif
+#ifdef __linux__
+    /* the CPUs the process may run on, which taskset and Slurm's cpusets narrow,
+     * rather than the machine's; a quota of CPU time (cgroups' cpu.max) is not
+     * seen */
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) cores = CPU_COUNT(&set);
 #endif
 #ifdef _SC_NPROCESSORS_ONLN
     if (cores <= 0) cores = sysconf(_SC_NPROCESSORS_ONLN);
