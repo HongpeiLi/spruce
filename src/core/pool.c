@@ -10,6 +10,7 @@
 #endif
 
 #include "pool.h"
+#include "stack.h"
 
 #include <stdbool.h>
 #include <stdlib.h>
@@ -73,7 +74,9 @@ static void take_parts(PfPool *pool, PfPoolTask task, void *context, int32_t par
     }
 }
 
-static void *work(void *arg)
+/* A worker's life: it waits for a job, joins it, and waits again, until the pool
+ * stops. */
+static void serve(void *arg)
 {
     const Seat *seat = arg;
     PfPool *pool = seat->pool;
@@ -95,6 +98,12 @@ static void *work(void *arg)
         if (--pool->active == 0) pthread_cond_signal(&pool->idle);
     }
     pthread_mutex_unlock(&pool->lock);
+}
+
+/* A thread's start: serve, on a stack placed as the caller's is (pf_on_stack). */
+static void *work(void *arg)
+{
+    pf_on_stack(serve, arg);
     return NULL;
 }
 
