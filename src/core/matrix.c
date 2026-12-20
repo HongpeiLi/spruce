@@ -4,6 +4,7 @@
  */
 
 #include "matrix.h"
+#include "bits.h"
 #include "matrix_internal.h"
 
 #include <math.h>
@@ -32,6 +33,54 @@ static PfStatus lay_out(PfMatrix *A, int32_t rows, int32_t cols,
         A->used += room_for(row_length(start, i, counted));
         A->span[i].limit = A->used;
     }
+    A->held = A->used;
+    return PF_OK;
+}
+
+/* A matrix with more rows than entries (A' of a model whose cone coordinates are
+ * columns), laid out from the row of each of its `count` entries (`row`): the rows
+ * with entries in row order, each with its room, found from a bit per row rather
+ * than a pass over the rows; the others hold no room and keep the zero spans
+ * calloc gives them, pages nothing touches (design §6.1). */
+static PfStatus lay_out_entries(PfMatrix *A, int32_t rows, int32_t cols,
+                                const int32_t *row, int64_t count)
+{
+    memset(A, 0, sizeof(*A));
+    A->rows = rows;
+    A->cols = cols;
+    const int64_t words = ((int64_t) rows + 63) / 64;
+    A->span = allocate_zeroed(rows, sizeof(PfSpan));
+    uint64_t *marked = allocate_zeroed(words, sizeof(uint64_t));
+    int64_t room = 0;
+    if (A->span && marked)
+    {
+        /* each row's length counted in its limit */
+        for (int64_t k = 0; k < count; ++k)
+        {
+            ++A->span[row[k]].limit;
+            marked[row[k] >> 6] |= (uint64_t) 1 << (row[k] & 63);
+        }
+        for (int64_t w = 0; w < words; ++w)
+            for (uint64_t bits = marked[w]; bits; bits &= bits - 1)
+                room += room_for(A->span[w << 6 | pf_lowest_bit(bits)].limit);
+    }
+    if (!A->span || !marked || allocate_storage(A, room) != PF_OK)
+    {
+        free(marked);
+        pf_matrix_destroy(A);
+        return PF_NO_MEMORY;
+    }
+    for (int64_t w = 0; w < words; ++w)
+        for (uint64_t bits = marked[w]; bits; bits &= bits - 1)
+        {
+            PfSpan *span = &A->span[w << 6 | pf_lowest_bit(bits)];
+            const int64_t length = span->limit;
+            span->start = span->end = A->used;
+            A->used += room_for(length);
+            span->limit = A->used;
+        }
+    A->held = A->used;
+    free(marked);
     return PF_OK;
 }
 
@@ -75,24 +124,34 @@ static void copy_row_to(PfMatrix *to, int64_t at, const PfMatrix *from, PfSpan s
     memmove(to->twin + at, from->twin + span.start, count * sizeof(int32_t));
 }
 
+/* The room a row is laid out again with: its length's, but none for an empty row
+ * that holds none (a line of an A' laid out from its entries, a generated row),
+ * which stays as it was. */
+static inline int64_t relaid_room(PfSpan span)
+{
+    const int64_t length = span.end - span.start;
+    return length == 0 && span.limit == span.start ? 0 : room_for(length);
+}
+
 /* Lays the rows out again in row order, each with fresh room, leaving at least
  * `extra` entries free at the end. */
 static PfStatus repack(PfMatrix *A, int64_t extra)
 {
     int64_t room = extra;
-    for (int32_t i = 0; i < A->rows; ++i) room += room_for(pf_matrix_len(A, i));
+    for (int32_t i = 0; i < A->rows; ++i) room += relaid_room(A->span[i]);
     PfMatrix next = *A;
     if (allocate_storage(&next, room) != PF_OK) return PF_NO_MEMORY;
     for (int32_t i = 0; i < A->rows; ++i)
     {
         PfSpan *span = &next.span[i];
-        const int64_t length = span->end - span->start;
+        const int64_t length = span->end - span->start, given = relaid_room(*span);
         copy_row_to(&next, next.used, A, *span);
         span->start = next.used;
         span->end = next.used + length;
-        span->limit = next.used + room_for(length);
+        span->limit = next.used + given;
         next.used = span->limit;
     }
+    next.held = next.used;
     free_storage(A);
     *A = next;
     return PF_OK;
@@ -118,21 +177,19 @@ static PfStatus grow_storage(PfMatrix *A, int64_t capacity)
 /* make_room (below) when the storage lacks the room. */
 static PfStatus make_room_at_end(PfMatrix *A, int64_t extra, int64_t relaid)
 {
-    int64_t held = 0;
-    for (int32_t i = 0; i < A->rows; ++i)
-        held += A->span[i].limit - A->span[i].start;
-    if (A->used - held > held) return repack(A, relaid);
+    if (A->used - A->held > A->held) return repack(A, relaid);
     const int64_t capacity = A->capacity + A->capacity / 2 + 16;
     return grow_storage(A, capacity > A->used + extra ? capacity : A->used + extra);
 }
 
 /* Room for `extra` more entries at the end of the storage. A line that moves
  * leaves its room behind; once the room left behind exceeds the room the lines
- * hold, the storage is laid out again (repack), with `relaid` entries free at its
- * end, and otherwise it grows by half at least, the lines staying where they are.
- * Moving entries and growing lines thus cost amortized constant time per entry, as
- * in the pool of slices (support.c), and the storage stays within a constant
- * factor of the room its lines hold. */
+ * hold (`held`, kept as lines take room, so that the decision reads no span), the
+ * storage is laid out again (repack), with `relaid` entries free at its end, and
+ * otherwise it grows by half at least, the lines staying where they are. Moving
+ * entries and growing lines thus cost amortized constant time per entry, as in the
+ * pool of slices (support.c), but for repack's pass over the spans, and the storage
+ * stays within a constant factor of the room its lines hold. */
 static inline PfStatus make_room(PfMatrix *A, int64_t extra, int64_t relaid)
 {
     return A->used + extra <= A->capacity ? PF_OK
@@ -151,6 +208,7 @@ PfStatus pf_matrix_reserve(PfMatrix *A, int32_t row, int64_t length)
         if (span->limit - span->start >= length) return PF_OK;
     }
     /* The last row in the storage grows in place; another moves to the end. */
+    A->held += room - (span->limit - span->start);
     if (span->limit == A->used)
     {
         span->limit = span->start + room;
@@ -292,6 +350,7 @@ PfStatus pf_matrix_from_csr(PfMatrix *A, int32_t rows, int32_t cols,
         A->used = A->span[i].limit;
         A->nnz += length;
     }
+    A->held = A->used;
     status = PF_OK;
 done:
     free(tmp_col);
@@ -471,19 +530,37 @@ static PfStatus link_twins(const PfMatrix *A, PfMatrix *T)
     return PF_OK;
 }
 
-PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T)
+/* T laid out as pf_matrix_build lays it out: from its entries when it has more
+ * lines than entries, else from the count of each line. */
+static PfStatus lay_out_transpose(const PfMatrix *A, PfMatrix *T)
 {
-    int64_t *start = line_starts(A->cols);
-    if (!start)
+    const bool wide = A->cols > A->nnz;
+    int64_t *start = wide ? NULL : line_starts(A->cols);
+    int32_t *line = wide ? allocate(A->nnz, sizeof(int32_t)) : NULL;
+    if (!start && !line)
     {
         memset(T, 0, sizeof(*T));
         return PF_NO_MEMORY;
     }
+    int64_t k = 0;
     for (int32_t i = 0; i < A->rows; ++i)
         for (int64_t p = A->span[i].start; p < A->span[i].end; ++p)
-            ++start[A->col[p] + 1];
-    const PfStatus status = lay_out(T, A->cols, A->rows, start, true);
+        {
+            if (wide)
+                line[k++] = A->col[p];
+            else
+                ++start[A->col[p] + 1];
+        }
+    const PfStatus status = wide ? lay_out_entries(T, A->cols, A->rows, line, k)
+                                 : lay_out(T, A->cols, A->rows, start, true);
     free(start);
+    free(line);
+    return status;
+}
+
+PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T)
+{
+    const PfStatus status = lay_out_transpose(A, T);
     if (status != PF_OK) return status;
     for (int32_t i = 0; i < A->rows; ++i) place_row(A, T, i);
     T->nnz = A->nnz;
@@ -494,17 +571,26 @@ PfStatus pf_matrix_transpose(PfMatrix *A, PfMatrix *T)
 
 PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr, PfPool *pool)
 {
-    if (pool && csr->rows > 0) return pf_matrix_build_on(A, T, csr, pool);
+    /* T with more lines than entries (A' of a model whose cone coordinates are
+     * columns) is laid out from the entries, on one thread: the work is theirs. */
+    const bool wide = csr->cols > csr->nnz;
+    if (pool && csr->rows > 0 && !wide) return pf_matrix_build_on(A, T, csr, pool);
     memset(T, 0, sizeof(*T));
-    int64_t *start = line_starts(csr->cols);
-    if (!start)
+    int64_t *start = NULL;
+    if (!wide)
     {
-        memset(A, 0, sizeof(*A));
-        return PF_NO_MEMORY;
+        start = line_starts(csr->cols);
+        if (!start)
+        {
+            memset(A, 0, sizeof(*A));
+            return PF_NO_MEMORY;
+        }
+        for (int64_t k = 0; k < csr->nnz; ++k) ++start[csr->col[k] + 1];
     }
-    for (int64_t k = 0; k < csr->nnz; ++k) ++start[csr->col[k] + 1];
     PfStatus status = lay_out(A, csr->rows, csr->cols, csr->row_start, false);
-    if (status == PF_OK) status = lay_out(T, csr->cols, csr->rows, start, true);
+    if (status == PF_OK)
+        status = wide ? lay_out_entries(T, csr->cols, csr->rows, csr->col, csr->nnz)
+                      : lay_out(T, csr->cols, csr->rows, start, true);
     free(start);
     if (status != PF_OK)
     {
@@ -517,9 +603,9 @@ PfStatus pf_matrix_build(PfMatrix *A, PfMatrix *T, const PfCsr *csr, PfPool *poo
     {
         const int64_t from = csr->row_start[i];
         const int64_t length = csr->row_start[i + 1] - from;
+        if (length == 0) continue;
         PfSpan *row = &A->span[i];
         row->end = row->start + length;
-        if (length == 0) continue;
         memcpy(A->col + row->start, csr->col + from,
                (size_t) length * sizeof(int32_t));
         memcpy(A->val + row->start, csr->val + from,
@@ -1071,9 +1157,11 @@ bool pf_matrix_check(const PfMatrix *A)
     int32_t *seen = calloc((size_t) (A->cols > 0 ? A->cols : 1), sizeof(int32_t));
     bool ok = spans && seen;
     int32_t owned = 0;
+    int64_t held = 0;
     for (int32_t i = 0; i < A->rows && ok; ++i)
     {
         const PfSpan s = A->span[i];
+        held += s.limit - s.start;
         ok = 0 <= s.start && s.start <= s.end && s.end <= s.limit &&
              s.limit <= A->used;
         for (int64_t p = s.start; p < s.end && ok; ++p)
@@ -1092,7 +1180,7 @@ bool pf_matrix_check(const PfMatrix *A)
         ok = spans[k - 1].limit <= spans[k].start;
     free(spans);
     free(seen);
-    return ok && nnz == A->nnz;
+    return ok && nnz == A->nnz && held == A->held;
 }
 
 bool pf_matrix_twins(const PfMatrix *M, const PfMatrix *T)

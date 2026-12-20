@@ -44,7 +44,8 @@ typedef struct
     int64_t
         used; /* storage handed out to rows, including slack and abandoned room */
     int64_t capacity; /* storage allocated */
-    PfSpan *span;     /* [rows] */
+    int64_t held;     /* room the rows hold: the sum of limit - start */
+    PfSpan *span;     /* [rows]; an empty row may hold no room, at any start */
     int32_t spans;    /* spans allocated by pf_matrix_add_rows; 0: rows */
     int32_t *col;     /* [capacity] */
     double *val;      /* [capacity] */

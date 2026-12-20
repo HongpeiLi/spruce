@@ -49,7 +49,11 @@ static PfStatus allocate_vectors(PfWorkspace *ws, const PfModel *model)
     ws->col_tag = state_vector(ws->pool, model->n, sizeof(PfColTag), true);
     ws->act = state_vector(ws->pool, model->m, sizeof(PfActivity), true);
     ws->epoch = state_vector(ws->pool, model->m, sizeof(uint32_t), false);
-    ws->locks = state_vector(ws->pool, model->n, sizeof(PfLocks), true);
+    /* A' laid out from its entries (pf_matrix_build): the locks come from the rows,
+     * into zeros that only the columns with entries touch (derive_rows_on). */
+    ws->locks = model->n > model->A.nnz
+                    ? zalloc(model->n, sizeof(PfLocks))
+                    : state_vector(ws->pool, model->n, sizeof(PfLocks), true);
     int32_t lines = model->n > model->m ? model->n : model->m;
     if (model->G.rows > lines) lines = model->G.rows;
     ws->scatter = malloc((size_t) (lines > 0 ? lines : 1) * sizeof(int32_t));
@@ -185,8 +189,9 @@ static void derive_lock_part(void *context, int64_t begin, int64_t end, int32_t 
     }
 }
 
-/* The weight of the lines before j of a matrix laid out in order, as the build
- * leaves it: their room. */
+/* The weight of the lines before j of a matrix laid out in order, a span for
+ * every line, as the build leaves A' when it has no more lines than entries: their
+ * room. */
 static int64_t laid_out_weight(const void *data, int64_t j)
 {
     const PfMatrix *M = data;
@@ -207,6 +212,19 @@ static void derive_rows_on(PfWorkspace *ws, const PfModel *model)
         pf_pool_ranges(ws->pool, &ranges, ws->m, pf_pool_starts, model->A.row_start,
                        0);
         pf_pool_for(ws->pool, &ranges, derive_row_part, ws);
+    }
+    if (ws->n > ws->AT.nnz)
+    {
+        /* A' laid out from its entries, its empty lines untouched: the locks from
+         * the rows, as derive_rows takes them, in the counts they sum to */
+        for (int32_t i = 0; i < ws->m; ++i)
+        {
+            const int32_t *cols = pf_matrix_cols(&ws->A, i);
+            const double *vals = pf_matrix_vals(&ws->A, i);
+            for (int64_t k = 0; k < pf_matrix_len(&ws->A, i); ++k)
+                pf_lock_update(&ws->locks[cols[k]], vals[k], ws->row_tag[i], +1);
+        }
+        return;
     }
     pf_pool_ranges(ws->pool, &ranges, ws->n, laid_out_weight, &ws->AT, 0);
     pf_pool_for(ws->pool, &ranges, derive_lock_part, ws);

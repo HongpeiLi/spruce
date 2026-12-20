@@ -84,7 +84,7 @@ static PfStatus lay_out_on(PfMatrix *A, int32_t rows, int32_t cols,
         return PF_NO_MEMORY;
     }
     pf_pool_for(pool, &ranges, lay_out_spans, &lay);
-    A->used = room;
+    A->used = A->held = room;
     return PF_OK;
 }
 
