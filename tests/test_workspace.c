@@ -451,8 +451,11 @@ static bool same_state(PfWorkspace *entry, PfWorkspace *merge)
         if (!same_received(entry, merge, s)) return false;
     for (int32_t i = 0; i < entry->m; ++i)
     {
+        /* field by field: the struct's padding is whatever the copies left */
         const PfActivity x = entry->act[i], y = merge->act[i];
-        if (memcmp(&x, &y, sizeof(PfActivity)) != 0 ||
+        if (memcmp(&x.min, &y.min, sizeof(double)) != 0 ||
+            memcmp(&x.max, &y.max, sizeof(double)) != 0 || x.inf_min != y.inf_min ||
+            x.inf_max != y.inf_max || x.updates != y.updates ||
             !activity_close(entry, i, 1e-9))
             return false;
     }

@@ -33,8 +33,8 @@ typedef struct PfPool PfPool;
 
 /* The threads `threads` = 0 means (design §13): the cores of every performance
  * level but the slowest on macOS (Super and Performance cores; all of them on a
- * machine of one level), the online cores elsewhere; at most 8. 1 in a build
- * without threads. */
+ * machine of one level), on Linux the CPUs of the process's affinity, the online
+ * cores elsewhere; at most 8. 1 in a build without threads. */
 int32_t pf_pool_automatic(void);
 
 /* A pool of `threads` workers, the caller one of them: threads - 1 threads, started
