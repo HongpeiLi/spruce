@@ -4,10 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 -->
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/spruce-wordmark-dark.svg">
-    <img alt="Spruce" src="docs/assets/spruce-wordmark-light.svg" width="620">
-  </picture>
+  <img alt="Spruce" src="docs/assets/spruce-wordmark.svg" width="620">
 </p>
 
 # Spruce

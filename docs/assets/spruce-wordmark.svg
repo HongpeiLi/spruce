@@ -19,6 +19,6 @@
   <!-- spruced up -->
   <path d="M356 92 Q359 113 378 116 Q359 119 356 140 Q353 119 334 116 Q353 113 356 92 Z" fill="#9FE0BE"/>
   </g>
-  <text x="335" y="200" font-family="'Avenir Next', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="156" font-weight="600" letter-spacing="2" fill="#E6F2EB">Spruce</text>
-  <text x="341" y="292" font-family="'Avenir Next', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="34" font-weight="400" fill="#A3B8AD">A presolver for linear, quadratic and conic optimization</text>
+  <text x="335" y="200" font-family="'Avenir Next', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="156" font-weight="600" letter-spacing="2" fill="#3A9468">Spruce</text>
+  <text x="341" y="292" font-family="'Avenir Next', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="33" font-weight="500" fill="#6F8B7D">A presolver for linear, quadratic and conic optimization</text>
 </svg>
