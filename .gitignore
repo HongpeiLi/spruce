@@ -85,3 +85,6 @@ benchmarks/results/
 
 test/*
 tests/__pycache__/*
+
+# The design notes live in a private repository, not here.
+docs/design.md
