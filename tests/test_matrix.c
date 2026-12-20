@@ -610,6 +610,64 @@ static int build_round_trip(void)
     return 0;
 }
 
+/* A' with more lines than entries is laid out from its entries: its empty lines
+ * keep zero spans and hold no room, the others lie in line order; on a pool the
+ * same storage. Empty lines then gain entries, and lose them, as any line does. */
+static int wide_lines(void)
+{
+    enum
+    {
+        ROWS = 3,
+        COLS = 1000
+    };
+    const int64_t start[ROWS + 1] = {0, 2, 3, 5};
+    const int32_t col[5] = {7, 900, 64, 7, 999};
+    const double val[5] = {1.0, 2.0, 3.0, 4.0, 5.0};
+    const PfCsr csr = {.rows = ROWS,
+                       .cols = COLS,
+                       .nnz = 5,
+                       .row_start = (int64_t *) start,
+                       .col = (int32_t *) col,
+                       .val = (double *) val};
+    PfMatrix A, T, B, U;
+    CHECK(pf_matrix_build(&A, &T, &csr, NULL) == PF_OK);
+    CHECK(pair_valid(&A, &T) && T.held == T.used);
+    int64_t last = -1;
+    for (int32_t c = 0; c < COLS; ++c)
+    {
+        const PfSpan s = T.span[c];
+        if (pf_matrix_len(&T, c) == 0)
+            CHECK(s.start == 0 && s.end == 0 && s.limit == 0);
+        else
+        {
+            CHECK(s.start > last);
+            last = s.start;
+        }
+    }
+    PfPool *pool = NULL;
+    if (pf_pool_create(&pool, 4) == PF_OK && pool)
+    {
+        CHECK(pf_matrix_build(&B, &U, &csr, pool) == PF_OK);
+        CHECK(same_storage(&A, &B) && same_storage(&T, &U) && U.held == T.held);
+        pf_matrix_destroy(&B);
+        pf_matrix_destroy(&U);
+        pf_pool_destroy(pool);
+    }
+    for (int32_t c = 0; c < COLS; c += 37)
+        CHECK(pf_matrix_insert(&A, &T, c % ROWS, c, 1.0 + c) == PF_OK ||
+              pf_matrix_find(&A, &T, c % ROWS, c) >= 0);
+    CHECK(pair_valid(&A, &T));
+    for (int32_t c = 0; c < COLS; c += 74)
+    {
+        const int64_t p = pf_matrix_find(&A, &T, c % ROWS, c);
+        if (p >= 0) pf_matrix_remove(&A, &T, c % ROWS, p);
+    }
+    CHECK(pair_valid(&A, &T));
+    pf_matrix_destroy(&A);
+    pf_matrix_destroy(&T);
+    return 0;
+}
+
 /* Output row r of `out` holds exactly the entries (col_map[j], dense[i][j]) of
  * row i = row_of[r] with col_map[j] >= least(r), in increasing column order. */
 static bool emitted(const PfCsr *out, int32_t r, int32_t i, const double *dense,
@@ -712,6 +770,7 @@ int main(void)
     RUN(editing, failures);
     RUN(output, failures);
     RUN(build_round_trip, failures);
+    RUN(wide_lines, failures);
     RUN(emit_orders, failures);
     RUN(random_pair, failures);
     RUN(random_symmetric, failures);

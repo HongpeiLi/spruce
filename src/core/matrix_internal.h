@@ -30,6 +30,13 @@ static inline void *allocate(int64_t count, size_t size)
     return malloc((size_t) (count > 0 ? count : 1) * size);
 }
 
+/* Zeros from calloc: pages that nothing writes are never touched. */
+static inline void *allocate_zeroed(int64_t count, size_t size)
+{
+    if (count < 0) return NULL;
+    return calloc((size_t) (count > 0 ? count : 1), size);
+}
+
 static inline void free_storage(PfMatrix *A)
 {
     free(A->col);
