@@ -273,6 +273,42 @@ static int slots(void)
 
 /* ---- Certified membership ----------------------------------------------------- */
 
+/* pf_geometry_unit_dual against pf_geometry_dual on the unit slice of every slot,
+ * and pf_geometry_psd_diagonal against the slots' pairs. */
+static int unit_duals(void)
+{
+    PfConeShape shapes[64];
+    int32_t n = 0;
+    for (int32_t d = 1; d <= 8; ++d)
+    {
+        shapes[n++] = cone_of(PREFOS_NONNEGATIVE, d);
+        shapes[n++] = cone_of(PREFOS_SOC, d);
+        if (d >= 2) shapes[n++] = cone_of(PREFOS_RSOC, d);
+    }
+    for (int32_t order = 1; order <= 30; ++order) shapes[n++] = psd_of(order);
+    shapes[n++] = cone_of(PREFOS_EXP, 3);
+    shapes[n++] = pow_of(0.1);
+    shapes[n++] = pow_of(0.5);
+    shapes[n++] = pow_of(0.9);
+    const double one = 1.0;
+    for (int32_t c = 0; c < n; ++c)
+        for (int32_t slot = 0; slot < shapes[c].dim; ++slot)
+        {
+            const PfSlice unit = sparse(1, &slot, &one);
+            const bool certified =
+                dual(&shapes[c], unit, 1.0) != PF_DUAL_UNCERTIFIED;
+            CHECK(pf_geometry_unit_dual(&shapes[c], slot) == certified);
+        }
+    int32_t slot = 0;
+    for (int32_t i = 0; i < 2000; ++i)
+        for (int32_t j = 0; j <= i; ++j, ++slot)
+            CHECK(pf_geometry_psd_diagonal(slot) == (i == j));
+    const int32_t top = 65534;
+    CHECK(pf_geometry_psd_diagonal(pf_geometry_psd_slot(top, top)));
+    CHECK(!pf_geometry_psd_diagonal(pf_geometry_psd_slot(top, top - 1)));
+    return 0;
+}
+
 static const double scales[] = {1.0, 1e150, 1e-150, 1e300, 1e-300, 1e-310};
 enum
 {
@@ -1292,6 +1328,7 @@ int main(void)
 {
     int failures = 0;
     RUN(slots, failures);
+    RUN(unit_duals, failures);
     RUN(second_order, failures);
     RUN(rotated, failures);
     RUN(semidefinite, failures);

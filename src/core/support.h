@@ -109,10 +109,11 @@ bool pf_support_covers(const PfWorkspace *ws, bool affine, int32_t i,
                        int32_t infinite, PfSide toward);
 
 /* Whether coordinate r of G has e_r in K_k*, k its affine cone (certified by
- * cone_geometry): the row g_r'x >= -h_r is then valid on its own, the proof (k,
- * e_r) of design §7 (SOC t, RSOC u and v, a PSD diagonal, EXP y and z, POW x and
- * y). False for a row of G that left its cone. Computed each time, a test of one
- * entry: a change of the cone reports the cone, not its rows (design §6.5). */
+ * cone_geometry, in closed form: pf_geometry_unit_dual): the row g_r'x >= -h_r is
+ * then valid on its own, the proof (k, e_r) of design §7 (SOC t, RSOC u and v, a
+ * PSD diagonal, EXP y and z, POW x and y). False for a row of G that left its cone.
+ * Computed each time from its slot: a change of the cone reports the cone, not its
+ * rows (design §6.5). */
 bool pf_support_unit(const PfWorkspace *ws, int32_t r);
 
 /* ---- Extents ------------------------------------------------------------ */

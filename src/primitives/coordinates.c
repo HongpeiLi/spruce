@@ -16,24 +16,6 @@ int32_t pf_zero_singleton(const PfWorkspace *ws, int32_t j)
     return -1;
 }
 
-bool pf_unit_dual(const PfConeShape *cone, int32_t s)
-{
-    if (cone->type == PREFOS_PSD)
-    {
-        /* the geometry's decision, exact: a unit diagonal is PSD, a unit
-         * off-diagonal entry lies in a row whose diagonal is zero */
-        int32_t i, j;
-        pf_geometry_psd_pair(s, &i, &j);
-        return i == j;
-    }
-    const double one = 1.0;
-    const PfSlice unit = {1, &s, &one};
-    int32_t ints[16];
-    double doubles[4];
-    const PfGeometryWork work = {ints, doubles};
-    return pf_geometry_dual(cone, unit, 1.0, work) != PF_DUAL_UNCERTIFIED;
-}
-
 int32_t pf_settle_roles(const PfConeShape *cone, uint8_t *role, int32_t *order)
 {
     int32_t kept = 0;
@@ -477,7 +459,7 @@ PfStatus pf_prove_infeasible_affine(const PfWorkspace *ws, int32_t r)
     const int32_t k = pf_cone_of_row(&ws->cones, r);
     if (k < 0) return PF_REJECTED;
     const PfConeShape shape = pf_cone_shape(ws, k);
-    return pf_unit_dual(&shape, ws->cones.row_slot[r]) &&
+    return pf_geometry_unit_dual(&shape, ws->cones.row_slot[r]) &&
                    pf_lt(ws->h[r], 0.0, &ws->nm)
                ? PF_INFEASIBLE
                : PF_REJECTED;

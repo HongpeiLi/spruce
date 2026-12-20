@@ -77,6 +77,15 @@ PF_HD static inline void pf_geometry_psd_pair(int32_t slot, int32_t *i, int32_t 
     *j = (int32_t) (slot - r * (r + 1) / 2);
 }
 
+/* Whether a slot is a diagonal X_rr: slot r (r + 3) / 2, where 8 slot + 9 is the
+ * square (2 r + 3)^2, which the rounded square root finds exactly below 2^52. */
+PF_HD static inline bool pf_geometry_psd_diagonal(int32_t slot)
+{
+    const int64_t n = 8 * (int64_t) slot + 9;
+    const int64_t q = (int64_t) sqrt((double) n);
+    return q * q == n;
+}
+
 /* ---- The probe ---------------------------------------------------------------- */
 
 /* The weight of a slot in a vector e interior to K: <sigma, e> > 0 for every
@@ -95,14 +104,7 @@ PF_HD static inline double pf_geometry_probe(const PfConeShape *cone, int32_t sl
         case PREFOS_RSOC:
             return slot < 2 ? 1.0 : 0.0;
         case PREFOS_PSD:
-        {
-            /* The diagonal X_rr is slot r (r + 3) / 2, where 8 slot + 9 is the
-             * square (2 r + 3)^2, which the rounded square root finds exactly
-             * below 2^52. */
-            const int64_t n = 8 * (int64_t) slot + 9;
-            const int64_t q = (int64_t) sqrt((double) n);
-            return q * q == n ? 1.0 : 0.0;
-        }
+            return pf_geometry_psd_diagonal(slot) ? 1.0 : 0.0;
         case PREFOS_EXP:
             return slot == 0 ? -1.0 : 1.0; /* (-1, 1, 1): exp(-1) < 1 */
         case PREFOS_POW:
@@ -130,6 +132,31 @@ typedef enum
 
 PF_HD PfDual pf_geometry_dual(const PfConeShape *cone, PfSlice s, double sign,
                               PfGeometryWork work);
+
+/* Whether the unit vector e_slot lies in K*, as pf_geometry_dual certifies it, in
+ * closed form: K* holds the unit vectors of the orthant, of t of an SOC, of u and v
+ * of an RSOC, of the diagonal of a PSD cone (a unit off-diagonal entry lies in rows
+ * whose diagonal is zero), of v and w of EXP's dual (u = 0, v, w >= 0) and of u and
+ * v of POW's, and no other. A row of G asks it of its slot (pf_support_unit), so
+ * that it costs no slice and no scratch. */
+PF_HD static inline bool pf_geometry_unit_dual(const PfConeShape *cone, int32_t slot)
+{
+    switch (cone->type)
+    {
+        case PREFOS_NONNEGATIVE:
+            return true;
+        case PREFOS_SOC:
+            return slot == 0;
+        case PREFOS_RSOC:
+        case PREFOS_POW:
+            return slot < 2;
+        case PREFOS_PSD:
+            return pf_geometry_psd_diagonal(slot);
+        case PREFOS_EXP:
+            return slot != 0;
+    }
+    return false;
+}
 
 /* Scratch for pf_geometry_dual, pf_geometry_support and pf_geometry_face on a
  * slice of n entries (n = dim for a dense one): none but for PSD. */

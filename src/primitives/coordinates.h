@@ -74,10 +74,6 @@ static inline bool pf_section_slot(const PfConeShape *cone, int32_t s)
     }
 }
 
-/* Whether e_s lies in K*, certified (SOC t, RSOC u and v, a PSD diagonal, EXP y and
- * z, POW x and y). */
-bool pf_unit_dual(const PfConeShape *cone, int32_t s);
-
 /* Roles of the coordinates of a cone after those of `role` marked PF_ROLE_ZERO or
  * signed leave it: when what is left is an orthant (an SOC of dimension 1, an RSOC
  * of dimension 2, a PSD cone of order 1, POW without z), its coordinates leave as
