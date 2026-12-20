@@ -39,8 +39,9 @@ struct PreFOSPresolver
 {
     PfOptions options;
     /* Whether the calls run on a pool (design §12.7): the input's nnz(A) + nnz(Q) +
-     * nnz(G) reach the option parallel_min_nonzeros, and the option threads asks
-     * for more than one. Decided once, from the input as given. */
+     * nnz(G), or its columns and rows, reach the option parallel_min_nonzeros, and
+     * the option threads asks for more than one. Decided once, from the input as
+     * given. */
     int32_t threads;
     PfModel original;
     PfTape tape;
@@ -92,13 +93,20 @@ static PreFOSStatus public_status(PfStatus status)
 }
 
 /* The threads a presolve of `problem` runs on: 1 below the size gate, else the
- * option's, 0 taken as pf_pool_automatic. */
+ * option's, 0 taken as pf_pool_automatic. The gate takes the longer of the passes
+ * over the entries (copy, build, the matrices' emission) and those over the
+ * columns and rows (the vectors, tags, renumbering): the nonzeros of A, Q and G,
+ * or the columns and rows (design §12.7). */
 static int32_t threads_for(const PfOptions *options, const PreFOSProblem *problem)
 {
     const double nonzeros = (double) (problem->A.nnz > 0 ? problem->A.nnz : 0) +
                             (double) (problem->Q.nnz > 0 ? problem->Q.nnz : 0) +
                             (double) (problem->G.nnz > 0 ? problem->G.nnz : 0);
-    if (nonzeros < options->parallel_min_nonzeros) return 1;
+    const double lines = (double) (problem->n > 0 ? problem->n : 0) +
+                         (double) (problem->A.rows > 0 ? problem->A.rows : 0);
+    if (nonzeros < options->parallel_min_nonzeros &&
+        lines < options->parallel_min_nonzeros)
+        return 1;
     const int32_t threads = (int32_t) options->threads;
     return threads > 0 ? threads : pf_pool_automatic();
 }
