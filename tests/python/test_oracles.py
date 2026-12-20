@@ -108,7 +108,7 @@ class CorpusRunner(unittest.TestCase):
             write_mps(drop_free_rows(planted_lp(2)), path)
             out = Path(directory) / "out.jsonl"
             command = [sys.executable, str(HERE / "run_corpus.py"), "--models", str(path),
-                       "--out", str(out), "--presolvers", "none,pslp,v1-fo,prefos2-ipm", *extra]
+                       "--out", str(out), "--presolvers", "none,pslp,v1-fo,spruce-ipm", *extra]
             done = subprocess.run(command, capture_output=True, text=True, timeout=300)
             self.assertEqual(done.returncode, 0, done.stderr)
             records = [json.loads(line) for line in out.read_text().splitlines()]
@@ -117,7 +117,7 @@ class CorpusRunner(unittest.TestCase):
 
     def test_records_per_presolver(self):
         records, summary = self.run_cli()
-        self.assertEqual([r["presolver"] for r in records], ["none", "pslp", "v1-fo", "prefos2-ipm"])
+        self.assertEqual([r["presolver"] for r in records], ["none", "pslp", "v1-fo", "spruce-ipm"])
         self.assertEqual(records[0]["outcome"], "pass")
         for record in records[1:3]:
             if record["outcome"] != "unavailable":

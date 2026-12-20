@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Optimality measures of a point on a model, in numpy and independent of any C library.
 
-Dual convention (include/PreFOS/PreFOS.h): grad f(x) + A'y + z + G'affine_z = 0 with
+Dual convention (include/spruce/spruce.h): grad f(x) + A'y + z + G'affine_z = 0 with
 grad f(x) = Hx + c, H = Q + R'diag(D)R. y is a normal to [row_lower, row_upper] at Ax
 (y_i <= 0 at a lower side, >= 0 at an upper side), z a normal to the variable domain at x
 (same signs for bounds; -z restricted to a direct cone lies in its dual cone), and
@@ -37,12 +37,12 @@ objective_gap    |primal - dual| / (1 + |primal| + |dual|)
 Nonnegative direct cones are folded into lower bounds max(l, 0). Supported cones: the
 nonnegative orthant, SOC, RSOC (||x||^2 <= 2uv), PSD (row-major lower svec, sqrt(2)
 off-diagonals), EXP ((x, y, z): y exp(x/y) <= z) and POW ((x, y, z): x^a y^(1-a) >= |z|),
-in the conventions of include/PreFOS/PreFOS.h. The first four are self-dual. For EXP and
+in the conventions of include/spruce/spruce.h. The first four are self-dual. For EXP and
 POW the distance to the cone is |v - P(v)| with P the Euclidean projection (Friberg's
 univariate root for EXP, Hien's for POW, as src/verify/cones.c computes them), and the
 distance to the dual cone follows from Moreau's decomposition: dist(v, K*) = |P(-v)|.
 
-If y is given and z is not, z is derived from stationarity (as PreFOS 2 derives it), so
+If y is given and z is not, z is derived from stationarity (as Spruce derives it), so
 dual_residual is zero and the sign conditions carry the dual check. With neither y nor
 z only the primal measures are computed and the dual ones are NaN.
 """
@@ -505,7 +505,7 @@ def _box_columns(model):
 
 def farkas_audit(model, y, z, affine_z=None):
     """Measures of a Farkas certificate (y, z, affine_z) of infeasibility, scaled to
-    ||y||_inf + ||z||_inf + ||affine_z||_inf = 1 (as prefos_evaluate's FARKAS):
+    ||y||_inf + ||z||_inf + ||affine_z||_inf = 1 (as spruce_evaluate's FARKAS):
 
     residual       ||A'y + z + G'affine_z||_inf / (1 + the largest |term|)
     cone_residual  the wrong-signed normals of rows and box columns, dist(-z_K, K*),
@@ -548,7 +548,7 @@ def farkas_audit(model, y, z, affine_z=None):
 
 def ray_audit(model, d):
     """Measures of a ray d of unboundedness, scaled to ||d||_inf = 1 (as
-    prefos_evaluate's RAY):
+    spruce_evaluate's RAY):
 
     residual       the recession conditions: A d within the recession cones of the row
                    intervals (a finite lower side asks (A d)_i >= 0, an upper one <= 0),

@@ -39,7 +39,7 @@
 
 typedef struct
 {
-    PreFOSConeType type;
+    SpruceConeType type;
     int32_t dim;   /* slots */
     int32_t order; /* PSD: matrix order, dim = order (order + 1) / 2 */
     double alpha;  /* POW: exponent */
@@ -92,7 +92,7 @@ static inline const int32_t *pf_cone_coords(const PfCones *cones, int32_t k)
  * matrix indices of a PSD cone, the slots of another. */
 static inline int32_t pf_cone_indices(const PfConeInfo *cone)
 {
-    return cone->type == PREFOS_PSD ? cone->order : cone->dim;
+    return cone->type == SPRUCE_PSD ? cone->order : cone->dim;
 }
 
 /* The index map of affine cone k. */

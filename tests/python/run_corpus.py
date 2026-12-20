@@ -14,13 +14,13 @@ direct solve's deviation from it. One JSON record per (model, presolver) goes to
 cone sizes (models.Model.cone_sizes), which faces and PSD splitting shrink. LPs are solved
 with HiGHS; conic models with Clarabel; models with a quadratic objective with Clarabel
 (--qp-solver clarabel, the default) or HiGHS. Models are read by models.load_model (MPS,
-CBF, SDPA, ChainSDP SOS .npz); one the PreFOS 2 form cannot hold is recorded as
+CBF, SDPA, ChainSDP SOS .npz); one the Spruce form cannot hold is recorded as
 'skipped' with the reason. --no-solve only presolves (outcome 'sized'). Each record names
 its corpus (the stem of its --list file).
 
 Each model runs in a child process with a wall-clock limit (--model-timeout), so a hang
 or a crash inside a C library is recorded (outcome 'timeout' or 'crash') and the run goes
-on with the remaining presolvers in a fresh child. PreFOS 2 records say 'unavailable'
+on with the remaining presolvers in a fresh child. Spruce records say 'unavailable'
 until its library exports the API.
 
 Examples:
@@ -28,9 +28,9 @@ Examples:
     python run_corpus.py --list corpus_regression.txt --shard-index 3 --shard-count 8 ...
     python run_corpus.py --list corpus_qp_mm.txt --optima optima_mm.txt ...
     python run_corpus.py --summarize results-*.jsonl
-    python run_corpus.py --summarize results-*.jsonl --compare v1-ipm:prefos2-ipm
+    python run_corpus.py --summarize results-*.jsonl --compare v1-ipm:spruce-ipm
     python run_corpus.py --list corpus_conic_sdplib.txt --presolvers none,v1-ipm,v1-fo,\
-        prefos2-ipm,prefos2-fo --clarabel-tolerance 1e-9 --out ...
+        spruce-ipm,spruce-fo --clarabel-tolerance 1e-9 --out ...
 """
 
 from __future__ import annotations
@@ -48,8 +48,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-MARK = "@@PREFOS-HARNESS@@ "
-DEFAULT_PRESOLVERS = "none,pslp,v1-ipm,v1-fo,prefos2-ipm,prefos2-fo"
+MARK = "@@SPRUCE-HARNESS@@ "
+DEFAULT_PRESOLVERS = "none,pslp,v1-ipm,v1-fo,spruce-ipm,spruce-fo"
 
 
 def _json_default(value):
@@ -104,8 +104,8 @@ def worker(args):
         solve_options["solver"] = args.highs_solver
     for name in args.presolvers.split(","):
         emit({"event": "begin", "presolver": name})
-        oracle = make_oracle(name, args.pslp_lib, args.v1_lib, args.prefos2_lib,
-                             args.v1_tolerance, args.prefos2_tolerance,
+        oracle = make_oracle(name, args.pslp_lib, args.v1_lib, args.spruce_lib,
+                             args.v1_tolerance, args.spruce_tolerance,
                              args.free_stationarity)
         record = run_pipeline(oracle, model, reference, solve_options, args.objective_tolerance,
                               args.audit_tolerance, args.optimum, solve=not args.no_solve)
@@ -133,7 +133,7 @@ def _worker_command(args, model, presolvers, reference, optimum=None):
                "--objective-tolerance", repr(args.objective_tolerance),
                "--audit-tolerance", repr(args.audit_tolerance),
                "--v1-tolerance", repr(args.v1_tolerance),
-               "--prefos2-tolerance", repr(args.prefos2_tolerance)]
+               "--spruce-tolerance", repr(args.spruce_tolerance)]
     if args.solve_time_limit is not None:
         command += ["--solve-time-limit", repr(args.solve_time_limit)]
     if args.no_solve:
@@ -143,7 +143,7 @@ def _worker_command(args, model, presolvers, reference, optimum=None):
     if args.max_psd_load is not None:
         command += ["--max-psd-load", repr(args.max_psd_load)]
     for flag, value in (("--pslp-lib", args.pslp_lib), ("--v1-lib", args.v1_lib),
-                        ("--prefos2-lib", args.prefos2_lib), ("--highs-solver", args.highs_solver)):
+                        ("--spruce-lib", args.spruce_lib), ("--highs-solver", args.highs_solver)):
         if value:
             command += [flag, value]
     if reference is not None:
@@ -513,7 +513,7 @@ def main(argv=None):
                         help="only print the summary of existing results")
     parser.add_argument("--compare", action="append", default=[], metavar="BASE:OTHER",
                         help="also print a size comparison of two presolvers, e.g. "
-                        "v1-ipm:prefos2-ipm (repeatable)")
+                        "v1-ipm:spruce-ipm (repeatable)")
     parser.add_argument("--solve-time-limit", type=float, default=600.0,
                         help="HiGHS time limit per solve, seconds")
     parser.add_argument("--model-timeout", type=float, default=3600.0,
@@ -540,16 +540,16 @@ def main(argv=None):
                         "'sized')")
     parser.add_argument("--v1-tolerance", type=float, default=1e-6,
                         help="tolerance passed to v1 primal-dual postsolve")
-    parser.add_argument("--prefos2-tolerance", type=float, default=1e-7,
-                        help="PreFOSRequest.tolerance for PreFOS 2 recovery")
+    parser.add_argument("--spruce-tolerance", type=float, default=1e-7,
+                        help="SpruceRequest.tolerance for Spruce recovery")
     parser.add_argument("--free-stationarity", action="store_true",
-                        help="PreFOS 2: also recover each solved point with "
+                        help="Spruce: also recover each solved point with "
                              "free_stationarity (design §10) and audit it (fs_* fields)")
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
     parser.add_argument("--pslp-lib")
     parser.add_argument("--v1-lib")
-    parser.add_argument("--prefos2-lib")
+    parser.add_argument("--spruce-lib")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--model", help=argparse.SUPPRESS)
     parser.add_argument("--reference-json", help=argparse.SUPPRESS)

@@ -5,7 +5,7 @@
 # twod and bdry3 (the zip's "additional" MPS models) and QPLIB 8547 and 9008 (DCL), 5e6 to
 # 2e7 nonzeros, each with a diagonal Q, continuous variables and linear equality
 # constraints (checked as for corpus_qp_qplib.txt). Sizes below are counted in the files.
-# Presolve alone (v1 and PreFOS 2, both presets) takes at most 8 s and 4 GB per model on
+# Presolve alone (v1 and Spruce, both presets) takes at most 8 s and 4 GB per model on
 # nebula; one direct Clarabel solve of twod, the smallest, was stopped unfinished after
 # 2 h 05 min at 39 GB. The 2026-12-11 baseline therefore has presolve-only sizes for these
 # (/projects/p53143/tqd3850/prefos-v2-qp-baseline/large-presolve-only); a full run needs a

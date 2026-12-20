@@ -628,7 +628,7 @@ static PfStatus rows_of_cones(const PfContext *ctx, PfIntVec *rows)
         const int32_t k = ctx->cones[t];
         const PfConeInfo *cone = &cones->cone[k];
         if (!cone->live || !cone->affine) continue;
-        const bool psd = cone->type == PREFOS_PSD;
+        const bool psd = cone->type == SPRUCE_PSD;
         if (pf_int_reserve(rows, rows->count + (psd ? cone->order : cone->n_rows)) !=
             PF_OK)
             return PF_NO_MEMORY;

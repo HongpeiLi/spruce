@@ -5,9 +5,9 @@
 late Newton steps react to (no recovery: the files are for chainsdp -v 3 and its checks).
 
 A variant is a chain of stages joined by '+': 'v1' (v1 as ChainSDP configures it) or
-'p2[:k=v,...]' (PreFOS 2's IPM preset); 'v1+p2' runs PreFOS 2 on v1's reduced model.
+'p2[:k=v,...]' (Spruce's IPM preset); 'v1+p2' runs Spruce on v1's reduced model.
 
-    $PY tests/python/chainsdp_compose.py --model MF30.npz --v1-lib ... --prefos2-lib ... \
+    $PY tests/python/chainsdp_compose.py --model MF30.npz --v1-lib ... --spruce-lib ... \
         --variant v1+p2 --variant p2+v1 --out DIR
 """
 
@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chainsdp_bridge as bridge  # noqa: E402
 from chainsdp_structure import measure  # noqa: E402
 import oracles  # noqa: E402
-import prefos2  # noqa: E402
+import spruce  # noqa: E402
 from models import data_path, read_sos_npz  # noqa: E402
 
 
@@ -36,10 +36,10 @@ def stage(spec, model, args, keep):
     if name != "p2":
         raise ValueError(spec)
     options = dict((k, float(v)) for k, v in (item.split("=") for item in opts.split(",") if item))
-    pre = prefos2.Presolver(prefos2.Library(args.prefos2_lib), model, prefos2.Preset.IPM,
+    pre = spruce.Presolver(spruce.Library(args.spruce_lib), model, spruce.Preset.IPM,
                             options=options or None)
     keep.append(pre)
-    if pre.presolve() != prefos2.Status.OK:
+    if pre.presolve() != spruce.Status.OK:
         raise RuntimeError(f"{spec}: presolve failed")
     return pre.reduced()
 
@@ -49,7 +49,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True)
     parser.add_argument("--v1-lib")
-    parser.add_argument("--prefos2-lib")
+    parser.add_argument("--spruce-lib")
     parser.add_argument("--variant", action="append", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()

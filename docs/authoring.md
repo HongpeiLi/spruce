@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Writing rules and primitives
 
-How to add a reduction to PreFOS 2. Read [design.md](design.md) first; this page is the
+How to add a reduction to Spruce. Read [design.md](design.md) first; this page is the
 practical companion. The trivial rules (`src/rules/lp/trivial.c`) and the primitives `fix`,
 `bound`, `side` and `drop_row` (`src/primitives/`) are complete examples of everything below.
 
@@ -130,7 +130,7 @@ One file, three parts:
    Declare a capability only if the undo is correct for it. Register the ops in
    `src/primitives/registry.c`.
 
-Dual convention (`include/PreFOS/PreFOS.h`): `∇f(x) + A'y + z = 0`, `y_i ≤ 0` at the lower
+Dual convention (`include/spruce/spruce.h`): `∇f(x) + A'y + z = 0`, `y_i ≤ 0` at the lower
 side of row i and `≥ 0` at its upper side, the same for `z_j` and the bounds of column j.
 
 ## Numerics
@@ -158,7 +158,7 @@ lines; internal names `pf_*`/`Pf*`; files below about 800 lines, functions below
 comments say why. Build and test with warnings as errors and the sanitizers:
 
 ```sh
-cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DPREFOS_WARNINGS_AS_ERRORS=ON \
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DSPRUCE_WARNINGS_AS_ERRORS=ON \
   -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
 cmake --build build/debug && ctest --test-dir build/debug --output-on-failure
 ```

@@ -416,7 +416,7 @@ typedef struct
     PfWorkspace *ws;
 } Fixture;
 
-static int open_fixture(Fixture *f, const PreFOSProblem *p)
+static int open_fixture(Fixture *f, const SpruceProblem *p)
 {
     memset(f, 0, sizeof(*f));
     const PfNumerics nm = pf_numerics_default();
@@ -625,7 +625,7 @@ typedef struct
     double val[SP_ROWS * SP_COLS];
     double row_lo[SP_ROWS], row_hi[SP_ROWS], col_lo[SP_COLS], col_hi[SP_COLS],
         c[SP_COLS], x_star[SP_COLS];
-    PreFOSProblem p;
+    SpruceProblem p;
 } LinearProblem;
 
 static void linear_problem(LinearProblem *r, uint64_t *state)
@@ -659,7 +659,7 @@ static void linear_problem(LinearProblem *r, uint64_t *state)
         r->row_lo[i] = r->row_hi[i] = b;
     }
     r->p.n = SP_COLS;
-    r->p.A = (PreFOSSparse){SP_ROWS,  SP_COLS, r->start[SP_ROWS],
+    r->p.A = (SpruceSparse){SP_ROWS,  SP_COLS, r->start[SP_ROWS],
                             r->start, r->col,  r->val};
     r->p.row_lower = r->row_lo;
     r->p.row_upper = r->row_hi;
@@ -741,7 +741,7 @@ static int substitution_chains(void)
         double x[SP_COLS], y[SP_ROWS] = {0}, z[SP_COLS] = {0};
         for (int32_t j = 0; j < SP_COLS; ++j)
             x[j] = pf_ws_col_live(a.ws, j) ? r.x_star[j] : NAN;
-        PfRecoverState rs = {PREFOS_PRIMAL, 1e-9, x, y, z, NULL, NULL, false, false};
+        PfRecoverState rs = {SPRUCE_PRIMAL, 1e-9, x, y, z, NULL, NULL, false, false};
         CHECK(pf_replay(&a.tape, &rs, false) == PF_OK && !rs.failed);
         for (int32_t j = 0; j < SP_COLS; ++j)
             CHECK(fabs(x[j] - r.x_star[j]) <= 1e-9 * (1.0 + fabs(r.x_star[j])));

@@ -59,7 +59,7 @@ static inline Outcome run_on(Fixture *f, const PfRule *rule, const int32_t *rows
                              int64_t n_rows, const int32_t *cols, int64_t n_cols)
 {
     PfOptions options;
-    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    pf_options_preset(&options, SPRUCE_PRESET_IPM);
     PfPlans plans = {0};
     const PfContext ctx = {f->ws, &options, rows, cols, n_rows, n_cols, &plans};
     rule->find(&ctx);
@@ -122,11 +122,11 @@ static inline bool scatter(Fixture *f, const double *x, const double *y,
     return true;
 }
 
-static inline PfStatus replay(Fixture *f, PreFOSRecovery kind)
+static inline PfStatus replay(Fixture *f, SpruceRecovery kind)
 {
     PfRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
     const PfStatus status = pf_replay(&f->tape, &state, false);
-    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_FARKAS)
+    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
         pf_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
     return status;
 }
@@ -135,7 +135,7 @@ static inline PfStatus replay(Fixture *f, PreFOSRecovery kind)
 static inline double recover(Fixture *f, const double *x, const double *y,
                              const double *z)
 {
-    if (!scatter(f, x, y, z) || replay(f, PREFOS_PRIMAL_DUAL) != PF_OK)
+    if (!scatter(f, x, y, z) || replay(f, SPRUCE_PRIMAL_DUAL) != PF_OK)
         return INFINITY;
     return test_kkt(&f->t.p, f->x, f->y, f->z);
 }

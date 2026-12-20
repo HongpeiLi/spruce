@@ -7,11 +7,11 @@ Routes (one JSON record each, appended to --jsonl):
 
   none       chainsdp -f MODEL                       (no presolve)
   v1         chainsdp --presolve prefos -f MODEL     (ChainSDP's PreFOS v1 route, as released)
-  prefos2    PreFOS 2 (IPM preset) -> chainsdp_bridge.write_npz -> chainsdp -f REDUCED
-             -> chainsdp_bridge.read_solution -> prefos_recover (PRIMAL_DUAL)
+  spruce    Spruce (IPM preset) -> chainsdp_bridge.write_npz -> chainsdp -f REDUCED
+             -> chainsdp_bridge.read_solution -> spruce_recover (PRIMAL_DUAL)
              -> chainsdp_bridge.write_original_point
-  v1-bridge  the prefos2 route with v1 as ChainSDP configures it (oracles.PreFOSv1Oracle
-             'chainsdp') in place of PreFOS 2, recovered with v1's prefos_postsolve_primal_dual
+  v1-bridge  the spruce route with v1 as ChainSDP configures it (oracles.PreFOSv1Oracle
+             'chainsdp') in place of Spruce, recovered with v1's prefos_postsolve_primal_dual
              as ChainSDP does: a check that the file bridge gives ChainSDP what its own route
              gives it, and v1's reduced nnz
   brisk      chainsdp --presolve brisk -f MODEL      (BRISK's presolve and scaling around the
@@ -23,7 +23,7 @@ measures, pass below --audit-tolerance). ChainSDP runs in regress.py's environme
 variables, MKL_THREADING_LAYER=GNU, MKL_NUM_THREADS=1; OMP_NUM_THREADS as given).
 
 Times: presolve_seconds (the presolver's create and presolve; brisk: BRISK's presolve and its
-numerical scaling), conversion_seconds (v1: the route's in-memory mapping; prefos2: write_npz
+numerical scaling), conversion_seconds (v1: the route's in-memory mapping; spruce: write_npz
 in Python; brisk: marshalling and ChainSDP's conversion), solve_seconds (ChainSDP's IPM,
 runtime_sec of its point, chainsdp_seconds of PREFOS_JSON or chainsdp_native_solve_seconds of
 BRISK_JSON), postsolve_seconds,
@@ -51,11 +51,11 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chainsdp_bridge as bridge  # noqa: E402
-import prefos2  # noqa: E402
+import spruce  # noqa: E402
 from audit import audit  # noqa: E402
 from models import data_path, read_sos_npz  # noqa: E402
 
-ROUTES = ("none", "v1", "prefos2", "v1-bridge", "brisk")
+ROUTES = ("none", "v1", "spruce", "v1-bridge", "brisk")
 
 
 def load_original_audit(tools):
@@ -244,8 +244,8 @@ def solve_reduced(args, out, tag, reduced, auditor, recover, sos, presolve_secon
     layout = bridge.write_npz(reduced, npz)
     conversion = time.perf_counter() - start
     record = dict(presolve_seconds=presolve_seconds, conversion_seconds=conversion,
-                  prefos_rows=int(reduced.m), prefos_cols=int(reduced.n),
-                  prefos_nnz=int(reduced.A.nnz), bs=layout.bs, cs=layout.cs, **extra,
+                  spruce_rows=int(reduced.m), spruce_cols=int(reduced.n),
+                  spruce_nnz=int(reduced.A.nnz), bs=layout.bs, cs=layout.cs, **extra,
                   **{f"reduced_{k}": v for k, v in layout.meta.items()})
     permuted = args.permute_rows is not None or args.permute_blocks is not None
     if permuted:
@@ -290,8 +290,8 @@ def solve_reduced(args, out, tag, reduced, auditor, recover, sos, presolve_secon
 
 def fix_free(args, out, tag, layout, sos, recover, auditor, record, xr, yr, zr):
     """The same point with the reduced free columns' stationarity made exact, audited
-    (fix_*): by PreFOS 2's recovery with free_stationarity (--exact-free-dual c, where
-    the route's recover supports it: prefos2; fix_report_* its report) or by
+    (fix_*): by Spruce's recovery with free_stationarity (--exact-free-dual c, where
+    the route's recover supports it: spruce; fix_report_* its report) or by
     chainsdp_bridge.exact_free_dual before recovery (python, every route). 'both'
     records C's as fix_* and Python's as pyfix_*, and their largest differences in the
     recovered y and x relative to max(1, |Python's|) (fix_vs_python_y, _x)."""
@@ -396,15 +396,15 @@ def sp_identity(n):
     return sp.identity(n, format="csc")
 
 
-def route_prefos2(args, out, auditor, sos):
-    library = prefos2.Library(args.prefos2_lib)
+def route_spruce(args, out, auditor, sos):
+    library = spruce.Library(args.spruce_lib)
     options = dict((key, float(value)) for key, value in
-                   (item.split("=") for item in args.prefos2_options.split(",") if item))
-    with prefos2.Presolver(library, sos, prefos2.Preset.IPM, options=options or None) as presolver:
+                   (item.split("=") for item in args.spruce_options.split(",") if item))
+    with spruce.Presolver(library, sos, spruce.Preset.IPM, options=options or None) as presolver:
         code = presolver.presolve()
         seconds = presolver.create_seconds + presolver.presolve_seconds
-        if code != prefos2.Status.OK:
-            return dict(error=f"prefos_presolve: {library.status_string(code)}",
+        if code != spruce.Status.OK:
+            return dict(error=f"spruce_presolve: {library.status_string(code)}",
                         presolve_seconds=seconds)
         reduced = presolver.reduced()
         delta = np.zeros(reduced.m)
@@ -418,7 +418,7 @@ def route_prefos2(args, out, auditor, sos):
         def recover(x, y, z, free=False):
             if back is not None:
                 x, y, z = back(x, y, z)
-            point = presolver.recover(x=x, y=y + delta, z=z, kind=prefos2.Recovery.PRIMAL_DUAL,
+            point = presolver.recover(x=x, y=y + delta, z=z, kind=spruce.Recovery.PRIMAL_DUAL,
                                       tolerance=args.recover_tolerance,
                                       free_stationarity=free)
             if free:
@@ -427,13 +427,13 @@ def route_prefos2(args, out, auditor, sos):
 
         recover.free_stationarity = True
 
-        stats = {f"prefos2_{key}": presolver.stat(key)
+        stats = {f"spruce_{key}": presolver.stat(key)
                  for key in ("faces", "records", "rounds", "seconds")}
-        stats["prefos2_options"] = args.prefos2_options
+        stats["spruce_options"] = args.spruce_options
         stats["cost_shift"] = args.cost_shift
         stats["cost_shift_norm"] = float(np.linalg.norm(delta))
-        return solve_reduced(args, out, "prefos2", reduced, auditor, recover, sos, seconds,
-                             {"prefos2_lib_sha256": sha256(library.path), **stats})
+        return solve_reduced(args, out, "spruce", reduced, auditor, recover, sos, seconds,
+                             {"spruce_lib_sha256": sha256(library.path), **stats})
 
 
 def route_v1_bridge(args, out, auditor, sos):
@@ -503,7 +503,7 @@ def summarize(paths):
         audits = [r["audit_max"] for r in group if "audit_max" in r]
         wall = [r.get("wall_seconds", 0) + (r.get("presolve_seconds") or 0)
                 + (r.get("conversion_seconds") or 0) + (r.get("postsolve_seconds") or 0)
-                if route.startswith(("prefos2", "v1-bridge")) else r.get("wall_seconds")
+                if route.startswith(("spruce", "v1-bridge")) else r.get("wall_seconds")
                 for r in group]
 
         def fmt(value, digits=3):
@@ -540,35 +540,35 @@ def main():
     parser.add_argument("--gipm-tools", help="directory of original_audit.py")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--jsonl", type=Path)
-    parser.add_argument("--routes", default="none,v1,prefos2")
+    parser.add_argument("--routes", default="none,v1,spruce")
     parser.add_argument("--eps", default="1e-7")
     parser.add_argument("--iters", default="100")
     parser.add_argument("--time-limit", default="3600")
     parser.add_argument("--audit-tolerance", type=float, default=1e-6)
     parser.add_argument("--recover-tolerance", type=float, default=1e-6)
-    parser.add_argument("--prefos2-lib")
-    parser.add_argument("--prefos2-options", default="",
-                        help="PreFOS 2 options for the prefos2 route, key=value,...")
+    parser.add_argument("--spruce-lib")
+    parser.add_argument("--spruce-options", default="",
+                        help="Spruce options for the spruce route, key=value,...")
     parser.add_argument("--v1-lib")
     parser.add_argument("--keep-files", action="store_true")
     parser.add_argument("--tag", default="")
     parser.add_argument("--gpu", action="store_true", help="ChainSDP's CUDA backend (-g)")
     parser.add_argument("--permute-rows", type=int, metavar="SEED",
-                        help="prefos2 and v1-bridge: hand ChainSDP the rows in a random order")
+                        help="spruce and v1-bridge: hand ChainSDP the rows in a random order")
     parser.add_argument("--permute-blocks", type=int, metavar="SEED",
-                        help="prefos2 and v1-bridge: hand ChainSDP the blocks in a random order")
+                        help="spruce and v1-bridge: hand ChainSDP the blocks in a random order")
     parser.add_argument("--cost-shift", metavar="lsq|point:PATH",
-                        help="prefos2 and v1-bridge: hand ChainSDP the equivalent cost c + A_E'delta "
+                        help="spruce and v1-bridge: hand ChainSDP the equivalent cost c + A_E'delta "
                              "(cost_shift)")
     parser.add_argument("--exact-free-dual", nargs="?", const="python",
                         choices=("python", "c", "both"),
-                        help="prefos2 and v1-bridge: also audit the point whose reduced free "
+                        help="spruce and v1-bridge: also audit the point whose reduced free "
                              "columns' stationarity is made exact (fix_*): python "
-                             "(chainsdp_bridge.exact_free_dual, the default), c (PreFOS 2's "
-                             "recovery with free_stationarity; prefos2 only, v1-bridge falls back "
+                             "(chainsdp_bridge.exact_free_dual, the default), c (Spruce's "
+                             "recovery with free_stationarity; spruce only, v1-bridge falls back "
                              "to python) or both (C as fix_*, Python as pyfix_*, compared)")
     parser.add_argument("--free-split", action="store_true",
-                        help="prefos2 and v1-bridge: hand ChainSDP each free column as a pair of "
+                        help="spruce and v1-bridge: hand ChainSDP each free column as a pair of "
                              "nonnegative ones (free_split), not as its free SOC")
     parser.add_argument("--checks", action="store_true",
                         help="run ChainSDP at -v 3 and record its Newton direction checks "
@@ -615,7 +615,7 @@ def main():
                     read_start = time.perf_counter()
                     sos = read_sos_npz(args.model)
                     common["python_read_seconds"] = time.perf_counter() - read_start
-                handler = route_prefos2 if route == "prefos2" else route_v1_bridge
+                handler = route_spruce if route == "spruce" else route_v1_bridge
                 record = handler(args, args.out, auditor, sos)
         except Exception as error:  # record and go on with the next route
             import traceback

@@ -21,14 +21,14 @@ int32_t pf_settle_roles(const PfConeShape *cone, uint8_t *role, int32_t *order)
     int32_t kept = 0;
     for (int32_t s = 0; s < cone->dim; ++s) kept += role[s] == PF_ROLE_KEPT;
     *order = 0;
-    if (cone->type == PREFOS_PSD)
+    if (cone->type == SPRUCE_PSD)
         for (int32_t i = 0; i < cone->order; ++i)
             *order += role[pf_geometry_psd_slot(i, i)] == PF_ROLE_KEPT;
     const bool orthant =
-        (cone->type == PREFOS_SOC && kept == 1) ||
-        (cone->type == PREFOS_RSOC && kept == 2) ||
-        (cone->type == PREFOS_PSD && *order == 1) ||
-        ((cone->type == PREFOS_POW || cone->type == PREFOS_EXP) && kept < 3);
+        (cone->type == SPRUCE_SOC && kept == 1) ||
+        (cone->type == SPRUCE_RSOC && kept == 2) ||
+        (cone->type == SPRUCE_PSD && *order == 1) ||
+        ((cone->type == SPRUCE_POW || cone->type == SPRUCE_EXP) && kept < 3);
     if (!orthant || kept == 0) return kept;
     for (int32_t s = 0; s < cone->dim; ++s)
         if (role[s] == PF_ROLE_KEPT) role[s] = PF_ROLE_NONNEGATIVE;
@@ -84,7 +84,7 @@ static bool empty_index(const PfWorkspace *ws, const int32_t *coords, int32_t or
 static bool projects_out(const PfWorkspace *ws, const PfConeShape *shape,
                          const int32_t *coords, const bool *index, int32_t s)
 {
-    if (shape->type == PREFOS_PSD)
+    if (shape->type == SPRUCE_PSD)
     {
         int32_t i, j;
         pf_geometry_psd_pair(s, &i, &j);
@@ -114,7 +114,7 @@ PfEmptyKind pf_cone_empty(const PfWorkspace *ws, int32_t k, uint8_t *role)
         }
     }
     bool *index = NULL;
-    if (shape.type == PREFOS_PSD)
+    if (shape.type == SPRUCE_PSD)
     {
         index = malloc((size_t) shape.order * sizeof(bool));
         if (!index) return PF_EMPTY_NONE;

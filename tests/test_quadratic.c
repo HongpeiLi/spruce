@@ -62,10 +62,10 @@ static double recover(Fixture *f, const double *x, const double *y, const double
     double w[T_MAX];
     if (reduced.R.rows > 0)
         pf_factor_point(&reduced.R, f->model.D, f->ws->h_R, x, w);
-    PfRecoverState state = {PREFOS_PRIMAL_DUAL,           1e-9, f->x, f->y, f->z,
+    PfRecoverState state = {SPRUCE_PRIMAL_DUAL,           1e-9, f->x, f->y, f->z,
                             reduced.R.rows > 0 ? w : NULL};
     const PfStatus status = pf_replay(&f->tape, &state, false);
-    pf_derive_z(&f->model, PREFOS_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
+    pf_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
     pf_model_free(&reduced);
     free(col_of);
     free(row_of);
@@ -378,7 +378,7 @@ static bool dense_solve(int n, double *M, double *r)
 
 /* The KKT point of a reduced problem whose rows are equalities and whose columns
  * are free: [H A'; A 0] (x, y) = (-c, b), with H = Q + R'DR. */
-static bool solve_reduced(const PreFOSProblem *p, double *x, double *y)
+static bool solve_reduced(const SpruceProblem *p, double *x, double *y)
 {
     enum
     {
@@ -423,34 +423,34 @@ static bool solve_reduced(const PreFOSProblem *p, double *x, double *y)
 /* Presolves, solves the reduced problem (equality rows, free columns), recovers a
  * primal-dual point and measures it on the original problem with the library's
  * own evaluation. Returns the largest measure, or infinity. */
-static double presolve_and_recover(const PreFOSProblem *problem, PreFOSPreset preset,
+static double presolve_and_recover(const SpruceProblem *problem, SprucePreset preset,
                                    double *x, int32_t *reduced_cols)
 {
-    PreFOSOptions *o = prefos_options_create(preset);
-    PreFOSPresolver *p = NULL;
+    SpruceOptions *o = spruce_options_create(preset);
+    SprucePresolver *p = NULL;
     double worst = INFINITY;
-    if (!o || prefos_create(problem, o, &p) != PREFOS_OK ||
-        prefos_presolve(p) != PREFOS_OK)
+    if (!o || spruce_create(problem, o, &p) != SPRUCE_OK ||
+        spruce_presolve(p) != SPRUCE_OK)
         goto done;
-    const PreFOSProblem *reduced = prefos_reduced(p);
+    const SpruceProblem *reduced = spruce_reduced(p);
     double xr[T_MAX], yr[T_MAX], zr[T_MAX] = {0};
     if (!solve_reduced(reduced, xr, yr)) goto done;
     *reduced_cols = reduced->n;
     double y[T_MAX], z[T_MAX];
-    const PreFOSPointView view = {xr, yr, zr, NULL};
-    PreFOSPoint original = {x, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
-    if (prefos_recover(p, &request, &view, &original) != PREFOS_OK) goto done;
-    const PreFOSPointView point = {x, y, z, NULL};
-    PreFOSResiduals res;
-    if (prefos_evaluate(problem, PREFOS_PRIMAL_DUAL, &point, &res) != PREFOS_OK)
+    const SprucePointView view = {xr, yr, zr, NULL};
+    SprucePoint original = {x, y, z, NULL};
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, 0, 1e-9};
+    if (spruce_recover(p, &request, &view, &original) != SPRUCE_OK) goto done;
+    const SprucePointView point = {x, y, z, NULL};
+    SpruceResiduals res;
+    if (spruce_evaluate(problem, SPRUCE_PRIMAL_DUAL, &point, &res) != SPRUCE_OK)
         goto done;
     worst = fmax(fmax(res.primal_residual, res.dual_residual),
                  fmax(res.dual_cone_residual, res.complementarity));
     worst = fmax(worst, res.objective_gap);
 done:
-    prefos_free(p);
-    prefos_options_free(o);
+    spruce_free(p);
+    spruce_options_free(o);
     return worst;
 }
 
@@ -462,17 +462,17 @@ static int hs51_presolved(void)
     hs51(&t);
     for (int preset = 0; preset < 2; ++preset)
     {
-        PreFOSOptions *o = prefos_options_create((PreFOSPreset) preset);
-        PreFOSPresolver *p = NULL;
-        CHECK(prefos_create(&t.p, o, &p) == PREFOS_OK);
-        prefos_options_free(o);
-        CHECK(prefos_presolve(p) == PREFOS_OK);
-        const PreFOSProblem *reduced = prefos_reduced(p);
+        SpruceOptions *o = spruce_options_create((SprucePreset) preset);
+        SprucePresolver *p = NULL;
+        CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK);
+        spruce_options_free(o);
+        CHECK(spruce_presolve(p) == SPRUCE_OK);
+        const SpruceProblem *reduced = spruce_reduced(p);
         CHECK(reduced->n == 2 && reduced->A.rows == 0 && reduced->Q.nnz == 3);
-        prefos_free(p);
+        spruce_free(p);
         double x[T_MAX];
         int32_t cols = -1;
-        CHECK(presolve_and_recover(&t.p, (PreFOSPreset) preset, x, &cols) < 1e-9);
+        CHECK(presolve_and_recover(&t.p, (SprucePreset) preset, x, &cols) < 1e-9);
         for (int32_t j = 0; j < 5; ++j) CHECK(fabs(x[j] - 1.0) < 1e-9);
     }
     return 0;
@@ -576,7 +576,7 @@ static int planted_qps(void)
             double x_star[T_MAX], x[T_MAX];
             planted(&t, seed, PLANTED_Q, x_star);
             int32_t cols = -1;
-            CHECK(presolve_and_recover(&t.p, (PreFOSPreset) preset, x, &cols) <
+            CHECK(presolve_and_recover(&t.p, (SprucePreset) preset, x, &cols) <
                   1e-9);
             for (int32_t j = 0; j < t.p.n; ++j) CHECK(fabs(x[j] - x_star[j]) < 1e-8);
             reduced += cols < t.p.n;
@@ -597,19 +597,19 @@ static int empty_quadratic(void)
     test_problem(&t, 1, 3, A, rl, ru, cl, cu, c);
     const double Q[] = {2, 0, 0, 0, 2, 0, 0, 0, 0};
     test_quadratic(&t, Q);
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
-    const PreFOSProblem *reduced = prefos_reduced(p);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
+    const SpruceProblem *reduced = spruce_reduced(p);
     CHECK(reduced->n == 0 && reduced->A.rows == 0 && reduced->c0 == -3.0);
     double x[3], y[1], z[3];
-    const PreFOSPointView none = {NULL, NULL, NULL, NULL};
-    PreFOSPoint original = {x, y, z, NULL};
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9};
-    CHECK(prefos_recover(p, &request, &none, &original) == PREFOS_OK);
+    const SprucePointView none = {NULL, NULL, NULL, NULL};
+    SprucePoint original = {x, y, z, NULL};
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, 0, 1e-9};
+    CHECK(spruce_recover(p, &request, &none, &original) == SPRUCE_OK);
     CHECK(x[0] == 2.0 && x[1] == 0.0 && x[2] == 1.0);
     CHECK(z[0] == 0.0 && z[1] == -10.0 && test_kkt(&t.p, x, y, z) == 0.0);
-    prefos_free(p);
+    spruce_free(p);
     return 0;
 }
 
@@ -683,16 +683,16 @@ static int factor_substitution(void)
 }
 
 /* The columns EXHAUSTIVE elimination removes from a problem. */
-static double elimination_steps(const PreFOSProblem *problem, PreFOSPreset preset)
+static double elimination_steps(const SpruceProblem *problem, SprucePreset preset)
 {
-    PreFOSOptions *o = prefos_options_create(preset);
-    PreFOSPresolver *p = NULL;
+    SpruceOptions *o = spruce_options_create(preset);
+    SprucePresolver *p = NULL;
     double steps = -1.0;
-    if (o && prefos_create(problem, o, &p) == PREFOS_OK &&
-        prefos_presolve(p) == PREFOS_OK)
-        prefos_stat(p, "elimination.steps", &steps);
-    prefos_free(p);
-    prefos_options_free(o);
+    if (o && spruce_create(problem, o, &p) == SPRUCE_OK &&
+        spruce_presolve(p) == SPRUCE_OK)
+        spruce_stat(p, "elimination.steps", &steps);
+    spruce_free(p);
+    spruce_options_free(o);
     return steps;
 }
 
@@ -707,11 +707,11 @@ static int planted_factor(enum PlantedForm form)
             double x_star[T_MAX], x[T_MAX];
             planted(&t, seed, form, x_star);
             int32_t cols = -1;
-            CHECK(presolve_and_recover(&t.p, (PreFOSPreset) preset, x, &cols) <
+            CHECK(presolve_and_recover(&t.p, (SprucePreset) preset, x, &cols) <
                   1e-9);
             for (int32_t j = 0; j < t.p.n; ++j) CHECK(fabs(x[j] - x_star[j]) < 1e-8);
             reduced += cols < t.p.n;
-            const double steps = elimination_steps(&t.p, (PreFOSPreset) preset);
+            const double steps = elimination_steps(&t.p, (SprucePreset) preset);
             CHECK(steps >= 0.0);
             eliminated += steps;
         }

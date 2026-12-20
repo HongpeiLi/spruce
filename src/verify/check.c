@@ -26,7 +26,7 @@ static bool all_finite(const double *v, int64_t n)
 }
 
 /* An absent matrix (rows == 0) passes whatever its other fields hold. */
-static bool sparse_valid(const PreFOSSparse *M, int32_t cols, bool upper,
+static bool sparse_valid(const SpruceSparse *M, int32_t cols, bool upper,
                          int32_t *mark)
 {
     if (M->rows < 0) return false;
@@ -57,13 +57,13 @@ static bool sides_valid(const double *lower, const double *upper, int64_t n)
     return true;
 }
 
-static bool direct_cones_valid(const PreFOSProblem *p, int32_t *mark)
+static bool direct_cones_valid(const SpruceProblem *p, int32_t *mark)
 {
     if (p->n_cones > 0 && !p->cones) return false;
     for (int32_t j = 0; j < p->n; ++j) mark[j] = -1;
     for (int32_t k = 0; k < p->n_cones; ++k)
     {
-        const PreFOSCone *cone = &p->cones[k];
+        const SpruceCone *cone = &p->cones[k];
         if (!pf_verify_cone_valid(cone) || (cone->dim > 0 && !cone->index))
             return false;
         for (int32_t t = 0; t < cone->dim; ++t)
@@ -71,7 +71,7 @@ static bool direct_cones_valid(const PreFOSProblem *p, int32_t *mark)
             const int32_t j = cone->index[t];
             if (j < 0 || j >= p->n || mark[j] >= 0) return false;
             mark[j] = k;
-            if (cone->type != PREFOS_NONNEGATIVE &&
+            if (cone->type != SPRUCE_NONNEGATIVE &&
                 (p->col_lower[j] != -INFINITY || p->col_upper[j] != INFINITY))
                 return false;
         }
@@ -79,7 +79,7 @@ static bool direct_cones_valid(const PreFOSProblem *p, int32_t *mark)
     return true;
 }
 
-static bool affine_cones_valid(const PreFOSProblem *p)
+static bool affine_cones_valid(const SpruceProblem *p)
 {
     if (p->n_affine > 0 && !p->affine) return false;
     int64_t rows = 0;
@@ -92,7 +92,7 @@ static bool affine_cones_valid(const PreFOSProblem *p)
     return p->G.rows == 0 || (p->h && all_finite(p->h, p->G.rows));
 }
 
-bool pf_verify_check_problem(const PreFOSProblem *p, int32_t *mark)
+bool pf_verify_check_problem(const SpruceProblem *p, int32_t *mark)
 {
     const int32_t n = p->n;
     if (n < 0 || p->n_cones < 0 || p->n_affine < 0 || !isfinite(p->c0)) return false;
@@ -119,26 +119,26 @@ typedef struct
     bool x, y, z, affine_z;
 } PfVerifyNeeds;
 
-static bool needs_of(PreFOSRecovery kind, PfVerifyNeeds *needs)
+static bool needs_of(SpruceRecovery kind, PfVerifyNeeds *needs)
 {
     switch (kind)
     {
-        case PREFOS_PRIMAL:
-        case PREFOS_RAY:
+        case SPRUCE_PRIMAL:
+        case SPRUCE_RAY:
             *needs = (PfVerifyNeeds) {true, false, false, false};
             return true;
-        case PREFOS_PRIMAL_DUAL:
+        case SPRUCE_PRIMAL_DUAL:
             *needs = (PfVerifyNeeds) {true, true, true, true};
             return true;
-        case PREFOS_FARKAS:
+        case SPRUCE_FARKAS:
             *needs = (PfVerifyNeeds) {false, true, true, true};
             return true;
     }
     return false;
 }
 
-bool pf_verify_check_point(const PreFOSProblem *p, PreFOSRecovery kind,
-                           const PreFOSPointView *point)
+bool pf_verify_check_point(const SpruceProblem *p, SpruceRecovery kind,
+                           const SprucePointView *point)
 {
     PfVerifyNeeds needs;
     if (!needs_of(kind, &needs)) return false;
@@ -148,8 +148,8 @@ bool pf_verify_check_point(const PreFOSProblem *p, PreFOSRecovery kind,
            !(needs.affine_z && p->G.rows > 0 && !point->affine_z);
 }
 
-bool pf_verify_point_finite(const PreFOSProblem *p, PreFOSRecovery kind,
-                            const PreFOSPointView *point)
+bool pf_verify_point_finite(const SpruceProblem *p, SpruceRecovery kind,
+                            const SprucePointView *point)
 {
     PfVerifyNeeds needs;
     if (!needs_of(kind, &needs)) return false;

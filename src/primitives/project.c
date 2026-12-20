@@ -532,7 +532,7 @@ static double place(const Interval *v)
 
 static void undo_primal(const PfRecord *record, PfRecoverState *s)
 {
-    if (s->kind == PREFOS_PRIMAL_DUAL) return; /* undo_dual places x_j */
+    if (s->kind == SPRUCE_PRIMAL_DUAL) return; /* undo_dual places x_j */
     const ProjectRecord p = decode(record);
     const Interval v = interval(&p, s->x, NULL, 0.0, false);
     s->x[p.j] = place(&v);

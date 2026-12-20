@@ -60,7 +60,7 @@ def enums(header_text):
     return out
 
 
-def prototypes(header_text, marker="PREFOS_API"):
+def prototypes(header_text, marker="SPRUCE_API"):
     """{function name: number of parameters} for declarations starting with ``marker``."""
     text = _strip_comments(header_text)
     out = {}

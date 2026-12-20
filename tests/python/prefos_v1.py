@@ -10,10 +10,10 @@ layouts are copied from PreFOS-general/tests/differential_prefos.py and the stat
 layout was generated from the header. test_prefos_v1_layout.py compares sizes and offsets
 with the header when a C compiler is available.
 
-v1 uses the same dual convention as PreFOS 2 (grad f + A'y + z = 0, y a normal to the row
+v1 uses the same dual convention as Spruce (grad f + A'y + z = 0, y a normal to the row
 interval, -z on a direct cone and -affine_z in the dual cones), so no sign conversion is
-needed. Its cone conventions are PreFOS 2's too (include/PreFOS/PreFOS.h of both, v1's
-docs/PRESOLVE.md): the cone types in the same enumeration order; SOC (t, x); RSOC (u, v, x)
+needed. Its cone conventions are Spruce's too (v1's include/PreFOS/PreFOS.h and
+docs/PRESOLVE.md, and include/spruce/spruce.h): the cone types in the same enumeration order; SOC (t, x); RSOC (u, v, x)
 with |x|^2 <= 2uv; PSD on the row-major lower svec with sqrt(2) off-diagonals
 ((0,0), sqrt2 (1,0), (1,1), sqrt2 (2,0), ...); EXP (x, y, z) with y exp(x/y) <= z; POW
 (x, y, z) with x^alpha y^(1-alpha) >= |z| and alpha in power_alpha. Cone members keep their

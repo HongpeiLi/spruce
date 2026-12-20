@@ -63,11 +63,11 @@ static inline bool pf_section_slot(const PfConeShape *cone, int32_t s)
 {
     switch (cone->type)
     {
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
             return s >= 1;
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
             return s >= 2;
-        case PREFOS_POW:
+        case SPRUCE_POW:
             return s == 2;
         default:
             return false;

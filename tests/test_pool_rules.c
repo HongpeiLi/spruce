@@ -60,8 +60,8 @@ typedef struct
     double row_lo[R_ROWS], row_hi[R_ROWS], col_lo[R_COLS], col_hi[R_COLS];
     double c[R_COLS], h[R_AFFINE];
     int32_t soc[4];
-    PreFOSCone cones[1], affine[1];
-    PreFOSProblem p;
+    SpruceCone cones[1], affine[1];
+    SpruceProblem p;
 } Problem;
 
 /* Rows of three to seven entries along a band, most of them equalities, a twelfth
@@ -150,10 +150,10 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
         t->row_lo[100] = most + 10.0;
         t->row_hi[100] = INFINITY;
     }
-    PreFOSProblem *p = &t->p;
+    SpruceProblem *p = &t->p;
     p->n = R_COLS;
     p->A =
-        (PreFOSSparse){R_ROWS, R_COLS, t->start[R_ROWS], t->start, t->col, t->val};
+        (SpruceSparse){R_ROWS, R_COLS, t->start[R_ROWS], t->start, t->col, t->val};
     p->row_lower = t->row_lo;
     p->row_upper = t->row_hi;
     p->col_lower = t->col_lo;
@@ -176,7 +176,7 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
                 t->q_val[t->q_start[j + 1]++] = 0.25;
             }
         }
-        p->Q = (PreFOSSparse){R_COLS,     R_COLS,   t->q_start[R_COLS],
+        p->Q = (SpruceSparse){R_COLS,     R_COLS,   t->q_start[R_COLS],
                               t->q_start, t->q_col, t->q_val};
     }
     if (conic)
@@ -187,7 +187,7 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
             t->col_lo[t->soc[k]] = -INFINITY;
             t->col_hi[t->soc[k]] = INFINITY;
         }
-        t->cones[0] = (PreFOSCone){PREFOS_SOC, 4, 0, 0.0, t->soc};
+        t->cones[0] = (SpruceCone){SPRUCE_SOC, 4, 0, 0.0, t->soc};
         p->n_cones = 1;
         p->cones = t->cones;
         t->g_start[0] = 0;
@@ -201,8 +201,8 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
             }
             t->h[r] = r == 0 ? 10.0 : nonzero(&state);
         }
-        t->affine[0] = (PreFOSCone){PREFOS_SOC, R_AFFINE, 0, 0.0, NULL};
-        p->G = (PreFOSSparse){R_AFFINE,   R_COLS,   t->g_start[R_AFFINE],
+        t->affine[0] = (SpruceCone){SPRUCE_SOC, R_AFFINE, 0, 0.0, NULL};
+        p->G = (SpruceSparse){R_AFFINE,   R_COLS,   t->g_start[R_AFFINE],
                               t->g_start, t->g_col, t->g_val};
         p->h = t->h;
         p->n_affine = 1;
@@ -322,7 +322,7 @@ static PfStatus commit(Run *r, const PfPlans *plans)
 }
 
 /* The plans of a rule's two runs on the problem, with a pool or without (NULL). */
-static int rule_plans(const Problem *t, PreFOSPreset preset, const PfRule *rule,
+static int rule_plans(const Problem *t, SprucePreset preset, const PfRule *rule,
                       PfPool *pool, PfPlans *first, PfPlans *second)
 {
     static Run r;
@@ -362,10 +362,10 @@ static int plans(void)
             for (size_t k = 0; k < sizeof(rules) / sizeof(rules[0]); ++k)
             {
                 PfOptions options;
-                pf_options_preset(&options, (PreFOSPreset) preset);
+                pf_options_preset(&options, (SprucePreset) preset);
                 if (!rules[k]->enabled(&options)) continue;
                 PfPlans first = {0}, second = {0};
-                CHECK(rule_plans(&t, (PreFOSPreset) preset, rules[k], NULL, &first,
+                CHECK(rule_plans(&t, (SprucePreset) preset, rules[k], NULL, &first,
                                  &second) == 0);
                 proposed += first.n_plans + second.n_plans;
                 for (int config = 0; config < CONFIGS; ++config)
@@ -373,7 +373,7 @@ static int plans(void)
                     PfPool *pool;
                     CHECK(open_config(&pool, config) == PF_OK);
                     PfPlans on_first = {0}, on_second = {0};
-                    CHECK(rule_plans(&t, (PreFOSPreset) preset, rules[k], pool,
+                    CHECK(rule_plans(&t, (SprucePreset) preset, rules[k], pool,
                                      &on_first, &on_second) == 0);
                     if (!same_plans(&first, &on_first) ||
                         !same_plans(&second, &on_second))
@@ -401,7 +401,7 @@ static int plans(void)
  * every run are the same. */
 #define REPEATS 12
 
-static int repeated_plans(const Problem *t, PreFOSPreset preset, PfPool *pool,
+static int repeated_plans(const Problem *t, SprucePreset preset, PfPool *pool,
                           PfPlans *plans)
 {
     static Run r;
@@ -427,13 +427,13 @@ static int repeats(void)
     for (int preset = 0; preset < 2; ++preset)
     {
         PfPlans serial[REPEATS] = {{0}}, run[REPEATS] = {{0}};
-        CHECK(repeated_plans(&t, (PreFOSPreset) preset, NULL, serial) == 0);
+        CHECK(repeated_plans(&t, (SprucePreset) preset, NULL, serial) == 0);
         CHECK(serial[REPEATS - 1].n_plans > 0);
         for (int config = 0; config < CONFIGS; ++config)
         {
             PfPool *pool;
             CHECK(open_config(&pool, config) == PF_OK);
-            CHECK(repeated_plans(&t, (PreFOSPreset) preset, pool, run) == 0);
+            CHECK(repeated_plans(&t, (SprucePreset) preset, pool, run) == 0);
             for (int k = 0; k < REPEATS; ++k)
             {
                 CHECK(same_plans(&serial[k], &run[k]));
@@ -488,7 +488,7 @@ typedef struct
     int32_t *col_of, *row_of;
 } Presolve;
 
-static int presolve_on(const Problem *t, PreFOSPreset preset, PfPool *pool,
+static int presolve_on(const Problem *t, SprucePreset preset, PfPool *pool,
                        Presolve *out)
 {
     memset(out, 0, sizeof(*out));
@@ -531,14 +531,14 @@ static int presolves(void)
         for (int preset = 0; preset < 2; ++preset)
         {
             static Presolve serial, run;
-            CHECK(presolve_on(&t, (PreFOSPreset) preset, NULL, &serial) == 0);
+            CHECK(presolve_on(&t, (SprucePreset) preset, NULL, &serial) == 0);
             if (variant == 4) CHECK(serial.status == PF_INFEASIBLE);
             records += serial.tape.count;
             for (int config = 0; config < CONFIGS; ++config)
             {
                 PfPool *pool;
                 CHECK(open_config(&pool, config) == PF_OK);
-                CHECK(presolve_on(&t, (PreFOSPreset) preset, pool, &run) == 0);
+                CHECK(presolve_on(&t, (SprucePreset) preset, pool, &run) == 0);
                 CHECK(run.status == serial.status &&
                       same_tape(&serial.tape, &run.tape));
                 if (serial.status == PF_OK)

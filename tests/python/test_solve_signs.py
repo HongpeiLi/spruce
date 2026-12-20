@@ -1,6 +1,6 @@
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""HiGHS' dual signs mapped to the PreFOS 2 convention, checked by the audit.
+"""HiGHS' dual signs mapped to the Spruce convention, checked by the audit.
 
 Every case solves a model whose optimal value is known (planted KKT point) and requires
 the mapped point to pass the audit: minimization and maximization, LP and QP, models
@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from audit import audit  # noqa: E402
 from models import Model, load_mps, planted_conic, planted_lp, planted_qp, tiny_lp, write_mps  # noqa: E402
-from solve import highs_duals_to_prefos, solve_clarabel, solve_highs, solve_highs_file  # noqa: E402
+from solve import highs_duals_to_spruce, solve_clarabel, solve_highs, solve_highs_file  # noqa: E402
 from test_models import drop_free_rows  # noqa: E402
 
 LP_TOLERANCE = 1e-9
@@ -56,11 +56,11 @@ class ExplicitSigns(unittest.TestCase):
 
     def test_mapping_function(self):
         # HiGHS minimization reports row_dual = 2, col_dual = (-1, 0) here
-        y, z = highs_duals_to_prefos([2.0], [-1.0, 0.0], maximize=False)
+        y, z = highs_duals_to_spruce([2.0], [-1.0, 0.0], maximize=False)
         np.testing.assert_array_equal(y, [-2.0])
         np.testing.assert_array_equal(z, [1.0, -0.0])
         # and for maximizing -f: row_dual = -2, col_dual = (1, 0)
-        y, z = highs_duals_to_prefos([-2.0], [1.0, 0.0], maximize=True)
+        y, z = highs_duals_to_spruce([-2.0], [1.0, 0.0], maximize=True)
         np.testing.assert_array_equal(y, [-2.0])
         np.testing.assert_array_equal(z, [1.0, 0.0])
 

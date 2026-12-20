@@ -12,11 +12,11 @@
 
 #include "matrix.h"
 #include "status.h"
-#include <PreFOS/PreFOS.h>
+#include <spruce/spruce.h>
 
 typedef struct
 {
-    PreFOSConeType type;
+    SpruceConeType type;
     int32_t dim, order;
     double alpha;
     int32_t *index; /* direct cones: member columns; affine cones: NULL */
@@ -26,10 +26,10 @@ typedef struct
  * nonnegative cone, a PSD cone of order 1, a second-order cone of dimension 1, or a
  * rotated one of dimension 2 (2uv >= 0 holds for u, v >= 0). Its coordinates are
  * nonnegative, each on its own: bounds for a direct cone, rows for an affine one. */
-static inline bool pf_cone_orthant(PreFOSConeType type, int32_t dim)
+static inline bool pf_cone_orthant(SpruceConeType type, int32_t dim)
 {
-    return type == PREFOS_NONNEGATIVE || (type == PREFOS_SOC && dim == 1) ||
-           (type == PREFOS_RSOC && dim == 2) || (type == PREFOS_PSD && dim == 1);
+    return type == SPRUCE_NONNEGATIVE || (type == SPRUCE_SOC && dim == 1) ||
+           (type == SPRUCE_RSOC && dim == 2) || (type == SPRUCE_PSD && dim == 1);
 }
 
 typedef struct
@@ -63,11 +63,11 @@ typedef struct
 
 /* Validates and copies a problem. Direct orthant cones (pf_cone_orthant) become zero
  * lower bounds. */
-PfStatus pf_model_copy(PfModel *model, const PreFOSProblem *problem);
+PfStatus pf_model_copy(PfModel *model, const SpruceProblem *problem);
 
 /* The same on a pool (NULL: on the caller): the vectors and the matrices copied and
  * validated in parts (design §12.7); the model is the same, bit for bit. */
-PfStatus pf_model_copy_on(PfModel *model, const PreFOSProblem *problem,
+PfStatus pf_model_copy_on(PfModel *model, const SpruceProblem *problem,
                           PfPool *pool);
 
 void pf_model_free(PfModel *model);
@@ -75,6 +75,6 @@ void pf_model_free(PfModel *model);
 /* A public view of the model's arrays, valid while the model lives: a model that
  * holds every coordinate (the reduced problem). The view's cones point into
  * `cones`, which must hold room for the model's cones and affine cones. */
-void pf_model_view(const PfModel *model, PreFOSProblem *view, PreFOSCone *cones);
+void pf_model_view(const PfModel *model, SpruceProblem *view, SpruceCone *cones);
 
 #endif

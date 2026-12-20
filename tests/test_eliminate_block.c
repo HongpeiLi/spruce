@@ -11,7 +11,7 @@
  * block does. Rule: one block per component, independence, components of one left
  * alone, a growing union left out. Planted LPs and QPs, with Q or a factor term
  * whose D has both signs: a planted KKT point of the reduced problem, recovered
- * and audited on the original by prefos_evaluate, exact and perturbed. Through the
+ * and audited on the original by spruce_evaluate, exact and perturbed. Through the
  * public interface: a block that only the block rule takes. */
 
 #include "options/options.h"
@@ -214,15 +214,15 @@ static int hessian_option(void)
     {
         PfOptions options;
         pf_options_preset(&options,
-                          preset ? PREFOS_PRESET_FIRST_ORDER : PREFOS_PRESET_IPM);
+                          preset ? SPRUCE_PRESET_FIRST_ORDER : SPRUCE_PRESET_IPM);
         const PfNumerics nm = pf_options_numerics(&options);
         CHECK(nm.hessian_growth == (preset ? 64.0 : 400.0) && nm.growth == 64.0);
-        PreFOSOptions *o = prefos_options_create(preset ? PREFOS_PRESET_FIRST_ORDER
-                                                        : PREFOS_PRESET_IPM);
+        SpruceOptions *o = spruce_options_create(preset ? SPRUCE_PRESET_FIRST_ORDER
+                                                        : SPRUCE_PRESET_IPM);
         double value = 0.0;
-        CHECK(o && prefos_options_get(o, "hessian_growth", &value) == PREFOS_OK &&
+        CHECK(o && spruce_options_get(o, "hessian_growth", &value) == SPRUCE_OK &&
               value == nm.hessian_growth);
-        prefos_options_free(o);
+        spruce_options_free(o);
     }
     const double limits[] = {64.0, 400.0, 1e6};
     for (int k = 0; k < 3; ++k)
@@ -440,7 +440,7 @@ static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows,
                         int32_t *sizes)
 {
     PfOptions options;
-    pf_options_preset(&options, PREFOS_PRESET_IPM);
+    pf_options_preset(&options, SPRUCE_PRESET_IPM);
     int32_t all_rows[T_MAX], all_cols[T_MAX];
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
@@ -694,13 +694,13 @@ static void planted_problem(TestProblem *t, uint64_t *seed, enum Form form,
     test_factor(t, 3, R, D);
 }
 
-/* Residuals of a point on a problem, through prefos_evaluate. */
-static double audit(const PreFOSProblem *p, const double *x, const double *y,
+/* Residuals of a point on a problem, through spruce_evaluate. */
+static double audit(const SpruceProblem *p, const double *x, const double *y,
                     const double *z)
 {
-    PreFOSResiduals r;
-    const PreFOSPointView view = {x, y, z, NULL};
-    if (prefos_evaluate(p, PREFOS_PRIMAL_DUAL, &view, &r) != PREFOS_OK)
+    SpruceResiduals r;
+    const SprucePointView view = {x, y, z, NULL};
+    if (spruce_evaluate(p, SPRUCE_PRIMAL_DUAL, &view, &r) != SPRUCE_OK)
         return INFINITY;
     return fmax(fmax(r.primal_residual, r.dual_residual),
                 fmax(r.dual_cone_residual, r.complementarity));
@@ -790,19 +790,19 @@ static int planted_case(uint64_t seed, enum Form form, double noise, double *rat
     for (int32_t r = 0; noise > 0.0 && r < reduced.m; ++r)
         y[r] += noise * uniform(&seed, -1.0, 1.0);
     double zd[T_MAX], w[T_MAX];
-    pf_derive_z(&reduced, PREFOS_PRIMAL_DUAL, x, y, NULL, zd);
-    PreFOSProblem view;
-    PreFOSCone cones[1];
+    pf_derive_z(&reduced, SPRUCE_PRIMAL_DUAL, x, y, NULL, zd);
+    SpruceProblem view;
+    SpruceCone cones[1];
     pf_model_view(&reduced, &view, cones);
     const double before = audit(&view, x, y, zd);
     double xo[T_MAX] = {0}, yo[T_MAX] = {0}, zo[T_MAX] = {0};
     for (int32_t k = 0; k < reduced.n; ++k) xo[col_of[k]] = x[k];
     for (int32_t r = 0; r < reduced.m; ++r) yo[row_of[r]] = y[r];
     if (reduced.R.rows > 0) pf_factor_point(&reduced.R, f.model.D, f.ws->h_R, x, w);
-    PfRecoverState state = {PREFOS_PRIMAL_DUAL,           1e-9, xo, yo, zo,
+    PfRecoverState state = {SPRUCE_PRIMAL_DUAL,           1e-9, xo, yo, zo,
                             reduced.R.rows > 0 ? w : NULL};
     CHECK(pf_replay(&f.tape, &state, false) == PF_OK);
-    pf_derive_z(&f.model, PREFOS_PRIMAL_DUAL, xo, yo, NULL, zo);
+    pf_derive_z(&f.model, SPRUCE_PRIMAL_DUAL, xo, yo, NULL, zo);
     const double after = audit(&f.t.p, xo, yo, zo);
     *ratio = noise > 0.0 ? after / fmax(before, 1e-300) : 0.0;
     if (getenv("PF_TEST_VERBOSE"))
@@ -836,7 +836,7 @@ static int planted(void)
 
 /* ---- Through the public interface --------------------------------------- */
 
-/* The DPKLO1 block in small through prefos_presolve: x4 to x7 are no pivots, so
+/* The DPKLO1 block in small through spruce_presolve: x4 to x7 are no pivots, so
  * elimination leaves them; one step of a pivot grows the problem, so the singleton
  * columns leave the pivots; the block takes all four rows. The reduced problem is x4
  * to x7 under Q = sum_r e_r e_r', whose minimizer inside the bounds is the planted
@@ -847,29 +847,29 @@ static int through_api(void)
     dpklo_problem(&t, dpk_x, dpk_y);
     for (int preset = 0; preset < 2; ++preset)
     {
-        PreFOSOptions *o = prefos_options_create(preset ? PREFOS_PRESET_FIRST_ORDER
-                                                        : PREFOS_PRESET_IPM);
-        PreFOSPresolver *p = NULL;
-        CHECK(o && prefos_create(&t.p, o, &p) == PREFOS_OK);
-        CHECK(prefos_presolve(p) == PREFOS_OK);
+        SpruceOptions *o = spruce_options_create(preset ? SPRUCE_PRESET_FIRST_ORDER
+                                                        : SPRUCE_PRESET_IPM);
+        SprucePresolver *p = NULL;
+        CHECK(o && spruce_create(&t.p, o, &p) == SPRUCE_OK);
+        CHECK(spruce_presolve(p) == SPRUCE_OK);
         double steps = 0.0;
-        CHECK(prefos_stat(p, "block_elimination.steps", &steps) == PREFOS_OK &&
+        CHECK(spruce_stat(p, "block_elimination.steps", &steps) == SPRUCE_OK &&
               steps == 1);
-        const PreFOSProblem *r = prefos_reduced(p);
+        const SpruceProblem *r = spruce_reduced(p);
         CHECK(r && r->A.rows == 0 && r->n == 4 && r->Q.nnz == 10);
         double xr[T_MAX], zr[T_MAX] = {0};
         for (int32_t k = 0; k < r->n; ++k) xr[k] = dpk_x[4 + k];
         double x[T_MAX], y[T_MAX], z[T_MAX];
-        const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
-        const PreFOSPointView view = {xr, NULL, zr, NULL};
-        PreFOSPoint out = {x, y, z, NULL};
-        CHECK(prefos_recover(p, &request, &view, &out) == PREFOS_OK);
+        const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, false, 1e-9};
+        const SprucePointView view = {xr, NULL, zr, NULL};
+        SprucePoint out = {x, y, z, NULL};
+        CHECK(spruce_recover(p, &request, &view, &out) == SPRUCE_OK);
         CHECK(audit(&t.p, x, y, z) < 1e-12);
         CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
         for (int32_t k = 0; k < 8; ++k) CHECK(fabs(x[k] - dpk_x[k]) < 1e-12);
         for (int32_t r4 = 0; r4 < 4; ++r4) CHECK(fabs(y[r4] - dpk_y[r4]) < 1e-12);
-        prefos_free(p);
-        prefos_options_free(o);
+        spruce_free(p);
+        spruce_options_free(o);
     }
     return 0;
 }

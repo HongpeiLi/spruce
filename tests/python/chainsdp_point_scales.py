@@ -8,7 +8,7 @@ gap equation's residual E3 grows with c'W^2c (NT scaling W of the final X, S; th
 SOC left out) and with the dual's size.
 
     $PY tests/python/chainsdp_point_scales.py --model MF30.npz --variant p2[:k=v,...] \
-        --point OUT/prefos2_reduced_point.npz [--variant v1 --point ...]
+        --point OUT/spruce_reduced_point.npz [--variant v1 --point ...]
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True)
     parser.add_argument("--v1-lib")
-    parser.add_argument("--prefos2-lib")
+    parser.add_argument("--spruce-lib")
     parser.add_argument("--variant", action="append", required=True)
     parser.add_argument("--point", action="append", required=True)
     args = parser.parse_args()

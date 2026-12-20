@@ -35,7 +35,7 @@ typedef struct
     PfWorkspace *ws;
 } Fixture;
 
-static int open_fixture(Fixture *f, const PreFOSProblem *p)
+static int open_fixture(Fixture *f, const SpruceProblem *p)
 {
     memset(f, 0, sizeof(*f));
     const PfNumerics nm = pf_numerics_default();
@@ -503,7 +503,7 @@ typedef struct
     double val[RP_ROWS * RP_COLS];
     double row_lo[RP_ROWS], row_hi[RP_ROWS], col_lo[RP_COLS], col_hi[RP_COLS],
         c[RP_COLS];
-    PreFOSProblem p;
+    SpruceProblem p;
 } RandomProblem;
 
 static void random_problem(RandomProblem *r, uint64_t *state)
@@ -536,7 +536,7 @@ static void random_problem(RandomProblem *r, uint64_t *state)
         r->col_hi[j] = kind == 2 || kind == 3 ? INFINITY : kind == 5 ? 1e9 : hi;
     }
     r->p.n = RP_COLS;
-    r->p.A = (PreFOSSparse) {RP_ROWS,  RP_COLS, r->start[RP_ROWS],
+    r->p.A = (SpruceSparse) {RP_ROWS,  RP_COLS, r->start[RP_ROWS],
                              r->start, r->col,  r->val};
     r->p.row_lower = r->row_lo;
     r->p.row_upper = r->row_hi;
@@ -673,7 +673,7 @@ static int emission_sorted(void)
 
 /* The workspace holds exactly the entries of problem p that lie in live rows and
  * columns, bit for bit. */
-static bool live_entries(const PfWorkspace *ws, const PreFOSProblem *p)
+static bool live_entries(const PfWorkspace *ws, const SpruceProblem *p)
 {
     int64_t live = 0;
     for (int32_t i = 0; i < p->A.rows; ++i)
@@ -923,10 +923,10 @@ static int refresh_interval(void)
     }
     col[N] = 0, col[N + 1] = 1, val[N] = val[N + 1] = 1.0;
     start[1] = N, start[2] = N + 2;
-    PreFOSProblem p;
+    SpruceProblem p;
     memset(&p, 0, sizeof(p));
     p.n = N;
-    p.A = (PreFOSSparse) {2, N, N + 2, start, col, val};
+    p.A = (SpruceSparse) {2, N, N + 2, start, col, val};
     p.row_lower = row_lo, p.row_upper = row_hi;
     p.col_lower = col_lo, p.col_upper = col_hi, p.c = c;
     Fixture f;
@@ -954,7 +954,7 @@ static int model_validation(void)
     sample(&t);
     /* A nonnegative cone becomes zero lower bounds. */
     const int32_t members[] = {2};
-    const PreFOSCone nonnegative = {PREFOS_NONNEGATIVE, 1, 0, 0.0, members};
+    const SpruceCone nonnegative = {SPRUCE_NONNEGATIVE, 1, 0, 0.0, members};
     t.p.n_cones = 1;
     t.p.cones = &nonnegative;
     CHECK(pf_model_copy(&model, &t.p) == PF_OK);
@@ -962,7 +962,7 @@ static int model_validation(void)
     pf_model_free(&model);
     /* A second-order cone needs free columns. */
     const int32_t soc_members[] = {0, 2};
-    const PreFOSCone soc = {PREFOS_SOC, 2, 0, 0.0, soc_members};
+    const SpruceCone soc = {SPRUCE_SOC, 2, 0, 0.0, soc_members};
     t.p.cones = &soc;
     CHECK(pf_model_copy(&model, &t.p) == PF_INVALID);
     t.p.n_cones = 0;

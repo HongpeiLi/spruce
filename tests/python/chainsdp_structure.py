@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Structure of the problem ChainSDP solves after a presolve, as the bridge writes it.
 
-For each reduction (v1 as ChainSDP configures it, or PreFOS 2's IPM preset with options) the
+For each reduction (v1 as ChainSDP configures it, or Spruce's IPM preset with options) the
 reduced model is mapped by chainsdp_bridge.write_npz and the written arrays are measured:
 row norms before equilibration, coefficient spread within rows, free columns, bounded and
 inequality slacks, PSD block orders, rows per block, cs and bs, and where the cost lies.
 
-    $PY tests/python/chainsdp_structure.py --model MF30.npz --v1-lib ... --prefos2-lib ... \
+    $PY tests/python/chainsdp_structure.py --model MF30.npz --v1-lib ... --spruce-lib ... \
         --variant v1 --variant p2 --variant p2:elimination_fill=0 [--json out.jsonl]
 """
 
@@ -27,7 +27,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chainsdp_bridge as bridge  # noqa: E402
-import prefos2  # noqa: E402
+import spruce  # noqa: E402
 from models import data_path, read_sos_npz  # noqa: E402
 
 SQRT2 = math.sqrt(2.0)
@@ -145,10 +145,10 @@ def reduce(variant, sos, args):
     if name != "p2":
         raise ValueError(variant)
     options = dict((k, float(v)) for k, v in (item.split("=") for item in spec.split(",") if item))
-    library = prefos2.Library(args.prefos2_lib)
-    pre = prefos2.Presolver(library, sos, prefos2.Preset.IPM, options=options or None)
+    library = spruce.Library(args.spruce_lib)
+    pre = spruce.Presolver(library, sos, spruce.Preset.IPM, options=options or None)
     code = pre.presolve()
-    if code != prefos2.Status.OK:
+    if code != spruce.Status.OK:
         raise RuntimeError(library.status_string(code))
     stats = {k: pre.stat(k) for k in ("faces", "records", "rounds")}
     return pre.reduced(), pre.create_seconds + pre.presolve_seconds, stats, pre
@@ -159,7 +159,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True)
     parser.add_argument("--v1-lib")
-    parser.add_argument("--prefos2-lib")
+    parser.add_argument("--spruce-lib")
     parser.add_argument("--variant", action="append", required=True)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--write-dir", type=Path, help="keep the written NPZ files here")

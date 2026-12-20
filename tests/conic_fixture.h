@@ -10,7 +10,7 @@
  * planted point restricted to the reduced problem is a point of the same kind there
  * (a face keeps the multipliers of what it keeps); the test may move the multiplier
  * of a proof row, measures the reduced point, replays the tape, derives z on the
- * input and measures the recovered point, with prefos_evaluate, which shares no
+ * input and measures the recovered point, with spruce_evaluate, which shares no
  * code with recovery. */
 
 #ifndef PF_TEST_CONIC_FIXTURE_H
@@ -35,8 +35,8 @@ typedef struct
     double a_val[C_MAX * C_MAX], g_val[C_MAX * C_MAX], q_val[C_MAX * C_MAX];
     double row_lo[C_MAX], row_hi[C_MAX], col_lo[C_MAX], col_hi[C_MAX], c[C_MAX];
     double h[C_MAX];
-    PreFOSCone cones[8], affine[8];
-    PreFOSProblem p;
+    SpruceCone cones[8], affine[8];
+    SpruceProblem p;
     /* dense copies, for the planted point */
     double A[C_MAX * C_MAX], G[C_MAX * C_MAX], Q[C_MAX * C_MAX];
 } Conic;
@@ -47,10 +47,10 @@ typedef struct
     double x[C_MAX], y[4 * C_MAX], z[C_MAX], az[C_MAX];
 } Point;
 
-static inline PreFOSCone conic_cone(PreFOSConeType type, int32_t dim, int32_t order,
+static inline SpruceCone conic_cone(SpruceConeType type, int32_t dim, int32_t order,
                                     double alpha)
 {
-    PreFOSCone k;
+    SpruceCone k;
     memset(&k, 0, sizeof(k));
     k.type = type;
     k.dim = dim;
@@ -74,7 +74,7 @@ static inline void conic_init(Conic *t, int32_t m, int32_t n, const double *A,
     for (int32_t j = 0; j < n; ++j)
         t->col_lo[j] = -INFINITY, t->col_hi[j] = INFINITY;
     t->p.n = n;
-    t->p.A = (PreFOSSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
+    t->p.A = (SpruceSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
     t->p.row_lower = t->row_lo;
     t->p.row_upper = t->row_hi;
     t->p.col_lower = t->col_lo;
@@ -83,7 +83,7 @@ static inline void conic_init(Conic *t, int32_t m, int32_t n, const double *A,
 }
 
 /* Direct cones over the columns of `index`, cone after cone. */
-static inline void conic_direct(Conic *t, int32_t count, const PreFOSCone *cones,
+static inline void conic_direct(Conic *t, int32_t count, const SpruceCone *cones,
                                 const int32_t *index)
 {
     int32_t at = 0;
@@ -101,15 +101,15 @@ static inline void conic_direct(Conic *t, int32_t count, const PreFOSCone *cones
 /* Affine cones over the `rows` rows of G (dense, rows x n) and h. */
 static inline void conic_affine(Conic *t, int32_t rows, const double *G,
                                 const double *h, int32_t count,
-                                const PreFOSCone *affine)
+                                const SpruceCone *affine)
 {
     const int32_t n = t->p.n;
     memcpy(t->G, G, (size_t) (rows * n) * sizeof(double));
     test_csr(rows, n, t->G, t->g_start, t->g_col, t->g_val);
     memcpy(t->h, h, (size_t) rows * sizeof(double));
-    memcpy(t->affine, affine, (size_t) count * sizeof(PreFOSCone));
+    memcpy(t->affine, affine, (size_t) count * sizeof(SpruceCone));
     t->p.G =
-        (PreFOSSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
+        (SpruceSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
     t->p.h = t->h;
     t->p.n_affine = count;
     t->p.affine = t->affine;
@@ -124,7 +124,7 @@ static inline void conic_quadratic(Conic *t, const double *Q)
     for (int32_t i = 0; i < n; ++i)
         for (int32_t j = i; j < n; ++j) upper[i * n + j] = Q[i * n + j];
     test_csr(n, n, upper, t->q_start, t->q_col, t->q_val);
-    t->p.Q = (PreFOSSparse){n, n, t->q_start[n], t->q_start, t->q_col, t->q_val};
+    t->p.Q = (SpruceSparse){n, n, t->q_start[n], t->q_start, t->q_col, t->q_val};
 }
 
 /* The costs that make the planted (x, y, z, affine_z) stationary: c = -(Qx + A'y +
@@ -152,7 +152,7 @@ typedef struct
     PfTape tape;
     PfWorkspace *ws;
     Point out;                         /* the recovered point, input numbering */
-    PreFOSResiduals reduced, original; /* the measures of both points */
+    SpruceResiduals reduced, original; /* the measures of both points */
     bool failed;                       /* the replay's repair failed */
 } Fixture;
 
@@ -200,8 +200,8 @@ static inline int32_t origin_of(const Fixture *f, int32_t i)
 typedef struct
 {
     PfModel model;
-    PreFOSProblem view;
-    PreFOSCone cones[16];
+    SpruceProblem view;
+    SpruceCone cones[16];
     int32_t *col_of, *row_of, *affine_of, g;
 } Reduced;
 
@@ -281,7 +281,7 @@ static inline int32_t reduced_row(const Reduced *r, int32_t i)
 /* Places a reduced point at its workspace indices, replays the tape and derives z
  * on the input. */
 static inline PfStatus replay_point(Fixture *f, const Reduced *r,
-                                    PreFOSRecovery kind, const Point *in,
+                                    SpruceRecovery kind, const Point *in,
                                     bool face_normals)
 {
     memset(&f->out, 0, sizeof(f->out));
@@ -301,47 +301,47 @@ static inline PfStatus replay_point(Fixture *f, const Reduced *r,
     const PfStatus status = pf_replay(&f->tape, &state, face_normals);
     f->failed = state.failed;
     if (status != PF_OK || state.failed) return status;
-    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_FARKAS)
+    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
         pf_derive_z(&f->model, kind, f->out.x, f->out.y, f->out.az, f->out.z);
-    const PreFOSPointView view = {f->out.x, f->out.y, f->out.z, f->out.az};
-    return prefos_evaluate(&f->t.p, kind, &view, &f->original) == PREFOS_OK
+    const SprucePointView view = {f->out.x, f->out.y, f->out.z, f->out.az};
+    return spruce_evaluate(&f->t.p, kind, &view, &f->original) == SPRUCE_OK
                ? PF_OK
                : PF_INVALID;
 }
 
 /* Whether the measures of a kind vanish: a solution, or a certificate. */
-static inline bool conic_passes(PreFOSRecovery kind, const PreFOSResiduals *r)
+static inline bool conic_passes(SpruceRecovery kind, const SpruceResiduals *r)
 {
     switch (kind)
     {
-        case PREFOS_PRIMAL:
+        case SPRUCE_PRIMAL:
             return r->primal_residual <= C_TOL;
-        case PREFOS_PRIMAL_DUAL:
+        case SPRUCE_PRIMAL_DUAL:
             return r->primal_residual <= C_TOL && r->dual_residual <= C_TOL &&
                    r->dual_cone_residual <= C_TOL && r->complementarity <= C_TOL &&
                    r->objective_gap <= C_TOL;
-        case PREFOS_FARKAS:
+        case SPRUCE_FARKAS:
             return r->dual_residual <= C_TOL && r->dual_cone_residual <= C_TOL &&
                    r->certificate_value < -1e-3;
-        case PREFOS_RAY:
+        case SPRUCE_RAY:
             return r->primal_residual <= C_TOL && r->dual_residual <= C_TOL &&
                    r->certificate_value < -1e-3;
     }
     return false;
 }
 
-static inline bool point_passes(const PreFOSProblem *p, PreFOSRecovery kind,
-                                const Point *q, PreFOSResiduals *r)
+static inline bool point_passes(const SpruceProblem *p, SpruceRecovery kind,
+                                const Point *q, SpruceResiduals *r)
 {
-    const PreFOSPointView view = {q->x, q->y, q->z, q->az};
-    return prefos_evaluate(p, kind, &view, r) == PREFOS_OK && conic_passes(kind, r);
+    const SprucePointView view = {q->x, q->y, q->z, q->az};
+    return spruce_evaluate(p, kind, &view, r) == SPRUCE_OK && conic_passes(kind, r);
 }
 
 /* The planted point passes on the input (a check of the test), its restriction on
  * the reduced problem, after `move` (a workspace row whose multiplier becomes 0, z
  * following by stationarity; -1: none), and the recovered point on the input.
  * Returns 0 when all pass; *failed tells a failed repair. */
-static inline int round_trip(Fixture *f, PreFOSRecovery kind, const Point *planted,
+static inline int round_trip(Fixture *f, SpruceRecovery kind, const Point *planted,
                              int32_t move, bool face_normals)
 {
     CHECK(point_passes(&f->t.p, kind, planted, &f->original));
@@ -353,8 +353,8 @@ static inline int round_trip(Fixture *f, PreFOSRecovery kind, const Point *plant
     if (k >= 0)
     {
         in.y[k] = 0.0;
-        if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_FARKAS)
-            restationary(&r, &in, kind == PREFOS_PRIMAL_DUAL);
+        if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
+            restationary(&r, &in, kind == SPRUCE_PRIMAL_DUAL);
     }
     const bool reduced_ok = point_passes(&r.view, kind, &in, &f->reduced);
     const PfStatus status = replay_point(f, &r, kind, &in, face_normals);

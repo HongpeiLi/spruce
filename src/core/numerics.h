@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Every tolerance decision of PreFOS goes through this header (design §11).
+/* Every tolerance decision of Spruce goes through this header (design §11).
  *
  * The functions are inline and free of host-only constructs, so the device compiles
  * the same code and reaches the same decisions. Shared code is built with

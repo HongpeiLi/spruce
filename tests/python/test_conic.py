@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Conic models: the CBF, SDPA and SOS readers on small models with known optima (solved
 with Clarabel), EXP and POW cones in the solve, the cone sizes, ChainSDP's audit, and the
-conic pipeline through PreFOS v1 and PreFOS 2."""
+conic pipeline through PreFOS v1 and Spruce."""
 
 from __future__ import annotations
 
@@ -21,20 +21,20 @@ import scipy.sparse as sp
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import prefos2  # noqa: E402
+import spruce  # noqa: E402
 import prefos_v1  # noqa: E402
 from audit import (audit, certificate_passes, chainsdp_audit, chainsdp_form,  # noqa: E402
                    farkas_audit, ray_audit)
 from models import (CERTIFICATE_CONES, Cone, Model, Unsupported,  # noqa: E402
                     data_path, load_model, model_name, planted_conic,
                     planted_conic_certificate, read_cbf, read_sdpa, read_sos_npz, svec_index)
-from oracles import NoPresolve, PreFOS2Oracle, PreFOSv1Oracle, run_pipeline  # noqa: E402
+from oracles import NoPresolve, SpruceOracle, PreFOSv1Oracle, run_pipeline  # noqa: E402
 import run_corpus  # noqa: E402
 from solve import psd_load, solve_clarabel, solve_model  # noqa: E402
 
 V1_LIB = os.environ.get("PREFOS_V1_LIB") or prefos_v1.DEFAULT_LIBRARY
 HAVE_V1 = os.path.exists(V1_LIB)
-HAVE_PREFOS2 = prefos2.Library().available
+HAVE_SPRUCE = spruce.Library().available
 TOLERANCE = 1e-6
 THETA1 = data_path("/projects/p53143/tqd3850/datasets/sdplib/data/theta1.dat-s")
 
@@ -329,7 +329,7 @@ class Readers(unittest.TestCase):
 
     def test_cbf_structure(self):
         exp = read_cbf(self.write("e.cbf", CASES["exp_var"][0]))
-        # CBF (t, s, r) is PreFOS 2's (x, y, z) = (r, s, t)
+        # CBF (t, s, r) is Spruce's (x, y, z) = (r, s, t)
         self.assertEqual([c.type for c in exp.cones], ["EXP"])
         np.testing.assert_array_equal(exp.cones[0].index, [2, 1, 0])
         rsoc = read_cbf(self.write("r.cbf", CASES["rsoc_con"][0]))
@@ -337,7 +337,7 @@ class Readers(unittest.TestCase):
         self.assertEqual([c.type for c in rsoc.affine], ["RSOC"])
         np.testing.assert_array_equal(rsoc.h, [0.0, 1.0, 2.0])
         dual = read_cbf(self.write("d.cbf", CASES["exp_dual_con"][0]))
-        # (g1, g2, g3) in EXP* -> PreFOS order (u, v, w) = (g3, g2, g1) -> (u - v, -u, w)
+        # (g1, g2, g3) in EXP* -> Spruce order (u, v, w) = (g3, g2, g1) -> (u - v, -u, w)
         np.testing.assert_array_equal(dual.G.toarray().ravel(), [0.0, 0.0, 1.0])
         np.testing.assert_array_equal(dual.h, [-1.0, 1.0, 0.0])
         self.assertEqual(dual.meta["dual_cones"], 1)
@@ -505,7 +505,7 @@ class PsdLoad(unittest.TestCase):
 
 
 class ConicPipeline(unittest.TestCase):
-    """v1 and PreFOS 2 on conic models: sizes, recovery with affine_z, the audit."""
+    """v1 and Spruce on conic models: sizes, recovery with affine_z, the audit."""
 
     def models(self):
         out = [planted_conic(seed) for seed in range(3)]
@@ -576,14 +576,14 @@ class ConicPipeline(unittest.TestCase):
         self.assertEqual(record["outcome"], "pass", record.get("error"))
         self.assertLess(record["chainsdp_max"], 1e-7)
 
-    @unittest.skipUnless(HAVE_PREFOS2, "PreFOS 2 library unavailable")
-    def test_prefos2(self):
-        self.run_all([PreFOS2Oracle("ipm"), PreFOS2Oracle("fo")])
+    @unittest.skipUnless(HAVE_SPRUCE, "Spruce library unavailable")
+    def test_spruce(self):
+        self.run_all([SpruceOracle("ipm"), SpruceOracle("fo")])
 
 
 class Certificates(unittest.TestCase):
     """Infeasible and unbounded conic models (models.planted_conic_certificate): Clarabel's
-    Farkas certificates and rays of the reduced problems recover through PreFOS 2 (FARKAS,
+    Farkas certificates and rays of the reduced problems recover through Spruce (FARKAS,
     RAY) and pass the certificate audit on the original model (audit.farkas_audit,
     ray_audit)."""
 
@@ -601,8 +601,8 @@ class Certificates(unittest.TestCase):
         self.assertTrue(certificate_passes(ray_audit(model, solution.ray), 1e-8))
         self.assertFalse(certificate_passes(ray_audit(model, -solution.ray), 1e-8))
 
-    @unittest.skipUnless(HAVE_PREFOS2, "PreFOS 2 library unavailable")
-    def test_prefos2_recovers_certificates(self):
+    @unittest.skipUnless(HAVE_SPRUCE, "Spruce library unavailable")
+    def test_spruce_recovers_certificates(self):
         options = {"clarabel_tolerance": 1e-10}
         for kind in ("infeasible", "unbounded"):
             recovered = 0
@@ -611,7 +611,7 @@ class Certificates(unittest.TestCase):
                 reference = run_pipeline(NoPresolve(), model, solve_options=options)
                 self.assertEqual(reference["reference_status"], kind, model.name)
                 for preset in ("ipm", "fo"):
-                    record = run_pipeline(PreFOS2Oracle(preset), model, reference,
+                    record = run_pipeline(SpruceOracle(preset), model, reference,
                                           solve_options=options)
                     self.assertEqual(record["outcome"], "pass", (preset, model.name,
                                                                  record.get("error")))
@@ -625,13 +625,13 @@ class Certificates(unittest.TestCase):
                     recovered += 1
             self.assertGreater(recovered, 0, kind)
 
-    @unittest.skipUnless(HAVE_PREFOS2 and prefos2.Library().has("prefos_faces"),
-                         "PreFOS 2 library without faces")
+    @unittest.skipUnless(HAVE_SPRUCE and spruce.Library().has("spruce_faces"),
+                         "Spruce library without faces")
     def test_faces_and_affine_rows(self):
-        library = prefos2.Library()
+        library = spruce.Library()
         model = planted_conic_certificate(2, "infeasible", "RSOC")
-        with prefos2.Presolver(library, model) as presolver:
-            self.assertEqual(presolver.presolve(), prefos2.Status.OK)
+        with spruce.Presolver(library, model) as presolver:
+            self.assertEqual(presolver.presolve(), spruce.Status.OK)
             reduced = presolver.reduced()
             rows = presolver.reduced_affine_indices()
             self.assertEqual(len(rows), reduced.G.shape[0])
@@ -649,8 +649,8 @@ class Certificates(unittest.TestCase):
                       h=np.zeros(4), affine=[Cone("RSOC", 4)])
         point = {"y": np.array([-1.0, 1.0]), "z": np.zeros(2),
                  "affine_z": np.array([1.0, -1.0, 0.0, 0.0])}
-        whole = prefos2.evaluate(library, model, kind=prefos2.Recovery.FARKAS, **point)
-        face = prefos2.evaluate(library, model, kind=prefos2.Recovery.FARKAS,
+        whole = spruce.evaluate(library, model, kind=spruce.Recovery.FARKAS, **point)
+        face = spruce.evaluate(library, model, kind=spruce.Recovery.FARKAS,
                                 faces=[(True, 0, [0, 2])], **point)
         self.assertGreater(whole["dual_cone_residual"], 1e-3)
         self.assertLess(face["dual_cone_residual"], 1e-15)

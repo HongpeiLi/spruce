@@ -1,0 +1,24 @@
+<!-- Copyright 2026 Hongpei Li
+     SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 360" width="1240" height="360">
+  <title>Spruce</title>
+  <g transform="translate(-20 8) scale(0.75)">
+  <rect x="240" y="404" width="32" height="56" rx="4" fill="#6E4B2F"/>
+  <!-- bottom cone -->
+  <path d="M256 198 L104 404 A152 28 0 0 0 256 432 Z" fill="#3A9468"/>
+  <path d="M256 198 L256 432 A152 28 0 0 0 408 404 Z" fill="#226847"/>
+  <path d="M104 404 A152 28 0 0 0 408 404" fill="none" stroke="#174D34" stroke-width="6" stroke-linecap="round"/>
+  <!-- middle cone -->
+  <path d="M256 126 L142 302 A114 21 0 0 0 256 323 Z" fill="#48A576"/>
+  <path d="M256 126 L256 323 A114 21 0 0 0 370 302 Z" fill="#2B7C55"/>
+  <path d="M142 302 A114 21 0 0 0 370 302" fill="none" stroke="#174D34" stroke-width="5" stroke-linecap="round"/>
+  <!-- top cone -->
+  <path d="M256 54 L180 198 A76 14 0 0 0 256 212 Z" fill="#5BBA88"/>
+  <path d="M256 54 L256 212 A76 14 0 0 0 332 198 Z" fill="#378F63"/>
+  <path d="M180 198 A76 14 0 0 0 332 198" fill="none" stroke="#174D34" stroke-width="4" stroke-linecap="round"/>
+  <!-- spruced up -->
+  <path d="M356 92 Q359 113 378 116 Q359 119 356 140 Q353 119 334 116 Q353 113 356 92 Z" fill="#9FE0BE"/>
+  </g>
+  <text x="335" y="200" font-family="'Avenir Next', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="156" font-weight="600" letter-spacing="2" fill="#17352A">Spruce</text>
+  <text x="341" y="292" font-family="'Avenir Next', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="34" font-weight="400" fill="#4F6359">A presolver for linear, quadratic and conic optimization</text>
+</svg>

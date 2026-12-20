@@ -1,13 +1,13 @@
 # Copyright 2026 Hongpei Li
 # SPDX-License-Identifier: Apache-2.0
-"""Problem data for the PreFOS 2 harness: model readers and seeded generators.
+"""Problem data for the Spruce harness: model readers and seeded generators.
 
 Readers (load_model picks one by the file name): MPS through HiGHS (.mps, .qps, .QPS,
 optionally .gz), CBF (.cbf, .cbf.gz; read_cbf), SDPA sparse (.dat-s; read_sdpa) and
-ChainSDP's SOS models (.npz; read_sos_npz). A model the PreFOS 2 form cannot hold raises
+ChainSDP's SOS models (.npz; read_sos_npz). A model the Spruce form cannot hold raises
 Unsupported with the reason.
 
-Every model is a *minimization* in the form of include/PreFOS/PreFOS.h::
+Every model is a *minimization* in the form of include/spruce/spruce.h::
 
     minimize    1/2 x'Qx + 1/2 (Rx)'D(Rx) + c'x + c0
     subject to  row_lower <= A x <= row_upper
@@ -50,7 +50,7 @@ SQRT2 = math.sqrt(2.0)
 
 
 class Unsupported(ValueError):
-    """A model outside the PreFOS 2 form (integer variables, a cone PreFOS 2 has no type
+    """A model outside the Spruce form (integer variables, a cone Spruce has no type
     for, ...); the message says why. Corpus runs record such a model as skipped."""
 
 
@@ -102,7 +102,7 @@ class Cone:
 
 @dataclass
 class Model:
-    """A minimization problem in the PreFOS 2 form (see the module docstring)."""
+    """A minimization problem in the Spruce form (see the module docstring)."""
 
     A: sp.csr_matrix
     row_lower: np.ndarray
@@ -343,7 +343,7 @@ def read_highs_model(highs, path):
 
     if stem.endswith((".mps", ".lp", ".ems")):
         return read(path)
-    with tempfile.TemporaryDirectory(prefix="prefos-harness-") as directory:
+    with tempfile.TemporaryDirectory(prefix="spruce-harness-") as directory:
         link = Path(directory) / ("model.mps.gz" if compressed else "model.mps")
         link.symlink_to(path.resolve())
         return read(link)
@@ -464,11 +464,11 @@ def write_mps(model, path, maximize=False):
 
 def data_path(path):
     """A model path as this machine holds it. The corpus lists name the files where they
-    live on Quest; with PREFOS_DATA_ROOT set, an absolute path that does not exist here is
+    live on Quest; with SPRUCE_DATA_ROOT set, an absolute path that does not exist here is
     taken under that root when the copy is there (/projects/p53143/... as
-    $PREFOS_DATA_ROOT/projects/p53143/...), and left as it is otherwise."""
+    $SPRUCE_DATA_ROOT/projects/p53143/...), and left as it is otherwise."""
     path = Path(path)
-    root = os.environ.get("PREFOS_DATA_ROOT")
+    root = os.environ.get("SPRUCE_DATA_ROOT")
     if root and path.is_absolute() and not path.exists():
         copy = Path(root) / path.relative_to(path.anchor)
         if copy.exists():
@@ -518,7 +518,7 @@ def read_optima(path):
 
 def svec_index(i, j):
     """Position of the symmetric entry (i, j) (0-based, either triangle) in the row-major
-    lower-triangle svec of include/PreFOS/PreFOS.h: (0,0), (1,0), (1,1), (2,0), ..."""
+    lower-triangle svec of include/spruce/spruce.h: (0,0), (1,0), (1,1), (2,0), ..."""
     i, j = np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64)
     high, low = np.maximum(i, j), np.minimum(i, j)
     return high * (high + 1) // 2 + low
@@ -531,7 +531,7 @@ def svec_scale(i, j):
     return np.where(np.asarray(i) == np.asarray(j), 1.0, SQRT2)
 
 
-# Linear maps M with x in K* exactly when M x in K, in the PreFOS 2 coordinates
+# Linear maps M with x in K* exactly when M x in K, in the Spruce coordinates
 # (src/verify/cones.c): the exponential cone's dual (u, v, w) -> (u - v, -u, w), the power
 # cone's dual (u, v, w) -> (u / alpha, v / (1 - alpha), w).
 def dual_cone_map(cone_type, alpha=0.0):
@@ -578,15 +578,15 @@ def _cbf_domain(domain, dim, powcones, dualpowcones, where):
         params = table[int(reference)]
         if dim != 3 or len(params) != 2:
             raise Unsupported(f"{where}: {family} cone of dimension {dim} with {len(params)} "
-                              "parameters (PreFOS 2 has three-dimensional power cones only)")
+                              "parameters (Spruce has three-dimensional power cones only)")
         return family, float(params[0] / (params[0] + params[1]))
-    raise Unsupported(f"{where}: CBF domain {domain!r} has no PreFOS 2 cone type")
+    raise Unsupported(f"{where}: CBF domain {domain!r} has no Spruce cone type")
 
 
 def _cbf_cone_rows(kind, alpha, members):
-    """(type, source coordinates, M) of a CBF cone domain in PreFOS 2 coordinates: the
-    PreFOS 2 cone type, the source coordinates in its order (EXP reversed: CBF's (t, s, r)
-    with t >= s exp(r/s) is PreFOS 2's (x, y, z) = (r, s, t)), and the map that takes a
+    """(type, source coordinates, M) of a CBF cone domain in Spruce coordinates: the
+    Spruce cone type, the source coordinates in its order (EXP reversed: CBF's (t, s, r)
+    with t >= s exp(r/s) is Spruce's (x, y, z) = (r, s, t)), and the map that takes a
     dual cone into its primal (None for the primal cones)."""
     base = {"Q": "SOC", "QR": "RSOC", "EXP": "EXP", "EXP*": "EXP", "POW": "POW",
             "POW*": "POW"}[kind]
@@ -1247,7 +1247,7 @@ def planted_conic(seed, m=10, n_box=8, soc=(4, 4, 3), rsoc=(3,), density=0.3):
     Each cone block's x0 is interior, on the boundary (with a complementary dual on the
     boundary of the dual cone) or zero (with a dual in the dual cone), so -z0 restricted to
     a cone lies in its dual cone and x0'z0 = 0 per block. Cone columns have bounds
-    (-inf, inf) as the PreFOS 2 header requires.
+    (-inf, inf) as the Spruce header requires.
     """
     rng = np.random.default_rng(seed)
     blocks = [("SOC", d) for d in soc] + [("RSOC", d) for d in rsoc]

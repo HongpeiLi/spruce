@@ -6,10 +6,10 @@
 /* The pool on POSIX threads (design §12.7). Apple's headers declare everything by
  * default; elsewhere the build is strict C11, which hides POSIX, and on Linux the
  * process's affinity (sched_getaffinity, CPU_COUNT) is a GNU extension. */
-#if defined(PREFOS_THREADS) && defined(__linux__) && !defined(_GNU_SOURCE)
+#if defined(SPRUCE_THREADS) && defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
-#if defined(PREFOS_THREADS) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#if defined(SPRUCE_THREADS) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef PREFOS_THREADS
+#ifdef SPRUCE_THREADS
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -36,7 +36,7 @@
 #define DEFAULT_GRAIN 32768
 #define AUTOMATIC_MOST 8
 
-#ifdef PREFOS_THREADS
+#ifdef SPRUCE_THREADS
 
 /* A thread's seat: its pool and its worker index. */
 typedef struct

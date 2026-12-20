@@ -7,7 +7,7 @@
  * affine orthants (restrict_cone, ORTHANT), round trip (design §7, §10): each case
  * is applied, a point of the reduced problem is given by hand and checked on the
  * reduced problem, and the recovered point must pass the original problem's
- * measures, by prefos_evaluate, which shares no code with recovery: PRIMAL,
+ * measures, by spruce_evaluate, which shares no code with recovery: PRIMAL,
  * PRIMAL_DUAL with the multipliers of G, FARKAS and RAY. The counts of G's change,
  * its growth and tiny-entry guards, and the independence of blocks over rows of G
  * are checked against the commits. */
@@ -30,8 +30,8 @@ typedef struct
     double a_val[C_MAX * C_MAX], g_val[C_MAX * C_MAX], q_val[C_MAX * C_MAX];
     double row_lo[C_MAX], row_hi[C_MAX], col_lo[C_MAX], col_hi[C_MAX], c[C_MAX];
     double h[C_MAX];
-    PreFOSCone affine[8];
-    PreFOSProblem p;
+    SpruceCone affine[8];
+    SpruceProblem p;
 } Conic;
 
 static void conic_linear(Conic *t, int32_t m, int32_t n, const double *A,
@@ -46,7 +46,7 @@ static void conic_linear(Conic *t, int32_t m, int32_t n, const double *A,
     memcpy(t->col_hi, cu, (size_t) n * sizeof(double));
     memcpy(t->c, c, (size_t) n * sizeof(double));
     t->p.n = n;
-    t->p.A = (PreFOSSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
+    t->p.A = (SpruceSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
     t->p.row_lower = t->row_lo;
     t->p.row_upper = t->row_hi;
     t->p.col_lower = t->col_lo;
@@ -55,14 +55,14 @@ static void conic_linear(Conic *t, int32_t m, int32_t n, const double *A,
 }
 
 static void conic_affine(Conic *t, int32_t rows, const double *G, const double *h,
-                         int32_t count, const PreFOSCone *affine)
+                         int32_t count, const SpruceCone *affine)
 {
     const int32_t n = t->p.n;
     test_csr(rows, n, G, t->g_start, t->g_col, t->g_val);
     memcpy(t->h, h, (size_t) rows * sizeof(double));
-    memcpy(t->affine, affine, (size_t) count * sizeof(PreFOSCone));
+    memcpy(t->affine, affine, (size_t) count * sizeof(SpruceCone));
     t->p.G =
-        (PreFOSSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
+        (SpruceSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
     t->p.h = t->h;
     t->p.n_affine = count;
     t->p.affine = t->affine;
@@ -76,12 +76,12 @@ static void conic_quadratic(Conic *t, const double *Q)
     for (int32_t i = 0; i < n; ++i)
         for (int32_t j = i; j < n; ++j) upper[i * n + j] = Q[i * n + j];
     test_csr(n, n, upper, t->q_start, t->q_col, t->q_val);
-    t->p.Q = (PreFOSSparse){n, n, t->q_start[n], t->q_start, t->q_col, t->q_val};
+    t->p.Q = (SpruceSparse){n, n, t->q_start[n], t->q_start, t->q_col, t->q_val};
 }
 
-static PreFOSCone cone(PreFOSConeType type, int32_t dim)
+static SpruceCone cone(SpruceConeType type, int32_t dim)
 {
-    PreFOSCone k;
+    SpruceCone k;
     memset(&k, 0, sizeof(k));
     k.type = type;
     k.dim = dim;
@@ -98,7 +98,7 @@ typedef struct
     PfWorkspace *ws;
     /* the recovered point, in the input's numbering (y over every workspace row) */
     double x[C_MAX], y[4 * C_MAX], z[C_MAX], affine_z[C_MAX];
-    PreFOSResiduals reduced, original; /* the measures of both points */
+    SpruceResiduals reduced, original; /* the measures of both points */
 } Fixture;
 
 static int open_fixture(Fixture *f)
@@ -126,17 +126,17 @@ typedef struct
 /* Measures the point on the reduced problem, places it at its workspace indices,
  * replays the tape, derives z on the input and measures the recovered point on the
  * input. */
-static PfStatus replay(Fixture *f, PreFOSRecovery kind, Point in)
+static PfStatus replay(Fixture *f, SpruceRecovery kind, Point in)
 {
     PfModel reduced;
     int32_t *col_of, *row_of, *affine_of, g;
     if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return PF_NO_MEMORY;
     if (pf_ws_affine_map(f->ws, &affine_of, &g) != PF_OK) return PF_NO_MEMORY;
-    PreFOSProblem view;
-    PreFOSCone cones[16];
+    SpruceProblem view;
+    SpruceCone cones[16];
     pf_model_view(&reduced, &view, cones);
-    const PreFOSPointView point = {in.x, in.y, in.z, in.affine_z};
-    if (prefos_evaluate(&view, kind, &point, &f->reduced) != PREFOS_OK)
+    const SprucePointView point = {in.x, in.y, in.z, in.affine_z};
+    if (spruce_evaluate(&view, kind, &point, &f->reduced) != SPRUCE_OK)
         return PF_INVALID;
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
@@ -157,11 +157,11 @@ static PfStatus replay(Fixture *f, PreFOSRecovery kind, Point in)
                             .z = f->z,
                             .affine_z = f->affine_z};
     PfStatus status = pf_replay(&f->tape, &state, false);
-    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_FARKAS)
+    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
         pf_derive_z(&f->model, kind, f->x, f->y, f->affine_z, f->z);
-    const PreFOSPointView out = {f->x, f->y, f->z, f->affine_z};
+    const SprucePointView out = {f->x, f->y, f->z, f->affine_z};
     if (status == PF_OK &&
-        prefos_evaluate(&f->t.p, kind, &out, &f->original) != PREFOS_OK)
+        spruce_evaluate(&f->t.p, kind, &out, &f->original) != SPRUCE_OK)
         status = PF_INVALID;
     pf_model_free(&reduced);
     free(col_of);
@@ -171,20 +171,20 @@ static PfStatus replay(Fixture *f, PreFOSRecovery kind, Point in)
 }
 
 /* Whether the measures of a kind vanish: a solution, or a certificate. */
-static bool passes(PreFOSRecovery kind, const PreFOSResiduals *r)
+static bool passes(SpruceRecovery kind, const SpruceResiduals *r)
 {
     switch (kind)
     {
-        case PREFOS_PRIMAL:
+        case SPRUCE_PRIMAL:
             return r->primal_residual <= EXACT;
-        case PREFOS_PRIMAL_DUAL:
+        case SPRUCE_PRIMAL_DUAL:
             return r->primal_residual <= EXACT && r->dual_residual <= EXACT &&
                    r->dual_cone_residual <= EXACT && r->complementarity <= EXACT &&
                    r->objective_gap <= EXACT;
-        case PREFOS_FARKAS:
+        case SPRUCE_FARKAS:
             return r->dual_residual <= EXACT && r->dual_cone_residual <= EXACT &&
                    r->certificate_value < -1e-3;
-        case PREFOS_RAY:
+        case SPRUCE_RAY:
             return r->primal_residual <= EXACT && r->dual_residual <= EXACT &&
                    r->certificate_value < -1e-3;
     }
@@ -193,7 +193,7 @@ static bool passes(PreFOSRecovery kind, const PreFOSResiduals *r)
 
 /* The reduced point passes on the reduced problem, and the recovered one on the
  * input. */
-static bool round_trip(Fixture *f, PreFOSRecovery kind, Point in)
+static bool round_trip(Fixture *f, SpruceRecovery kind, Point in)
 {
     return replay(f, kind, in) == PF_OK && passes(kind, &f->reduced) &&
            passes(kind, &f->original);
@@ -240,7 +240,7 @@ static void fix_model(Conic *t, Case kind)
     const double cl[] = {-INFINITY, -INFINITY, 1}, cu[] = {INFINITY, INFINITY, 1};
     conic_linear(t, 1, 3, rows[kind], &rl[kind], &ru[kind], cl, cu, cost[kind]);
     const double G[] = {1, 0, 0, 0, 1, -1, 0, 0, 1}, h[] = {2, 0, 1};
-    const PreFOSCone soc = cone(PREFOS_SOC, 3);
+    const SpruceCone soc = cone(SPRUCE_SOC, 3);
     conic_affine(t, 3, G, h, 1, &soc);
 }
 
@@ -257,21 +257,21 @@ static int fix_column_of_g(void)
         if (kind == OPTIMAL)
         {
             const double x[] = {0, 1}, y[] = {0}, z[] = {0, 0}, az[] = {-1, 0, 1};
-            CHECK(round_trip(&f, PREFOS_PRIMAL, (Point){x, NULL, NULL, NULL}));
+            CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point){x, NULL, NULL, NULL}));
             CHECK(f.x[2] == 1.0 && f.original.primal_objective == -1.0);
-            CHECK(round_trip(&f, PREFOS_PRIMAL_DUAL, (Point){x, y, z, az}));
+            CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, az}));
             CHECK(f.z[2] == 0.0 && f.affine_z[2] == 1.0);
         }
         else if (kind == INFEASIBLE)
         {
             const double y[] = {2}, z[] = {0, 0}, az[] = {-2, 0, -1};
-            CHECK(round_trip(&f, PREFOS_FARKAS, (Point){NULL, y, z, az}));
+            CHECK(round_trip(&f, SPRUCE_FARKAS, (Point){NULL, y, z, az}));
             CHECK(f.z[2] == 1.0); /* g'affine_z moves to the bound of x2 */
         }
         else
         {
             const double d[] = {1, 1};
-            CHECK(round_trip(&f, PREFOS_RAY, (Point){d, NULL, NULL, NULL}));
+            CHECK(round_trip(&f, SPRUCE_RAY, (Point){d, NULL, NULL, NULL}));
             CHECK(f.x[2] == 0.0);
         }
         close_fixture(&f);
@@ -298,7 +298,7 @@ static void sub_model(Conic *t, Case kind, bool bounded)
                          bounded ? 5 : INFINITY};
     conic_linear(t, m, 3, A, rl, ru, cl, cu, cost[kind]);
     const double G[] = {1, 0, 0, 0, 1, -1, 0, 0, 1}, h[] = {2, 0, 1};
-    const PreFOSCone soc = cone(PREFOS_SOC, 3);
+    const SpruceCone soc = cone(SPRUCE_SOC, 3);
     conic_affine(t, 3, G, h, 1, &soc);
 }
 
@@ -320,21 +320,21 @@ static int substitute_case(Substitution substitute, Case kind, bool bounded)
     if (kind == OPTIMAL)
     {
         const double x[] = {0, 1}, z[] = {0, 0}, az[] = {-1, 0, 1};
-        CHECK(round_trip(&f, PREFOS_PRIMAL, (Point){x, NULL, NULL, NULL}));
+        CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point){x, NULL, NULL, NULL}));
         CHECK(f.x[2] == 1.0 && f.original.primal_objective == -2.0);
-        CHECK(round_trip(&f, PREFOS_PRIMAL_DUAL, (Point){x, NULL, z, az}));
+        CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, NULL, z, az}));
         CHECK(fabs(f.y[0] - 0.5) <= EXACT && f.z[2] == 0.0);
     }
     else if (kind == INFEASIBLE)
     {
         const double y[] = {2}, z[] = {0, -1}, az[] = {-2, 0, -1};
-        CHECK(round_trip(&f, PREFOS_FARKAS, (Point){NULL, y, z, az}));
+        CHECK(round_trip(&f, SPRUCE_FARKAS, (Point){NULL, y, z, az}));
         CHECK(f.y[0] == 1.0 && f.y[1] == 2.0);
     }
     else
     {
         const double d[] = {3, 1};
-        CHECK(round_trip(&f, PREFOS_RAY, (Point){d, NULL, NULL, NULL}));
+        CHECK(round_trip(&f, SPRUCE_RAY, (Point){d, NULL, NULL, NULL}));
         CHECK(f.x[2] == -1.0);
     }
     close_fixture(&f);
@@ -368,7 +368,7 @@ static void orthant_model(Conic *t, Case kind)
     const double cl[] = {-INFINITY, -INFINITY}, cu[] = {INFINITY, INFINITY};
     conic_linear(t, m, 2, A, rl, ru, cl, cu, cost[kind]);
     const double G[] = {1, 1, 1, -1, 1, 0, 0, 1}, h[] = {-1, 1, 0, 0};
-    const PreFOSCone affine[] = {cone(PREFOS_NONNEGATIVE, 2), cone(PREFOS_RSOC, 2)};
+    const SpruceCone affine[] = {cone(SPRUCE_NONNEGATIVE, 2), cone(SPRUCE_RSOC, 2)};
     conic_affine(t, 4, G, h, 2, affine);
 }
 
@@ -386,21 +386,21 @@ static int orthant_round_trip(void)
         if (kind == OPTIMAL)
         {
             const double x[] = {1, 0}, y[] = {-1, 0, 0, -1}, z[] = {0, 0};
-            CHECK(round_trip(&f, PREFOS_PRIMAL, (Point){x, NULL, NULL, NULL}));
-            CHECK(round_trip(&f, PREFOS_PRIMAL_DUAL, (Point){x, y, z, NULL}));
+            CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point){x, NULL, NULL, NULL}));
+            CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, NULL}));
             CHECK(f.affine_z[0] == -1.0 && f.affine_z[3] == -1.0);
             CHECK(f.affine_z[1] == 0.0 && f.original.primal_objective == 1.0);
         }
         else if (kind == INFEASIBLE)
         {
             const double y[] = {1, -1, 0, 0, 0}, z[] = {0, 0};
-            CHECK(round_trip(&f, PREFOS_FARKAS, (Point){NULL, y, z, NULL}));
+            CHECK(round_trip(&f, SPRUCE_FARKAS, (Point){NULL, y, z, NULL}));
             CHECK(f.affine_z[0] == -1.0 && f.y[0] == 1.0);
         }
         else
         {
             const double d[] = {1, 0};
-            CHECK(round_trip(&f, PREFOS_RAY, (Point){d, NULL, NULL, NULL}));
+            CHECK(round_trip(&f, SPRUCE_RAY, (Point){d, NULL, NULL, NULL}));
         }
         close_fixture(&f);
     }
@@ -416,7 +416,7 @@ static int orthant_then_substitute(void)
      * + x3 + 1) after the SOC: x3 is a column of G that fixes. */
     const double G[] = {1, 0, 0, 0, 0, 1, -1, 0, 0, 0, 1, 0, 1, 1, 0, 1};
     const double h[] = {2, 0, 1, 1};
-    const PreFOSCone affine[] = {cone(PREFOS_SOC, 3), cone(PREFOS_NONNEGATIVE, 1)};
+    const SpruceCone affine[] = {cone(SPRUCE_SOC, 3), cone(SPRUCE_NONNEGATIVE, 1)};
     double A[] = {0, 1, 1, 0};
     const double rl[] = {2}, ru[] = {2}, c[] = {1, -0.5, -1.5, 0};
     const double cl[] = {-INFINITY, 0, -INFINITY, 0},
@@ -429,7 +429,7 @@ static int orthant_then_substitute(void)
     CHECK(pf_substitute(f.ws, 2, 0, 0) == PF_OK && pf_ws_check(f.ws));
     /* Reduced: the SOC as before, and the row x0 + x1 >= -1 (slack at x). */
     const double x[] = {0, 1}, y[] = {0}, z[] = {0, 0}, az[] = {-1, 0, 1};
-    CHECK(round_trip(&f, PREFOS_PRIMAL_DUAL, (Point){x, y, z, az}));
+    CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, az}));
     CHECK(f.x[2] == 1.0 && f.x[3] == 0.0 && f.affine_z[3] == 0.0);
     CHECK(fabs(f.y[0] - 0.5) <= EXACT);
     close_fixture(&f);
@@ -450,7 +450,7 @@ static void fill_model(Conic *t, int32_t rows)
     double G[8 * 5] = {0}, h[8] = {0};
     for (int32_t r = 0; r < rows; ++r) G[r * 5 + 2] = 1, G[r * 5 + 4] = 1;
     G[1] = 1;
-    const PreFOSCone nonnegative = cone(PREFOS_NONNEGATIVE, rows);
+    const SpruceCone nonnegative = cone(SPRUCE_NONNEGATIVE, rows);
     /* Not an orthant for the purpose: the cone is used as a store of rows of G. */
     conic_affine(t, rows, G, h, 1, &nonnegative);
 }
@@ -493,7 +493,7 @@ static int growth_in_g(void)
         const double cl[] = {0, 0, -INFINITY}, cu[] = {1, 1, INFINITY};
         conic_linear(&f.t, 1, 3, A, rl, ru, cl, cu, c);
         const double G[] = {0, 0, 1, 1, 0, 0}, h[] = {0, 0};
-        const PreFOSCone soc = cone(PREFOS_SOC, 2);
+        const SpruceCone soc = cone(SPRUCE_SOC, 2);
         conic_affine(&f.t, 2, G, h, 1, &soc);
         if (!in_g) /* the SOC (x0, 0), x2 in no row of G */
         {
@@ -522,7 +522,7 @@ static int tiny_in_g(void)
         for (int32_t j = 0; j < 5; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
         conic_linear(&f.t, 1, 5, A, rl, ru, cl, cu, c);
         const double G[] = {1, 0, 0, 0, 0, 0, 0, 1, 0, 1000}, h[] = {0, 0};
-        const PreFOSCone soc = cone(PREFOS_SOC, 2);
+        const SpruceCone soc = cone(SPRUCE_SOC, 2);
         conic_affine(&f.t, 2, G, h, 1, &soc);
         CHECK(open_fixture(&f) == 0);
         const Snapshot s = snapshot(&f);
@@ -555,7 +555,7 @@ static void block_model(Conic *t, bool shared)
     G[0] = 1, G[6] = 1, G[8 + 1] = 1, G[8 + 7] = 1, G[16 + 2] = 1;
     if (shared) G[6] = 0, G[1] = 1, G[8 + 1] = 0;
     const double h[] = {1, 0, 0};
-    const PreFOSCone soc = cone(PREFOS_SOC, 3);
+    const SpruceCone soc = cone(SPRUCE_SOC, 3);
     conic_affine(t, 3, G, h, 1, &soc);
 }
 

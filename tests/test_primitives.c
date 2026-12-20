@@ -55,9 +55,9 @@ static double recover(Fixture *f, const double *x, const double *y, const double
         f->z[col_of[k]] = z[k];
     }
     for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    PfRecoverState state = {PREFOS_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
+    PfRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
     const PfStatus status = pf_replay(&f->tape, &state, false);
-    pf_derive_z(&f->model, PREFOS_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
+    pf_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
     pf_model_free(&reduced);
     free(col_of);
     free(row_of);

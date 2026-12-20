@@ -393,7 +393,7 @@ static bool zero_slots(const PfWorkspace *ws, int32_t k, const PfConeProof *proo
  * slots as the geometry gives them, settled. */
 static void affine_roles(Restriction *r)
 {
-    if (r->shape.type != PREFOS_PSD)
+    if (r->shape.type != SPRUCE_PSD)
     {
         for (int32_t s = 0; s < r->shape.dim; ++s)
             r->role[s] =
@@ -437,7 +437,7 @@ static PfStatus section(const PfWorkspace *ws, int32_t k, const PfConeProof *pro
 {
     if (r->affine)
     {
-        if (r->shape.type == PREFOS_PSD || !zero_slots(ws, k, proof, r))
+        if (r->shape.type == SPRUCE_PSD || !zero_slots(ws, k, proof, r))
             return PF_REJECTED;
         for (int32_t t = 0; t < r->n_sigma; ++t)
             r->role[r->sigma_slot[t]] = PF_ROLE_ZERO;
@@ -533,7 +533,7 @@ static int64_t leaving(const PfWorkspace *ws, int32_t k, const Restriction *r,
 {
     const PfCones *c = &ws->cones;
     const int32_t *rows = pf_cone_rows(c, k), n_rows = c->cone[k].n_rows;
-    const bool psd = r->shape.type == PREFOS_PSD;
+    const bool psd = r->shape.type == SPRUCE_PSD;
     Leaving *list =
         malloc((size_t) (n_rows + (psd ? r->shape.order : r->shape.dim) + 1) *
                sizeof(Leaving));
@@ -650,7 +650,7 @@ static void record(PfWorkspace *ws, int32_t k, const PfConeProof *proof,
 static int32_t kept_entries(const Restriction *r, int32_t *keep)
 {
     int32_t kept = 0;
-    if (!r->affine && r->shape.type == PREFOS_PSD)
+    if (!r->affine && r->shape.type == SPRUCE_PSD)
     {
         for (int32_t i = 0; i < r->shape.order; ++i)
             if (r->role[pf_geometry_psd_slot(i, i)] == PF_ROLE_KEPT)
@@ -836,7 +836,7 @@ static RestrictRecord decode(const PfRecord *r)
     memset(&d, 0, sizeof(d));
     d.k = r->idx[0];
     d.form = (PfRestrictForm) r->idx[1];
-    d.shape.type = (PreFOSConeType) r->idx[2];
+    d.shape.type = (SpruceConeType) r->idx[2];
     d.affine = r->val[2] != 0.0;
     d.shape.order = r->idx[3];
     d.shape.dim = d.dim = r->idx[4];
@@ -844,7 +844,7 @@ static RestrictRecord decode(const PfRecord *r)
     int64_t at = RESTRICT_HEADER;
     if (d.affine) d.base_coord = (int32_t) r->val[at++];
     d.map = r->idx + at;
-    at += d.affine && d.shape.type == PREFOS_PSD ? d.shape.order : d.dim;
+    at += d.affine && d.shape.type == SPRUCE_PSD ? d.shape.order : d.dim;
     d.moved = r->idx[at];
     d.first_row = r->idx[at + 1];
     d.moved_row = r->idx + at + 2;
@@ -879,7 +879,7 @@ static RestrictRecord decode(const PfRecord *r)
 static int32_t recorded_coord(const RestrictRecord *d, int32_t s)
 {
     if (!d->affine) return d->map[s];
-    if (d->shape.type != PREFOS_PSD) return d->base_coord + d->map[s];
+    if (d->shape.type != SPRUCE_PSD) return d->base_coord + d->map[s];
     int32_t i, j;
     pf_geometry_psd_pair(s, &i, &j);
     return d->base_coord + pf_geometry_psd_slot(d->map[i], d->map[j]);

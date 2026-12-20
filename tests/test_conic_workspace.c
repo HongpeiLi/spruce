@@ -30,8 +30,8 @@ typedef struct
     double a_val[C_MAX * C_MAX], g_val[C_MAX * C_MAX];
     double row_lo[C_MAX], row_hi[C_MAX], col_lo[C_MAX], col_hi[C_MAX], c[C_MAX];
     double h[C_MAX];
-    PreFOSCone cones[8], affine[8];
-    PreFOSProblem p;
+    SpruceCone cones[8], affine[8];
+    SpruceProblem p;
 } Conic;
 
 static void conic_linear(Conic *t, int32_t m, int32_t n, const double *A,
@@ -46,7 +46,7 @@ static void conic_linear(Conic *t, int32_t m, int32_t n, const double *A,
     memcpy(t->col_hi, cu, (size_t) n * sizeof(double));
     memcpy(t->c, c, (size_t) n * sizeof(double));
     t->p.n = n;
-    t->p.A = (PreFOSSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
+    t->p.A = (SpruceSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
     t->p.row_lower = t->row_lo;
     t->p.row_upper = t->row_hi;
     t->p.col_lower = t->col_lo;
@@ -55,7 +55,7 @@ static void conic_linear(Conic *t, int32_t m, int32_t n, const double *A,
 }
 
 /* Direct cones over the columns of `index`, cone after cone. */
-static void conic_direct(Conic *t, int32_t count, const PreFOSCone *cones,
+static void conic_direct(Conic *t, int32_t count, const SpruceCone *cones,
                          const int32_t *index)
 {
     int32_t at = 0;
@@ -72,22 +72,22 @@ static void conic_direct(Conic *t, int32_t count, const PreFOSCone *cones,
 
 /* Affine cones over the `rows` rows of G (dense, rows x n) and h. */
 static void conic_affine(Conic *t, int32_t rows, const double *G, const double *h,
-                         int32_t count, const PreFOSCone *affine)
+                         int32_t count, const SpruceCone *affine)
 {
     const int32_t n = t->p.n;
     test_csr(rows, n, G, t->g_start, t->g_col, t->g_val);
     memcpy(t->h, h, (size_t) rows * sizeof(double));
-    memcpy(t->affine, affine, (size_t) count * sizeof(PreFOSCone));
+    memcpy(t->affine, affine, (size_t) count * sizeof(SpruceCone));
     t->p.G =
-        (PreFOSSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
+        (SpruceSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
     t->p.h = t->h;
     t->p.n_affine = count;
     t->p.affine = t->affine;
 }
 
-static PreFOSCone cone(PreFOSConeType type, int32_t dim, int32_t order)
+static SpruceCone cone(SpruceConeType type, int32_t dim, int32_t order)
 {
-    PreFOSCone k;
+    SpruceCone k;
     memset(&k, 0, sizeof(k));
     k.type = type;
     k.dim = dim;
@@ -141,8 +141,8 @@ static void model(Conic *t)
     for (int32_t j = 0; j < 10; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
     cl[7] = 0, cu[7] = 4, cl[8] = -1, cu[8] = 1;
     conic_linear(t, 3, 10, A, rl, ru, cl, cu, c);
-    const PreFOSCone direct[] = {cone(PREFOS_SOC, 3, 0), cone(PREFOS_SOC, 1, 0),
-                                 cone(PREFOS_PSD, 3, 2)};
+    const SpruceCone direct[] = {cone(SPRUCE_SOC, 3, 0), cone(SPRUCE_SOC, 1, 0),
+                                 cone(SPRUCE_PSD, 3, 2)};
     const int32_t index[] = {0, 1, 2, 3, 4, 5, 6};
     conic_direct(t, 3, direct, index);
     double G[10 * 10] = {0};
@@ -157,9 +157,9 @@ static void model(Conic *t)
     G[8 * 10 + 8] = 1, G[8 * 10 + 9] = 1;
     G[9 * 10 + 7] = 1;
     const double h[] = {1, 0, 0, -2, 0, 0, 3, 0, 0, -1};
-    const PreFOSCone affine[] = {cone(PREFOS_SOC, 3, 0),
-                                 cone(PREFOS_NONNEGATIVE, 2, 0),
-                                 cone(PREFOS_RSOC, 2, 0), cone(PREFOS_PSD, 3, 2)};
+    const SpruceCone affine[] = {cone(SPRUCE_SOC, 3, 0),
+                                 cone(SPRUCE_NONNEGATIVE, 2, 0),
+                                 cone(SPRUCE_RSOC, 2, 0), cone(SPRUCE_PSD, 3, 2)};
     conic_affine(t, 10, G, h, 4, affine);
 }
 
@@ -203,7 +203,7 @@ static int build(void)
     const int32_t a0[] = {0, 1, 2}, a1[] = {3, 4}, a2[] = {5, 6}, a3[] = {7, 8, 9};
     CHECK(rows_are(ws, 2, a0, 3) && ws->cones.cone[2].affine);
     CHECK(rows_are(ws, 3, a1, 2) && rows_are(ws, 4, a2, 2));
-    CHECK(rows_are(ws, 5, a3, 3) && ws->cones.cone[5].type == PREFOS_PSD);
+    CHECK(rows_are(ws, 5, a3, 3) && ws->cones.cone[5].type == SPRUCE_PSD);
     CHECK(ws->cones.cone[3].base == 1 && ws->cones.cone[3].base_coord == 3);
     CHECK(pf_affine_coord(&ws->cones, 5, 2) == 9 && ws->g_coord[9] == 9);
     CHECK(pf_cone_of_row(&ws->cones, 8) == 5 && ws->cones.row_slot[8] == 1);
@@ -258,10 +258,10 @@ static int orthants(void)
     const int32_t rows[] = {0, 1, 2, 7, 8, 9};
     CHECK(memcmp(affine_of, rows, sizeof(rows)) == 0);
     CHECK(out.m == 7 && out.n == 10 && out.n_cones == 2 && out.n_affine == 2);
-    CHECK(out.cones[0].type == PREFOS_SOC && out.cones[0].dim == 3 &&
-          out.cones[1].type == PREFOS_PSD && out.cones[1].order == 2 &&
+    CHECK(out.cones[0].type == SPRUCE_SOC && out.cones[0].dim == 3 &&
+          out.cones[1].type == SPRUCE_PSD && out.cones[1].order == 2 &&
           out.cones[1].index[2] == 6);
-    CHECK(out.affine[0].type == PREFOS_SOC && out.affine[1].type == PREFOS_PSD &&
+    CHECK(out.affine[0].type == SPRUCE_SOC && out.affine[1].type == SPRUCE_PSD &&
           out.affine[1].dim == 3 && out.G.rows == 6 && out.G.nnz == 8);
     CHECK(out.h[0] == 1.0 && out.h[5] == -1.0 && out.col_lo[3] == 0.0);
     /* Row 4 of the reduced G is g8 = x8 + x9, sorted. */
@@ -380,7 +380,7 @@ static int split_direct(void)
     double cl[12], cu[12], c[12] = {0};
     for (int32_t j = 0; j < 12; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
     conic_linear(&f.t, 1, 12, A, rl, ru, cl, cu, c);
-    const PreFOSCone direct[] = {cone(PREFOS_SOC, 2, 0), cone(PREFOS_PSD, 10, 4)};
+    const SpruceCone direct[] = {cone(SPRUCE_SOC, 2, 0), cone(SPRUCE_PSD, 10, 4)};
     const int32_t index[] = {10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
     conic_direct(&f.t, 2, direct, index);
     CHECK(open_fixture(&f) == 0);
@@ -402,7 +402,7 @@ static int split_direct(void)
     PfModel out;
     int32_t *col_of, *row_of;
     CHECK(pf_ws_emit(ws, &out, &col_of, &row_of) == PF_OK);
-    CHECK(out.n_cones == 3 && out.cones[0].type == PREFOS_SOC &&
+    CHECK(out.n_cones == 3 && out.cones[0].type == SPRUCE_SOC &&
           out.cones[1].index[2] == 2 && out.cones[2].index[1] == 8);
     pf_model_free(&out);
     free(col_of);
@@ -541,7 +541,7 @@ static void sparse_model(Conic *t)
     G[3 * 3 + 1] = 1;
     G[7 * 3 + 2] = 1;
     const double h[] = {1, 0, -0.0, 1, 0, 2, 0, 0, 1};
-    const PreFOSCone affine[] = {cone(PREFOS_SOC, 3, 0), cone(PREFOS_PSD, 6, 3)};
+    const SpruceCone affine[] = {cone(SPRUCE_SOC, 3, 0), cone(SPRUCE_PSD, 6, 3)};
     conic_affine(t, 9, G, h, 2, affine);
 }
 
@@ -610,7 +610,7 @@ static int gains_entry(void)
     double x[3] = {0}, y[1] = {0}, z[3] = {0}, az[9] = {0};
     az[7] = 0.25;
     PfRecoverState s = {
-        .kind = PREFOS_FARKAS, .x = x, .y = y, .z = z, .affine_z = az};
+        .kind = SPRUCE_FARKAS, .x = x, .y = y, .z = z, .affine_z = az};
     CHECK(pf_replay(&f.tape, &s, false) == PF_OK && !s.failed && y[0] == -0.25);
     pf_model_free(&out);
     free(col_of);
@@ -637,7 +637,7 @@ static int split_affine(void)
     G[0 * 4 + 0] = 1, G[1 * 4 + 0] = 1, G[2 * 4 + 1] = 1, G[5 * 4 + 2] = 1;
     G[7 * 4 + 3] = 1;
     const double h[10] = {1, 0, 1, 0, 0, 1, 0, 0, 0, 0};
-    const PreFOSCone psd = cone(PREFOS_PSD, 10, 4);
+    const SpruceCone psd = cone(SPRUCE_PSD, 10, 4);
     conic_affine(&f.t, 10, G, h, 1, &psd);
     CHECK(open_fixture(&f) == 0);
     PfWorkspace *ws = f.ws;
@@ -665,7 +665,7 @@ static int split_affine(void)
     for (int32_t r = 0; r < 10; ++r) az[r] = 9.0; /* overwritten where it left */
     az[6] = 0.0;                                  /* X30: never a row, stays */
     PfRecoverState s = {
-        .kind = PREFOS_FARKAS, .x = x, .y = y, .z = z, .affine_z = az};
+        .kind = SPRUCE_FARKAS, .x = x, .y = y, .z = z, .affine_z = az};
     CHECK(pf_replay(&f.tape, &s, false) == PF_OK && !s.failed);
     CHECK(az[5] == 0.5 && az[9] == 0.75 && az[7] == 0.0 && az[6] == 0.0);
     pf_model_free(&out);
@@ -691,7 +691,7 @@ static int restrict_affine(void)
     double G[6 * 3] = {0};
     G[1 * 3 + 0] = 1, G[2 * 3 + 1] = 1, G[4 * 3 + 2] = 1, G[5 * 3 + 2] = 1;
     const double h[6] = {0, 0, 1, 0, 0, 1};
-    const PreFOSCone psd = cone(PREFOS_PSD, 6, 3);
+    const SpruceCone psd = cone(SPRUCE_PSD, 6, 3);
     conic_affine(&f.t, 6, G, h, 1, &psd);
     CHECK(open_fixture(&f) == 0);
     PfWorkspace *ws = f.ws;
@@ -733,32 +733,32 @@ static int statistics(void)
      * x8 >= 2 by an orthant row, and x0 + x7 + x8 = 1, which the extent of the row
      * proves (design §6.8). With the side 3 it is feasible. */
     t.row_lo[0] = t.row_hi[0] = 3.0;
-    PreFOSPresolver *p = NULL;
-    CHECK(prefos_create(&t.p, NULL, &p) == PREFOS_OK);
-    CHECK(prefos_presolve(p) == PREFOS_OK);
+    SprucePresolver *p = NULL;
+    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    CHECK(spruce_presolve(p) == SPRUCE_OK);
     double v;
-    CHECK(prefos_stat(p, "cones", &v) == PREFOS_OK && v == 2.0);
-    CHECK(prefos_stat(p, "cone_dimension", &v) == PREFOS_OK && v == 6.0);
-    CHECK(prefos_stat(p, "affine_cones", &v) == PREFOS_OK && v == 4.0);
-    CHECK(prefos_stat(p, "affine_dimension", &v) == PREFOS_OK && v == 10.0);
-    CHECK(prefos_stat(p, "affine_nonzeros", &v) == PREFOS_OK && v == 14.0);
-    CHECK(prefos_stat(p, "psd_order", &v) == PREFOS_OK && v == 4.0);
-    CHECK(prefos_stat(p, "psd_max_order", &v) == PREFOS_OK && v == 2.0);
-    CHECK(prefos_stat(p, "quadratic_nonzeros", &v) == PREFOS_OK && v == 0.0);
-    const PreFOSProblem *r = prefos_reduced(p);
+    CHECK(spruce_stat(p, "cones", &v) == SPRUCE_OK && v == 2.0);
+    CHECK(spruce_stat(p, "cone_dimension", &v) == SPRUCE_OK && v == 6.0);
+    CHECK(spruce_stat(p, "affine_cones", &v) == SPRUCE_OK && v == 4.0);
+    CHECK(spruce_stat(p, "affine_dimension", &v) == SPRUCE_OK && v == 10.0);
+    CHECK(spruce_stat(p, "affine_nonzeros", &v) == SPRUCE_OK && v == 14.0);
+    CHECK(spruce_stat(p, "psd_order", &v) == SPRUCE_OK && v == 4.0);
+    CHECK(spruce_stat(p, "psd_max_order", &v) == SPRUCE_OK && v == 2.0);
+    CHECK(spruce_stat(p, "quadratic_nonzeros", &v) == SPRUCE_OK && v == 0.0);
+    const SpruceProblem *r = spruce_reduced(p);
     CHECK(r != NULL);
-    CHECK(prefos_stat(p, "reduced_affine_cones", &v) == PREFOS_OK &&
+    CHECK(spruce_stat(p, "reduced_affine_cones", &v) == SPRUCE_OK &&
           v == (double) r->n_affine && v <= 2.0);
-    CHECK(prefos_stat(p, "reduced_affine_dimension", &v) == PREFOS_OK &&
+    CHECK(spruce_stat(p, "reduced_affine_dimension", &v) == SPRUCE_OK &&
           v == (double) r->G.rows);
-    CHECK(prefos_stat(p, "reduced_affine_nonzeros", &v) == PREFOS_OK &&
+    CHECK(spruce_stat(p, "reduced_affine_nonzeros", &v) == SPRUCE_OK &&
           v == (double) r->G.nnz);
-    CHECK(prefos_stat(p, "reduced_cones", &v) == PREFOS_OK &&
+    CHECK(spruce_stat(p, "reduced_cones", &v) == SPRUCE_OK &&
           v == (double) r->n_cones);
     for (int32_t k = 0; k < r->n_affine; ++k)
         CHECK(!pf_cone_orthant(r->affine[k].type, r->affine[k].dim));
-    CHECK(prefos_stat(p, "reduced_psd_unknown", &v) == PREFOS_INVALID);
-    prefos_free(p);
+    CHECK(spruce_stat(p, "reduced_psd_unknown", &v) == SPRUCE_INVALID);
+    spruce_free(p);
     return 0;
 }
 

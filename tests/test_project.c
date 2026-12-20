@@ -8,7 +8,7 @@
  * the reduced problem), and the recovered point must satisfy the KKT or certificate
  * conditions of the original problem. Planted cases: random problems whose reduced
  * problem gets a planted KKT point, exact and perturbed, audited on the original
- * problem by prefos_evaluate. Rejections must leave the workspace as it was. */
+ * problem by spruce_evaluate. Rejections must leave the workspace as it was. */
 
 #include "certificates.h"
 #include "primitives/primitives.h"
@@ -53,16 +53,16 @@ static void close_fixture(Fixture *f)
 /* Places a point of the reduced problem, in reduced numbering, at its workspace
  * indices, replays the tape and derives z on the original problem. The KKT
  * violation of a primal-dual point on the reduced problem goes to reduced_kkt. */
-static PfStatus replay(Fixture *f, PreFOSRecovery kind, const double *x,
+static PfStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
                        const double *y, const double *z)
 {
     PfModel reduced;
     int32_t *col_of, *row_of;
     if (pf_ws_emit(f->ws, &reduced, &col_of, &row_of) != PF_OK) return PF_NO_MEMORY;
-    PreFOSProblem view;
-    PreFOSCone cones[1];
+    SpruceProblem view;
+    SpruceCone cones[1];
     pf_model_view(&reduced, &view, cones);
-    f->reduced_kkt = kind == PREFOS_PRIMAL_DUAL ? test_kkt(&view, x, y, z) : 0.0;
+    f->reduced_kkt = kind == SPRUCE_PRIMAL_DUAL ? test_kkt(&view, x, y, z) : 0.0;
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
     memset(f->z, 0, sizeof(f->z));
@@ -74,7 +74,7 @@ static PfStatus replay(Fixture *f, PreFOSRecovery kind, const double *x,
     for (int32_t r = 0; y && r < reduced.m; ++r) f->y[row_of[r]] = y[r];
     PfRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
     const PfStatus status = pf_replay(&f->tape, &state, false);
-    if (kind == PREFOS_PRIMAL_DUAL || kind == PREFOS_FARKAS)
+    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
         pf_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
     pf_model_free(&reduced);
     free(col_of);
@@ -84,7 +84,7 @@ static PfStatus replay(Fixture *f, PreFOSRecovery kind, const double *x,
 
 static double recover(Fixture *f, const double *x, const double *y, const double *z)
 {
-    return replay(f, PREFOS_PRIMAL_DUAL, x, y, z) == PF_OK
+    return replay(f, SPRUCE_PRIMAL_DUAL, x, y, z) == PF_OK
                ? test_kkt(&f->t.p, f->x, f->y, f->z)
                : INFINITY;
 }
@@ -142,11 +142,11 @@ static int two_rows(void)
     CHECK(recover(&f, x, y, z) < 1e-12 && f.reduced_kkt < 1e-12);
     CHECK(f.x[2] == 4.0 && f.y[0] == 2.0 && f.y[1] == 2.0 && f.z[2] == 0.0);
     /* Primal alone: the point of [4, 4] nearest zero. */
-    CHECK(replay(&f, PREFOS_PRIMAL, x, NULL, NULL) == PF_OK && f.x[2] == 4.0);
+    CHECK(replay(&f, SPRUCE_PRIMAL, x, NULL, NULL) == PF_OK && f.x[2] == 4.0);
     /* A reduced point 1e-7 outside the generated row crosses the interval, [4 +
      * 1e-7, 4]; x2 balances the two rows. */
     const double off[] = {0, 5 + 1e-7};
-    CHECK(replay(&f, PREFOS_PRIMAL, off, NULL, NULL) == PF_OK);
+    CHECK(replay(&f, SPRUCE_PRIMAL, off, NULL, NULL) == PF_OK);
     CHECK(fabs(f.x[2] - (4.0 + 0.5e-7)) < 1e-14);
     close_fixture(&f);
     return 0;
@@ -324,7 +324,7 @@ static int farkas(void)
     CHECK(open_fixture(&f) == 0);
     CHECK(pf_project(f.ws, 2, 0, 0, 1) == PF_OK);
     const double y[] = {1}, z[] = {-1, -1};
-    CHECK(replay(&f, PREFOS_FARKAS, NULL, y, z) == PF_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == PF_OK);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) < 1e-12);
     CHECK(test_support(&f.t.p, f.y, f.z) < -0.5 && f.y[0] == 1.0 && f.y[1] == 1.0);
     close_fixture(&f);
@@ -346,7 +346,7 @@ static int ray(void)
     CHECK(pf_project(f.ws, 2, 0, 0, 1) == PF_OK);
     const double d[] = {1, 1};
     double slope;
-    CHECK(replay(&f, PREFOS_RAY, d, NULL, NULL) == PF_OK && f.x[2] == 1.0);
+    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == PF_OK && f.x[2] == 1.0);
     CHECK(test_ray(&f.t.p, f.x, &slope) < 1e-12 && slope < -0.5);
     close_fixture(&f);
     return 0;
@@ -442,18 +442,18 @@ static void planted_problem(Fixture *f, uint64_t *seed, int32_t m, int32_t n,
     test_problem(&f->t, m, n, A, rl, ru, cl, cu, c);
 }
 
-/* Residuals of a point on a problem, through prefos_evaluate. */
-static PreFOSResiduals audit(const PreFOSProblem *p, const double *x,
+/* Residuals of a point on a problem, through spruce_evaluate. */
+static SpruceResiduals audit(const SpruceProblem *p, const double *x,
                              const double *y, const double *z)
 {
-    PreFOSResiduals r;
-    const PreFOSPointView view = {x, y, z, NULL};
-    if (prefos_evaluate(p, PREFOS_PRIMAL_DUAL, &view, &r) != PREFOS_OK)
+    SpruceResiduals r;
+    const SprucePointView view = {x, y, z, NULL};
+    if (spruce_evaluate(p, SPRUCE_PRIMAL_DUAL, &view, &r) != SPRUCE_OK)
         r.primal_residual = r.dual_residual = r.complementarity = INFINITY;
     return r;
 }
 
-static double worst(const PreFOSResiduals *r)
+static double worst(const SpruceResiduals *r)
 {
     return fmax(fmax(r->primal_residual, r->dual_residual),
                 fmax(r->dual_cone_residual, r->complementarity));
@@ -506,16 +506,16 @@ static int planted_case(uint64_t seed, double noise, double *ratio)
     /* Recovery derives z from stationarity, which turns the stationarity error of
      * a perturbed point into normals; the reduced point is audited the same way. */
     double zd[T_MAX];
-    pf_derive_z(&reduced, PREFOS_PRIMAL_DUAL, x, y, NULL, zd);
-    PreFOSProblem view;
-    PreFOSCone cones[1];
+    pf_derive_z(&reduced, SPRUCE_PRIMAL_DUAL, x, y, NULL, zd);
+    SpruceProblem view;
+    SpruceCone cones[1];
     pf_model_view(&reduced, &view, cones);
-    const PreFOSResiduals before = audit(&view, x, y, zd);
+    const SpruceResiduals before = audit(&view, x, y, zd);
     pf_model_free(&reduced);
     free(col_of);
     free(row_of);
-    CHECK(replay(&f, PREFOS_PRIMAL_DUAL, x, y, z) == PF_OK);
-    const PreFOSResiduals after = audit(&f.t.p, f.x, f.y, f.z);
+    CHECK(replay(&f, SPRUCE_PRIMAL_DUAL, x, y, z) == PF_OK);
+    const SpruceResiduals after = audit(&f.t.p, f.x, f.y, f.z);
     *ratio = noise > 0.0 ? worst(&after) / fmax(worst(&before), 1e-300) : 0.0;
     if (getenv("PF_TEST_VERBOSE"))
         printf("  seed %llu noise %g: before %.3g (p %.3g d %.3g c %.3g) after %.3g "
@@ -550,7 +550,7 @@ static int planted(void)
 extern const PfRule pf_rule_projection;
 
 /* The columns the rule proposes on its first run, in order, under a preset. */
-static int64_t proposed(Fixture *f, PreFOSPreset preset, int32_t *cols)
+static int64_t proposed(Fixture *f, SprucePreset preset, int32_t *cols)
 {
     PfOptions options;
     pf_options_preset(&options, preset);
@@ -596,8 +596,8 @@ static int rule_screen(void)
     test_problem(&f.t, 10, 12, A, rl, ru, cl, cu, c);
     CHECK(open_fixture(&f) == 0);
     int32_t cols[T_MAX];
-    CHECK(proposed(&f, PREFOS_PRESET_IPM, cols) == 1 && cols[0] == 10);
-    CHECK(proposed(&f, PREFOS_PRESET_FIRST_ORDER, cols) == 2 && cols[0] == 10 &&
+    CHECK(proposed(&f, SPRUCE_PRESET_IPM, cols) == 1 && cols[0] == 10);
+    CHECK(proposed(&f, SPRUCE_PRESET_FIRST_ORDER, cols) == 2 && cols[0] == 10 &&
           cols[1] == 11);
     /* x9 is left out by the screen only: the primitive rejects it on its count. */
     CHECK(pf_project(f.ws, 9, 0, ANY, ANY) == PF_REJECTED);
@@ -621,17 +621,17 @@ static int rule_through_api(void)
     test_problem(&t, 2, 3, A, rl, ru, cl, cu, c);
     for (int preset = 0; preset < 2; ++preset)
     {
-        PreFOSOptions *o = prefos_options_create(preset ? PREFOS_PRESET_FIRST_ORDER
-                                                        : PREFOS_PRESET_IPM);
-        PreFOSPresolver *p = NULL;
-        CHECK(o && prefos_create(&t.p, o, &p) == PREFOS_OK);
-        CHECK(prefos_presolve(p) == PREFOS_OK);
+        SpruceOptions *o = spruce_options_create(preset ? SPRUCE_PRESET_FIRST_ORDER
+                                                        : SPRUCE_PRESET_IPM);
+        SprucePresolver *p = NULL;
+        CHECK(o && spruce_create(&t.p, o, &p) == SPRUCE_OK);
+        CHECK(spruce_presolve(p) == SPRUCE_OK);
         double steps = 0.0;
         /* The first-order preset exposes bounds on x2 and lets singleton columns
          * finish without projection. */
-        CHECK(prefos_stat(p, "projection.steps", &steps) == PREFOS_OK &&
+        CHECK(spruce_stat(p, "projection.steps", &steps) == SPRUCE_OK &&
               (preset || steps >= 1));
-        const PreFOSProblem *r = prefos_reduced(p);
+        const SpruceProblem *r = spruce_reduced(p);
         CHECK(r && r->A.rows == 0);
         /* The reduced problem has no rows: each column at its best bound. */
         double xr[T_MAX], zr[T_MAX];
@@ -641,14 +641,14 @@ static int rule_through_api(void)
             zr[k] = -r->c[k];
         }
         double x[T_MAX], y[T_MAX], z[T_MAX];
-        const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, false, 1e-9};
-        const PreFOSPointView view = {xr, NULL, zr, NULL};
-        PreFOSPoint out = {x, y, z, NULL};
-        CHECK(prefos_recover(p, &request, &view, &out) == PREFOS_OK);
-        const PreFOSResiduals res = audit(&t.p, x, y, z);
+        const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, false, 1e-9};
+        const SprucePointView view = {xr, NULL, zr, NULL};
+        SprucePoint out = {x, y, z, NULL};
+        CHECK(spruce_recover(p, &request, &view, &out) == SPRUCE_OK);
+        const SpruceResiduals res = audit(&t.p, x, y, z);
         CHECK(worst(&res) < 1e-12 && fabs(res.primal_objective) < 1e-12);
-        prefos_free(p);
-        prefos_options_free(o);
+        spruce_free(p);
+        spruce_options_free(o);
     }
     return 0;
 }

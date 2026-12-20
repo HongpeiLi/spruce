@@ -519,35 +519,35 @@ static double bounded(double projected, double upper)
 /* ---- Dispatch
  * ----------------------------------------------------------------------- */
 
-bool pf_verify_cone_valid(const PreFOSCone *cone)
+bool pf_verify_cone_valid(const SpruceCone *cone)
 {
     switch (cone->type)
     {
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
             return cone->dim >= 0;
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
             return cone->dim >= 1;
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
             return cone->dim >= 2;
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             return cone->order >= 0 &&
                    (int64_t) cone->order * (cone->order + 1) / 2 == cone->dim;
-        case PREFOS_EXP:
+        case SPRUCE_EXP:
             return cone->dim == 3;
-        case PREFOS_POW:
+        case SPRUCE_POW:
             return cone->dim == 3 && cone->alpha > 0.0 && cone->alpha < 1.0;
     }
     return false;
 }
 
-int64_t pf_verify_cone_work(const PreFOSCone *cone)
+int64_t pf_verify_cone_work(const SpruceCone *cone)
 {
-    if (cone->type == PREFOS_RSOC) return cone->dim; /* a face's coordinates */
-    if (cone->type != PREFOS_PSD) return 0;
+    if (cone->type == SPRUCE_RSOC) return cone->dim; /* a face's coordinates */
+    if (cone->type != SPRUCE_PSD) return 0;
     return (int64_t) cone->order * cone->order + cone->order;
 }
 
-double pf_verify_cone_distance(const PreFOSCone *cone, const double *v, bool dual,
+double pf_verify_cone_distance(const SpruceCone *cone, const double *v, bool dual,
                                double *work)
 {
     for (int32_t i = 0; i < cone->dim; ++i)
@@ -556,15 +556,15 @@ double pf_verify_cone_distance(const PreFOSCone *cone, const double *v, bool dua
     switch (cone->type)
     {
         /* The nonnegative, second-order and PSD cones are self-dual. */
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
             return nonnegative_distance(v, cone->dim);
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
             return soc_distance(v[0], pf_verify_norm2(v + 1, cone->dim - 1));
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
             return rsoc_distance(v, cone->dim);
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             return psd_distance(v, cone->order, NULL, work);
-        case PREFOS_EXP:
+        case SPRUCE_EXP:
             if (dual ? pf_verify_in_exp_dual(v) : pf_verify_in_exp(v)) return 0.0;
             if (!dual)
             {
@@ -574,7 +574,7 @@ double pf_verify_cone_distance(const PreFOSCone *cone, const double *v, bool dua
             for (int i = 0; i < 3; ++i) minus[i] = -v[i];
             pf_verify_project_exp(minus, p);
             return bounded(pf_verify_norm2(p, 3), exp_dual_upper(v));
-        case PREFOS_POW:
+        case SPRUCE_POW:
             if (dual ? pf_verify_in_pow_dual(v, cone->alpha)
                      : pf_verify_in_pow(v, cone->alpha))
                 return 0.0;
@@ -609,11 +609,11 @@ static double sign_distance(const double *v, const int *s, int32_t n)
  * y >= 0), every coordinate free where F is the origin. Returns false for the other
  * patterns (EXP x = 0 alone, none), whose face is measured against the whole dual
  * cone. */
-static bool face_signs(PreFOSConeType type, const unsigned char *zero, int s[3])
+static bool face_signs(SpruceConeType type, const unsigned char *zero, int s[3])
 {
     const bool x = zero[0], y = zero[1], z = zero[2];
     s[0] = s[1] = s[2] = 0;
-    if (type == PREFOS_EXP)
+    if (type == SPRUCE_EXP)
     {
         if (!y && !z) return false;
         if (!x) s[0] = -1;
@@ -630,7 +630,7 @@ static bool face_signs(PreFOSConeType type, const unsigned char *zero, int s[3])
     return true;
 }
 
-double pf_verify_face_distance(const PreFOSCone *cone, const double *v,
+double pf_verify_face_distance(const SpruceCone *cone, const double *v,
                                const unsigned char *zero, double *work)
 {
     for (int32_t i = 0; i < cone->dim; ++i)
@@ -639,7 +639,7 @@ double pf_verify_face_distance(const PreFOSCone *cone, const double *v,
     int signs[3];
     switch (cone->type)
     {
-        case PREFOS_NONNEGATIVE:
+        case SPRUCE_NONNEGATIVE:
         {
             double sum = 0.0, scale = 0.0;
             for (int32_t k = 0; k < cone->dim; ++k)
@@ -649,7 +649,7 @@ double pf_verify_face_distance(const PreFOSCone *cone, const double *v,
                 if (!zero[k] && v[k] < 0.0) sum += (v[k] / scale) * (v[k] / scale);
             return scale * sqrt(sum);
         }
-        case PREFOS_SOC:
+        case SPRUCE_SOC:
         {
             if (zero[0]) return 0.0; /* t = 0: the origin */
             double scale = 0.0, sum = 0.0;
@@ -659,7 +659,7 @@ double pf_verify_face_distance(const PreFOSCone *cone, const double *v,
                 if (!zero[k]) sum += (v[k] / scale) * (v[k] / scale);
             return soc_distance(v[0], scale * sqrt(sum));
         }
-        case PREFOS_RSOC:
+        case SPRUCE_RSOC:
         {
             if (zero[0] && zero[1]) return 0.0;
             if (zero[0]) return fmax(-v[1], 0.0); /* u = 0: (0, v >= 0, 0) */
@@ -670,10 +670,10 @@ double pf_verify_face_distance(const PreFOSCone *cone, const double *v,
                 if (k < 2 || !zero[k]) kept[count++] = v[k];
             return rsoc_distance(kept, count);
         }
-        case PREFOS_PSD:
+        case SPRUCE_PSD:
             return psd_distance(v, cone->order, zero, work);
-        case PREFOS_EXP:
-        case PREFOS_POW:
+        case SPRUCE_EXP:
+        case SPRUCE_POW:
             if (!face_signs(cone->type, zero, signs))
                 return pf_verify_cone_distance(cone, v, true, work);
             for (int k = 0; k < 3; ++k) block[k] = v[k];

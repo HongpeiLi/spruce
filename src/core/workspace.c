@@ -406,7 +406,7 @@ static int64_t affine_coords(const PfWorkspace *ws, int32_t *coord)
             continue;
         }
         const int32_t *index = pf_cone_index(c, k);
-        if (cone->type != PREFOS_PSD)
+        if (cone->type != SPRUCE_PSD)
             for (int32_t s = 0; s < cone->dim; ++s)
                 coord[count++] = cone->base_coord + index[s];
         else
@@ -832,7 +832,7 @@ static bool affine_cone_valid(const PfWorkspace *ws, int32_t k)
     const int32_t *index = pf_cone_index(c, k);
     for (int32_t e = 0; e < pf_cone_indices(cone); ++e)
         if (index[e] < (e > 0 ? index[e - 1] + 1 : 0) ||
-            index[e] >= (cone->type == PREFOS_PSD ? base->order : base->dim))
+            index[e] >= (cone->type == SPRUCE_PSD ? base->order : base->dim))
             return false;
     const int32_t *rows = pf_cone_rows(c, k);
     for (int32_t t = 0; t < cone->n_rows; ++t)
@@ -863,7 +863,7 @@ static bool cones_valid(const PfWorkspace *ws)
         slots += cone->dim;
         listed += cone->affine ? cone->n_rows : 0;
         if (cone->dim < 1 ||
-            (cone->type == PREFOS_PSD &&
+            (cone->type == SPRUCE_PSD &&
              (int64_t) cone->dim != (int64_t) cone->order * (cone->order + 1) / 2))
             return false;
         if (cone->affine ? !affine_cone_valid(ws, k) : !direct_cone_valid(ws, k))

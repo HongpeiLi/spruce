@@ -3,14 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Every option of PreFOS, once (design §13).
+/* Every option of Spruce, once (design §13).
  * PF_OPTION(key, interior point, first order, minimum, maximum, description)
  * Options are doubles in the key-value API; switches take 0 or 1. */
 
 PF_OPTION(feasibility_tolerance, 1e-7, 1e-6, 0.0, 1e-2,
           "relative tolerance of bound and side comparisons")
 PF_OPTION(time_limit, INFINITY, INFINITY, 0.0, INFINITY,
-          "wall-clock limit of prefos_presolve in seconds")
+          "wall-clock limit of spruce_presolve in seconds")
 PF_OPTION(expose_new_bounds, 0, 1, 0, 1,
           "propagation may give an infinite bound a finite value")
 PF_OPTION(remove_dependent_rows, 1, 0, 0, 1, "remove linearly dependent equality rows")

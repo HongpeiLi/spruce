@@ -481,13 +481,13 @@ typedef struct
     double row_lo[P_ROWS], row_hi[P_ROWS], col_lo[P_COLS], col_hi[P_COLS];
     double c[P_COLS], D[P_FACTOR], h[P_AFFINE];
     int32_t soc[4], psd[6], orthant[3];
-    PreFOSCone cones[3], affine[3];
-    PreFOSProblem p;
+    SpruceCone cones[3], affine[3];
+    SpruceProblem p;
 } Problem;
 
-static PreFOSSparse sparse_of(const Rows *r)
+static SpruceSparse sparse_of(const Rows *r)
 {
-    return (PreFOSSparse){r->rows,  r->cols, r->start[r->rows],
+    return (SpruceSparse){r->rows,  r->cols, r->start[r->rows],
                           r->start, r->col,  r->val};
 }
 
@@ -525,13 +525,13 @@ static void random_problem(uint64_t *state, Problem *t)
         t->col_lo[j] = -INFINITY;
         t->col_hi[j] = INFINITY;
     }
-    t->cones[0] = (PreFOSCone){PREFOS_SOC, 4, 0, 0.0, t->soc};
-    t->cones[1] = (PreFOSCone){PREFOS_PSD, 6, 3, 0.0, t->psd};
-    t->cones[2] = (PreFOSCone){PREFOS_NONNEGATIVE, 3, 0, 0.0, t->orthant};
-    t->affine[0] = (PreFOSCone){PREFOS_SOC, 5, 0, 0.0, NULL};
-    t->affine[1] = (PreFOSCone){PREFOS_PSD, 6, 3, 0.0, NULL};
-    t->affine[2] = (PreFOSCone){PREFOS_EXP, 3, 0, 0.0, NULL};
-    PreFOSProblem *p = &t->p;
+    t->cones[0] = (SpruceCone){SPRUCE_SOC, 4, 0, 0.0, t->soc};
+    t->cones[1] = (SpruceCone){SPRUCE_PSD, 6, 3, 0.0, t->psd};
+    t->cones[2] = (SpruceCone){SPRUCE_NONNEGATIVE, 3, 0, 0.0, t->orthant};
+    t->affine[0] = (SpruceCone){SPRUCE_SOC, 5, 0, 0.0, NULL};
+    t->affine[1] = (SpruceCone){SPRUCE_PSD, 6, 3, 0.0, NULL};
+    t->affine[2] = (SpruceCone){SPRUCE_EXP, 3, 0, 0.0, NULL};
+    SpruceProblem *p = &t->p;
     p->n = P_COLS;
     p->A = sparse_of(&t->A);
     p->row_lower = t->row_lo;
@@ -741,7 +741,7 @@ static int workspaces(void)
 
 /* ---- Presolves ---------------------------------------------------------- */
 
-static bool same_sparse(const PreFOSSparse *a, const PreFOSSparse *b)
+static bool same_sparse(const SpruceSparse *a, const SpruceSparse *b)
 {
     if (a->rows != b->rows || a->cols != b->cols || a->nnz != b->nnz) return false;
     if (a->rows == 0) return true;
@@ -750,15 +750,15 @@ static bool same_sparse(const PreFOSSparse *a, const PreFOSSparse *b)
            same_bytes(a->val, b->val, a->nnz, 8);
 }
 
-static bool same_problem(const PreFOSProblem *a, const PreFOSProblem *b)
+static bool same_problem(const SpruceProblem *a, const SpruceProblem *b)
 {
     if (a->n != b->n || a->n_cones != b->n_cones || a->n_affine != b->n_affine)
         return false;
     for (int32_t k = 0; k < a->n_cones + a->n_affine; ++k)
     {
-        const PreFOSCone *x =
+        const SpruceCone *x =
             k < a->n_cones ? &a->cones[k] : &a->affine[k - a->n_cones];
-        const PreFOSCone *y =
+        const SpruceCone *y =
             k < b->n_cones ? &b->cones[k] : &b->affine[k - b->n_cones];
         if (x->type != y->type || x->dim != y->dim || x->order != y->order ||
             (x->index && !same_bytes(x->index, y->index, x->dim, 4)))
@@ -781,28 +781,28 @@ static bool same_problem(const PreFOSProblem *a, const PreFOSProblem *b)
  * reduced point, compared with the serial presolve's. */
 typedef struct
 {
-    PreFOSPresolver *pre;
-    PreFOSStatus status;
+    SprucePresolver *pre;
+    SpruceStatus status;
     double x[P_COLS], y[2 * P_ROWS], z[P_COLS], affine_z[64];
-    PreFOSStatus recovered;
+    SpruceStatus recovered;
 } Run;
 
-static int presolve_with(const Problem *t, PreFOSPreset preset, int threads,
+static int presolve_with(const Problem *t, SprucePreset preset, int threads,
                          Run *run)
 {
-    PreFOSOptions *options = prefos_options_create(preset);
+    SpruceOptions *options = spruce_options_create(preset);
     CHECK(options);
-    CHECK(prefos_options_set(options, "threads", threads) == PREFOS_OK);
-    CHECK(prefos_options_set(options, "parallel_min_nonzeros", 0) == PREFOS_OK);
+    CHECK(spruce_options_set(options, "threads", threads) == SPRUCE_OK);
+    CHECK(spruce_options_set(options, "parallel_min_nonzeros", 0) == SPRUCE_OK);
     double value;
-    CHECK(prefos_options_get(options, "threads", &value) == PREFOS_OK &&
+    CHECK(spruce_options_get(options, "threads", &value) == SPRUCE_OK &&
           value == threads);
-    CHECK(prefos_create(&t->p, options, &run->pre) == PREFOS_OK);
-    prefos_options_free(options);
-    run->status = prefos_presolve(run->pre);
-    run->recovered = PREFOS_INVALID;
-    const PreFOSProblem *r = prefos_reduced(run->pre);
-    if (run->status != PREFOS_OK || !r) return 0;
+    CHECK(spruce_create(&t->p, options, &run->pre) == SPRUCE_OK);
+    spruce_options_free(options);
+    run->status = spruce_presolve(run->pre);
+    run->recovered = SPRUCE_INVALID;
+    const SpruceProblem *r = spruce_reduced(run->pre);
+    if (run->status != SPRUCE_OK || !r) return 0;
     static double rx[P_COLS], ry[2 * P_ROWS + 64], rz[P_COLS], raz[64];
     for (int32_t k = 0; k < P_COLS; ++k)
     {
@@ -811,10 +811,10 @@ static int presolve_with(const Problem *t, PreFOSPreset preset, int threads,
     }
     for (int32_t k = 0; k < 2 * P_ROWS + 64; ++k) ry[k] = sin(1.7 * k + 1.1);
     for (int32_t k = 0; k < 64; ++k) raz[k] = sin(1.7 * k + 3.7);
-    const PreFOSRequest request = {PREFOS_PRIMAL_DUAL, 0, 1e-9, 0, NULL};
-    const PreFOSPointView in = {rx, ry, rz, raz};
-    PreFOSPoint out = {run->x, run->y, run->z, run->affine_z};
-    run->recovered = prefos_recover(run->pre, &request, &in, &out);
+    const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, 0, 1e-9, 0, NULL};
+    const SprucePointView in = {rx, ry, rz, raz};
+    SprucePoint out = {run->x, run->y, run->z, run->affine_z};
+    run->recovered = spruce_recover(run->pre, &request, &in, &out);
     return 0;
 }
 
@@ -828,29 +828,29 @@ static int presolves(void)
         if (round % 2)
         {
             t.p.n_cones = t.p.n_affine = 0;
-            t.p.G = (PreFOSSparse){0, P_COLS, 0, NULL, NULL, NULL};
+            t.p.G = (SpruceSparse){0, P_COLS, 0, NULL, NULL, NULL};
         }
         for (int preset = 0; preset < 2; ++preset)
         {
             static Run serial, run;
-            CHECK(presolve_with(&t, (PreFOSPreset) preset, 1, &serial) == 0);
+            CHECK(presolve_with(&t, (SprucePreset) preset, 1, &serial) == 0);
             for (int threads = 2; threads <= 8; ++threads)
             {
-                CHECK(presolve_with(&t, (PreFOSPreset) preset, threads, &run) == 0);
+                CHECK(presolve_with(&t, (SprucePreset) preset, threads, &run) == 0);
                 CHECK(run.status == serial.status &&
                       run.recovered == serial.recovered);
-                if (serial.status == PREFOS_OK)
-                    CHECK(same_problem(prefos_reduced(serial.pre),
-                                       prefos_reduced(run.pre)));
-                if (serial.recovered == PREFOS_OK)
+                if (serial.status == SPRUCE_OK)
+                    CHECK(same_problem(spruce_reduced(serial.pre),
+                                       spruce_reduced(run.pre)));
+                if (serial.recovered == SPRUCE_OK)
                     CHECK(same_bytes(serial.x, run.x, P_COLS, 8) &&
                           same_bytes(serial.y, run.y, P_ROWS, 8) &&
                           same_bytes(serial.z, run.z, P_COLS, 8) &&
                           same_bytes(serial.affine_z, run.affine_z,
                                      t.p.n_affine ? P_AFFINE : 0, 8));
-                prefos_free(run.pre);
+                spruce_free(run.pre);
             }
-            prefos_free(serial.pre);
+            spruce_free(serial.pre);
         }
         problem_free(&t);
     }
