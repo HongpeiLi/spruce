@@ -3,74 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Substitution in the quadratic terms (design §7): the update of Q, its fill count
- * against the limit, cancellations, and recovery through the gradient of the
- * substituted column. */
+/* Substitution in the quadratic terms: the update of Q, its fill count against the
+ * limit, cancellations, and recovery through the substituted column's gradient. */
 
-#include "primitives/primitives.h"
-#include "recover/recover.h"
-#include "support.h"
-#include "test.h"
+#include "fixture.h"
 
 #include <stdlib.h>
 
 /* ---- Fixture ------------------------------------------------------------ */
-
-typedef struct
-{
-    TestProblem t;
-    SpModel model;
-    SpTape tape;
-    SpWorkspace *ws;
-    double x[T_MAX], y[T_MAX], z[T_MAX];
-} Fixture;
-
-static int open_fixture(Fixture *f)
-{
-    const SpNumerics nm = sp_numerics_default();
-    memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
-    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
-    return 0;
-}
-
-static void close_fixture(Fixture *f)
-{
-    sp_ws_destroy(f->ws);
-    sp_tape_free(&f->tape);
-    sp_model_free(&f->model);
-}
-
-/* Places a primal-dual point of the current workspace, in reduced numbering, at its
- * workspace indices, replays the tape, with w = D(Rx + h_R) from the reduced point,
- * and derives z; returns the KKT violation of the recovered point on the original
- * problem. */
-static double recover(Fixture *f, const double *x, const double *y, const double *z)
-{
-    SpModel reduced;
-    int32_t *col_of, *row_of;
-    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return INFINITY;
-    memset(f->x, 0, sizeof(f->x));
-    memset(f->y, 0, sizeof(f->y));
-    memset(f->z, 0, sizeof(f->z));
-    for (int32_t k = 0; k < reduced.n; ++k)
-    {
-        f->x[col_of[k]] = x[k];
-        f->z[col_of[k]] = z[k];
-    }
-    for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    double w[T_MAX];
-    if (reduced.R.rows > 0)
-        sp_factor_point(&reduced.R, f->model.D, f->ws->h_R, x, w);
-    SpRecoverState state = {SPRUCE_PRIMAL_DUAL,           1e-9, f->x, f->y, f->z,
-                            reduced.R.rows > 0 ? w : NULL};
-    const SpStatus status = sp_replay(&f->tape, &state, false);
-    sp_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
-    sp_model_free(&reduced);
-    free(col_of);
-    free(row_of);
-    return status == SP_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
-}
 
 /* nnz(A) + nnz(upper triangle of Q): what a fill limit bounds. */
 static int64_t size_of(const SpWorkspace *ws)
@@ -183,6 +123,7 @@ static int hessian_growth(void)
     const double Q[] = {1, 0, 0, 0};
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
+    f.ws->nm.hessian_growth = 64.0;
     CHECK(sp_substitute(f.ws, 0, 0, INT32_MAX) == SP_REJECTED && f.tape.count == 0);
     CHECK(sp_substitute(f.ws, 1, 0, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(sp_ws_quad(f.ws, 0, 0) == 1.0 && f.ws->c[0] == -0.125);
@@ -455,7 +396,7 @@ done:
 }
 
 /* HS51 through the rules: the doubleton and singleton substitutions leave two
- * columns, no row, and three entries of Q, as PreFOS v1 does. */
+ * columns, no row, and three entries of Q. */
 static int hs51_presolved(void)
 {
     TestProblem t;

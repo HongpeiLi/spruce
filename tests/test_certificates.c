@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Certificates, rays and faces through the public API (design §10, §14).
+/* Certificates, rays and faces through the public API.
  *
  * - FARKAS and RAY through cones and their multipliers, end to end: hand models
  *   with direct and affine cones go through spruce_presolve with a few rules (the
@@ -15,9 +15,10 @@
  * - The face list: records of restrict_cone built by hand on the part every form
  *   shares are placed in the input's cones, and normals of their faces pass
  *   spruce_evaluate_faces where they fail spruce_evaluate.
- * - The statistics of design §13 and the map of the rows of G. */
+ * - The statistics (spruce_stat) and the map of the rows of G. */
 
 #include "certificates.h"
+#include "conic_problem.h"
 #include "core/model.h"
 #include "core/workspace.h"
 #include "primitives/tape.h"
@@ -30,94 +31,42 @@
 
 /* ---- Problems with cones ------------------------------------------------------ */
 
-typedef struct
-{
-    int64_t a_start[T_MAX + 1], g_start[T_MAX + 1];
-    int32_t a_col[T_MAX * T_MAX], g_col[T_MAX * T_MAX];
-    double a_val[T_MAX * T_MAX], g_val[T_MAX * T_MAX];
-    double row_lo[T_MAX], row_hi[T_MAX], col_lo[T_MAX], col_hi[T_MAX], c[T_MAX];
-    double h[T_MAX];
-    int32_t index[T_MAX];
-    SpruceCone cones[4], affine[4];
-    SpruceProblem p;
-} Model;
-
-static void model_linear(Model *t, int32_t m, int32_t n, const double *A,
-                         const double *rl, const double *ru, const double *cl,
-                         const double *cu, const double *c)
-{
-    memset(t, 0, sizeof(*t));
-    test_csr(m, n, A, t->a_start, t->a_col, t->a_val);
-    memcpy(t->row_lo, rl, (size_t) m * sizeof(double));
-    memcpy(t->row_hi, ru, (size_t) m * sizeof(double));
-    memcpy(t->col_lo, cl, (size_t) n * sizeof(double));
-    memcpy(t->col_hi, cu, (size_t) n * sizeof(double));
-    memcpy(t->c, c, (size_t) n * sizeof(double));
-    t->p.n = n;
-    t->p.A = (SpruceSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
-    t->p.row_lower = t->row_lo;
-    t->p.row_upper = t->row_hi;
-    t->p.col_lower = t->col_lo;
-    t->p.col_upper = t->col_hi;
-    t->p.c = t->c;
-}
-
-static void model_affine(Model *t, int32_t rows, const double *G, const double *h,
-                         int32_t count, const SpruceCone *affine)
-{
-    const int32_t n = t->p.n;
-    test_csr(rows, n, G, t->g_start, t->g_col, t->g_val);
-    memcpy(t->h, h, (size_t) rows * sizeof(double));
-    memcpy(t->affine, affine, (size_t) count * sizeof(SpruceCone));
-    t->p.G =
-        (SpruceSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
-    t->p.h = t->h;
-    t->p.n_affine = count;
-    t->p.affine = t->affine;
-}
-
 /* Direct cones over consecutive columns from `first` on, in the order given. */
-static void model_direct(Model *t, int32_t first, int32_t count,
+static void model_direct(Conic *t, int32_t first, int32_t count,
                          const SpruceCone *cones)
 {
-    for (int32_t j = 0; j < T_MAX; ++j) t->index[j] = j;
-    memcpy(t->cones, cones, (size_t) count * sizeof(SpruceCone));
-    for (int32_t k = 0, at = first; k < count; at += t->cones[k++].dim)
-        t->cones[k].index = t->index + at;
-    t->p.n_cones = count;
-    t->p.cones = t->cones;
+    int32_t index[C_MAX] = {0};
+    for (int32_t j = 0; j < C_MAX - first; ++j) index[j] = first + j;
+    conic_direct(t, count, cones, index);
 }
 
-static SpruceCone cone(SpruceConeType type, int32_t dim, int32_t order, double alpha)
-{
-    SpruceCone k;
-    memset(&k, 0, sizeof(k));
-    k.type = type;
-    k.dim = dim;
-    k.order = order;
-    k.alpha = alpha;
-    return k;
-}
+/* ---- Presolve with chosen rules ----------------------------------------- */
 
-/* ---- Presolve with chosen rules -------------------------------------------------
- */
-
-/* Every rule switch of design §13, the conic ones included where the library has
- * them: all are switched off but those a case names, so that the reduced problem is
- * the one the case writes its certificate for. */
-static const char *const rule_switches[] = {
-    "rule_fixed_columns",       "rule_empty_rows",
-    "rule_empty_columns",       "rule_singleton_rows",
-    "rule_singleton_columns",   "rule_singleton_inequalities",
-    "rule_doubleton_equations", "rule_dual_fixing",
-    "rule_propagation",         "rule_redundant_rows",
-    "rule_parallel_rows",       "rule_parallel_columns",
-    "rule_elimination",         "rule_block_elimination",
-    "rule_projection",          "rule_empty_cones",
-    "rule_zero_affine",         "rule_cone_faces",
-    "rule_cone_envelopes",      "rule_psd_split",
-    "remove_dependent_rows",    "relax_bounds",
-    "expose_new_bounds"};
+/* Every rule switch of src/options/options.def: all are switched off but those a
+ * case names, so that the reduced problem is the one the case writes its certificate
+ * for. */
+static const char *const rule_switches[] = {"rule_fixed_columns",
+                                            "rule_empty_rows",
+                                            "rule_empty_columns",
+                                            "rule_singleton_rows",
+                                            "rule_singleton_columns",
+                                            "rule_singleton_inequalities",
+                                            "rule_doubleton_equations",
+                                            "rule_dual_fixing",
+                                            "rule_propagation",
+                                            "rule_redundant_rows",
+                                            "rule_parallel_rows",
+                                            "rule_parallel_columns",
+                                            "rule_elimination",
+                                            "rule_block_elimination",
+                                            "rule_projection",
+                                            "rule_empty_cones",
+                                            "rule_zero_affine",
+                                            "rule_cone_faces",
+                                            "rule_psd_split",
+                                            "remove_dependent_rows",
+                                            "relax_bounds",
+                                            "expose_new_bounds"};
 
 static SprucePresolver *presolve_with(const SpruceProblem *problem,
                                       const char *rule_a, const char *rule_b)
@@ -126,8 +75,7 @@ static SprucePresolver *presolve_with(const SpruceProblem *problem,
     SprucePresolver *presolver = NULL;
     if (!options) return NULL;
     for (size_t k = 0; k < sizeof(rule_switches) / sizeof(rule_switches[0]); ++k)
-        spruce_options_set(options, rule_switches[k],
-                           0.0); /* absent keys: no rule */
+        spruce_options_set(options, rule_switches[k], 0.0);
     const bool chosen =
         (!rule_a || spruce_options_set(options, rule_a, 1.0) == SPRUCE_OK) &&
         (!rule_b || spruce_options_set(options, rule_b, 1.0) == SPRUCE_OK);
@@ -169,7 +117,7 @@ static int32_t find(const int32_t *map, int32_t count, int32_t x)
 /* The certificate of the reduced problem passes there, and the recovered one passes
  * on the input, by spruce_evaluate and by certificates.h, with the same support
  * value. */
-static int farkas_round_trip(const Model *t, SprucePresolver *presolver,
+static int farkas_round_trip(const Conic *t, SprucePresolver *presolver,
                              const Reduced *r, const double *y, const double *z,
                              const double *affine_z, double expected_support)
 {
@@ -205,7 +153,7 @@ static int farkas_round_trip(const Model *t, SprucePresolver *presolver,
 
 /* The ray of the reduced problem passes there, and the recovered one, which must be
  * `expected`, passes on the input with the same slope. */
-static int ray_round_trip(const Model *t, SprucePresolver *presolver,
+static int ray_round_trip(const Conic *t, SprucePresolver *presolver,
                           const Reduced *r, const double *d, const double *expected)
 {
     SpruceResiduals measures;
@@ -230,8 +178,7 @@ static int ray_round_trip(const Model *t, SprucePresolver *presolver,
     return 0;
 }
 
-/* ---- FARKAS --------------------------------------------------------------------
- */
+/* ---- FARKAS ------------------------------------------------------------- */
 
 /* An affine SOC (x3; x2; x1), x3 fixed at 2, x2 = x0 by a doubleton equation, and
  * the orthant x1 - 1 >= 0, which the build moves to A: ||(x0, x1)|| <= 2 meets x0 +
@@ -252,11 +199,11 @@ static int farkas_soc_affine(void)
                         0, 1, 0, 0,  /* x1 */
                         0, 1, 0, 0}; /* x1 - 1 >= 0 */
     const double h[] = {0, 0, 0, -1};
-    const SpruceCone affine[] = {cone(SPRUCE_SOC, 3, 0, 0),
-                                 cone(SPRUCE_NONNEGATIVE, 1, 0, 0)};
-    Model t;
-    model_linear(&t, 2, 4, A, rl, ru, cl, cu, c);
-    model_affine(&t, 4, G, h, 2, affine);
+    const SpruceCone affine[] = {conic_cone(SPRUCE_SOC, 3, 0, 0),
+                                 conic_cone(SPRUCE_NONNEGATIVE, 1, 0, 0)};
+    Conic t;
+    conic_linear(&t, 2, 4, A, rl, ru, cl, cu, c);
+    conic_affine(&t, 4, G, h, 2, affine);
     SprucePresolver *presolver =
         presolve_with(&t.p, "rule_fixed_columns", "rule_doubleton_equations");
     CHECK(presolver != NULL);
@@ -281,7 +228,7 @@ static int farkas_soc_affine(void)
     SprucePoint out = {NULL, oy, oz, oaz};
     CHECK(spruce_recover(presolver, &request, &in, &out) == SPRUCE_OK);
     CHECK(oaz[0] == -1.5 && oaz[2] == 1.0 && oaz[3] == 0.0 && oz[3] == 1.5);
-    /* the statistics of the presolve (design §13) */
+    /* the statistics of the presolve */
     double value;
     CHECK(spruce_stat(presolver, "restrict_cone.records", &value) == SPRUCE_OK &&
           value == 1.0);
@@ -321,9 +268,9 @@ static int farkas_psd_direct(void)
     const double rl[] = {0, 0}, ru[] = {0, 0};
     const double cl[] = {-inf, -inf, -inf, -inf, 1}, cu[] = {inf, inf, inf, inf, 1};
     const double c[] = {0, 0, 0, 0, 0};
-    const SpruceCone direct[] = {cone(SPRUCE_PSD, 3, 2, 0)};
-    Model t;
-    model_linear(&t, 2, 5, A, rl, ru, cl, cu, c);
+    const SpruceCone direct[] = {conic_cone(SPRUCE_PSD, 3, 2, 0)};
+    Conic t;
+    conic_linear(&t, 2, 5, A, rl, ru, cl, cu, c);
     model_direct(&t, 0, 1, direct);
     SprucePresolver *presolver =
         presolve_with(&t.p, "rule_fixed_columns", "rule_doubleton_equations");
@@ -358,10 +305,10 @@ static int farkas_exp_affine(void)
     const double c[] = {0, 0, 0};
     const double G[] = {1, 0, 0, 0, 0, 1, 0, 1, 0};
     const double h[] = {0, 0, 0};
-    const SpruceCone affine[] = {cone(SPRUCE_EXP, 3, 0, 0)};
-    Model t;
-    model_linear(&t, 2, 3, A, rl, ru, cl, cu, c);
-    model_affine(&t, 3, G, h, 1, affine);
+    const SpruceCone affine[] = {conic_cone(SPRUCE_EXP, 3, 0, 0)};
+    Conic t;
+    conic_linear(&t, 2, 3, A, rl, ru, cl, cu, c);
+    conic_affine(&t, 3, G, h, 1, affine);
     SprucePresolver *presolver =
         presolve_with(&t.p, "rule_fixed_columns", "rule_singleton_rows");
     CHECK(presolver != NULL);
@@ -377,8 +324,7 @@ static int farkas_exp_affine(void)
     return 0;
 }
 
-/* ---- RAY ------------------------------------------------------------------------
- */
+/* ---- RAY ---------------------------------------------------------------- */
 
 /* An affine SOC (2 x0 + x2; x3; x1), x2 fixed at 1 and x3 = x1 by a doubleton
  * equation, minimizing -x0 - x1. Reduced: x0 and a survivor s of {x1, x3}, the cone
@@ -393,10 +339,10 @@ static int ray_soc_affine(void)
     const double c[] = {-1, -1, 0, 0};
     const double G[] = {2, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0};
     const double h[] = {0, 0, 0};
-    const SpruceCone affine[] = {cone(SPRUCE_SOC, 3, 0, 0)};
-    Model t;
-    model_linear(&t, 1, 4, A, rl, ru, cl, cu, c);
-    model_affine(&t, 3, G, h, 1, affine);
+    const SpruceCone affine[] = {conic_cone(SPRUCE_SOC, 3, 0, 0)};
+    Conic t;
+    conic_linear(&t, 1, 4, A, rl, ru, cl, cu, c);
+    conic_affine(&t, 3, G, h, 1, affine);
     SprucePresolver *presolver =
         presolve_with(&t.p, "rule_fixed_columns", "rule_doubleton_equations");
     CHECK(presolver != NULL);
@@ -421,9 +367,9 @@ static int ray_psd_direct(void)
     const double rl[] = {0, 0}, ru[] = {0, 0};
     const double cl[] = {-inf, -inf, -inf, -inf}, cu[] = {inf, inf, inf, inf};
     const double c[] = {0, -r2, 0, 0};
-    const SpruceCone direct[] = {cone(SPRUCE_PSD, 3, 2, 0)};
-    Model t;
-    model_linear(&t, 2, 4, A, rl, ru, cl, cu, c);
+    const SpruceCone direct[] = {conic_cone(SPRUCE_PSD, 3, 2, 0)};
+    Conic t;
+    conic_linear(&t, 2, 4, A, rl, ru, cl, cu, c);
     model_direct(&t, 0, 1, direct);
     SprucePresolver *presolver =
         presolve_with(&t.p, "rule_doubleton_equations", NULL);
@@ -449,10 +395,10 @@ static int ray_pow_affine(void)
     const double c[] = {-1, -1, 0, 0};
     const double G[] = {1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1};
     const double h[] = {0, 0, 0};
-    const SpruceCone affine[] = {cone(SPRUCE_POW, 3, 0, 0.3)};
-    Model t;
-    model_linear(&t, 1, 4, A, rl, ru, cl, cu, c);
-    model_affine(&t, 3, G, h, 1, affine);
+    const SpruceCone affine[] = {conic_cone(SPRUCE_POW, 3, 0, 0.3)};
+    Conic t;
+    conic_linear(&t, 1, 4, A, rl, ru, cl, cu, c);
+    conic_affine(&t, 3, G, h, 1, affine);
     SprucePresolver *presolver =
         presolve_with(&t.p, "rule_fixed_columns", "rule_doubleton_equations");
     CHECK(presolver != NULL);
@@ -470,8 +416,7 @@ static int ray_pow_affine(void)
     return 0;
 }
 
-/* ---- Faces ----------------------------------------------------------------------
- */
+/* ---- Faces -------------------------------------------------------------- */
 
 /* Columns: 0 a nonnegative direct cone (a bound for the copy, so that the input's
  * cone numbers differ from the model's), 1 to 6 a PSD cone of order 3, 7 to 9 an
@@ -479,22 +424,22 @@ static int ray_pow_affine(void)
  * on columns 10 and 11. Each column has a row of its own, x_j = 0, whose free
  * multiplier takes what stationarity leaves, so that any cone multipliers make a
  * point with A'y + z + G'affine_z = 0. */
-static void face_model(Model *t)
+static void face_model(Conic *t)
 {
     const double inf = INFINITY;
     double A[12 * 12] = {0}, rl[12] = {0}, ru[12] = {0}, cl[12], cu[12], c[12] = {0};
     for (int32_t i = 0; i < 12; ++i) A[i * 12 + i] = 1.0;
     for (int32_t j = 0; j < 12; ++j) cl[j] = -inf, cu[j] = inf;
-    model_linear(t, 12, 12, A, rl, ru, cl, cu, c);
+    conic_linear(t, 12, 12, A, rl, ru, cl, cu, c);
     double G[6 * 12] = {0}, h[6] = {0};
     G[0 * 12 + 10] = G[1 * 12 + 11] = G[2 * 12 + 10] = 1.0;
     G[3 * 12 + 11] = G[4 * 12 + 10] = G[5 * 12 + 11] = 1.0;
-    const SpruceCone affine[] = {cone(SPRUCE_EXP, 3, 0, 0),
-                                 cone(SPRUCE_POW, 3, 0, 0.4)};
-    model_affine(t, 6, G, h, 2, affine);
-    const SpruceCone direct[] = {cone(SPRUCE_NONNEGATIVE, 1, 0, 0),
-                                 cone(SPRUCE_PSD, 6, 3, 0),
-                                 cone(SPRUCE_RSOC, 3, 0, 0)};
+    const SpruceCone affine[] = {conic_cone(SPRUCE_EXP, 3, 0, 0),
+                                 conic_cone(SPRUCE_POW, 3, 0, 0.4)};
+    conic_affine(t, 6, G, h, 2, affine);
+    const SpruceCone direct[] = {conic_cone(SPRUCE_NONNEGATIVE, 1, 0, 0),
+                                 conic_cone(SPRUCE_PSD, 6, 3, 0),
+                                 conic_cone(SPRUCE_RSOC, 3, 0, 0)};
     model_direct(t, 0, 3, direct);
 }
 
@@ -530,7 +475,7 @@ static void face_record(SpTape *tape, int32_t k, SpRestrictForm form,
 
 /* The faces of the model, read from hand records: PSD index 0, then index 2 of what
  * is left (union: I = {0, 2}); RSOC u = 0; EXP y = 0; POW x = 0. */
-static int face_list(const Model *t, SpFaceList *list)
+static int face_list(const Conic *t, SpFaceList *list)
 {
     SpModel model;
     SpTape tape = {0};
@@ -612,7 +557,7 @@ static void face_point(double *y, double *z, double *affine_z)
     y[11] = -(affine_z[1] + affine_z[3] + affine_z[5]);
 }
 
-static double face_residual(const Model *t, const SpFaceList *list, const double *y,
+static double face_residual(const Conic *t, const SpFaceList *list, const double *y,
                             const double *z, const double *affine_z)
 {
     SpruceResiduals r;
@@ -627,7 +572,7 @@ static double face_residual(const Model *t, const SpFaceList *list, const double
  * face's dual fails both. */
 static int face_audit(void)
 {
-    Model t;
+    Conic t;
     face_model(&t);
     SpFaceList list;
     CHECK(face_list(&t, &list) == 0);
@@ -706,8 +651,7 @@ static int face_audit(void)
     return 0;
 }
 
-/* ---- Recovery without cones ----------------------------------------------------
- */
+/* ---- Recovery without cones --------------------------------------------- */
 
 /* An LP gives FARKAS what it gave before: no row of G in or out. */
 static int lp_certificate(void)
@@ -716,8 +660,8 @@ static int lp_certificate(void)
     const double A[] = {1, 1, 1, -1}; /* x0 + x1 >= 3, x0 - x1 = 0 */
     const double rl[] = {3, 0}, ru[] = {inf, 0}, cl[] = {0, 0}, cu[] = {1, 1};
     const double c[] = {1, 1};
-    Model t;
-    model_linear(&t, 2, 2, A, rl, ru, cl, cu, c);
+    Conic t;
+    conic_linear(&t, 2, 2, A, rl, ru, cl, cu, c);
     SprucePresolver *presolver =
         presolve_with(&t.p, "rule_doubleton_equations", NULL);
     CHECK(presolver != NULL);

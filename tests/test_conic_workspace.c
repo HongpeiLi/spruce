@@ -3,97 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Cones and G in the workspace (design §6.5 to §6.7): the cone tables, G and G' with
- * h, activities and tags, the coefficient epochs, the change kinds of cones and rows
- * of G, the membership functions, the moves of rows of G to A, the affine orthants
- * at the build (restrict_cone, ORTHANT), the emission and the size statistics; the
- * rows of G kept only where a coordinate can vary, through a substitution, a split
- * and a restriction. */
+/* Cones and G in the workspace: the cone tables, G and G' with h, activities and
+ * tags, the coefficient epochs, the change kinds of cones and rows of G, the
+ * membership functions, the moves of rows of G to A, the affine orthants at the
+ * build (restrict_cone, ORTHANT), the emission and the size statistics; the rows of
+ * G kept only where a coordinate can vary, through a substitution, a split and a
+ * restriction. */
 
+#include "conic_problem.h"
 #include "core/maintain.h"
 #include "primitives/coordinates.h"
 #include "primitives/primitives.h"
 #include "recover/faces.h"
 #include "recover/recover.h"
-#include "support.h"
 #include "test.h"
 
 #include <stdlib.h>
-
-#define C_MAX 16
-
-/* A problem with cones, built from dense data. */
-typedef struct
-{
-    int64_t a_start[C_MAX + 1], g_start[C_MAX + 1];
-    int32_t a_col[C_MAX * C_MAX], g_col[C_MAX * C_MAX], index[C_MAX];
-    double a_val[C_MAX * C_MAX], g_val[C_MAX * C_MAX];
-    double row_lo[C_MAX], row_hi[C_MAX], col_lo[C_MAX], col_hi[C_MAX], c[C_MAX];
-    double h[C_MAX];
-    SpruceCone cones[8], affine[8];
-    SpruceProblem p;
-} Conic;
-
-static void conic_linear(Conic *t, int32_t m, int32_t n, const double *A,
-                         const double *rl, const double *ru, const double *cl,
-                         const double *cu, const double *c)
-{
-    memset(t, 0, sizeof(*t));
-    test_csr(m, n, A, t->a_start, t->a_col, t->a_val);
-    memcpy(t->row_lo, rl, (size_t) m * sizeof(double));
-    memcpy(t->row_hi, ru, (size_t) m * sizeof(double));
-    memcpy(t->col_lo, cl, (size_t) n * sizeof(double));
-    memcpy(t->col_hi, cu, (size_t) n * sizeof(double));
-    memcpy(t->c, c, (size_t) n * sizeof(double));
-    t->p.n = n;
-    t->p.A = (SpruceSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
-    t->p.row_lower = t->row_lo;
-    t->p.row_upper = t->row_hi;
-    t->p.col_lower = t->col_lo;
-    t->p.col_upper = t->col_hi;
-    t->p.c = t->c;
-}
-
-/* Direct cones over the columns of `index`, cone after cone. */
-static void conic_direct(Conic *t, int32_t count, const SpruceCone *cones,
-                         const int32_t *index)
-{
-    int32_t at = 0;
-    for (int32_t k = 0; k < count; ++k)
-    {
-        t->cones[k] = cones[k];
-        t->cones[k].index = t->index + at;
-        memcpy(t->index + at, index + at, (size_t) cones[k].dim * sizeof(int32_t));
-        at += cones[k].dim;
-    }
-    t->p.n_cones = count;
-    t->p.cones = t->cones;
-}
-
-/* Affine cones over the `rows` rows of G (dense, rows x n) and h. */
-static void conic_affine(Conic *t, int32_t rows, const double *G, const double *h,
-                         int32_t count, const SpruceCone *affine)
-{
-    const int32_t n = t->p.n;
-    test_csr(rows, n, G, t->g_start, t->g_col, t->g_val);
-    memcpy(t->h, h, (size_t) rows * sizeof(double));
-    memcpy(t->affine, affine, (size_t) count * sizeof(SpruceCone));
-    t->p.G =
-        (SpruceSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
-    t->p.h = t->h;
-    t->p.n_affine = count;
-    t->p.affine = t->affine;
-}
-
-static SpruceCone cone(SpruceConeType type, int32_t dim, int32_t order)
-{
-    SpruceCone k;
-    memset(&k, 0, sizeof(k));
-    k.type = type;
-    k.dim = dim;
-    k.order = order;
-    return k;
-}
 
 typedef struct
 {
@@ -141,8 +66,9 @@ static void model(Conic *t)
     for (int32_t j = 0; j < 10; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
     cl[7] = 0, cu[7] = 4, cl[8] = -1, cu[8] = 1;
     conic_linear(t, 3, 10, A, rl, ru, cl, cu, c);
-    const SpruceCone direct[] = {cone(SPRUCE_SOC, 3, 0), cone(SPRUCE_SOC, 1, 0),
-                                 cone(SPRUCE_PSD, 3, 2)};
+    const SpruceCone direct[] = {conic_cone(SPRUCE_SOC, 3, 0, 0),
+                                 conic_cone(SPRUCE_SOC, 1, 0, 0),
+                                 conic_cone(SPRUCE_PSD, 3, 2, 0)};
     const int32_t index[] = {0, 1, 2, 3, 4, 5, 6};
     conic_direct(t, 3, direct, index);
     double G[10 * 10] = {0};
@@ -157,9 +83,9 @@ static void model(Conic *t)
     G[8 * 10 + 8] = 1, G[8 * 10 + 9] = 1;
     G[9 * 10 + 7] = 1;
     const double h[] = {1, 0, 0, -2, 0, 0, 3, 0, 0, -1};
-    const SpruceCone affine[] = {cone(SPRUCE_SOC, 3, 0),
-                                 cone(SPRUCE_NONNEGATIVE, 2, 0),
-                                 cone(SPRUCE_RSOC, 2, 0), cone(SPRUCE_PSD, 3, 2)};
+    const SpruceCone affine[] = {
+        conic_cone(SPRUCE_SOC, 3, 0, 0), conic_cone(SPRUCE_NONNEGATIVE, 2, 0, 0),
+        conic_cone(SPRUCE_RSOC, 2, 0, 0), conic_cone(SPRUCE_PSD, 3, 2, 0)};
     conic_affine(t, 10, G, h, 4, affine);
 }
 
@@ -380,7 +306,8 @@ static int split_direct(void)
     double cl[12], cu[12], c[12] = {0};
     for (int32_t j = 0; j < 12; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
     conic_linear(&f.t, 1, 12, A, rl, ru, cl, cu, c);
-    const SpruceCone direct[] = {cone(SPRUCE_SOC, 2, 0), cone(SPRUCE_PSD, 10, 4)};
+    const SpruceCone direct[] = {conic_cone(SPRUCE_SOC, 2, 0, 0),
+                                 conic_cone(SPRUCE_PSD, 10, 4, 0)};
     const int32_t index[] = {10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
     conic_direct(&f.t, 2, direct, index);
     CHECK(open_fixture(&f) == 0);
@@ -523,7 +450,7 @@ static int invariant_six(void)
     return 0;
 }
 
-/* ---- Rows of G only where a coordinate can vary (design §6.1, §6.7) ------ */
+/* ---- Rows of G only where a coordinate can vary ------------------------- */
 
 /* Three columns, x0 + x1 + x2 = 1, and two affine cones over nine coordinates:
  *   SOC (3)    g0 = x0 + 1,  g1 = 0,  g2 = -0.0
@@ -541,7 +468,8 @@ static void sparse_model(Conic *t)
     G[3 * 3 + 1] = 1;
     G[7 * 3 + 2] = 1;
     const double h[] = {1, 0, -0.0, 1, 0, 2, 0, 0, 1};
-    const SpruceCone affine[] = {cone(SPRUCE_SOC, 3, 0), cone(SPRUCE_PSD, 6, 3)};
+    const SpruceCone affine[] = {conic_cone(SPRUCE_SOC, 3, 0, 0),
+                                 conic_cone(SPRUCE_PSD, 6, 3, 0)};
     conic_affine(t, 9, G, h, 2, affine);
 }
 
@@ -637,7 +565,7 @@ static int split_affine(void)
     G[0 * 4 + 0] = 1, G[1 * 4 + 0] = 1, G[2 * 4 + 1] = 1, G[5 * 4 + 2] = 1;
     G[7 * 4 + 3] = 1;
     const double h[10] = {1, 0, 1, 0, 0, 1, 0, 0, 0, 0};
-    const SpruceCone psd = cone(SPRUCE_PSD, 10, 4);
+    const SpruceCone psd = conic_cone(SPRUCE_PSD, 10, 4, 0);
     conic_affine(&f.t, 10, G, h, 1, &psd);
     CHECK(open_fixture(&f) == 0);
     SpWorkspace *ws = f.ws;
@@ -691,7 +619,7 @@ static int restrict_affine(void)
     double G[6 * 3] = {0};
     G[1 * 3 + 0] = 1, G[2 * 3 + 1] = 1, G[4 * 3 + 2] = 1, G[5 * 3 + 2] = 1;
     const double h[6] = {0, 0, 1, 0, 0, 1};
-    const SpruceCone psd = cone(SPRUCE_PSD, 6, 3);
+    const SpruceCone psd = conic_cone(SPRUCE_PSD, 6, 3, 0);
     conic_affine(&f.t, 6, G, h, 1, &psd);
     CHECK(open_fixture(&f) == 0);
     SpWorkspace *ws = f.ws;
@@ -731,7 +659,7 @@ static int statistics(void)
     model(&t);
     /* As built the model is infeasible: x0, the t of an SOC, is nonnegative, x7 +
      * x8 >= 2 by an orthant row, and x0 + x7 + x8 = 1, which the extent of the row
-     * proves (design §6.8). With the side 3 it is feasible. */
+     * proves. With the side 3 it is feasible. */
     t.row_lo[0] = t.row_hi[0] = 3.0;
     SprucePresolver *p = NULL;
     CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);

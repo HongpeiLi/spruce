@@ -3,17 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Singleton columns of inequality rows (PSLP's free column singletons and its
- * equality-to-inequality case for column singletons).
+/* Singleton columns of inequality rows.
  *
  * A linear column with one entry, in an inequality row, whose cost settles a side of
  * the row: the cost pushes the row toward one side, and the row meets that side
- * before the bound of the column that way, because the row implies that bound or
- * the bound is infinite. Some optimum then has the row at that side, and
- * sp_substitute eliminates the column through it; the row keeps, as one side, the
- * bound of the column that it does not imply, or goes. With a zero cost either side
- * serves whose bound the row implies. Columns whose cost and locks let them move to
- * a bound or to infinity belong to dual fixing.
+ * before the bound of the column that way, because the row implies that bound or the
+ * bound is infinite. Some optimum then has the row at that side, and sp_substitute
+ * eliminates the column through it; the row keeps, as one side, the bound of the
+ * column that it does not imply, or goes. With a zero cost either side serves whose
+ * bound the row implies. Columns whose cost and locks let them move to a bound or to
+ * infinity belong to dual fixing.
  *
  * Every column of a row that qualifies gets a plan; the commit checks the later ones
  * against what the earlier ones left of the row.

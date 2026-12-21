@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The maintenance of G (design §6.5, §7): substitution and fixing of its columns,
- * and the rows that leave it.
+/* The maintenance of G: substitution and fixing of its columns, and the rows that
+ * leave it.
  *
  * A substitution x_j = e_0 + e'x combines its row into each row t of G that holds
  * x_j, G_t += g_tj e' and h_t += g_tj e_0, as a combination of rows of A combines
@@ -138,7 +138,7 @@ static void leave(SpWorkspace *ws, int32_t r, SpAffineTag why)
     sp_matrix_clear_row(&ws->G, r);
     ws->g_tag[r] |= (SpAffineTag) (SP_AFF_INACTIVE | why);
     memset(&ws->g_act[r], 0, sizeof(SpActivity));
-    if (ws->g_cone_entries) ws->g_cone_entries[r] = (SpConeEntries){0, 0};
+    if (ws->g_cone_entries) ws->g_cone_entries[r] = (SpConeEntries) {0, 0};
     --ws->live_g_rows;
     ws->cones.row_cone[r] = ws->cones.row_slot[r] = -1;
     sp_changes_emit(&ws->changes, SP_AFFINE_REMOVED, r);

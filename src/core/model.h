@@ -3,9 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* An owned, validated copy of a problem (design §5). The presolver keeps the input
- * in this form for recovery and verification, and builds the reduced problem in it.
- */
+/* An owned, validated copy of a problem. The presolver keeps the input in this form
+ * for recovery and verification, and builds the reduced problem in it. */
 
 #ifndef SP_MODEL_H
 #define SP_MODEL_H
@@ -22,10 +21,10 @@ typedef struct
     int32_t *index; /* direct cones: member columns; affine cones: NULL */
 } SpCone;
 
-/* Whether a cone of this type and dimension is an orthant (design §5): a
- * nonnegative cone, a PSD cone of order 1, a second-order cone of dimension 1, or a
- * rotated one of dimension 2 (2uv >= 0 holds for u, v >= 0). Its coordinates are
- * nonnegative, each on its own: bounds for a direct cone, rows for an affine one. */
+/* Whether a cone of this type and dimension is an orthant: a nonnegative cone, a PSD
+ * cone of order 1, a second-order cone of dimension 1, or a rotated one of dimension
+ * 2 (2uv >= 0 holds for u, v >= 0). Its coordinates are nonnegative, each on its
+ * own: bounds for a direct cone, rows for an affine one. */
 static inline bool sp_cone_orthant(SpruceConeType type, int32_t dim)
 {
     return type == SPRUCE_NONNEGATIVE || (type == SPRUCE_SOC && dim == 1) ||
@@ -48,11 +47,11 @@ typedef struct
     int32_t n_cones;
     SpCone *cones; /* no orthants (sp_cone_orthant): they become bounds */
     /* G and h over the coordinates of the affine cones, the rows of G of the public
-     * form, g_coords of them (design §6.1): G holds the rows of G of the coordinates
-     * that are not identically zero, in coordinate order, g_coord[t] the coordinate
-     * of row t and h[t] its offset; every other coordinate is 0. The reduced
-     * problem holds every coordinate, as the public form does: g_coord NULL and
-     * G.rows = g_coords. G is 0 x n without affine cones. */
+     * form, g_coords of them: G holds the rows of G of the coordinates that are not
+     * identically zero, in coordinate order, g_coord[t] the coordinate of row t and
+     * h[t] its offset; every other coordinate is 0. The reduced problem holds every
+     * coordinate, as the public form does: g_coord NULL and G.rows = g_coords. G is
+     * 0 x n without affine cones. */
     SpCsr G;
     int32_t *g_coord;
     double *h;
@@ -66,7 +65,7 @@ typedef struct
 SpStatus sp_model_copy(SpModel *model, const SpruceProblem *problem);
 
 /* The same on a pool (NULL: on the caller): the vectors and the matrices copied and
- * validated in parts (design §12.7); the model is the same, bit for bit. */
+ * validated in parts; the model is the same, bit for bit. */
 SpStatus sp_model_copy_on(SpModel *model, const SpruceProblem *problem,
                           SpPool *pool);
 

@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The cone geometry (design §6.8, §7, §8, §10, §11) against src/verify/cones.c,
- * which shares no code with it: every accepted slice lies in K* by its distances,
- * faces follow the table of §7, repaired multipliers lie in K*, envelope bounds hold
- * on points of the cone sampled from the box, and directions lie in K. */
+/* The cone geometry against src/verify/cones.c, which shares no code with it: every
+ * accepted slice lies in K* by its distances, faces follow SpFaceKind, repaired
+ * multipliers lie in K*, envelope bounds hold on points of the cone sampled from the
+ * box, and directions lie in K. */
 
 #include "core/cone_geometry.h"
 #include "test.h"
@@ -247,8 +247,7 @@ static int32_t psd_slice(int32_t n, const double *X, const int32_t *idx,
     return k;
 }
 
-/* ---- PSD slots ------------------------------------------------------------------
- */
+/* ---- PSD slots ---------------------------------------------------------- */
 
 static int slots(void)
 {
@@ -600,8 +599,7 @@ static int supports(void)
     return 0;
 }
 
-/* ---- Faces ----------------------------------------------------------------------
- */
+/* ---- Faces -------------------------------------------------------------- */
 
 static SpFace face_of(const SpConeShape *c, const double *v, int32_t *index)
 {
@@ -1022,8 +1020,7 @@ static int repair_exp_pow(void)
     return 0;
 }
 
-/* ---- Envelopes -------------------------------------------------------------------
- */
+/* ---- Envelopes ---------------------------------------------------------- */
 
 /* A step's certificate is certified by both codes, its bound is near `expect`
  * (unless NaN) and holds on every sampled point of K in the box. */

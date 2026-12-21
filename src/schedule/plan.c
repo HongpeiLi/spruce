@@ -123,7 +123,7 @@ void sp_plan_relax_bounds(SpPlans *plans, int64_t count, const int32_t *cols)
     for (int64_t k = data; k < end; ++k) plans->payload_val.data[k] = 0.0;
     plans->payload_idx.count = plans->payload_val.count = end;
     add(plans,
-        (SpStep){SP_STEP_RELAX_BOUNDS, (int32_t) count, 0, 0, 0.0, 0.0, data});
+        (SpStep) {SP_STEP_RELAX_BOUNDS, (int32_t) count, 0, 0, 0.0, 0.0, data});
 }
 
 void sp_plan_merge(SpPlans *plans, int32_t keep, int32_t drop, double scale)
@@ -133,7 +133,8 @@ void sp_plan_merge(SpPlans *plans, int32_t keep, int32_t drop, double scale)
 
 void sp_plan_fix_at_infinity(SpPlans *plans, int32_t j, SpSide side)
 {
-    add(plans, (SpStep) {SP_STEP_FIX_AT_INFINITY, j, (int32_t) side, 0, 0.0, 0.0, 0});
+    add(plans,
+        (SpStep) {SP_STEP_FIX_AT_INFINITY, j, (int32_t) side, 0, 0.0, 0.0, 0});
 }
 
 void sp_plan_infeasible_row(SpPlans *plans, int32_t i)
@@ -170,24 +171,24 @@ void sp_plan_restrict_cone(SpPlans *plans, int32_t k, const SpConeProof *proof)
     }
     plans->payload_idx.count = plans->payload_val.count = data + count;
     /* the form and the side share b; the list is c entries from data */
-    add(plans, (SpStep){SP_STEP_RESTRICT_CONE, k,
-                        (int32_t) proof->form | (int32_t) proof->side << 8, count,
-                        (double) proof->row, 0.0, data});
+    add(plans, (SpStep) {SP_STEP_RESTRICT_CONE, k,
+                         (int32_t) proof->form | (int32_t) proof->side << 8, count,
+                         (double) proof->row, 0.0, data});
 }
 
 void sp_plan_split_cone(SpPlans *plans, int32_t k)
 {
-    add(plans, (SpStep){SP_STEP_SPLIT_CONE, k, 0, 0, 0.0, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_SPLIT_CONE, k, 0, 0, 0.0, 0.0, 0});
 }
 
 void sp_plan_unbounded_cone(SpPlans *plans, int32_t k)
 {
-    add(plans, (SpStep){SP_STEP_UNBOUNDED_CONE, k, 0, 0, 0.0, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_UNBOUNDED_CONE, k, 0, 0, 0.0, 0.0, 0});
 }
 
 void sp_plan_infeasible_affine(SpPlans *plans, int32_t r)
 {
-    add(plans, (SpStep){SP_STEP_INFEASIBLE_AFFINE, r, 0, 0, 0.0, 0.0, 0});
+    add(plans, (SpStep) {SP_STEP_INFEASIBLE_AFFINE, r, 0, 0, 0.0, 0.0, 0});
 }
 
 void sp_plans_clear(SpPlans *plans)

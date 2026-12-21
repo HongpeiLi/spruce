@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The primitives (design §7): the only transformations of the workspace.
+/* The primitives: the only transformations of the workspace.
  *
  * Each primitive checks its own precondition with the workspace's current data. If
  * it does not hold, the primitive returns SP_REJECTED and changes nothing; otherwise
@@ -32,9 +32,9 @@ typedef enum
                       objective term over its bounds */
 } SpFixReason;
 
-/* A column in no row whose objective is its own (design §7): linear, or with its
- * diagonal as its one entry of Q and in no other term. Its value minimizes q_jj x^2
- * / 2 + c_j x over its bounds: the best bound, or zero, for a linear column. */
+/* A column in no row whose objective is its own: linear, or with its diagonal as its
+ * one entry of Q and in no other term. Its value minimizes q_jj x^2 / 2 + c_j x over
+ * its bounds: the best bound, or zero, for a linear column. */
 static inline bool sp_empty_column(const SpWorkspace *ws, int32_t j)
 {
     const SpColTag tag = ws->col_tag[j];
@@ -49,8 +49,8 @@ static inline bool sp_empty_column(const SpWorkspace *ws, int32_t j)
 SpStatus sp_fix(SpWorkspace *ws, int32_t j, double value, SpFixReason why);
 
 /* The proof of a bound may be a row of A, named by its index, or a row r of G whose
- * coordinate has e_r in K_k*, k its affine cone (sp_support_unit): the row g_r'x >=
- * -h_r, the proof (k, e_r) of design §7, named by sp_affine_proof(r), below -1. */
+ * coordinate has e_r in K_k*, k its affine cone (sp_support_unit): the valid
+ * inequality g_r'x >= -h_r, named by sp_affine_proof(r), below -1. */
 static inline int32_t sp_affine_proof(int32_t r)
 {
     return -2 - r;
@@ -58,8 +58,8 @@ static inline int32_t sp_affine_proof(int32_t r)
 
 /* Sets a bound of column j, not a coordinate of a direct cone. A tighter bound must
  * be implied by the proof, a row of A or of G (sp_affine_proof), over the current
- * bounds of its other columns and the supports of its slices (its extent, design
- * §6.8); a looser one requires that the proof so implies the current bound. */
+ * bounds of its other columns and the supports of its slices (its extent,
+ * support.h); a looser one requires that the proof so implies the current bound. */
 SpStatus sp_bound(SpWorkspace *ws, int32_t j, SpSide side, double value,
                   int32_t proof);
 
@@ -109,43 +109,42 @@ SpStatus sp_drop_row(SpWorkspace *ws, int32_t i, SpDropReason why,
 /* Eliminates column j through the row `row`: x_j = (b - sum_k a_k x_k) / a_j, with b
  * the side of an equality row, or the side of an inequality row that the cost of
  * x_j, a linear singleton column, settles. The finite bounds of x_j that the row
- * does not imply become sides of the row, or bounds of the other column when the
- * row has two entries; the objective and the rows of G that hold x_j are rewritten
- * along x_j (design §7). Rejected when nnz(A) + nnz(upper triangle of Q) + nnz(G)
- * would grow by more than `fill_limit`. */
+ * does not imply become sides of the row, or bounds of the other column when the row
+ * has two entries; the objective and the rows of G that hold x_j are rewritten along
+ * x_j (substitute.c). Rejected when nnz(A) + nnz(upper triangle of Q) + nnz(G) would
+ * grow by more than `fill_limit`. */
 SpStatus sp_substitute(SpWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
 
 /* Whether the cost of column j, a linear singleton of the inequality row `row`,
  * settles a side of the row for sp_substitute (the pivot test aside). */
 bool sp_substitute_settles_side(const SpWorkspace *ws, int32_t j, int32_t row);
 
-/* sp_substitute for EXHAUSTIVE elimination (design §8): `row` is an equality and
- * the pivot reaches nm.pivot of the largest entry of column j as well as of the
- * row. The bounds of x_j that its rows imply (sp_implied_sides) are left out: with
- * none left the row goes, otherwise it stays as a bound row. No combination, into a
- * row of A or of G, may write an entry below nm.tiny times the largest entry of its
- * row. Rejected otherwise, or beyond the fill limit (the kept row counted), with
- * nothing changed. */
+/* sp_substitute for the elimination rule: `row` is an equality and the pivot reaches
+ * nm.pivot of the largest entry of column j as well as of the row. The bounds of x_j
+ * that its rows imply (sp_implied_sides) are left out: with none left the row goes,
+ * otherwise it stays as a bound row. No combination, into a row of A or of G, may
+ * write an entry below nm.tiny times the largest entry of its row. Rejected
+ * otherwise, or beyond the fill limit (the kept row counted), with nothing
+ * changed. */
 SpStatus sp_eliminate(SpWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
 
-/* Eliminates `count` columns as one decision (design §8): cols[k] through the
- * equality row rows[k], as sp_eliminate would take each with x_j implied free, so
- * that nothing of the rows is left, for members that do not read what another
- * writes: no row of a pivot column, in A or in G, holds another pivot column, and
- * no two pivot columns share an entry of Q. Commits only when the change of nnz(A)
- * + nnz(upper triangle of Q) + nnz(G) of the whole block, counted exactly before
- * anything is written, is at most `fill_limit`, and the composition keeps the
- * Hessian within nm.hessian_growth (eliminate_block.c); then applies the members in
- * order, one substitution record each. Rejected otherwise, with nothing changed. */
+/* Eliminates `count` columns as one decision: cols[k] through the equality row
+ * rows[k], as sp_eliminate would take each with x_j implied free, so that nothing of
+ * the rows is left, for members that do not read what another writes: no row of a
+ * pivot column, in A or in G, holds another pivot column, and no two pivot columns
+ * share an entry of Q. Commits only when the change of nnz(A) + nnz(upper triangle
+ * of Q) + nnz(G) of the whole block, counted exactly before anything is written, is
+ * at most `fill_limit`, and the composition keeps the Hessian within
+ * nm.hessian_growth (eliminate_block.c); then applies the members in order, one
+ * substitution record each. Rejected otherwise, with nothing changed. */
 SpStatus sp_eliminate_block(SpWorkspace *ws, int32_t count, const int32_t *cols,
                             const int32_t *rows, int64_t fill_limit);
 
 /* The bound on x_j, with coefficient a in row i of A, or in row i of G (`affine`,
  * the row g_i'x >= -h_i), that the row implies on `side` from the current bounds of
- * its other columns and the supports of its slices: the side of the row that
- * bounds a x_j that way, less the extreme extent of the others (design §6.8),
- * divided by a; infinite when either is. The slices are read only for a finite
- * side. */
+ * its other columns and the supports of its slices: the side of the row that bounds
+ * a x_j that way, less the extreme extent of the others (support.h), divided by a;
+ * infinite when either is. The slices are read only for a finite side. */
 static inline double sp_line_implied_bound(const SpWorkspace *ws, bool affine,
                                            int32_t i, int32_t j, double a,
                                            SpSide side)
@@ -203,17 +202,15 @@ static inline bool sp_unreceived_singleton(const SpWorkspace *ws, int32_t j)
 /* Whether x_j, a singleton column whose row only the objective receives
  * (sp_unreceived_singleton), may pivot with coefficient a below nm.pivot of a row
  * whose entries reach `largest` in magnitude. The objective takes -c_j / a times the
- * row, entries up to |c_j| largest / |a|, and the row's multiplier -c_j / a; a pivot
- * of nm.pivot of the row would keep them within |c_j| / nm.pivot, as for any column.
- * Of a free x_j, the problem holds them already: every dual solution has y_i = -c_j
- * / a and z_j = 0, and the objective takes the reduced costs that y_i leaves (the
- * objective rows of leo1 or germanrr, of entries up to 9e7). A bound lets z_j take
- * a part of c_j, so that y_i may be small where the substitution puts -c_j / a: the
- * entries must then stay within growth times the objective's scale, the largest
- * |c_k| of the input (cost_scale), as a receiving row keeps what it takes within
- * growth times its own entry. The scale is the objective's, not |c_j|: a slack of
- * cost -1e-6 that puts 0.014 into an objective of 1 (SDPLIB arch) leaves it as it
- * was. A cost of zero writes nothing and passes. */
+ * row, entries up to |c_j| largest / |a|, and the row's multiplier -c_j / a, which a
+ * pivot of nm.pivot of the row would keep within |c_j| / nm.pivot. Of a free x_j the
+ * problem holds them already: every dual solution has y_i = -c_j / a and z_j = 0. A
+ * bound lets z_j take a part of c_j, so that y_i may be small where the substitution
+ * puts -c_j / a: the entries must then stay within growth times the objective's
+ * scale, the largest |c_k| of the input (cost_scale), as a receiving row keeps what
+ * it takes within growth times its own entry. The scale is the objective's, not
+ * |c_j|: what a tiny cost writes is measured against the objective it joins. A cost
+ * of zero writes nothing and passes. */
 static inline bool sp_unreceived_pivot(const SpWorkspace *ws, int32_t j, double a,
                                        double largest)
 {
@@ -289,16 +286,15 @@ SpStatus sp_fix_at_infinity(SpWorkspace *ws, int32_t j, SpSide side);
 SpStatus sp_project(SpWorkspace *ws, int32_t j, int64_t max_fill, int32_t max_rows,
                     int32_t max_pairs);
 
-/* How restrict_cone proves the face or section to which it reduces a cone (design
- * §7, restrict_cone). */
+/* How restrict_cone proves the face or section to which it reduces a cone
+ * (restrict_cone.c). */
 typedef enum
 {
     SP_RESTRICT_ORTHANT = 0, /* affine cone k is an orthant: its rows go to A */
     SP_RESTRICT_EXPOSED,     /* side `side` of row `row` of A exposes a face */
     SP_RESTRICT_STRUCTURAL,  /* rows of G, empty with h exactly 0, expose a face */
     SP_RESTRICT_SECTION,     /* tail coordinates, or POW z, are zero */
-    SP_RESTRICT_EMPTY,       /* coordinates in no term project out */
-    SP_RESTRICT_REDUNDANT    /* the extents of the rows of G lie inside the cone */
+    SP_RESTRICT_EMPTY        /* coordinates in no term project out */
 } SpRestrictForm;
 
 /* The proof of a restriction. EXPOSED: row `row` of A and its side `side`, or
@@ -319,12 +315,10 @@ typedef struct
 } SpConeProof;
 
 /* Reduces cone k to the face or section its proof establishes, exactly, on the
- * stored data (design §7, restrict_cone.c): ORTHANT, EXPOSED, STRUCTURAL, SECTION
- * and EMPTY; REDUNDANT is rejected: the envelope rule that would prove it was
- * measured and not built (design §8). Coordinates that the face makes zero
- * leave the problem at 0 (direct) or leave G (affine: removed when identically
- * zero, else moved to A as equalities); orthant ones leave the cone (bounds 0, or
- * rows of A); the rest is the reduced cone, which keeps the index k. */
+ * stored data (restrict_cone.c). Coordinates that the face makes zero leave the
+ * problem at 0 (direct) or leave G (affine: removed when identically zero, else
+ * moved to A as equalities); orthant ones leave the cone (bounds 0, or rows of A);
+ * the rest is the reduced cone, which keeps the index k. */
 SpStatus sp_restrict_cone(SpWorkspace *ws, int32_t k, const SpConeProof *proof);
 
 /* An entry of an EXPOSED list: i for the upper side of row i, -1 - i for its lower
@@ -335,12 +329,12 @@ static inline int32_t sp_exposed_entry(int32_t i, SpSide side)
 }
 
 /* restrict_cone ORTHANT of every live affine orthant cone: the last step of the
- * build, before any rule runs (design §6.6, §6.7). */
+ * build, before any rule runs, so that the rules see such cones as rows of A. */
 SpStatus sp_restrict_orthants(SpWorkspace *ws);
 
 /* Replaces PSD cone k by the blocks of the graph on its matrix indices whose edges
- * are its off-diagonal coordinates that are not structurally zero (design §7,
- * split_cone.c); rejected unless there are two blocks or more. */
+ * are its off-diagonal coordinates that are not structurally zero (split_cone.c);
+ * rejected unless there are two blocks or more. */
 SpStatus sp_split_cone(SpWorkspace *ws, int32_t k);
 
 /* ---- Proofs ------------------------------------------------------------- */
@@ -357,24 +351,24 @@ SpStatus sp_prove_unbounded_column(const SpWorkspace *ws, int32_t j);
 
 /* Returns SP_UNBOUNDED when every coordinate of direct cone k is empty (in no row,
  * Q, R or G) and a direction of K, certified, has c'x < 0, certified: the problem is
- * then unbounded if it is feasible (design §8, empty cones). Else SP_REJECTED. */
+ * then unbounded if it is feasible. Else SP_REJECTED. */
 SpStatus sp_prove_unbounded_cone(const SpWorkspace *ws, int32_t k);
 
 /* Returns SP_INFEASIBLE when row r of G has no entry, e_r lies in K* of its cone,
  * and h_r < 0 beyond the feasibility tolerance: the coordinate is the constant h_r,
- * outside the cone (design §8, zero affine coordinates). SP_REJECTED otherwise. */
+ * outside the cone. SP_REJECTED otherwise. */
 SpStatus sp_prove_infeasible_affine(const SpWorkspace *ws, int32_t r);
 
 /* ---- Recovery ----------------------------------------------------------- */
 
 /* The point being recovered, in the workspace's index space: x and z over the
  * columns, y over the rows including generated ones, affine_z (the multipliers ẑ)
- * over every input coordinate of G, a row of G or not (design §6.1, §10). w = D(Rx +
- * h_R) over the rows of R, which fixing and substitution keep the same at every
- * stage (design §7): the part of the gradient that the factor term gives a column r
- * of R is r'w. w is NULL without R, and affine_z without G or for a request that
- * does not use it. An inverse that cannot meet the request at the caller's
- * tolerance, a repair that finds no multiplier (design §10), sets `failed`. */
+ * over every input coordinate of G, a row of G or not. w = D(Rx + h_R) over the rows
+ * of R, which fixing and substitution keep the same at every stage: the part of the
+ * gradient that the factor term gives a column r of R is r'w. w is NULL without R,
+ * and affine_z without G or for a request that does not use it. An inverse that
+ * cannot meet the request at the caller's tolerance, such as a repair that finds no
+ * multiplier (restrict_cone.c), sets `failed`. */
 typedef struct
 {
     SpruceRecovery kind;
@@ -382,7 +376,7 @@ typedef struct
     double *x, *y, *z;
     const double *w;
     double *affine_z;
-    bool face_normals; /* normals valid only on a face are accepted (design §10) */
+    bool face_normals; /* normals valid only on a face are accepted */
     bool failed;
 } SpRecoverState;
 
@@ -415,7 +409,7 @@ enum
     SP_CAN_FARKAS = 1u << 3,
     SP_CAN_RAY = 1u << 4,
     /* standard multipliers (DUAL, FARKAS) through a repair that may fail, setting
-     * SpRecoverState.failed (design §10) */
+     * SpRecoverState.failed */
     SP_CAN_REPAIR = 1u << 5
 };
 
@@ -432,7 +426,7 @@ typedef struct
 const SpRecordOps *sp_record_ops(SpRecordKind kind);
 
 /* The recoveries one record supports: its kind's, or, for a kind whose records
- * differ (the forms of restrict_cone, design §7), the record's own. */
+ * differ (the forms of restrict_cone), the record's own. */
 unsigned sp_record_capabilities(const SpRecord *record);
 
 /* Those of a record of restrict_cone, by its form and face. */

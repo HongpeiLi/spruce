@@ -28,23 +28,15 @@ static void *state_vector(SpPool *pool, int64_t count, size_t size, bool filled)
     return vector;
 }
 
-static double *copy_doubles(const double *src, int64_t count, SpPool *pool)
-{
-    double *dst = malloc((size_t) (count > 0 ? count : 1) * sizeof(double));
-    if (dst && count > 0)
-        sp_pool_copy(pool, dst, src, (size_t) count * sizeof(double));
-    return dst;
-}
-
 /* The vectors: copies of the model's data, and the derived state, which the passes
  * below fill. */
 static SpStatus allocate_vectors(SpWorkspace *ws, const SpModel *model)
 {
-    ws->row_lo = copy_doubles(model->row_lo, model->m, ws->pool);
-    ws->row_hi = copy_doubles(model->row_hi, model->m, ws->pool);
-    ws->col_lo = copy_doubles(model->col_lo, model->n, ws->pool);
-    ws->col_hi = copy_doubles(model->col_hi, model->n, ws->pool);
-    ws->c = copy_doubles(model->c, model->n, ws->pool);
+    ws->row_lo = sp_pool_copy_doubles(ws->pool, model->row_lo, model->m);
+    ws->row_hi = sp_pool_copy_doubles(ws->pool, model->row_hi, model->m);
+    ws->col_lo = sp_pool_copy_doubles(ws->pool, model->col_lo, model->n);
+    ws->col_hi = sp_pool_copy_doubles(ws->pool, model->col_hi, model->n);
+    ws->c = sp_pool_copy_doubles(ws->pool, model->c, model->n);
     ws->row_tag = state_vector(ws->pool, model->m, sizeof(SpRowTag), true);
     ws->col_tag = state_vector(ws->pool, model->n, sizeof(SpColTag), true);
     ws->act = state_vector(ws->pool, model->m, sizeof(SpActivity), true);
@@ -245,7 +237,7 @@ static SpStatus create_affine(SpWorkspace *ws, const SpModel *model)
     const SpCsr *G = &model->G;
     const SpStatus status = sp_matrix_build(&ws->G, &ws->GT, G, ws->pool);
     ws->g_coord = model->g_coord;
-    ws->h = copy_doubles(model->h, G->rows, ws->pool);
+    ws->h = sp_pool_copy_doubles(ws->pool, model->h, G->rows);
     ws->g_act = state_vector(ws->pool, G->rows, sizeof(SpActivity), true);
     ws->g_tag = state_vector(ws->pool, G->rows, sizeof(SpAffineTag), false);
     ws->g_epoch = state_vector(ws->pool, G->rows, sizeof(uint32_t), false);
@@ -277,7 +269,7 @@ SpStatus sp_ws_create_on(SpWorkspace **out, const SpModel *model,
     ws->pool = pool;
     ws->nm = *nm;
     ws->n = ws->live_cols = model->n;
-    ws->m = ws->m_input = ws->live_rows = ws->row_capacity = model->m;
+    ws->m = ws->live_rows = ws->row_capacity = model->m;
     ws->c0 = model->c0;
     ws->cost_scale = model->cost_scale;
     ws->input = model;
@@ -490,7 +482,7 @@ static SpStatus emit_factor(const SpWorkspace *ws, const int32_t *col_map,
     free(row_of);
     if (status != SP_OK) return status;
     const double *D = ws->input->D;
-    if (!(out->D = copy_doubles(D, rows, ws->pool))) return SP_NO_MEMORY;
+    if (!(out->D = sp_pool_copy_doubles(ws->pool, D, rows))) return SP_NO_MEMORY;
     for (int32_t t = 0; t < rows; ++t)
     {
         const double h = ws->h_R[t];
@@ -701,11 +693,11 @@ SpStatus sp_ws_emit(const SpWorkspace *ws, SpModel *out, int32_t **col_of,
 {
     memset(out, 0, sizeof(*out));
     SpPool *pool = ws->pool;
-    out->col_lo = copy_doubles(ws->col_lo, ws->n, pool);
-    out->col_hi = copy_doubles(ws->col_hi, ws->n, pool);
-    out->c = copy_doubles(ws->c, ws->n, pool);
-    out->row_lo = copy_doubles(ws->row_lo, ws->m, pool);
-    out->row_hi = copy_doubles(ws->row_hi, ws->m, pool);
+    out->col_lo = sp_pool_copy_doubles(pool, ws->col_lo, ws->n);
+    out->col_hi = sp_pool_copy_doubles(pool, ws->col_hi, ws->n);
+    out->c = sp_pool_copy_doubles(pool, ws->c, ws->n);
+    out->row_lo = sp_pool_copy_doubles(pool, ws->row_lo, ws->m);
+    out->row_hi = sp_pool_copy_doubles(pool, ws->row_hi, ws->m);
     int32_t *col_map = state_vector(pool, ws->n, sizeof(int32_t), true);
     return emit_into(ws, out, col_map, col_of, row_of);
 }
@@ -731,7 +723,8 @@ SpStatus sp_ws_emit_taking(SpWorkspace *ws, SpModel *out, int32_t **col_of,
 static bool activity_matches(const SpWorkspace *ws, int32_t i)
 {
     const SpActivity have = ws->act[i], exact = sp_activity_exact(ws, i);
-    const double tol = 1e-9 * (1.0 + fabs(exact.min) + fabs(exact.max));
+    const double tol =
+        ws->nm.activity_check * (1.0 + fabs(exact.min) + fabs(exact.max));
     return have.inf_min == exact.inf_min && have.inf_max == exact.inf_max &&
            fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
 }
@@ -764,14 +757,14 @@ static bool storage_valid(const SpWorkspace *ws)
 static bool affine_activity_matches(const SpWorkspace *ws, int32_t r)
 {
     const SpActivity have = ws->g_act[r], exact = sp_affine_activity_exact(ws, r);
-    const double tol = 1e-9 * (1.0 + fabs(exact.min) + fabs(exact.max));
+    const double tol =
+        ws->nm.activity_check * (1.0 + fabs(exact.min) + fabs(exact.max));
     return have.inf_min == exact.inf_min && have.inf_max == exact.inf_max &&
            fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
 }
 
-/* Invariants 1 to 3 for G: a live row of G holds live columns only and its
- * activity, a removed one nothing; a column is tagged as in G exactly when it is
- * live with entries there. */
+/* A live row of G holds live columns only and its activity, a removed one nothing; a
+ * column is tagged as in G exactly when it is live with entries there. */
 static bool affine_valid(const SpWorkspace *ws)
 {
     int32_t live = 0;
@@ -847,9 +840,9 @@ static bool affine_cone_valid(const SpWorkspace *ws, int32_t k)
     return true;
 }
 
-/* Invariant 6: every live cone lists its coordinates at their slots, a PSD cone as
- * many as its order makes, and their count is the tables'; every column tagged
- * SP_COL_IN_CONE, and every live row of G, lies in a live cone. */
+/* Every live cone lists its coordinates at their slots, a PSD cone as many as its
+ * order makes, and their count is the tables'; every column tagged SP_COL_IN_CONE,
+ * and every live row of G, lies in a live cone. */
 static bool cones_valid(const SpWorkspace *ws)
 {
     const SpCones *c = &ws->cones;

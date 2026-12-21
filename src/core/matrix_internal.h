@@ -6,7 +6,7 @@
 /* What matrix.c and its versions on a pool, matrix_pool.c, share: the room policy,
  * the allocation of storage and output, the copy of an input row and of a row to
  * output, and the versions on a pool that matrix.c hands its work to when it is
- * given one (design §6.6, §12.7). Not for other modules. */
+ * given one. Not for other modules. */
 
 #ifndef SP_MATRIX_INTERNAL_H
 #define SP_MATRIX_INTERNAL_H
@@ -147,7 +147,7 @@ static inline int64_t copy_row(const int32_t *col, const double *val, int64_t le
 static inline SpStatus allocate_csr(SpCsr *out, int32_t rows, int32_t cols,
                                     int64_t nnz)
 {
-    *out = (SpCsr){rows, cols, 0, NULL, NULL, NULL};
+    *out = (SpCsr) {rows, cols, 0, NULL, NULL, NULL};
     out->row_start = allocate((int64_t) rows + 1, sizeof(int64_t));
     out->col = allocate(nnz, sizeof(int32_t));
     out->val = allocate(nnz, sizeof(double));
@@ -193,7 +193,7 @@ static inline int64_t sort_work(int64_t n)
     return n * levels;
 }
 
-/* ---- On a pool (matrix_pool.c) ------------------------------------------- */
+/* ---- On a pool (matrix_pool.c) ------------------------------------------ */
 
 /* sp_csr_copy (offset NULL) and sp_csr_copy_keyed on a pool, their arguments
  * checked as they check them first. */

@@ -8,11 +8,8 @@
  * are solved by hand; recovered points must satisfy the KKT conditions of the
  * original problem, and recovered certificates and rays their own conditions. */
 
-#include "primitives/primitives.h"
-#include "recover/recover.h"
+#include "fixture.h"
 #include "schedule/plan.h"
-#include "support.h"
-#include "test.h"
 
 #include <stdlib.h>
 
@@ -368,56 +365,6 @@ static int ray_round_trip(void)
 }
 
 /* ---- The primitive, by hand --------------------------------------------- */
-
-typedef struct
-{
-    TestProblem t;
-    SpModel model;
-    SpTape tape;
-    SpWorkspace *ws;
-    double x[T_MAX], y[T_MAX], z[T_MAX];
-} Fixture;
-
-static int open_fixture(Fixture *f)
-{
-    const SpNumerics nm = sp_numerics_default();
-    memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
-    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
-    return 0;
-}
-
-static void close_fixture(Fixture *f)
-{
-    sp_ws_destroy(f->ws);
-    sp_tape_free(&f->tape);
-    sp_model_free(&f->model);
-}
-
-/* Recovers a primal-dual point of the original problem from one of the current
- * workspace, given in reduced numbering, and returns its KKT violation. */
-static double recover(Fixture *f, const double *x, const double *y, const double *z)
-{
-    SpModel reduced;
-    int32_t *col_of, *row_of;
-    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return INFINITY;
-    memset(f->x, 0, sizeof(f->x));
-    memset(f->y, 0, sizeof(f->y));
-    memset(f->z, 0, sizeof(f->z));
-    for (int32_t k = 0; k < reduced.n; ++k)
-    {
-        f->x[col_of[k]] = x[k];
-        f->z[col_of[k]] = z[k];
-    }
-    for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    SpRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
-    const SpStatus status = sp_replay(&f->tape, &state, false);
-    sp_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
-    sp_model_free(&reduced);
-    free(col_of);
-    free(row_of);
-    return status == SP_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
-}
 
 /*   row 0:  x0      + 2 x2         <= 8
  *   row 1:       x1 -   x2         >= -1

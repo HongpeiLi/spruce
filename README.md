@@ -169,19 +169,20 @@ Options are set by name with `spruce_options_set` on top of a preset.
 | `relax_bounds` | 1 | 0 | remove bounds that the rows imply |
 | `hessian_growth` | 400 | 64 | growth of the Hessian's entries a substitution may cause |
 | `elimination_fill` | 8 | 0 | nonzeros an elimination may add per entry of the row it removes |
+| `elimination_growth` | 64 | 64 | largest sum of the coefficients of a substitution, relative to its pivot |
 | `projection_rows` | 0 | 1 | rows a projection may add per row it removes |
 | `proper_faces` | 1 | 1 | restrict cones to proper faces |
 | `verbose` | 0 | 0 | 0 quiet, 1 summary, 2 every round |
 
 Each reduction can be switched off with its `rule_*` option, for example
 `rule_parallel_rows`. [`src/options/options.def`](src/options/options.def) lists every
-option.
+option with its range, together with every other tolerance, limit and budget of Spruce;
+the few values that cannot be set are listed there too.
 
 ## Testing
 
-`ctest` runs the unit tests of the library. [`tests/python`](tests/python) contains a
-harness that presolves collections of linear, quadratic and conic problems, solves the
-reduced problems and audits the recovered solutions against the original problems.
+`ctest` runs the unit tests of the library: every rule, primitive and recovery, the
+certificates, the cone geometry, the thread pool, and the public API.
 
 ## Acknowledgements
 

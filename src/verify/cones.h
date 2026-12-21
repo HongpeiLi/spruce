@@ -34,14 +34,13 @@ double sp_verify_cone_distance(const SpruceCone *cone, const double *v, bool dua
                                double *work);
 
 /* Distance from v to the dual of the face F = K ∩ {x_Z = 0} of the cone, Z the slots
- * `zero` marks (design §10, face normals): F* = cl(K* + span e_Z), so the entries in
- * Z are free and the others are measured against the dual of F on them. Exact for
- * the faces restrict_cone makes (§7: a collapse, RSOC u = 0 or v = 0, PSD indices I
- * with every slot of their rows, EXP y = 0 and y = z = 0, POW x = 0 and y = 0) and
- * the sections of SOC, RSOC and POW; for other patterns it measures against the dual
- * of a smaller face or of K, which only overstates the distance (a PSD
- * off-diagonal in Z without its diagonal, EXP x = 0 alone). `work` holds
- * sp_verify_cone_work doubles. */
+ * `zero` marks: F* = cl(K* + span e_Z), so the entries in Z are free and the others
+ * are measured against the dual of F on them. Exact for the faces restrict_cone
+ * makes (a collapse, RSOC u = 0 or v = 0, PSD indices I with every slot of their
+ * rows, EXP y = 0 and y = z = 0, POW x = 0 and y = 0) and the sections of SOC, RSOC
+ * and POW; for other patterns it measures against the dual of a smaller face or of
+ * K, which only overstates the distance (a PSD off-diagonal in Z without its
+ * diagonal, EXP x = 0 alone). `work` holds sp_verify_cone_work doubles. */
 double sp_verify_face_distance(const SpruceCone *cone, const double *v,
                                const unsigned char *zero, double *work);
 

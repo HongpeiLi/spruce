@@ -3,18 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The copy, the build and the emission on a pool (design §6.6, §12.7) write what
- * they write without one, bit for bit, at every thread count from 1 to 8 and with
- * the loops cut as finely as the workers allow: random matrices with empty and long
- * rows and columns, explicit zeros, unsorted rows and invalid input; the full
- * pattern of Q; rows that edits leave out of column order, sorted and swept, plain,
- * keyed and upper, with columns dropped; the model's copy, the workspace's creation
- * and, after edits, its emission; and presolves through the public API, whose
- * reduced problems and recovered points are compared. */
+/* The copy, the build and the emission on a pool write what they write without one,
+ * bit for bit, at every thread count from 1 to 8 and with the loops cut as finely as
+ * the workers allow: random matrices with empty and long rows and columns, explicit
+ * zeros, unsorted rows and invalid input; the full pattern of Q; rows that edits
+ * leave out of column order, sorted and swept, plain, keyed and upper, with columns
+ * dropped; the model's copy, the workspace's creation and, after edits, its
+ * emission; and presolves through the public API, whose reduced problems and
+ * recovered points are compared. */
 
 #include "core/maintain.h"
 #include "core/model.h"
 #include "core/workspace.h"
+#include "pool_fixture.h"
 #include "primitives/tape.h"
 #include "test.h"
 
@@ -23,17 +24,6 @@
 #include <string.h>
 
 /* ---- Randomness and comparison ------------------------------------------ */
-
-static uint64_t next_random(uint64_t *state)
-{
-    *state = *state * 6364136223846793005ull + 1442695040888963407ull;
-    return *state >> 33;
-}
-
-static int64_t below(uint64_t *state, int64_t n)
-{
-    return (int64_t) (next_random(state) % (uint64_t) n);
-}
 
 static double nonzero(uint64_t *state)
 {
@@ -49,20 +39,6 @@ static void shuffle(uint64_t *state, int32_t *a, int32_t n)
         a[k] = a[j];
         a[j] = t;
     }
-}
-
-static bool same_bytes(const void *a, const void *b, int64_t count, size_t size)
-{
-    return count <= 0 || memcmp(a, b, (size_t) count * size) == 0;
-}
-
-static bool same_csr(const SpCsr *a, const SpCsr *b)
-{
-    if (a->rows != b->rows || a->cols != b->cols || a->nnz != b->nnz) return false;
-    if (!a->row_start || !b->row_start) return a->row_start == b->row_start;
-    return same_bytes(a->row_start, b->row_start, a->rows + 1, sizeof(int64_t)) &&
-           same_bytes(a->col, b->col, a->nnz, sizeof(int32_t)) &&
-           same_bytes(a->val, b->val, a->nnz, sizeof(double));
 }
 
 /* The same storage: sizes, spans and room, and every live entry with its twin. */
@@ -82,18 +58,6 @@ static bool same_matrix(const SpMatrix *a, const SpMatrix *b)
             return false;
     }
     return true;
-}
-
-/* Pools of 1 to 8 threads (1: none), each with its loops cut finely (grain 1),
- * coarsely (64) and by default: the configurations every test runs. */
-#define CONFIGS 24
-
-static SpStatus open_config(SpPool **pool, int config)
-{
-    const SpStatus status = sp_pool_create(pool, 1 + config / 3);
-    const int64_t grains[] = {1, 64, 32768};
-    sp_pool_set_grain(*pool, grains[config % 3]);
-    return status;
 }
 
 /* ---- Random rows -------------------------------------------------------- */
@@ -487,8 +451,8 @@ typedef struct
 
 static SpruceSparse sparse_of(const Rows *r)
 {
-    return (SpruceSparse){r->rows,  r->cols, r->start[r->rows],
-                          r->start, r->col,  r->val};
+    return (SpruceSparse) {r->rows,  r->cols, r->start[r->rows],
+                           r->start, r->col,  r->val};
 }
 
 static void random_problem(uint64_t *state, Problem *t)
@@ -525,12 +489,12 @@ static void random_problem(uint64_t *state, Problem *t)
         t->col_lo[j] = -INFINITY;
         t->col_hi[j] = INFINITY;
     }
-    t->cones[0] = (SpruceCone){SPRUCE_SOC, 4, 0, 0.0, t->soc};
-    t->cones[1] = (SpruceCone){SPRUCE_PSD, 6, 3, 0.0, t->psd};
-    t->cones[2] = (SpruceCone){SPRUCE_NONNEGATIVE, 3, 0, 0.0, t->orthant};
-    t->affine[0] = (SpruceCone){SPRUCE_SOC, 5, 0, 0.0, NULL};
-    t->affine[1] = (SpruceCone){SPRUCE_PSD, 6, 3, 0.0, NULL};
-    t->affine[2] = (SpruceCone){SPRUCE_EXP, 3, 0, 0.0, NULL};
+    t->cones[0] = (SpruceCone) {SPRUCE_SOC, 4, 0, 0.0, t->soc};
+    t->cones[1] = (SpruceCone) {SPRUCE_PSD, 6, 3, 0.0, t->psd};
+    t->cones[2] = (SpruceCone) {SPRUCE_NONNEGATIVE, 3, 0, 0.0, t->orthant};
+    t->affine[0] = (SpruceCone) {SPRUCE_SOC, 5, 0, 0.0, NULL};
+    t->affine[1] = (SpruceCone) {SPRUCE_PSD, 6, 3, 0.0, NULL};
+    t->affine[2] = (SpruceCone) {SPRUCE_EXP, 3, 0, 0.0, NULL};
     SpruceProblem *p = &t->p;
     p->n = P_COLS;
     p->A = sparse_of(&t->A);
@@ -828,7 +792,7 @@ static int presolves(void)
         if (round % 2)
         {
             t.p.n_cones = t.p.n_affine = 0;
-            t.p.G = (SpruceSparse){0, P_COLS, 0, NULL, NULL, NULL};
+            t.p.G = (SpruceSparse) {0, P_COLS, 0, NULL, NULL, NULL};
         }
         for (int preset = 0; preset < 2; ++preset)
         {

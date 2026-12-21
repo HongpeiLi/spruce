@@ -3,18 +3,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The rules' scans on a pool (design §12.7) propose what they propose without one,
- * in the same order, at every thread count from 1 to 8 and with the loops cut as
- * finely as the workers allow: elimination (its screen, its counts made ahead and
- * the sort of its pairs), elimination with fill, propagation (its candidates and
- * its waves), and parallel rows and columns (their hashes and their index), run
- * once on problems whose rows and columns repeat, whose equalities hold free and
- * bounded columns of a Hessian, with and without direct cones; and whole presolves
- * on such problems, an infeasible one among them, whose tapes and reduced problems
- * are compared. */
+/* The rules' scans on a pool propose what they propose without one, in the same
+ * order, at every thread count from 1 to 8 and with the loops cut as finely as the
+ * workers allow: elimination (its screen, its counts made ahead and the sort of its
+ * pairs), elimination with fill, propagation (its candidates and its waves), and
+ * parallel rows and columns (their hashes and their index), run once on problems
+ * whose rows and columns repeat, whose equalities hold free and bounded columns of a
+ * Hessian, with and without direct cones; and whole presolves on such problems, an
+ * infeasible one among them, whose tapes and reduced problems are compared. */
 
 #include "core/model.h"
 #include "core/workspace.h"
+#include "pool_fixture.h"
 #include "primitives/primitives.h"
 #include "primitives/tape.h"
 #include "schedule/schedule.h"
@@ -32,17 +32,6 @@ extern const SpRule sp_rule_elimination, sp_rule_elimination_with_fill,
 #define R_ROWS 240
 #define R_COLS 320
 #define R_AFFINE 6
-
-static uint64_t next_random(uint64_t *state)
-{
-    *state = *state * 6364136223846793005ull + 1442695040888963407ull;
-    return *state >> 33;
-}
-
-static int64_t below(uint64_t *state, int64_t n)
-{
-    return (int64_t) (next_random(state) % (uint64_t) n);
-}
 
 /* Multiples of 1/16, so that scaled copies stay exact. */
 static double nonzero(uint64_t *state)
@@ -153,7 +142,7 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
     SpruceProblem *p = &t->p;
     p->n = R_COLS;
     p->A =
-        (SpruceSparse){R_ROWS, R_COLS, t->start[R_ROWS], t->start, t->col, t->val};
+        (SpruceSparse) {R_ROWS, R_COLS, t->start[R_ROWS], t->start, t->col, t->val};
     p->row_lower = t->row_lo;
     p->row_upper = t->row_hi;
     p->col_lower = t->col_lo;
@@ -176,8 +165,8 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
                 t->q_val[t->q_start[j + 1]++] = 0.25;
             }
         }
-        p->Q = (SpruceSparse){R_COLS,     R_COLS,   t->q_start[R_COLS],
-                              t->q_start, t->q_col, t->q_val};
+        p->Q = (SpruceSparse) {R_COLS,     R_COLS,   t->q_start[R_COLS],
+                               t->q_start, t->q_col, t->q_val};
     }
     if (conic)
     {
@@ -187,7 +176,7 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
             t->col_lo[t->soc[k]] = -INFINITY;
             t->col_hi[t->soc[k]] = INFINITY;
         }
-        t->cones[0] = (SpruceCone){SPRUCE_SOC, 4, 0, 0.0, t->soc};
+        t->cones[0] = (SpruceCone) {SPRUCE_SOC, 4, 0, 0.0, t->soc};
         p->n_cones = 1;
         p->cones = t->cones;
         t->g_start[0] = 0;
@@ -201,27 +190,13 @@ static void make_problem(Problem *t, uint64_t seed, bool quadratic, bool conic,
             }
             t->h[r] = r == 0 ? 10.0 : nonzero(&state);
         }
-        t->affine[0] = (SpruceCone){SPRUCE_SOC, R_AFFINE, 0, 0.0, NULL};
-        p->G = (SpruceSparse){R_AFFINE,   R_COLS,   t->g_start[R_AFFINE],
-                              t->g_start, t->g_col, t->g_val};
+        t->affine[0] = (SpruceCone) {SPRUCE_SOC, R_AFFINE, 0, 0.0, NULL};
+        p->G = (SpruceSparse) {R_AFFINE,   R_COLS,   t->g_start[R_AFFINE],
+                               t->g_start, t->g_col, t->g_val};
         p->h = t->h;
         p->n_affine = 1;
         p->affine = t->affine;
     }
-}
-
-/* ---- Configurations ----------------------------------------------------- */
-
-/* Pools of 1 to 8 threads (1: none), each with its loops cut finely (grain 1),
- * coarsely (64) and by default. */
-#define CONFIGS 24
-
-static SpStatus open_config(SpPool **pool, int config)
-{
-    const SpStatus status = sp_pool_create(pool, 1 + config / 3);
-    const int64_t grains[] = {1, 64, 32768};
-    sp_pool_set_grain(*pool, grains[config % 3]);
-    return status;
 }
 
 /* ---- Plans -------------------------------------------------------------- */
@@ -447,20 +422,6 @@ static int repeats(void)
 }
 
 /* ---- Presolves ---------------------------------------------------------- */
-
-static bool same_bytes(const void *a, const void *b, int64_t count, size_t size)
-{
-    return count <= 0 || memcmp(a, b, (size_t) count * size) == 0;
-}
-
-static bool same_csr(const SpCsr *a, const SpCsr *b)
-{
-    if (a->rows != b->rows || a->cols != b->cols || a->nnz != b->nnz) return false;
-    if (!a->row_start || !b->row_start) return a->row_start == b->row_start;
-    return same_bytes(a->row_start, b->row_start, a->rows + 1, sizeof(int64_t)) &&
-           same_bytes(a->col, b->col, a->nnz, sizeof(int32_t)) &&
-           same_bytes(a->val, b->val, a->nnz, sizeof(double));
-}
 
 static bool same_tape(const SpTape *a, const SpTape *b)
 {

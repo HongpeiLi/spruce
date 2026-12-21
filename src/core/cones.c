@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The cone tables (cones.h) and the membership functions of the workspace (design
- * §6.5): the only code that changes which coordinates a cone holds. */
+/* The cone tables (cones.h) and the membership functions of the workspace: the only
+ * code that changes which coordinates a cone holds. */
 
 #include "cone_geometry.h"
 #include "maintain.h"
@@ -233,12 +233,12 @@ static void count_cone(SpWorkspace *ws, int32_t k)
 
 /* ---- Membership --------------------------------------------------------- */
 
-/* The rows whose slices the change of direct cone k alters, those of A and of G
- * that hold its coordinates: each is reported as a change of its coefficients, its
- * epoch advanced (design §6.5), and their entries in the coordinates leave its cone
- * entries, to enter again where the change places them (count_cone). The rows of
- * an affine cone keep their entries: the cone itself is reported, and its readers
- * read its rows at cone level. */
+/* The rows whose slices the change of direct cone k alters, those of A and of G that
+ * hold its coordinates: each is reported as a change of its coefficients, its epoch
+ * advanced, and their entries in the coordinates leave its cone entries, to enter
+ * again where the change places them (count_cone). The rows of an affine cone keep
+ * their entries: the cone itself is reported, and its readers read its rows at cone
+ * level. */
 static void slices_changed(SpWorkspace *ws, int32_t k)
 {
     const SpConeInfo *cone = &ws->cones.cone[k];
@@ -256,8 +256,9 @@ static void slices_changed(SpWorkspace *ws, int32_t k)
 }
 
 /* The columns of `old`, direct cone k's before the change, that no cone holds now
- * leave: a column loses SP_COL_IN_CONE and is reported as a change of its terms (its
- * locks, design §6.3) and as released, for the schedule's first runs (design §9). */
+ * leave: a column loses SP_COL_IN_CONE and is reported as a change of its locks (a
+ * cone coordinate is not linear, tags.h) and as released, for the schedule's first
+ * runs (first_lines.h). */
 static void release(SpWorkspace *ws, const int32_t *old, int32_t dim)
 {
     SpCones *c = &ws->cones;

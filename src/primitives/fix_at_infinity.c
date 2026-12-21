@@ -14,32 +14,16 @@
  * are, and at no cost: the problem without column j and its rows has the same
  * optimal value, and each of its solutions extends to one with x_j.
  *
- * Record, with the data as they are before the change:
- *   (j, opposite)      opposite: the bound of x_j on the other side, maybe infinite
- *   (side, rows)       the direction, and the number of removed rows
- * then for each removed row i:
- *   (i, a_ij)
- *   (others, s_i)      s_i: the side the activity moves away from (infinite for a
- *                      free row); others: the number of entries that follow
- *   (k, a_ik) ...      the other entries of row i
- * The rows are copied, not shared through snapshots (tape.h): they leave the problem
- * with x_j, so no later record could share them.
+ * Inverse. Primal: with r_i = sum_k a_ik x_k over the recovered columns, row i
+ * holds once x_j <= (s_i - r_i) / a_ij when moving down (>= when moving up); x_j
+ * takes the opposite bound or the limit of one row, whichever lies further in the
+ * direction, or zero when nothing limits it. Dual and Farkas: the removed rows get
+ * y = 0, and the stationarity of x_j, c_j + z_j = 0 with c_j = 0, gives z_j = 0.
+ * Ray: the same limits with zero sides and r_i taken over the direction, from zero
+ * rather than from the opposite bound; c_j = 0 leaves the slope alone.
  *
- * Inverse.
- *   Primal: with r_i = sum_k a_ik x_k over the recovered columns, row i holds once
- *     x_j <= (s_i - r_i) / a_ij when moving down (>= when moving up). x_j moves only
- *     as far as needed: it takes the opposite bound or the limit of one row,
- *     whichever lies further in the direction, or zero when nothing limits it.
- *   Dual and Farkas: the removed rows get y = 0. The stationarity of x_j then reads
- *     c_j + z_j = 0, and c_j = 0 (z_j = 0 outright for Farkas), so z_j = 0, which
- *     holds wherever x_j lies; the stationarity of the other columns is unchanged.
- *   Ray: the same limits with zero sides and r_i taken over the direction, starting
- *     from zero rather than from the opposite bound. The component then keeps the
- *     recession conditions of the removed rows and of the bounds of x_j (infinite in
- *     the direction of movement), and leaves the slope alone since c_j = 0.
- *
- * sp_prove_unbounded_column lives here too: it is the case of a cost that improves
- * along the free direction. */
+ * sp_prove_unbounded_column lives here too: a cost that improves along the free
+ * direction. */
 
 #include "primitives.h"
 
@@ -54,6 +38,15 @@ static bool unblocked(const SpWorkspace *ws, int32_t j, SpSide side)
     return side == SP_UPPER && ws->col_hi[j] == SP_INF && ws->locks[j].up == 0;
 }
 
+/* The record, with the data as they are before the change:
+ *
+ *   (j, opposite)      opposite: the bound of x_j on the other side, maybe infinite
+ *   (side, rows)       the direction, and the number of removed rows
+ *   per removed row i: (i, a_ij) (others, s_i) (k, a_ik)...
+ *
+ * s_i is the side the activity moves away from (infinite for a free row), others
+ * the number of entries of the row but x_j. The rows are copied, not shared through
+ * snapshots: they leave the problem with x_j. */
 static void record(SpWorkspace *ws, int32_t j, SpSide side)
 {
     SpTape *tape = ws->tape;

@@ -7,24 +7,23 @@
  *
  * Record: (i, why). The row's multiplier is zero in the recovered solution: a row
  * implied by the others needs no normal. A REDUNDANT row is judged on its extent
- * (design §6.8): the bounds of its box columns and the supports of its slices,
- * facts about the cones, which stay; nothing in it comes from another row. The same
- * holds for certificates and rays: y_i = 0 leaves A'y + z and the support value as
- * they are, and a direction that the remaining rows allow keeps the rows they imply.
+ * (support.h): the bounds of its box columns and the supports of its slices, facts
+ * about the cones, which stay; nothing in it comes from another row. The same holds
+ * for certificates and rays: y_i = 0 leaves A'y + z and the support value as they
+ * are, and a direction that the remaining rows allow keeps the rows they imply.
  *
  * A DEPENDENT row d is the combination sum_k w_k row k of equality rows, up to a
  * residual r = row d - sum_k w_k row k of at most `dependency` times the largest
  * term of the combination in any column, and its sides hold sum_k w_k b_k up to
- * `dependency` times the largest of 1 and the terms of that sum. A point that
- * meets the remaining rows within e_k meets row d within
+ * `dependency` times the largest of 1 and the terms of that sum. A point that meets
+ * the remaining rows within e_k meets row d within
  *
  *     sum_k |w_k| e_k + |r'x| + the disagreement of the right-hand sides,
  *
- * so a weight multiplies the error of its row, and weights beyond nm.weight (1e3)
- * are refused: a solver's residual of 1e-9 then costs the dropped row at most
- * 1e-6 per row of its proof. v1 saw recovered residuals grow with weights in the
- * hundreds, where an order of rows that kept nearly dependent rows produced them;
- * in model order they are mostly +-1, and at most 6 on the corpora. */
+ * so a weight multiplies the error of its row, and weights beyond nm.weight
+ * (the option dependent_weight) are refused: the bound keeps a solver's residual
+ * on the dropped row within dependent_weight times its residual on the rows of the
+ * proof. */
 
 #include "primitives.h"
 

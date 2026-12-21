@@ -4,13 +4,10 @@
  */
 
 #include "eigen.h"
+#include "options/options.h"
 
 #include <float.h>
 #include <math.h>
-
-/* Cyclic Jacobi converges quadratically and needs about ten sweeps in practice; the
- * cap only guards against an unforeseen stall. */
-#define SP_VERIFY_JACOBI_SWEEPS 64
 
 /* The off-diagonal mass at which the diagonal is accepted: by Weyl's inequality
  * each eigenvalue is then within eps^1.5 * ||a||_F of a diagonal entry. */
@@ -50,7 +47,10 @@ void sp_verify_eigenvalues(int32_t order, double *a, double *w)
     const int32_t n = order;
     double norm = 0.0;
     for (int64_t k = 0; k < (int64_t) n * n; ++k) norm += a[k] * a[k];
-    for (int sweep = 0; sweep < SP_VERIFY_JACOBI_SWEEPS; ++sweep)
+    /* Cyclic Jacobi converges quadratically and needs about ten sweeps in
+     * practice; the cap, evaluate_jacobi_sweeps (options.def), only guards against
+     * an unforeseen stall. */
+    for (int sweep = 0; sweep < sp_fixed.evaluate_jacobi_sweeps; ++sweep)
     {
         double off = 0.0;
         for (int32_t p = 0; p < n; ++p)

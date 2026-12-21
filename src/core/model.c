@@ -24,14 +24,6 @@ static SpStatus copy_sparse(SpCsr *out, const SpruceSparse *in, int32_t cols,
     return sp_csr_copy(out, in->rows, cols, in->row_start, in->col, in->val, pool);
 }
 
-static double *copy_doubles(const double *src, int64_t count, SpPool *pool)
-{
-    double *dst = malloc((size_t) (count > 0 ? count : 1) * sizeof(double));
-    if (dst && count > 0)
-        sp_pool_copy(pool, dst, src, (size_t) count * sizeof(double));
-    return dst;
-}
-
 /* Whether every value is finite, and the largest magnitude, from the same pass. */
 static bool finite_scale(const double *x, int64_t count, double *largest)
 {
@@ -171,8 +163,8 @@ static SpStatus copy_cone(SpCone *dst, const SpruceCone *src, bool direct)
 }
 
 /* Direct cones: valid shapes, columns in range and disjoint, and free columns except
- * in nonnegative cones. Orthants become zero lower bounds (design §5): the members
- * of a nonnegative cone keep their bounds, raised to zero, and those of the other
+ * in nonnegative cones. Orthants become zero lower bounds: the members of a
+ * nonnegative cone keep their bounds, raised to zero, and those of the other
  * orthants, free, take the lower bound zero. */
 static SpStatus copy_direct_cones(SpModel *model, const SpruceProblem *p)
 {
@@ -252,7 +244,7 @@ static SpStatus copy_objective(SpModel *model, const SpruceProblem *p, SpPool *p
     if (!finite_scale_on(p->c, model->n, &model->cost_scale, pool) ||
         !isfinite(p->c0))
         return SP_INVALID;
-    model->c = copy_doubles(p->c, model->n, pool);
+    model->c = sp_pool_copy_doubles(pool, p->c, model->n);
     model->c0 = p->c0;
     if (!model->c) return SP_NO_MEMORY;
     if (p->Q.rows != 0 && p->Q.rows != model->n) return SP_INVALID;
@@ -266,7 +258,7 @@ static SpStatus copy_objective(SpModel *model, const SpruceProblem *p, SpPool *p
         if (!p->D) return SP_INVALID;
         for (int32_t r = 0; r < model->R.rows; ++r)
             if (!isfinite(p->D[r])) return SP_INVALID;
-        model->D = copy_doubles(p->D, model->R.rows, pool);
+        model->D = sp_pool_copy_doubles(pool, p->D, model->R.rows);
         if (!model->D) return SP_NO_MEMORY;
     }
     return SP_OK;
@@ -296,10 +288,10 @@ SpStatus sp_model_copy_on(SpModel *model, const SpruceProblem *p, SpPool *pool)
     if (status == SP_OK)
     {
         model->A.rows = m;
-        model->row_lo = copy_doubles(p->row_lower, m, pool);
-        model->row_hi = copy_doubles(p->row_upper, m, pool);
-        model->col_lo = copy_doubles(p->col_lower, p->n, pool);
-        model->col_hi = copy_doubles(p->col_upper, p->n, pool);
+        model->row_lo = sp_pool_copy_doubles(pool, p->row_lower, m);
+        model->row_hi = sp_pool_copy_doubles(pool, p->row_upper, m);
+        model->col_lo = sp_pool_copy_doubles(pool, p->col_lower, p->n);
+        model->col_hi = sp_pool_copy_doubles(pool, p->col_upper, p->n);
         if (!model->row_lo || !model->row_hi || !model->col_lo || !model->col_hi)
             status = SP_NO_MEMORY;
     }

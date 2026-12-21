@@ -3,52 +3,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Block elimination (design §8): the primitive sp_eliminate_block and the rule
- * that proposes it. Primitive: its refusals (dependent members, a positive change,
- * the Hessian bounds in Q and in R, tiny entries, a member that is not admitted),
- * each leaving the workspace as it was; the exact count of the composition,
- * cancellations included; a block like DPKLO1's that no single step takes and the
- * block does. Rule: one block per component, independence, components of one left
- * alone, a growing union left out. Planted LPs and QPs, with Q or a factor term
- * whose D has both signs: a planted KKT point of the reduced problem, recovered
- * and audited on the original by spruce_evaluate, exact and perturbed. Through the
- * public interface: a block that only the block rule takes. */
+/* Block elimination: the primitive sp_eliminate_block and the rule that proposes it.
+ * Primitive: its refusals (dependent members, a positive change, the Hessian bounds
+ * in Q and in R, tiny entries, a member that is not admitted), each leaving the
+ * workspace as it was; the exact count of the composition, cancellations included; a
+ * block like DPKLO1's that no single step takes and the block does. Rule: one block
+ * per component, independence, components of one left alone, a growing union left
+ * out. Planted LPs and QPs, with Q or a factor term whose D has both signs: a
+ * planted KKT point of the reduced problem, recovered and audited on the original by
+ * spruce_evaluate, exact and perturbed. Through the public interface: a block that
+ * only the block rule takes. */
 
+#include "fixture.h"
 #include "options/options.h"
-#include "primitives/primitives.h"
-#include "recover/recover.h"
-#include "schedule/rule.h"
-#include "support.h"
-#include "test.h"
 
 #include <stdlib.h>
 
 /* No limit on fill. */
 #define ANY 1000
-
-typedef struct
-{
-    TestProblem t;
-    SpModel model;
-    SpTape tape;
-    SpWorkspace *ws;
-} Fixture;
-
-static int open_fixture(Fixture *f)
-{
-    const SpNumerics nm = sp_numerics_default();
-    memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
-    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
-    return 0;
-}
-
-static void close_fixture(Fixture *f)
-{
-    sp_ws_destroy(f->ws);
-    sp_tape_free(&f->tape);
-    sp_model_free(&f->model);
-}
 
 /* nnz(A) + nnz(upper triangle of Q). */
 static int64_t size_of(const SpWorkspace *ws)
@@ -181,6 +153,7 @@ static int hessian_bound(void)
     const int32_t cols[] = {0, 1, 2}, rows[] = {0, 1, 2};
     spread_problem(&f.t);
     CHECK(open_fixture(&f) == 0);
+    f.ws->nm.hessian_growth = 64.0;
     const Snapshot before = snapshot(&f);
     CHECK(block(&f, 3, cols, rows, ANY) == SP_REJECTED && unchanged(&f, before));
     CHECK(block(&f, 2, cols, rows, ANY) == SP_OK && sp_ws_check(f.ws));
@@ -282,6 +255,7 @@ static int factor_bound(void)
         Fixture f;
         factor_problem(&f.t, true, d);
         CHECK(open_fixture(&f) == 0);
+        f.ws->nm.hessian_growth = 64.0;
         const Snapshot before = snapshot(&f);
         CHECK(block(&f, 2, cols, rows, ANY) == SP_REJECTED && unchanged(&f, before));
         CHECK(sp_eliminate(f.ws, 0, 0, ANY) == SP_OK); /* one step at a time */
@@ -694,16 +668,12 @@ static void planted_problem(TestProblem *t, uint64_t *seed, enum Form form,
     test_factor(t, 3, R, D);
 }
 
-/* Residuals of a point on a problem, through spruce_evaluate. */
-static double audit(const SpruceProblem *p, const double *x, const double *y,
-                    const double *z)
+/* The largest primal-dual measure of a point (audit). */
+static double measure(const SpruceProblem *p, const double *x, const double *y,
+                      const double *z)
 {
-    SpruceResiduals r;
-    const SprucePointView view = {x, y, z, NULL};
-    if (spruce_evaluate(p, SPRUCE_PRIMAL_DUAL, &view, &r) != SPRUCE_OK)
-        return INFINITY;
-    return fmax(fmax(r.primal_residual, r.dual_residual),
-                fmax(r.dual_cone_residual, r.complementarity));
+    const SpruceResiduals r = audit(p, x, y, z);
+    return worst(&r);
 }
 
 /* Eliminates the three members of the planted problem as one block. */
@@ -794,7 +764,7 @@ static int planted_case(uint64_t seed, enum Form form, double noise, double *rat
     SpruceProblem view;
     SpruceCone cones[1];
     sp_model_view(&reduced, &view, cones);
-    const double before = audit(&view, x, y, zd);
+    const double before = measure(&view, x, y, zd);
     double xo[T_MAX] = {0}, yo[T_MAX] = {0}, zo[T_MAX] = {0};
     for (int32_t k = 0; k < reduced.n; ++k) xo[col_of[k]] = x[k];
     for (int32_t r = 0; r < reduced.m; ++r) yo[row_of[r]] = y[r];
@@ -803,7 +773,7 @@ static int planted_case(uint64_t seed, enum Form form, double noise, double *rat
                             reduced.R.rows > 0 ? w : NULL};
     CHECK(sp_replay(&f.tape, &state, false) == SP_OK);
     sp_derive_z(&f.model, SPRUCE_PRIMAL_DUAL, xo, yo, NULL, zo);
-    const double after = audit(&f.t.p, xo, yo, zo);
+    const double after = measure(&f.t.p, xo, yo, zo);
     *ratio = noise > 0.0 ? after / fmax(before, 1e-300) : 0.0;
     if (getenv("SP_TEST_VERBOSE"))
         printf("  seed %llu form %d noise %g: before %.3g after %.3g\n",
@@ -864,7 +834,7 @@ static int through_api(void)
         const SprucePointView view = {xr, NULL, zr, NULL};
         SprucePoint out = {x, y, z, NULL};
         CHECK(spruce_recover(p, &request, &view, &out) == SPRUCE_OK);
-        CHECK(audit(&t.p, x, y, z) < 1e-12);
+        CHECK(measure(&t.p, x, y, z) < 1e-12);
         CHECK(test_kkt(&t.p, x, y, z) < 1e-12);
         for (int32_t k = 0; k < 8; ++k) CHECK(fabs(x[k] - dpk_x[k]) < 1e-12);
         for (int32_t r4 = 0; r4 < 4; ++r4) CHECK(fabs(y[r4] - dpk_y[r4]) < 1e-12);

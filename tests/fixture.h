@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* What the parallel tests share: a workspace built from a small problem, a rule
- * run once and committed as the schedule commits, and the recovery of a reduced
- * point onto the original problem. */
+/* What the tests of primitives and rules on a workspace share: a workspace built
+ * from a small problem, a rule run once and committed as the schedule commits, and
+ * the recovery of a point of the reduced problem onto the original problem. */
 
-#ifndef SP_TEST_PARALLEL_FIXTURE_H
-#define SP_TEST_PARALLEL_FIXTURE_H
+#ifndef SP_TEST_FIXTURE_H
+#define SP_TEST_FIXTURE_H
 
 #include "primitives/primitives.h"
 #include "recover/recover.h"
@@ -18,7 +18,8 @@
 
 #include <stdlib.h>
 
-extern const SpRule sp_rule_parallel_rows, sp_rule_parallel_columns;
+/* Rows of the workspace, generated ones included. */
+#define FIXTURE_ROWS 64
 
 typedef struct
 {
@@ -26,7 +27,12 @@ typedef struct
     SpModel model;
     SpTape tape;
     SpWorkspace *ws;
-    double x[T_MAX], y[T_MAX], z[T_MAX];
+    /* the point being recovered, in the workspace's numbering */
+    double x[T_MAX], y[FIXTURE_ROWS], z[T_MAX];
+    double
+        w[T_MAX]; /* the factor point D(Rx + h) of the reduced x, when R has rows */
+    bool factor;
+    double reduced_kkt; /* of the placed primal-dual point, on the reduced problem */
 } Fixture;
 
 static inline int open_fixture(Fixture *f)
@@ -99,14 +105,21 @@ static inline Outcome run_rule(Fixture *f, const SpRule *rule)
 
 /* ---- Recovering --------------------------------------------------------- */
 
-/* Places a point of the current workspace, in reduced numbering, into the
- * workspace's numbering; any of the vectors may be NULL. */
-static inline bool scatter(Fixture *f, const double *x, const double *y,
-                           const double *z)
+/* Places a point of the reduced problem, in reduced numbering, at its workspace
+ * indices; any of the vectors may be NULL. A primal-dual point's KKT violation on
+ * the reduced problem goes to reduced_kkt, and the factor point of x to w. */
+static inline bool place(Fixture *f, const double *x, const double *y,
+                         const double *z)
 {
     SpModel reduced;
     int32_t *col_of, *row_of;
     if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return false;
+    SpruceProblem view;
+    SpruceCone cones[1];
+    sp_model_view(&reduced, &view, cones);
+    f->reduced_kkt = x && y && z ? test_kkt(&view, x, y, z) : 0.0;
+    f->factor = x && reduced.R.rows > 0;
+    if (f->factor) sp_factor_point(&reduced.R, f->model.D, f->ws->h_R, x, f->w);
     memset(f->x, 0, sizeof(f->x));
     memset(f->y, 0, sizeof(f->y));
     memset(f->z, 0, sizeof(f->z));
@@ -122,22 +135,54 @@ static inline bool scatter(Fixture *f, const double *x, const double *y,
     return true;
 }
 
-static inline SpStatus replay(Fixture *f, SpruceRecovery kind)
+/* Replays the tape on the placed point and derives z on the original problem. */
+static inline SpStatus replay_placed(Fixture *f, SpruceRecovery kind)
 {
-    SpRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
+    SpRecoverState state = {.kind = kind,
+                            .tolerance = 1e-9,
+                            .x = f->x,
+                            .y = f->y,
+                            .z = f->z,
+                            .w = kind == SPRUCE_PRIMAL_DUAL && f->factor ? f->w
+                                                                         : NULL};
     const SpStatus status = sp_replay(&f->tape, &state, false);
     if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
         sp_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
     return status;
 }
 
+static inline SpStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
+                              const double *y, const double *z)
+{
+    return place(f, x, y, z) ? replay_placed(f, kind) : SP_NO_MEMORY;
+}
+
+/* The measures of a primal-dual point by spruce_evaluate, which shares no code with
+ * recovery; infinite when the point cannot be measured. */
+static inline SpruceResiduals audit(const SpruceProblem *p, const double *x,
+                                    const double *y, const double *z)
+{
+    SpruceResiduals r;
+    const SprucePointView view = {x, y, z, NULL};
+    if (spruce_evaluate(p, SPRUCE_PRIMAL_DUAL, &view, &r) != SPRUCE_OK)
+        r.primal_residual = r.dual_residual = r.dual_cone_residual =
+            r.complementarity = INFINITY;
+    return r;
+}
+
+static inline double worst(const SpruceResiduals *r)
+{
+    return fmax(fmax(r->primal_residual, r->dual_residual),
+                fmax(r->dual_cone_residual, r->complementarity));
+}
+
 /* Recovers a primal-dual point and returns its KKT violation on the original. */
 static inline double recover(Fixture *f, const double *x, const double *y,
                              const double *z)
 {
-    if (!scatter(f, x, y, z) || replay(f, SPRUCE_PRIMAL_DUAL) != SP_OK)
-        return INFINITY;
-    return test_kkt(&f->t.p, f->x, f->y, f->z);
+    return replay(f, SPRUCE_PRIMAL_DUAL, x, y, z) == SP_OK
+               ? test_kkt(&f->t.p, f->x, f->y, f->z)
+               : INFINITY;
 }
 
 #endif

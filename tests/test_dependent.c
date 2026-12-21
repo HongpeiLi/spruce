@@ -10,7 +10,7 @@
  * carries the proofs. */
 
 #include "certificates.h"
-#include "parallel_fixture.h"
+#include "fixture.h"
 
 extern const SpRule sp_rule_dependent_rows;
 
@@ -114,9 +114,9 @@ static int sum_of_rows(void)
     /* Reduced: x = (0, 2, 1), y = (0, -1), z0 = -1 at the lower bound of x0. The
      * inverse sets the multiplier of row 2 to zero, whatever it held. */
     const double x[] = {0, 2, 1}, y[] = {0, -1}, z[] = {-1, 0, 0};
-    CHECK(scatter(&f, x, y, z));
+    CHECK(place(&f, x, y, z));
     f.y[2] = 7.0;
-    CHECK(replay(&f, SPRUCE_PRIMAL_DUAL) == SP_OK && f.y[2] == 0.0);
+    CHECK(replay_placed(&f, SPRUCE_PRIMAL_DUAL) == SP_OK && f.y[2] == 0.0);
     CHECK(test_kkt(&f.t.p, f.x, f.y, f.z) < 1e-12);
     close_fixture(&f);
     return 0;
@@ -201,7 +201,7 @@ static int removal_policy(void)
     SpPlans plans = {0};
     propose(&f, &plans);
     CHECK(!plans.failed && plans.n_plans == 1);
-    CHECK(drops(&plans, 0, 3, 2, (int32_t[]){2, 1}, (double[]){1, -1}));
+    CHECK(drops(&plans, 0, 3, 2, (int32_t[]) {2, 1}, (double[]) {1, -1}));
     CHECK(commit(&f, &plans, SP_OK) == 0);
     sp_plans_free(&plans);
     CHECK(f.ws->live_rows == 4 && !sp_ws_row_live(f.ws, 3));
@@ -235,7 +235,7 @@ static int peeling_cascade(void)
         CHECK(!plans.failed && plans.n_plans == (m == 6));
         if (m == 6)
         {
-            CHECK(drops(&plans, 0, 5, 2, (int32_t[]){3, 1}, (double[]){1, 1}));
+            CHECK(drops(&plans, 0, 5, 2, (int32_t[]) {3, 1}, (double[]) {1, 1}));
             CHECK(commit(&f, &plans, SP_OK) == 0);
         }
         sp_plans_free(&plans);
@@ -404,7 +404,7 @@ static int farkas_round_trip(void)
     CHECK(out.status == SP_OK && out.steps == 1 && !sp_ws_row_live(f.ws, 1));
     /* y0 = 1 at the side 1 and z = (-1, -1) at the bounds 2: 1 - 4 < 0. */
     const double y[] = {1}, z[] = {-1, -1};
-    CHECK(scatter(&f, NULL, y, z) && replay(&f, SPRUCE_FARKAS) == SP_OK);
+    CHECK(replay(&f, SPRUCE_FARKAS, NULL, y, z) == SP_OK);
     CHECK(f.y[0] == 1.0 && f.y[1] == 0.0);
     CHECK(test_farkas_residual(&f.t.p, f.y, f.z) == 0.0);
     CHECK(test_support(&f.t.p, f.y, f.z) == -3.0);
@@ -425,7 +425,7 @@ static int ray_round_trip(void)
     const Outcome out = run_rule(&f, &sp_rule_dependent_rows);
     CHECK(out.status == SP_OK && out.steps == 1);
     const double d[] = {1, 1};
-    CHECK(scatter(&f, d, NULL, NULL) && replay(&f, SPRUCE_RAY) == SP_OK);
+    CHECK(replay(&f, SPRUCE_RAY, d, NULL, NULL) == SP_OK);
     double slope = 0.0;
     CHECK(test_ray(&f.t.p, f.x, &slope) == 0.0 && slope == -2.0);
     close_fixture(&f);
@@ -795,14 +795,14 @@ static int distant_columns(void)
     for (int32_t j = 0; j < N; ++j) lo[j] = 0.0, hi[j] = 10.0;
     SpruceProblem p = {0};
     p.n = N;
-    p.A = (SpruceSparse){6, N, 12, start, col, val};
+    p.A = (SpruceSparse) {6, N, 12, start, col, val};
     p.row_lower = p.row_upper = side;
     p.col_lower = lo, p.col_upper = hi, p.c = c;
     SpPlans plans = {0};
     CHECK(plans_of(&p, 0, &plans) == 0);
     CHECK(plans.n_plans == 2);
-    CHECK(drops(&plans, 0, 2, 1, (int32_t[]){0}, (double[]){2.0}));
-    CHECK(drops(&plans, 1, 4, 2, (int32_t[]){3, 1}, (double[]){1.0, 2.0}));
+    CHECK(drops(&plans, 0, 2, 1, (int32_t[]) {0}, (double[]) {2.0}));
+    CHECK(drops(&plans, 1, 4, 2, (int32_t[]) {3, 1}, (double[]) {1.0, 2.0}));
     sp_plans_free(&plans);
     free(lo), free(hi), free(c);
     return 0;
@@ -834,7 +834,7 @@ static bool system_open(System *s, int32_t rows, int32_t cols, int64_t entries)
         return false;
     for (int32_t j = 0; j < cols; ++j) s->hi[j] = 10.0;
     s->p.n = cols;
-    s->p.A = (SpruceSparse){0, cols, 0, s->start, s->col, s->val};
+    s->p.A = (SpruceSparse) {0, cols, 0, s->start, s->col, s->val};
     s->p.row_lower = s->p.row_upper = s->side;
     s->p.col_lower = s->lo, s->p.col_upper = s->hi, s->p.c = s->c;
     return true;
@@ -956,8 +956,8 @@ static int many_components(void)
     CHECK(plans_of(&s.p, 0, &plans) == 0);
     CHECK(plans.n_plans == C);
     for (int32_t c = 0; c < C; ++c)
-        CHECK(drops(&plans, c, 2 * C + c, 2, (int32_t[]){C + c, c},
-                    (double[]){1.0, 1.0}));
+        CHECK(drops(&plans, c, 2 * C + c, 2, (int32_t[]) {C + c, c},
+                    (double[]) {1.0, 1.0}));
     CHECK(any_entry_order(&s.p, &plans) == 0);
     sp_plans_free(&plans);
     system_close(&s);
@@ -1063,20 +1063,20 @@ static int dense_blocks(const int32_t *k, int32_t blocks, bool copies,
 static int budget(void)
 {
     SpPlans plans = {0};
-    CHECK(dense_blocks((int32_t[]){120}, 1, false, &plans) == 0);
+    CHECK(dense_blocks((int32_t[]) {120}, 1, false, &plans) == 0);
     CHECK(plans.n_plans == 1 && plans.steps[0].a == 120);
     sp_plans_clear(&plans);
-    CHECK(dense_blocks((int32_t[]){240}, 1, false, &plans) == 0);
+    CHECK(dense_blocks((int32_t[]) {240}, 1, false, &plans) == 0);
     CHECK(plans.n_plans == 0);
     sp_plans_clear(&plans);
-    CHECK(dense_blocks((int32_t[]){200}, 1, true, &plans) == 0);
+    CHECK(dense_blocks((int32_t[]) {200}, 1, true, &plans) == 0);
     CHECK(plans.n_plans == 200);
     sp_plans_clear(&plans);
-    CHECK(dense_blocks((int32_t[]){400}, 1, true, &plans) == 0);
+    CHECK(dense_blocks((int32_t[]) {400}, 1, true, &plans) == 0);
     CHECK(plans.n_plans > 200 && plans.n_plans < 400);
     for (int64_t q = 0; q < plans.n_plans; ++q) CHECK(plans.steps[q].a == 2 * q + 1);
     sp_plans_clear(&plans);
-    CHECK(dense_blocks((int32_t[]){240, 20}, 2, false, &plans) == 0);
+    CHECK(dense_blocks((int32_t[]) {240, 20}, 2, false, &plans) == 0);
     CHECK(plans.n_plans == 1 && plans.steps[0].a == 261);
     sp_plans_free(&plans);
     return 0;

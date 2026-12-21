@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The maintenance functions of the workspace: the only code that changes its state
- * (design §6.5). Each one changes one line, a row or a column, in one pass over it:
- * an entry it removes leaves the crossing line through its twin in constant time,
- * an entry it adds joins the end of both lines, and each activity it affects is
- * updated once. Each leaves A and A' consistent, activities and locks current, and
- * every change reported to the subscribers. */
+/* The maintenance functions of the workspace: the only code that changes its state.
+ * Each one changes one line, a row or a column, in one pass over it: an entry it
+ * removes leaves the crossing line through its twin in constant time, an entry it
+ * adds joins the end of both lines, and each activity it affects is updated once.
+ * Each leaves A and A' consistent, activities and locks current, and every change
+ * reported to the subscribers. */
 
 #include "maintain.h"
 
@@ -52,16 +52,24 @@ void sp_ws_refresh_affine_activity(SpWorkspace *ws, int32_t r)
     ws->g_act[r] = sp_affine_activity_exact(ws, r);
 }
 
+/* The incremental updates after which an activity is recomputed exactly: as many
+ * as its line has entries, and at least nm.activity_refresh. An update is the
+ * change of one entry's contribution. */
+static int64_t refresh_after(const SpWorkspace *ws, int64_t length)
+{
+    return length > ws->nm.activity_refresh ? length : ws->nm.activity_refresh;
+}
+
 /* Called once per row after incremental updates of `updates` entries: bounds the
- * drift and reports the change. A row is recomputed after as many updates as it
- * has entries (at least SP_ACTIVITY_REFRESH), so the recomputation costs a
- * constant per update even on a dense row that every column touches, and the
- * drift stays within a small multiple of the rounding of one recomputation. */
+ * drift and reports the change. A row is recomputed after refresh_after updates,
+ * so the recomputation costs a constant per update even on a dense row that every
+ * column touches, and the drift stays within a small multiple of the rounding of
+ * one recomputation. */
 static void activity_changed(SpWorkspace *ws, int32_t i, int64_t updates)
 {
     const int64_t length = sp_matrix_len(&ws->A, i);
     const int64_t total = ws->act[i].updates + updates;
-    if (total >= (length > SP_ACTIVITY_REFRESH ? length : SP_ACTIVITY_REFRESH))
+    if (total >= refresh_after(ws, length))
         sp_ws_refresh_activity(ws, i);
     else
         ws->act[i].updates = (int32_t) total;
@@ -72,7 +80,7 @@ void sp_affine_activity_changed(SpWorkspace *ws, int32_t r, int64_t updates)
 {
     const int64_t length = sp_matrix_len(&ws->G, r);
     const int64_t total = ws->g_act[r].updates + updates;
-    if (total >= (length > SP_ACTIVITY_REFRESH ? length : SP_ACTIVITY_REFRESH))
+    if (total >= refresh_after(ws, length))
         sp_ws_refresh_affine_activity(ws, r);
     else
         ws->g_act[r].updates = (int32_t) total;
@@ -228,7 +236,7 @@ void sp_ws_set_coef(SpWorkspace *ws, int32_t i, int32_t j, double value)
         sp_changes_emit(&ws->changes, SP_ROW_SIZE, i);
 }
 
-/* ---- Combinations of rows ------------------------------------------------ */
+/* ---- Combinations of rows ----------------------------------------------- */
 
 /* Opens ws->rows_plan for combinations with row `source`, `eliminate` leaving the
  * targets (-1: none). */
@@ -339,7 +347,7 @@ void sp_ws_combine_rows(SpWorkspace *ws, int32_t target, double scale,
 /* ---- Removal ------------------------------------------------------------ */
 
 /* Q loses the row and the column of column j. Each partner's quadratic terms change
- * (a change of locks, design §6.3); one left without them becomes linear. */
+ * (a change of locks); one left without them becomes linear. */
 static void remove_from_q(SpWorkspace *ws, int32_t j)
 {
     if (ws->Q.rows == 0) return;
@@ -427,7 +435,7 @@ void sp_ws_remove_row(SpWorkspace *ws, int32_t i)
     sp_matrix_clear_row(&ws->A, i);
     ws->row_tag[i] |= SP_ROW_INACTIVE;
     memset(&ws->act[i], 0, sizeof(SpActivity));
-    if (ws->cone_entries) ws->cone_entries[i] = (SpConeEntries){0, 0};
+    if (ws->cone_entries) ws->cone_entries[i] = (SpConeEntries) {0, 0};
     --ws->live_rows;
     sp_changes_emit(&ws->changes, SP_ROW_REMOVED, i);
 }

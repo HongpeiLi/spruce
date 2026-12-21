@@ -41,7 +41,7 @@ static SpStatus lay_out(SpMatrix *A, int32_t rows, int32_t cols,
  * columns), laid out from the row of each of its `count` entries (`row`): the rows
  * with entries in row order, each with its room, found from a bit per row rather
  * than a pass over the rows; the others hold no room and keep the zero spans
- * calloc gives them, pages nothing touches (design §6.1). */
+ * calloc gives them, pages nothing touches. */
 static SpStatus lay_out_entries(SpMatrix *A, int32_t rows, int32_t cols,
                                 const int32_t *row, int64_t count)
 {
@@ -868,7 +868,7 @@ SpStatus sp_combination_plan(SpCombinationPlan *plan, const SpMatrix *M,
     const int64_t zero_at = pass ? scan_target(plan, M, target, written) : -2;
     const double *vals = M->val + M->span[target].start;
     SpPlannedRow *row = &plan->rows[plan->n_rows++];
-    *row = (SpPlannedRow){target, plan->n_edits, 0, length};
+    *row = (SpPlannedRow) {target, plan->n_edits, 0, length};
     SpEdit *edit = plan->edits + plan->n_edits;
     int64_t count = 0, now = length; /* the target's length as the edits are made */
     bool zeroed = false;
@@ -895,7 +895,7 @@ SpStatus sp_combination_plan(SpCombinationPlan *plan, const SpMatrix *M,
             written->largest = sp_max(written->largest, fabs(value));
         }
         if (value == old) continue;
-        edit[count++] = (SpEdit){col, (int32_t) at, old, value};
+        edit[count++] = (SpEdit) {col, (int32_t) at, old, value};
         if (old != 0.0 && value != 0.0) continue;
         if (value == 0.0)
         {
@@ -917,7 +917,7 @@ SpStatus sp_combination_plan(SpCombinationPlan *plan, const SpMatrix *M,
         const int64_t at = pass ? zero_at : find_in(M, T, target, source->zero);
         if (at >= 0)
         {
-            edit[count++] = (SpEdit){source->zero, (int32_t) at, vals[at], 0.0};
+            edit[count++] = (SpEdit) {source->zero, (int32_t) at, vals[at], 0.0};
             --now;
         }
     }
@@ -1042,9 +1042,9 @@ static SpStatus sweep_rows(const SpMatrix *A, const SpMatrix *T,
 
 /* The row starts of keyed output, once the rows are copied: output row key[t] ends
  * at ends[t], and the rows between are empty. Written apart from the copy, as one
- * stream of stores: interleaved with it, as when every coordinate of a large cone
- * has its row, each copied row's reads waited behind the stores (maxG60 in LMI
- * form: 24.5M row starts for 7,000 rows, 3.8 ms against 1.8 ms apart). */
+ * stream of stores: interleaved with it, when the empty rows far outnumber the
+ * copied ones (the coordinates of a large affine cone, few with a row of G), each
+ * copied row's reads would wait behind the stores. */
 static void spread_starts(const int32_t *key, const int64_t *ends, int32_t count,
                           int32_t rows, int64_t *row_start)
 {

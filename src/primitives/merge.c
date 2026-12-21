@@ -20,21 +20,7 @@
  *     (keep, s) (drop, 0) (usable, l_k) (usable, u_k) (usable, l_d) (usable, u_d)
  *
  * where `usable` is 1 for a bound that is finite and not huge, which the inverse
- * may take as a split point.
- *
- * Inverse. The value v of the merged column is split into x_keep in [l_k, u_k] and
- * x_drop in [l_d, u_d] with x_keep + s x_drop = v; write w = s x_drop, which ranges
- * over the box [l_w, u_w] = s [l_d, u_d]. Stationarity of the two columns,
- * c_keep + a'y + z_keep = 0 and s (c_keep + a'y) + z_drop = 0, leaves z_keep = z and
- * z_drop = s z for the multiplier z of the merged column. Complementarity then picks
- * the corner: z > 0 puts v at u_k + u_w, which forces x_keep = u_k and w = u_w, so
- * that x_drop sits at the bound z_drop = s z points to; z < 0 likewise at the lower
- * ends. Without a multiplier the split prefers values at bounds (a vertex of the
- * reduced problem stays a vertex): the corner when v is at a merged bound,
- * otherwise a usable bound of x_keep, then of x_drop, else x_drop = 0. A Farkas
- * certificate maps like the dual without costs. A ray d goes to x_keep when its box
- * is unbounded in the direction of d, otherwise to x_drop as d / s; the rows and the
- * cost see a d either way. */
+ * may take as a split point. */
 
 #include "primitives.h"
 
@@ -116,6 +102,18 @@ SpStatus sp_merge(SpWorkspace *ws, int32_t keep, int32_t drop, double scale)
 
 /* ---- Inverse ------------------------------------------------------------ */
 
+/* The value v of the merged column is split into x_keep in [l_k, u_k] and x_drop in
+ * [l_d, u_d] with x_keep + s x_drop = v; write w = s x_drop, which ranges over the
+ * box [l_w, u_w] = s [l_d, u_d]. Stationarity of the two columns, c_keep + a'y +
+ * z_keep = 0 and s (c_keep + a'y) + z_drop = 0, leaves z_keep = z and z_drop = s z
+ * for the multiplier z of the merged column. Complementarity then picks the corner:
+ * z > 0 puts v at u_k + u_w, which forces x_keep = u_k and w = u_w; z < 0 likewise
+ * at the lower ends. Without a multiplier the split prefers values at bounds (a
+ * vertex of the reduced problem stays a vertex): the corner when v is at a merged
+ * bound, otherwise a usable bound of x_keep, then of x_drop, else x_drop = 0. A
+ * Farkas certificate maps like the dual without costs. A ray d goes to x_keep when
+ * its box is unbounded in the direction of d, otherwise to x_drop as d / s. */
+
 typedef struct
 {
     double lo, hi;
@@ -155,7 +153,7 @@ static bool near(double v, double bound, double tolerance)
     return fabs(v - bound) <= tolerance * (1.0 + fabs(bound));
 }
 
-/* Where x_keep should go when no multiplier decides (see the top of the file). */
+/* Where x_keep should go when no multiplier decides (see above). */
 static double preference(const MergeRecord *m, const Box *w, double v,
                          double tolerance)
 {

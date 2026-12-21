@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* restrict_cone round trips (design §7, §10): every face of §7's table for each cone
- * type, direct (EXPOSED, from a forcing row) and affine (STRUCTURAL, from zero rows
- * of G), in PRIMAL, PRIMAL_DUAL, FARKAS and RAY; the repair, which the tests force
- * by moving the multiplier of the proof to zero in the reduced point, succeeding,
+/* restrict_cone round trips: every coordinate face of each cone type (SpFaceKind),
+ * direct (EXPOSED, from a forcing row) and affine (STRUCTURAL, from zero rows of G),
+ * in PRIMAL, PRIMAL_DUAL, FARKAS and RAY; the repair, which the tests force by
+ * moving the multiplier of the proof to zero in the reduced point, succeeding,
  * failing, and skipped for face normals; several rows that expose faces of one cone
  * together, their intersection (a collapse from faces that are proper one by one);
  * SECTION and EMPTY for their cone types, direct and affine; and the preconditions
@@ -323,8 +323,8 @@ static int32_t kept_coordinates(const FaceCase *c)
     int32_t index[16], ints[64];
     double doubles[64];
     const SpSlice sigma = {c->dim, NULL, c->sigma};
-    const SpFace face =
-        sp_geometry_face(&shape, sigma, 1.0, index, (SpGeometryWork){ints, doubles});
+    const SpFace face = sp_geometry_face(&shape, sigma, 1.0, index,
+                                         (SpGeometryWork) {ints, doubles});
     uint8_t role[16];
     for (int32_t s = 0; s < c->dim; ++s)
         role[s] = (uint8_t) sp_geometry_role(&shape, &face, index, s);
@@ -367,7 +367,7 @@ static int face_affine(const FaceCase *c, SpruceRecovery kind)
     int32_t rows[C_MAX];
     const int32_t zero = face_affine_model(&f.t, c, kind, &planted, rows);
     CHECK(fixture_open(&f) == 0);
-    /* the zero coordinates, named by their slots, have no row of G (design §6.1) */
+    /* the zero coordinates, named by their slots, have no row of G */
     CHECK(f.ws->G.rows == c->dim - zero);
     for (int32_t t = 0; t < zero; ++t)
         CHECK(sp_cone_row_at(&f.ws->cones, 0, rows[t], NULL) < 0);
@@ -438,7 +438,7 @@ static int repair_fails(void)
     CHECK(replay_point(&f, &r, SPRUCE_PRIMAL_DUAL, &in, true) == SP_OK && !f.failed);
     CHECK(f.out.x[1] == 1.0 && f.out.x[2] == 0.0 && f.out.y[0] == 0.0);
     CHECK(f.original.primal_residual <= C_TOL && f.original.dual_residual <= C_TOL);
-    CHECK(f.original.dual_cone_residual > 1e-3); /* the face's normal, by design */
+    CHECK(f.original.dual_cone_residual > 1e-3); /* a normal to the face */
     CHECK(replay_point(&f, &r, SPRUCE_PRIMAL, &in, false) == SP_OK && !f.failed);
     reduced_close(&r);
     fixture_close(&f);

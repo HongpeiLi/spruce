@@ -3,69 +3,42 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Activity propagation (PSLP's primal propagation).
- *
- * A finite side of a row bounds each column by what the other columns leave: with
- * the minimum activity of row i over every column but x_k finite, a_ik x_k is at
- * most row_hi minus that minimum. Only a side whose activity has at most one
- * infinite contribution can say anything finite: with none, every column of the row
- * gets a bound; with one, only the column that contributes it.
+/* Activity propagation. A finite side of a row bounds each column by what the other
+ * columns leave: with the minimum activity of row i over every column but x_k
+ * finite, a_ik x_k is at most row_hi minus that minimum. Only a side whose activity
+ * has at most one infinite contribution says anything: with none, every column of
+ * the row gets a bound; with one, only the column that contributes it.
  *
  * The rule works in waves over the bounds as the plans proposed so far will leave
- * them. A wave derives bounds from its rows, keeps the tightest proposal per column
- * and side (the lowest row on ties, so the result does not depend on the order of
- * the rows), and proposes those; the rows whose activity they change form the next
- * wave. A proposal of one wave depends only on earlier waves, so the committer,
- * which applies the plans in order, verifies each against a workspace that already
- * holds what it was derived from. A row joins at most SP_VISITS waves per call,
- * which bounds the work by a multiple of the entries of the rows reached; cycles
- * that converge slowly continue at the next call, and the minimum gain of
- * sp_improves_lower and sp_improves_upper ends them.
+ * them. A wave proposes the tightest bound per column and side (the lowest row on
+ * ties, so that the order of the rows does not matter), and the rows whose activity
+ * they change form the next wave: a proposal depends only on earlier waves, which
+ * the committer has applied when it verifies it. A row joins at most
+ * propagation_visits waves per call; slowly converging cycles continue at the next
+ * call until the minimum gain of sp_improves_lower and sp_improves_upper ends them.
+ * Bounds are exact up to rounding, never up to tolerance (consider). With
+ * expose_new_bounds = 0, a bound that is infinite, or too large to enter activities,
+ * stays so unless the new value fixes the column.
  *
- * With expose_new_bounds = 0 (interior point), a bound that is infinite, or too
- * large to enter activities, stays so unless the new value fixes the column.
- *
- * A bound is exact up to rounding, never up to tolerance (design §11): a column is
- * closed at its other bound only when the derived value coincides with it within
- * the residue of the sum it came from (|side| and the |a_l b_l| of the others,
- * divided by |a_k|), or crosses it within x_k's tolerance, where the row is relaxed
- * by what it misses. Bounds that agree only within tolerance stay apart: closing
- * them would cut the problem, and a row of small coefficients turns the cut into a
- * large move of its other columns. A value whose residue exceeds x_k's tolerance,
- * the cancellation of large terms, is not used.
- *
- * Cones (design §6.8, §8). A row with cone entries is read on its extent: its
- * cone entries contribute zero on a side where each of its slices is supported,
- * and the activity of its box columns, over the bounds the plans will leave, does
- * the rest; coordinates of direct cones are never bounded. The slices of a row are
- * asked for only when they can decide: for a finite side whose box part has at
- * most one infinite contribution, with a box column a proposal could bound, or
- * whose box part alone misses the other side. A row r of G whose coordinate has
- * e_r in K_k* (sp_support_unit) is the row g_r'x >= -h_r and propagates as one,
- * its bounds proved by (k, e_r) (sp_affine_proof); its candidates are the rows of
- * G whose activity or coefficients changed, and on the first run those of every
- * affine cone, read through the cone: its PSD diagonals, or each of its rows,
- * taken in increasing index. A change of a cone's membership leaves its rows as
- * they are, e_r in K_k* included, and makes none a candidate. The waves hold rows
- * of G as -1 - r, and on ties a row of A comes before a row of G.
- *
- * On a pool (design §12.7), without direct cones, whose supports a row fills its
- * cache with: the promising candidates are found in parts (queue_on), and a wave
- * of many rows runs in parts (wave_part), each over a range of the wave, reading
- * the overlay of bounds, which no row of a wave changes, and listing the bounds its
- * rows derive; keep_wave keeps them in the order of the parts, by the same rule of
- * the tightest and the lowest row, so that the waves and their plans are the same
- * for every number of threads. */
+ * A row with cone entries is read on its extent (support.h), its slices asked for
+ * only when they can decide; coordinates of direct cones are never bounded. A row r
+ * of G whose coordinate has e_r in K_k* (sp_support_unit) is the row g_r'x >= -h_r,
+ * its bounds proved by (k, e_r) (sp_affine_proof); the waves hold it as -1 - r,
+ * after the rows of A on ties. On a pool, without direct cones, the candidates are
+ * screened (queue_on) and large waves processed (wave_part) in parts, and keep_wave
+ * keeps their bounds in the order of the parts: the plans are those of one
+ * thread. */
 
 #include "schedule/rule.h"
 
 #include <stdlib.h>
 #include <string.h>
 
+/* Flag of a row: it is in the next wave. The bits below count the waves it joined,
+ * at most 127 (propagation_visits). */
 enum
 {
-    SP_VISITS = 3,   /* waves a row may join in one call */
-    SP_QUEUED = 0x80 /* flag: the row is in the next wave */
+    SP_QUEUED = 0x80
 };
 
 /* A column whose bounds a plan of this call changes, or which has a proposal in the
@@ -121,8 +94,9 @@ typedef struct
     Waves *waves;   /* the scratch of the waves on the pool */
     WavePart *part; /* in a part of a wave on the pool: where its bounds go */
     bool expose;
-    bool conic;  /* the workspace has direct cones */
-    bool affine; /* it has live rows of G */
+    int32_t visits; /* waves a row may join in one call (propagation_visits) */
+    bool conic;     /* the workspace has direct cones */
+    bool affine;    /* it has live rows of G */
     /* The rule's scratch (State), all zero between calls: */
     int32_t *slot;    /* [n]: 1 + index in cols, 0 for a column no plan touches */
     uint8_t *flags;   /* [m]: waves joined, and SP_QUEUED */
@@ -154,21 +128,21 @@ typedef struct
 static Line line_of(const SpWorkspace *ws, int32_t row)
 {
     if (row >= 0)
-        return (Line){sp_matrix_cols(&ws->A, row),
-                      sp_matrix_vals(&ws->A, row),
-                      sp_ws_row_len(ws, row),
-                      ws->row_lo[row],
-                      ws->row_hi[row],
-                      false,
-                      row};
+        return (Line) {sp_matrix_cols(&ws->A, row),
+                       sp_matrix_vals(&ws->A, row),
+                       sp_ws_row_len(ws, row),
+                       ws->row_lo[row],
+                       ws->row_hi[row],
+                       false,
+                       row};
     const int32_t r = -1 - row;
-    return (Line){sp_matrix_cols(&ws->G, r),
-                  sp_matrix_vals(&ws->G, r),
-                  sp_ws_affine_len(ws, r),
-                  sp_affine_side(ws, r),
-                  SP_INF,
-                  true,
-                  r};
+    return (Line) {sp_matrix_cols(&ws->G, r),
+                   sp_matrix_vals(&ws->G, r),
+                   sp_ws_affine_len(ws, r),
+                   sp_affine_side(ws, r),
+                   SP_INF,
+                   true,
+                   r};
 }
 
 /* The order of rows on ties: rows of A by index, then rows of G by index. */
@@ -225,14 +199,14 @@ static Column *column(Propagation *p, int32_t j)
 }
 
 /* Adds row `row` (of A, or -1 - r of G) to the next wave, unless it is there or has
- * joined SP_VISITS waves. A row of A needs two entries (one is a singleton row,
+ * joined p->visits waves. A row of A needs two entries (one is a singleton row,
  * which the trivial rules take); a row of G, its own rule, one. */
 static void queue(Propagation *p, int32_t row)
 {
     uint8_t *flags = row >= 0 ? &p->flags[row] : &p->g_flags[-1 - row];
     const int64_t len =
         row >= 0 ? sp_ws_row_len(p->ws, row) : sp_ws_affine_len(p->ws, -1 - row);
-    if ((*flags & SP_QUEUED) || (*flags & ~SP_QUEUED) >= SP_VISITS ||
+    if ((*flags & SP_QUEUED) || (*flags & ~SP_QUEUED) >= p->visits ||
         len < (row >= 0 ? 2 : 1))
         return;
     if (sp_int_push(p->queued, row) != SP_OK)
@@ -289,8 +263,8 @@ static Extremes extremes(Propagation *p, const Line *row)
 }
 
 /* Keeps the tightest proposal per column and side of the wave. In a part of a wave
- * on the pool, the part lists it instead, for keep_wave to keep in the same order.
- */
+ * on the pool, the part lists it instead, for keep_wave to keep in the same
+ * order. */
 static void propose(Propagation *p, int32_t j, SpSide side, double value,
                     int32_t row)
 {
@@ -301,7 +275,7 @@ static void propose(Propagation *p, int32_t j, SpSide side, double value,
                     sizeof(Proposal)) != SP_OK)
             p->failed = true;
         else
-            w->derived[w->n_derived++] = (Proposal){j, row, side, value};
+            w->derived[w->n_derived++] = (Proposal) {j, row, side, value};
         return;
     }
     Column *c = column(p, j);
@@ -331,7 +305,7 @@ static void propose(Propagation *p, int32_t j, SpSide side, double value,
 
 /* A bound of x_j, now in [lo, hi], that row `row` implies, `value`, computed as
  * used + (side - activity) / a from terms whose magnitudes sum to `terms`:
- * proposed if it is worth a plan. Restrictions are exact (design §11): the bound
+ * proposed if it is worth a plan. Restrictions are exact: the bound
  * closes x_j at its other bound only when the two coincide up to the residue of the
  * computation, of magnitude |used| + terms / |a| on x_j's scale, never because they
  * agree within tolerance; a row that knows x_j only to more than its tolerance (a
@@ -371,8 +345,8 @@ static void consider(Propagation *p, int32_t j, double lo, double hi, SpSide sid
 }
 
 /* Whether consider() could propose a bound of x_j, now in [lo, hi], on `side`: not
- * when the preset exposes no new bound and neither bound of x_j enters activities.
- */
+ * when the preset exposes no new bound and neither bound of x_j enters
+ * activities. */
 static bool could_bound(const Propagation *p, double lo, double hi, SpSide side)
 {
     const double current = side == SP_UPPER ? hi : lo;
@@ -436,8 +410,8 @@ static void derive(Propagation *p, int32_t id, const Line *row, const Extremes *
 
 /* Whether the extreme `upper` activity (the least when false) of a row, whose box
  * part is finite, is that box part: each slice supported that way. Asked when the
- * box part misses a side, of a row with a box column (design §6.8: the rows
- * propagation asks about are those with a box column to bound). */
+ * box part misses a side, of a row with a box column (the rows propagation asks
+ * about are those with a box column to bound). */
 static bool extent_is_box(const Propagation *p, const Line *row, const Extremes *e,
                           bool upper)
 {
@@ -664,7 +638,7 @@ static int64_t process_rows(Propagation *p, int64_t first, int64_t begin,
     return k;
 }
 
-/* ---- Waves on the pool (design §12.7) ------------------------------------ */
+/* ---- Waves on the pool --------------------------------------------------- */
 
 /* The parts of a wave and the workers' bounds, widened; false when memory runs
  * out, and the wave is then processed as one. */
@@ -766,8 +740,8 @@ static void keep_wave(Propagation *p, const SpRanges *ranges, int64_t first)
 }
 
 /* Runs the waves from the queued rows to the end. On a pool, a wave of rows enough
- * runs in parts (wave_part), whose bounds keep_wave keeps as the serial wave does.
- */
+ * runs in parts (wave_part), whose bounds keep_wave keeps as the serial wave
+ * does. */
 static void run_waves(Propagation *p)
 {
     int64_t next = 0; /* the first row of the next wave in `queued` */
@@ -1001,6 +975,7 @@ static void find(const SpContext *ctx)
     p.nm = &ws->nm;
     p.plans = ctx->plans;
     p.expose = ctx->options->expose_new_bounds != 0.0;
+    p.visits = (int32_t) ctx->options->propagation_visits;
     p.conic = ws->support != NULL;
     p.pool = p.conic ? NULL : ws->pool;
     p.waves = &s->waves;

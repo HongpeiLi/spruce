@@ -37,7 +37,7 @@
 
 #define SPRUCE_VERSION_MAJOR 0
 #define SPRUCE_VERSION_MINOR 1
-#define SPRUCE_VERSION_PATCH 0
+#define SPRUCE_VERSION_PATCH 1
 #define SPRUCE_VERSION                                                              \
     (10000 * SPRUCE_VERSION_MAJOR + 100 * SPRUCE_VERSION_MINOR +                    \
      SPRUCE_VERSION_PATCH)
@@ -47,8 +47,7 @@ extern "C"
 {
 #endif
 
-    /* SPRUCE_VERSION of the library; compare with the header's to catch a mismatch.
-     */
+    /* SPRUCE_VERSION of the library, to compare with the header's. */
     SPRUCE_API int spruce_version(void);
 
     typedef enum
@@ -58,13 +57,11 @@ extern "C"
         SPRUCE_UNBOUNDED_OR_INFEASIBLE, /* presolve found an improving ray */
         SPRUCE_INVALID,                 /* invalid argument or model */
         SPRUCE_NO_MEMORY,
-        SPRUCE_UNAVAILABLE, /* the reductions do not support the requested recovery
-                             */
-        SPRUCE_NUMERICAL    /* recovery could not meet the requested tolerance */
+        SPRUCE_UNAVAILABLE, /* recovery the reductions do not support */
+        SPRUCE_NUMERICAL    /* recovery could not meet its tolerance */
     } SpruceStatus;
 
-    /* ---- Problem data
-     * ------------------------------------------------------------------ */
+    /* ---- Problem data --------------------------------------------------- */
 
     /* Compressed sparse rows. Columns within a row may come in any order; duplicates
      * are invalid. A matrix with rows = 0 is absent: its other fields are then
@@ -79,26 +76,33 @@ extern "C"
         const double *val;
     } SpruceSparse;
 
+    /* The cones, with their coordinates in order:
+     *   NONNEGATIVE  x >= 0
+     *   SOC          (t, x): ||x|| <= t
+     *   RSOC         (u, v, x): ||x||^2 <= 2uv, u >= 0, v >= 0
+     *   PSD          svec(X) of a positive semidefinite X: its lower triangle row
+     *                by row (X_00, X_10, X_11, X_20, ...), off-diagonal entries
+     *                scaled by sqrt(2)
+     *   EXP          (x, y, z): y exp(x / y) <= z, y > 0, or x <= 0, y = 0, z >= 0
+     *   POW          (x, y, z): x^alpha y^(1 - alpha) >= |z|, x >= 0, y >= 0 */
     typedef enum
     {
-        SPRUCE_NONNEGATIVE = 0, /* x >= 0 */
-        SPRUCE_SOC,             /* (t, x):    ||x|| <= t */
-        SPRUCE_RSOC,            /* (u, v, x): ||x||^2 <= 2uv, u >= 0, v >= 0 */
-        SPRUCE_PSD, /* svec(X), X positive semidefinite (row-major lower triangle,
-                       off-diagonal entries scaled by sqrt(2)) */
-        SPRUCE_EXP, /* (x, y, z): y exp(x / y) <= z, y > 0, or x <= 0, y = 0, z >= 0
-                     */
-        SPRUCE_POW  /* (x, y, z): x^alpha y^(1 - alpha) >= |z|, x >= 0, y >= 0 */
+        SPRUCE_NONNEGATIVE = 0,
+        SPRUCE_SOC,
+        SPRUCE_RSOC,
+        SPRUCE_PSD,
+        SPRUCE_EXP,
+        SPRUCE_POW
     } SpruceConeType;
 
     typedef struct
     {
         SpruceConeType type;
-        int32_t dim;
+        int32_t dim;   /* number of coordinates */
         int32_t order; /* PSD: matrix order, with dim = order (order + 1) / 2 */
         double alpha;  /* POW: exponent in (0, 1) */
-        const int32_t
-            *index; /* direct cones: member columns in cone order; affine: NULL */
+        /* direct cones: the member columns in cone order; affine cones: NULL */
+        const int32_t *index;
     } SpruceCone;
 
     /* Bounds are given for every column; members of a direct cone other than the
@@ -125,8 +129,7 @@ extern "C"
         const SpruceCone *affine;
     } SpruceProblem;
 
-    /* ---- Options
-     * ------------------------------------------------------------------------ */
+    /* ---- Options -------------------------------------------------------- */
 
     typedef enum
     {
@@ -134,6 +137,13 @@ extern "C"
         SPRUCE_PRESET_FIRST_ORDER /* first-order solvers */
     } SprucePreset;
 
+    /* Options are named numbers set on top of a preset: switches take 0 or 1, and
+     * counts are rounded down. The README lists the main ones;
+     * src/options/options.def lists every option with its range and its value in
+     * each preset. spruce_options_create returns NULL for an unknown preset or
+     * without memory; spruce_options_set and spruce_options_get return
+     * SPRUCE_INVALID for an unknown key, and spruce_options_set for a value outside
+     * the option's range. */
     typedef struct SpruceOptions SpruceOptions;
 
     SPRUCE_API SpruceOptions *spruce_options_create(SprucePreset preset);
@@ -143,8 +153,7 @@ extern "C"
                                                const char *key, double *value);
     SPRUCE_API void spruce_options_free(SpruceOptions *options);
 
-    /* ---- Presolve
-     * ----------------------------------------------------------------------- */
+    /* ---- Presolve ------------------------------------------------------- */
 
     typedef struct SprucePresolver SprucePresolver;
 
@@ -152,12 +161,14 @@ extern "C"
      * NULL options select the interior-point preset.
      *
      * spruce_create and spruce_presolve run on threads of their own when the
-     * problem has nnz(A) + nnz(Q) + nnz(G), or columns and rows, of
-     * `parallel_min_nonzeros` (3e5) or more: `threads` of them (0, the default:
-     * the Super and Performance cores on macOS, the CPUs of the process's
-     * affinity on Linux, the online cores elsewhere, at most 8; 1: none). The
-     * threads live only during the call, and every result is the same, bit for
-     * bit, whatever their number. A presolver is used by one thread at a time. */
+     * problem has nnz(A) + nnz(Q) + nnz(G), or columns and rows, of at least the
+     * option `parallel_min_nonzeros`. The option `threads` sets their number: 0
+     * chooses (the Super and Performance cores on macOS, the CPUs of the process's
+     * affinity on Linux, the online cores elsewhere, at most
+     * `threads_automatic_max`), 1 runs serially, as does a library built without
+     * threads. The threads live only during the call, and every result is the
+     * same, bit for bit, whatever their number. A presolver is used by one thread
+     * at a time. */
     SPRUCE_API SpruceStatus spruce_create(const SpruceProblem *problem,
                                           const SpruceOptions *options,
                                           SprucePresolver **presolver);
@@ -168,11 +179,10 @@ extern "C"
      * succeeds. */
     SPRUCE_API const SpruceProblem *spruce_reduced(const SprucePresolver *presolver);
 
-    /* Frees the reduced problem after the caller has copied it; recovery stays
-     * available. What recovery may read of it (the free columns' system) is kept
-     * first; without memory for that, the reduced problem stays, as if
-     * not released (spruce_reduced still returns it), until spruce_presolve or
-     * spruce_free. */
+    /* Frees the reduced problem once the caller has copied it; recovery stays
+     * available. The part of it that free_stationarity reads (SpruceRequest) is
+     * kept first; without memory for that, the reduced problem is not freed, and
+     * spruce_reduced still returns it. */
     SPRUCE_API void spruce_release_reduced(SprucePresolver *presolver);
 
     /* Where the reduced problem comes from: columns[k] is the input column of
@@ -194,19 +204,18 @@ extern "C"
 
     /* A proper face of a cone of the input problem to which the presolve reduced it:
      * the points of the cone whose `zero` slots vanish, F = {x in K : x_zero = 0}.
-     * The rows that expose it force every feasible point onto
-     * it, so normals to F serve as well as normals to K, and its dual F* =
-     * cl(K* + span e_zero), larger than K*, holds the normals SPRUCE_PRIMAL_DUAL and
-     * SPRUCE_FARKAS recover with face_normals. Several faces of one cone (later
-     * faces of the face, faces of the blocks of a split) are listed as one, the
-     * union of their zero slots. */
+     * The rows that expose it force every feasible point onto it, so normals to F
+     * serve as well as normals to K; its dual F* = cl(K* + span e_zero), larger
+     * than K*, holds the normals SPRUCE_PRIMAL_DUAL and SPRUCE_FARKAS recover with
+     * face_normals. Several faces of one cone (faces of the face, faces of the
+     * blocks of a split) are listed as one, the union of their zero slots. */
     typedef struct
     {
         int32_t affine; /* nonzero: affine[cone]; zero: cones[cone] */
         int32_t cone;   /* the cone's index in the input problem */
         int32_t n_zero; /* number of zero slots */
-        const int32_t
-            *zero; /* the zero slots, increasing, each below the cone's dim */
+        /* the zero slots, increasing, each below the cone's dim */
+        const int32_t *zero;
     } SpruceFace;
 
     /* The proper faces of the last presolve, at most one per input cone, in the
@@ -217,16 +226,14 @@ extern "C"
 
     SPRUCE_API void spruce_free(SprucePresolver *presolver);
 
-    /* ---- Recovery
-     * ----------------------------------------------------------------------- */
+    /* ---- Recovery ------------------------------------------------------- */
 
     typedef enum
     {
         SPRUCE_PRIMAL = 0,  /* x */
         SPRUCE_PRIMAL_DUAL, /* x, y, z, affine_z */
-        SPRUCE_FARKAS,      /* infeasibility certificate y, z, affine_z: A'y + z +
-                               G'affine_z = 0 */
-        SPRUCE_RAY          /* recession direction x: unboundedness certificate */
+        SPRUCE_FARKAS,      /* infeasibility certificate (y, z, affine_z) */
+        SPRUCE_RAY          /* unboundedness certificate: a recession direction x */
     } SpruceRecovery;
 
     /* What the correction of SpruceRequest.free_stationarity did. F is the set of
@@ -262,21 +269,18 @@ extern "C"
          * PRIMAL_DUAL and FARKAS. They pass spruce_evaluate_faces with the list of
          * spruce_faces, not spruce_evaluate. */
         int face_normals;
-        /* feasibility tolerance of the reduced point: the scale at which an inverse
-         * judges what the reduced point leaves, such as whether the repair of a
-         * multiplier after a face exists, and at which PRIMAL_DUAL
-         * returns a column's z as given, its stationarity residual within the
-         * tolerance at the scale of its terms, rather than derived from
-         * stationarity */
+        /* Feasibility tolerance of the reduced point: the scale at which recovery
+         * judges what the reduced point leaves, such as whether a multiplier can be
+         * repaired after a face (SPRUCE_NUMERICAL otherwise) and whether a column
+         * keeps its replayed z (spruce_recover). */
         double tolerance;
         /* Nonzero, for PRIMAL_DUAL: before the replay, change the reduced y on the
          * equality rows, and the inequality rows x meets within `tolerance`, by the
          * least-norm amount that makes the stationarity of the reduced problem's
          * free columns exact, grad f_j + (A'y)_j = 0, and move the other normals of
-         * those rows' columns with it. Refused, and the point recovered
-         * as it is, when another normal, or the y of an inequality row, would move
-         * by more than `tolerance` at its scale. Ignored by the other kinds; 0
-         * leaves recovery as it was. */
+         * those rows' columns with it. Refused, and the point recovered as it is,
+         * when another normal, or the y of an inequality row, would move by more
+         * than `tolerance` at its scale. Ignored by the other kinds. */
         int free_stationarity;
         /* Optional: written with what that correction did whenever
          * free_stationarity is set (zero for the other kinds). */
@@ -313,11 +317,13 @@ extern "C"
      * the input problem with the same slope.
      *
      * The reduced z carries the normals of bounds the presolve introduced; the
-     * returned z is recomputed from stationarity, z = -(grad f(x) + A'y +
+     * returned z is derived from stationarity, z = -(grad f(x) + A'y +
      * G'affine_z), without the gradient for FARKAS, so that its part on a direct
-     * cone is the cone's multiplier. affine_z is read only when the reduced problem
-     * has rows of G, and written when the input has: the presolve moves rows of G to
-     * A, removes and regroups them, and recovery gives each its multiplier back.
+     * cone is the cone's multiplier. For PRIMAL_DUAL, a column whose replayed z
+     * meets its stationarity within `tolerance`, at the scale of its terms, keeps
+     * it. affine_z is read only when the reduced problem has rows of G, and written
+     * when the input has: the presolve moves rows of G to A, removes and regroups
+     * them, and recovery gives each its multiplier back.
      *
      * A free column's normal is zero, so the residual of its stationarity at the
      * reduced point becomes a dual infeasibility of the input. With
@@ -336,8 +342,7 @@ extern "C"
                                            const SprucePointView *reduced,
                                            SprucePoint *original);
 
-    /* ---- Evaluation
-     * --------------------------------------------------------------------- */
+    /* ---- Evaluation ----------------------------------------------------- */
 
     /* Optimality and certificate measures of a point on a problem. Every measure is
      * relative and zero for an exact solution or certificate. The fields each kind
@@ -349,7 +354,7 @@ extern "C"
      * Certificates are directions and are measured at unit length: (y, z, affine_z)
      * with |y| + |z| + |affine_z| = 1 for FARKAS, |x| = 1 for RAY (infinity norms).
      * Normals recovered with face_normals belong to an exposed face, so their
-     * dual_cone_residual against the original cones may be positive by design;
+     * dual_cone_residual against the original cones may be positive;
      * spruce_evaluate_faces measures them against the faces. */
     typedef struct
     {
@@ -390,24 +395,22 @@ extern "C"
                                                   const SpruceFace *faces,
                                                   SpruceResiduals *residuals);
 
-    /* ---- Statistics
-     * --------------------------------------------------------------------- */
+    /* ---- Statistics ----------------------------------------------------- */
 
-    /* A statistic of the last presolve, by key; SPRUCE_INVALID for an
-     * unknown key.
+    /* A statistic of the last presolve, by key; SPRUCE_INVALID for an unknown key.
      *
      * The problem, input and reduced (prefix "reduced_"):
      *   "rows", "columns"
      *   "nonzeros"            of A
      *   "quadratic_nonzeros"  of Q, upper triangle
      *   "affine_nonzeros"     of G
-     *   "cones", "cone_dimension"           direct cones other than orthants, which
-     *                                       are bounds, and the sum of their dims
-     *   "affine_cones", "affine_dimension"  affine cones and their rows of G (the
-     *                                       reduced problem has no affine orthants:
-     *                                       they are rows of A)
-     *   "psd_order", "psd_max_order"        PSD orders, direct and affine: sum and
-     *                                       largest
+     *   "cones", "cone_dimension"           direct cones other than orthants (which
+     *                                       are bounds) and the sum of their dims
+     *   "affine_cones", "affine_dimension"  affine cones and their rows of G; the
+     *                                       reduced problem's affine orthants are
+     *                                       rows of A
+     *   "psd_order", "psd_max_order"        sum and largest of the PSD orders,
+     *                                       direct and affine
      * The run:
      *   "seconds", "rounds"   the presolve's time and level rounds
      *   "records"             the reductions on the tape, which recovery replays

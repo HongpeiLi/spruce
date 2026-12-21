@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Plans (design §8): what a rule proposes. A plan is a short sequence of primitive
- * calls, applied in order by the committer; the first rejected step ends the plan.
- * Because every primitive checks its own precondition and is an equivalence on its
- * own, a plan that ends early still leaves a valid problem. */
+/* Plans: what a rule proposes. A plan is a short sequence of primitive calls,
+ * applied in order by the committer; the first rejected step ends the plan. Because
+ * every primitive checks its own precondition and is an equivalence on its own, a
+ * plan that ends early still leaves a valid problem. */
 
 #ifndef SP_PLAN_H
 #define SP_PLAN_H
@@ -76,7 +76,7 @@ void sp_plan_side(SpPlans *plans, int32_t i, SpSide side, double value,
 /* The rows and weights of `proof`, if any, are copied into the payload. */
 void sp_plan_drop_row(SpPlans *plans, int32_t i, SpDropReason why,
                       const SpCombination *proof);
-/* fill_limit: the most nnz(A) + nnz(upper triangle of Q) may grow (design §8). */
+/* fill_limit: the most nnz(A) + nnz(upper triangle of Q) + nnz(G) may grow. */
 void sp_plan_substitute(SpPlans *plans, int32_t j, int32_t row, int32_t fill_limit);
 /* sp_eliminate: sp_substitute that leaves nothing of the row. */
 void sp_plan_eliminate(SpPlans *plans, int32_t j, int32_t row, int32_t fill_limit);

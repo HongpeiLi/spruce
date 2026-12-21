@@ -3,10 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Parallel rows (PSLP's parallel-row explorer). Of a group of rows that are
- * multiples of each other one row r stays, an equality if the group has one. Every
- * other row p, with r = ratio * p and p = weight * r (the ratios of their pivots,
- * pivot_r / pivot_p and pivot_p / pivot_r), lends r its sides where they are
+/* Parallel rows. Of a group of rows that are multiples of each other one row r
+ * stays, an equality if the group has one. Every other row p, with r = ratio * p and
+ * p = weight * r (the ratios of their pivots), lends r its sides where they are
  * tighter, and goes:
  *
  *     side(r, upper, ratio * hi_p, p, ratio)    (ratio * lo_p when ratio < 0)
@@ -16,33 +15,15 @@
  * A side that crosses the other side of r proves infeasibility, and so do parallel
  * equalities with different right-hand sides: `side` returns SP_INFEASIBLE.
  *
- * Finding the groups (design §12.2: hash, sort, verify, as PSLP does). Every row is
- * hashed. Scaled so that its pivot, the coefficient of its smallest column, is 1,
- * each entry contributes a mix of its column and its scaled coefficient rounded to
- * 20 bits of mantissa, and the hash is the sum of the contributions: multiples of a
- * row hash alike, whatever the order of their entries. Rows are sorted by hash with
- * a radix sort, and rows with equal hashes are compared exactly with
- * sp_proportional, through a position map that holds the leader of their group,
- * as sp_drop_row compares them; the rule compares nothing more, and the primitives
- * check its plans (propose). Rounding can split a group across hashes only when a
- * scaled coefficient lies within rounding error of a rounding boundary: a missed
- * reduction, never a wrong one.
- *
- * Candidates are the rows whose coefficients changed. A group without one was
- * there, unchanged, on an earlier run, so only groups with a candidate are
- * proposed, in the order of their first rows, which does not depend on the hash.
- * The hashes are kept in the rule's state: the first run hashes every row, a later
- * run its candidates, and compares a candidate only with the rows of its hash, so
- * that a run costs about what changed, not O(nnz) (a MEDIUM rerun after
- * EXHAUSTIVE cost QPLIB 8547 0.13 s for nothing). The same machinery finds
- * parallel columns through A' (parallel.h).
- *
- * On the workspace's pool (design §12.7) the hashes of a first build, and those of
- * many candidates, are made in parts, each line's from the line alone; the index
- * lists its lines in parts, each after the count of the parts before it, and sorts
- * them in parts (sp_pool_sort), the same stable sort: the index, the groups and the
- * plans are those of one thread. The grouping stays serial: its position map over
- * the columns would be one more per worker, for a few milliseconds. */
+ * Groups are found by hash, sort and verify: rows scaled by their pivots hash alike
+ * when they are multiples (line_hash), are radix-sorted by hash, and rows of equal
+ * hash are compared exactly with their group's leader, as sp_drop_row compares them.
+ * Candidates are the rows whose coefficients changed, and only groups with one are
+ * proposed: a group without one was there, unchanged, on an earlier run. The hashes
+ * stay in the rule's state, so that a later run rehashes only its candidates and
+ * costs about what changed, not O(nnz). On a pool the hashing and the sort run in
+ * parts with the result of one thread; the grouping stays serial. The same machinery
+ * finds parallel columns through A' (parallel.h). */
 
 #include "parallel.h"
 #include "schedule/rule.h"
@@ -69,7 +50,9 @@ double sp_parallel_pivot(const SpMatrix *M, int32_t line)
 /* ---- Hashing ------------------------------------------------------------ */
 
 /* A scaled coefficient rounded to 20 bits of mantissa: the top 32 bits of the
- * double (sign, exponent and 20 bits of fraction), rounded to nearest. */
+ * double (sign, exponent and 20 bits of fraction), rounded to nearest. Rounding
+ * splits a group across hashes only when a scaled coefficient lies within rounding
+ * error of a rounding boundary: a missed reduction, never a wrong one. */
 static uint64_t rounded(double x)
 {
     x += 0.0; /* -0 becomes +0 */
@@ -412,7 +395,7 @@ static Index *index_of(SpRuleState **state, const SpMatrix *M)
     return NULL;
 }
 
-/* ---- Hashing on a pool (design §12.7) ---------------------------------- */
+/* ---- Hashing on a pool -------------------------------------------------- */
 
 /* A candidate's hash, made ahead of the serial pass that takes it (rehash_on). */
 typedef struct
@@ -534,7 +517,7 @@ static void list_write(void *context, int64_t begin, int64_t end, int32_t part,
     Index *x = run->x;
     int64_t at = run->at[part];
     for (int64_t i = begin; i < end; ++i)
-        if (x->indexed[i]) x->sorted[at++] = (Keyed){x->hash[i], (int32_t) i};
+        if (x->indexed[i]) x->sorted[at++] = (Keyed) {x->hash[i], (int32_t) i};
 }
 
 /* Rebuilds `sorted` from the hashes of the indexed lines, in increasing order of
@@ -563,7 +546,7 @@ static void rebuild(Index *x, const SpMatrix *M, SpPool *pool)
     else
     {
         for (int32_t i = 0; i < M->rows; ++i)
-            if (x->indexed[i]) x->sorted[n++] = (Keyed){x->hash[i], i};
+            if (x->indexed[i]) x->sorted[n++] = (Keyed) {x->hash[i], i};
         sort_by_key(x->sorted, x->scratch, n);
     }
     x->n_sorted = n;
@@ -729,7 +712,7 @@ SpStatus sp_parallel_find(const SpWorkspace *ws, const SpMatrix *M,
             }
             else if ((x->indexed[i] = eligible(ws, i)) != 0)
                 x->hash[i] = line_hash(M, i, extra ? extra[i] : 0.0, &x->pivot[i]);
-            if (x->indexed[i]) x->delta[x->n_delta++] = (Keyed){x->hash[i], i};
+            if (x->indexed[i]) x->delta[x->n_delta++] = (Keyed) {x->hash[i], i};
         }
         free(hashed);
     }

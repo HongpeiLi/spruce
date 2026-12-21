@@ -3,14 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Cone coordinates that leave the problem (design §7, restrict_cone and split_cone).
+/* Cone coordinates that leave the problem (restrict_cone and split_cone).
  *
  * The exact tests that prove a coordinate zero or empty, which the conic rules ask
  * and the primitives ask again when they commit: every zero they read goes through
- * sp_exact_zero (design §11). And the record of a direct coordinate that leaves at
- * zero: its column as fix records it, from which recovery takes its normal by
- * stationarity, and, when a row of one entry held it at zero, that row, which goes
- * with it and takes the coordinate's gradient instead. */
+ * sp_exact_zero, so that the faces they prove hold exactly. And the record of a
+ * direct coordinate that leaves at zero: its column as fix records it, from which
+ * recovery takes its normal by stationarity, and, when a row of one entry held it at
+ * zero, that row, which goes with it and takes the coordinate's gradient instead. */
 
 #ifndef SP_COORDINATES_H
 #define SP_COORDINATES_H
@@ -57,8 +57,8 @@ static inline bool sp_zero_singleton_row(const SpWorkspace *ws, int32_t i)
 /* A row of column j that holds it at zero (sp_zero_singleton_row); -1 when none. */
 int32_t sp_zero_singleton(const SpWorkspace *ws, int32_t j);
 
-/* Whether the zero section of slot s is a cone of one coordinate less (design §7,
- * SECTION): an SOC or RSOC tail coordinate, or POW z, which leaves x, y >= 0. */
+/* Whether the zero section of slot s is a cone of one coordinate less (SECTION): an
+ * SOC or RSOC tail coordinate, or POW z, which leaves x, y >= 0. */
 static inline bool sp_section_slot(const SpConeShape *cone, int32_t s)
 {
     switch (cone->type)
@@ -81,7 +81,7 @@ static inline bool sp_section_slot(const SpConeShape *cone, int32_t s)
  * PSD cone left (0 for none). */
 int32_t sp_settle_roles(const SpConeShape *cone, uint8_t *role, int32_t *order);
 
-/* EMPTY (design §7, §8): the coordinates of direct cone k whose columns are empty
+/* EMPTY: the coordinates of direct cone k whose columns are empty
  * (sp_column_empty). */
 typedef enum
 {
@@ -95,13 +95,13 @@ typedef enum
  * restriction, sp_settle_roles applied. */
 SpEmptyKind sp_cone_empty(const SpWorkspace *ws, int32_t k, uint8_t *role);
 
-/* The blocks of PSD cone k (design §7, split_cone): the components of the graph on
- * its matrix indices whose edges are its off-diagonal coordinates that are not
- * structurally zero. Returns their number, or 1 as soon as they are known to be
- * one; block[i] (order entries) receives the block of index i, the blocks numbered
- * by their least index. A direct cone tests a column only when it would join two
- * components, and leaves a row of the triangle once its index and those before it
- * are one component; an affine cone walks its rows of G alone (design §6.7). */
+/* The blocks of PSD cone k (split_cone): the components of the graph on its matrix
+ * indices whose edges are its off-diagonal coordinates that are not structurally
+ * zero. Returns their number, or 1 as soon as they are known to be one; block[i]
+ * (order entries) receives the block of index i, the blocks numbered by their least
+ * index. A direct cone tests a column only when it would join two components, and
+ * leaves a row of the triangle once its index and those before it are one component;
+ * an affine cone walks its rows of G alone. */
 int32_t sp_psd_blocks(const SpWorkspace *ws, int32_t k, int32_t *block);
 
 /* ---- Forcing rows (EXPOSED) ---------------------------------------------- */
@@ -119,8 +119,8 @@ static inline bool sp_forcing_side(const SpWorkspace *ws, int32_t i, SpSide side
 
 /* Whether side `side` of row i is exactly 0 and every column of the row outside the
  * direct cones takes, at the row's extreme toward that side, a bound exactly 0: the
- * lower bound of a positive entry for an upper side, and so on (design §7,
- * EXPOSED). Meeting the side then puts each such column at that bound. */
+ * lower bound of a positive entry for an upper side, and so on (EXPOSED). Meeting
+ * the side then puts each such column at that bound. */
 bool sp_forcing_box(const SpWorkspace *ws, int32_t i, SpSide side);
 
 /* The entries of a row of A on direct cones, grouped by cone: slice t lies on cone
@@ -152,8 +152,8 @@ static inline SpSlice sp_row_slice(const SpRowSlices *s, int32_t t)
     return slice;
 }
 
-/* Scratch for the geometry of a slice of n entries on a cone of this shape (and
- * for its repair when `repair`); ints NULL when memory runs out. */
+/* Scratch for the geometry of a slice of n entries on a cone of this shape, and for
+ * its repair; ints NULL when memory runs out. */
 SpGeometryWork sp_row_slices_work(SpRowSlices *s, const SpConeShape *cone,
                                   int32_t n);
 
@@ -188,13 +188,13 @@ void sp_cone_set_free(SpConeSet *set);
 
 /* ---- Direct coordinates that leave at zero ------------------------------- */
 
-/* Appends to the open record the column of x_j (design §7, the record of fix) and
- * the row of one entry, `single`, that goes with it (-1: none):
+/* Appends to the open record the column of x_j, as fix records it, and the row of
+ * one entry, `single`, that goes with it (-1: none):
  *
  *   (j, c_j) (rows, Q_jj) (partners, 0) (factor rows, 0) (rows of G, 0)
  *   (single, its coefficient) (i, a_ij)... (k, Q_jk)... (t, R_tj)... (r, G_tj)...
  *
- * r an input coordinate of G (design §6.1). */
+ * r an input coordinate of G. */
 void sp_record_zero_column(SpTape *tape, const SpWorkspace *ws, int32_t j,
                            int32_t single);
 
@@ -213,8 +213,15 @@ int64_t sp_decode_zero_column(const SpRecord *record, int64_t at, SpZeroColumn *
 
 /* Its normal at the record's stage, x_j = 0: z_j from stationarity, the gradient
  * included when `gradient` (DUAL) and left out for a certificate (FARKAS). With a
- * row of one entry, that row takes the force instead and z_j = 0 (design §7,
- * SECTION and split_cone). */
+ * row of one entry, that row takes the force instead and z_j = 0, so that the
+ * coordinate leaves no multiplier in its cone (SECTION and split_cone). */
 void sp_zero_column_dual(const SpZeroColumn *c, SpRecoverState *s, bool gradient);
+
+/* The `count` columns that start at entry `at` of the record: x_j = 0 for each
+ * (PRIMAL and RAY), or each one's normal (sp_zero_column_dual), in record order. */
+void sp_zero_columns_primal(const SpRecord *record, int64_t at, int32_t count,
+                            SpRecoverState *s);
+void sp_zero_columns_dual(const SpRecord *record, int64_t at, int32_t count,
+                          SpRecoverState *s, bool gradient);
 
 #endif

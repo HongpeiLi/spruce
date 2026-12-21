@@ -3,30 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* spruce_evaluate: optimality and certificate measures of a point (design §10).
+/* spruce_evaluate: optimality and certificate measures of a point.
  *
- * This is the independent check of recovered solutions: it reads only the public
- * problem and the definitions of spruce.h and shares no code with presolve or
- * recovery. Sums are compensated, without any cancellation threshold, so that the
- * residual of a nearly exact point is not drowned by the rounding of its terms. A
- * measure that cannot be computed reads +inf (objectives NaN), so a failed
- * evaluation never looks like a good point.
+ * The independent check of recovered solutions: it reads only the public problem and
+ * the definitions of spruce.h and shares no code with presolve or recovery. Sums are
+ * compensated, without any cancellation threshold, so that the residual of a nearly
+ * exact point is not drowned by the rounding of its terms. A measure that cannot be
+ * computed reads +inf (objectives NaN), so a failed evaluation never looks good.
  *
- * Choices spruce.h leaves open:
- * - a nonnegative direct cone is a zero lower bound on its columns, which are then
- *   box columns with bounds [max(l, 0), u], as spruce.h prescribes;
- * - a certificate is a direction, so its measures must not depend on its length:
+ * - A nonnegative direct cone is a zero lower bound on its columns, which are then
+ *   box columns with bounds [max(l, 0), u], as spruce.h prescribes.
+ * - A certificate is a direction, so its measures must not depend on its length:
  *   FARKAS measures (y, z, affine_z) scaled to ||y|| + ||z|| + ||affine_z|| = 1 and
  *   RAY measures d scaled to ||d|| = 1 (infinity norms); otherwise a short enough
- *   non-certificate would pass every residual test;
+ *   non-certificate would pass every residual test.
  * - RAY divides each violation by 1 + the magnitude of the terms of the tested
  *   quantity: sum_j |a_j d_j| for a row, |d_j| for a bound, ||d_k||_2 for a direct
  *   cone block, the 2-norm of the row magnitudes of G_k d for an affine block, and
- *   the largest row magnitude of Q d + R'D(R d) for H d;
+ *   the largest row magnitude of Q d + R'D(R d) for H d.
  * - spruce_evaluate_faces measures the multiplier of a cone with a face against the
- *   dual of the face, K ∩ {x_zero = 0}, exactly for the faces restrict_cone makes
- *   (sp_verify_face_distance); the face list is data the presolver hands over,
- *   and nothing of recovery is read. */
+ *   dual of the face (sp_verify_face_distance); the face list is data the presolver
+ *   hands over, and nothing of recovery is read. */
 
 #include "check.h"
 #include "cones.h"
@@ -59,8 +56,7 @@ typedef struct
     unsigned char *zero;
 } SpVerifyWork;
 
-/* ---- Arithmetic
- * --------------------------------------------------------------------- */
+/* ---- Arithmetic --------------------------------------------------------- */
 
 /* The compensated value as it is: no cancellation threshold. */
 static double acc_total(const SpAcc *acc)
@@ -94,8 +90,7 @@ static void fail(SpruceResiduals *r)
     r->dual_cone_residual = r->complementarity = r->certificate_value = INFINITY;
 }
 
-/* ---- Products
- * ----------------------------------------------------------------------- */
+/* ---- Products ----------------------------------------------------------- */
 
 /* out = M v + shift (shift may be NULL); mag, if not NULL, receives the magnitude
  * sum |m_ij v_j| + |shift_i| of each row. */
@@ -182,8 +177,7 @@ static double quadratic(const SpVerifyWork *w, const double *x, const double *rx
     return acc_total(&acc);
 }
 
-/* ---- Intervals
- * ---------------------------------------------------------------------- */
+/* ---- Intervals ---------------------------------------------------------- */
 
 /* Distance from v to [l, u] relative to the magnitudes involved. */
 static double interval_residual(double v, double l, double u)
@@ -231,8 +225,7 @@ static double slack_product(double s, double v, double l, double u)
     return 0.0;
 }
 
-/* ---- Cone blocks
- * -------------------------------------------------------------------- */
+/* ---- Cone blocks -------------------------------------------------------- */
 
 /* The distance of w->block to cone k, or to its dual when dual is set: to the dual
  * of its face when `face` (an offset into w->zero) is not -1. */
@@ -285,8 +278,7 @@ static double affine_cone_violation(SpVerifyWork *w, const double *v, double sig
     return worst;
 }
 
-/* ---- Primal measures
- * ---------------------------------------------------------------- */
+/* ---- Primal measures ---------------------------------------------------- */
 
 static double primal_residual(SpVerifyWork *w, const double *x)
 {
@@ -318,8 +310,7 @@ static double evaluate_primal(SpVerifyWork *w, const double *x, SpruceResiduals 
     return xhx;
 }
 
-/* ---- Dual measures
- * ------------------------------------------------------------------ */
+/* ---- Dual measures ------------------------------------------------------ */
 
 typedef struct
 {
@@ -416,8 +407,7 @@ static double complementarity_sum(const SpVerifyWork *w, const SprucePointView *
     return acc_total(&acc);
 }
 
-/* ---- Kinds
- * -------------------------------------------------------------------------- */
+/* ---- Kinds -------------------------------------------------------------- */
 
 static void evaluate_primal_dual(SpVerifyWork *w, const SprucePointView *pt,
                                  SpruceResiduals *r)
@@ -507,8 +497,7 @@ static void evaluate_ray(SpVerifyWork *w, const double *direction,
         acc_total(&slope) / fmax(1e-300, norm_inf(p->c, n) * norm_inf(d, n));
 }
 
-/* ---- Work
- * --------------------------------------------------------------------------- */
+/* ---- Work --------------------------------------------------------------- */
 
 static double *carve(double **next, int64_t count)
 {
@@ -637,8 +626,7 @@ static SpruceStatus faces_create(SpVerifyWork *w, int32_t n_faces,
     return SPRUCE_OK;
 }
 
-/* ---- Entry
- * -------------------------------------------------------------------------- */
+/* ---- Entry -------------------------------------------------------------- */
 
 static void evaluate(SpVerifyWork *w, SpruceRecovery kind, const SprucePointView *pt,
                      SpruceResiduals *r)

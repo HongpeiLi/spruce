@@ -3,31 +3,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The geometry of the cones (design §6.8, §7, §8, §10, §11).
- *
- * Certification. A slice is accepted in K* only when a bound on the rounding error
- * of its test is exceeded, so that the exact vector, as stored, is a member:
- * - SOC: t - ||x|| >= gamma_{n+4} (t + ||x||), the norm computed after scaling by a
- *   power of two (exact), which bounds its relative error by about gamma_{n/2+3};
+/* The geometry of the cones. A slice is accepted in K* only when its test clears a
+ * bound on its own rounding error, so that the exact vector, as stored, is a member:
+ * - SOC: t - ||x|| >= gamma_{n+4} (t + ||x||), the norm computed after an exact
+ *   scaling by a power of two, which bounds its relative error by about
+ *   gamma_{n/2+3};
  * - RSOC: u, v >= 0 by sign and 2uv - ||x||^2 >= gamma_{n+4} (2uv + ||x||^2), every
  *   term with a relative error of at most gamma_{n+1}, plus underflow;
  * - PSD: on the indices the slice touches, a zero diagonal needs a zero row
  *   (exact); the rest, scaled by powers of two to a unit diagonal, is positive
  *   definite when a floating-point Cholesky factorization of it shifted by tau
- *   succeeds (Rump's criterion), tau covering the factorization, gamma_{k+1}
- *   tr / (1 - 2 gamma_{k+1}), and the rounding of sigma_ij / sqrt 2 by Weyl's
+ *   succeeds (Rump's criterion), tau covering the factorization, gamma_{k+1} tr /
+ *   (1 - 2 gamma_{k+1}), and the rounding of sigma_ij / sqrt 2 by Weyl's
  *   inequality, gamma_2 times the largest off-diagonal row sum;
- * - EXP and POW: the defining inequality in log form, with a margin of 16 eps
- *   times one plus the magnitude of its terms, which bounds the error of the logs,
- *   the quotient and the sums.
+ * - EXP and POW: the defining inequality in log form, with a margin of 16 eps times
+ *   one plus the magnitude of its terms, which bounds the error of the logs, the
+ *   quotient and the sums.
  * Slices decided by exact comparisons alone (signs, an SOC slice with one tail
  * entry) are members on the boundary; every certificate that needs arithmetic
- * certifies a strict inequality, so it is interior.
- *
- * Repairs and envelopes use small dense factorizations of the cone's size: a
- * Cholesky factorization and the cyclic Jacobi method. */
+ * certifies a strict inequality, so it is interior. Repairs and envelopes use small
+ * dense Cholesky factorizations and the cyclic Jacobi method, with the iteration
+ * limits geometry_* of options.def (sp_fixed). */
 
 #include "cone_geometry.h"
+#include "options/options.h"
 
 #include <float.h>
 #include <math.h>
@@ -36,9 +35,6 @@
 #define SP_GEOM_U (0.5 * DBL_EPSILON) /* unit roundoff */
 #define SP_GEOM_SQRT1_2 0.70710678118654752440
 #define SP_GEOM_LOG_MARGIN (16.0 * DBL_EPSILON)
-#define SP_GEOM_JACOBI_SWEEPS 64
-#define SP_GEOM_SEARCH_STEPS 2200 /* doublings from DBL_TRUE_MIN overflow first */
-#define SP_GEOM_BISECTIONS 200
 
 /* gamma_k = k u / (1 - k u): k roundings stay within it, relatively. */
 SP_HD static double gamma_k(double k)
@@ -79,7 +75,7 @@ SP_HD static bool read3(SpSlice s, double sign, double v[3])
     return true;
 }
 
-/* ---- Certified tests --------------------------------------------------------- */
+/* ---- Certified tests ---------------------------------------------------- */
 
 SP_HD static SpDual nonnegative_dual(const SpConeShape *cone, SpSlice s, double sign)
 {
@@ -221,8 +217,7 @@ SP_HD static SpDual pow_test3(const double d[3], double alpha, bool dual)
     return g > err ? SP_DUAL_INTERIOR : SP_DUAL_UNCERTIFIED;
 }
 
-/* ---- PSD -----------------------------------------------------------------------
- */
+/* ---- PSD ---------------------------------------------------------------- */
 
 SP_HD static void sift_down(int32_t *a, int32_t root, int32_t n)
 {
@@ -456,7 +451,7 @@ SP_HD static SpDual psd_dual(const SpConeShape *cone, SpSlice s, double sign,
     return rump_definite(n, a, extra) ? member : SP_DUAL_UNCERTIFIED;
 }
 
-/* ---- Membership, support, faces ----------------------------------------------- */
+/* ---- Membership, support, faces ----------------------------------------- */
 
 SP_HD SpGeometrySize sp_geometry_slice_work(const SpConeShape *cone, int32_t n)
 {
@@ -565,7 +560,7 @@ SP_HD SpFace sp_geometry_face(const SpConeShape *cone, SpSlice s, double sign,
             if (v[0] > 0.0) face.kind = SP_FACE_POW_X;
             if (v[1] > 0.0) face.kind = SP_FACE_POW_Y;
             break;
-        default: /* an SOC ray or a partial orthant: not a cone face of §7 */
+        default: /* an SOC ray or a partial orthant: not an SpFaceKind */
             break;
     }
     return face;
@@ -629,8 +624,7 @@ SP_HD int32_t sp_geometry_reduced_order(const SpConeShape *cone, const SpFace *f
     return left >= 2 ? left : 0;
 }
 
-/* ---- Dense symmetric eigenvalues -----------------------------------------------
- */
+/* ---- Dense symmetric eigenvalues ---------------------------------------- */
 
 /* Cyclic Jacobi on the symmetric row-major n x n a, which ends diagonal with the
  * eigenvalues on its diagonal; v, unless NULL, receives the eigenvectors as
@@ -642,7 +636,7 @@ SP_HD static void jacobi(int32_t n, double *a, double *v)
             for (int32_t j = 0; j < n; ++j) v[(int64_t) i * n + j] = i == j;
     double norm = 0.0;
     for (int64_t k = 0; k < (int64_t) n * n; ++k) norm += a[k] * a[k];
-    for (int sweep = 0; sweep < SP_GEOM_JACOBI_SWEEPS; ++sweep)
+    for (int sweep = 0; sweep < sp_fixed.geometry_jacobi_sweeps; ++sweep)
     {
         double off = 0.0;
         for (int32_t p = 0; p < n; ++p)
@@ -696,8 +690,7 @@ SP_HD static double smat_entry(const double *svec, int32_t i, int32_t j)
     return i == j ? v : v * SP_GEOM_SQRT1_2;
 }
 
-/* ---- Repair (§10) ----------------------------------------------------------------
- */
+/* ---- Repair ------------------------------------------------------------- */
 
 SP_HD SpGeometrySize sp_geometry_repair_work(const SpConeShape *cone)
 {
@@ -856,12 +849,13 @@ SP_HD static bool certified_search(const SpConeShape *cone, SpSlice s, double si
     for (int k = 0; !found; ++k, step *= 2.0)
     {
         hi = base + step;
-        if (!isfinite(hi) || k > SP_GEOM_SEARCH_STEPS) return false;
+        if (!isfinite(hi) || k > sp_fixed.geometry_search_steps) return false;
         shifted(cone, s, sign, S, hi, b);
         found = sp_geometry_dual(cone, dense, 1.0, rest) != SP_DUAL_UNCERTIFIED;
         if (!found) lo = hi;
     }
-    for (int k = 0; k < SP_GEOM_BISECTIONS && hi - lo > 4.0 * SP_GEOM_U * hi; ++k)
+    for (int k = 0;
+         k < sp_fixed.geometry_bisections && hi - lo > 4.0 * SP_GEOM_U * hi; ++k)
     {
         const double mid = lo + 0.5 * (hi - lo);
         if (mid <= lo || mid >= hi) break;
@@ -1111,8 +1105,7 @@ SP_HD bool sp_geometry_repair(const SpConeShape *cone, const SpFace *face,
     return false;
 }
 
-/* ---- Envelope steps (§8)
- * ----------------------------------------------------------- */
+/* ---- Envelope steps ----------------------------------------------------- */
 
 /* A certificate d being written. */
 typedef struct
@@ -1408,8 +1401,8 @@ SP_HD static bool pow_z_step(const SpConeShape *cone, const double *hi, bool upp
 
 /* POW x >= L = (m U_y^(alpha - 1))^(1 / alpha), m the least |z| (axis a = 0; y with
  * the exponents exchanged for a = 1): the tangent at (L, U_y, +-m), d =
- * (1 + slack) (alpha m / L, (1 - alpha) m / U_y) and -sign(z) on z; e_x when m = 0.
- */
+ * (1 + slack) (alpha m / L, (1 - alpha) m / U_y) and -sign(z) on z; e_x when
+ * m = 0. */
 SP_HD static bool pow_axis_step(const SpConeShape *cone, const double *lo,
                                 const double *hi, int32_t a, double slack, Cert *d)
 {
@@ -1492,8 +1485,7 @@ SP_HD bool sp_geometry_envelope(const SpConeShape *cone, const double *lo,
     return true;
 }
 
-/* ---- Directions ------------------------------------------------------------------
- */
+/* ---- Directions --------------------------------------------------------- */
 
 SP_HD SpGeometrySize sp_geometry_direction_work(const SpConeShape *cone)
 {

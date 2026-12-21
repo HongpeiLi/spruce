@@ -3,46 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* split_cone(k, P): replaces PSD cone k by its blocks P (design §7).
- *
- * P is the set of components of the graph on the cone's matrix indices whose edges
- * are its off-diagonal coordinates that are not structurally zero
- * (sp_psd_blocks): a coordinate of G without a row of G or with one identically
- * zero, or a column held at 0 by a row of one entry with sides exactly 0. The
- * primitive computes P itself, so no other partition can be proposed, and rejects
- * one block. A matrix whose cross entries are zero is PSD exactly when each diagonal
- * block is.
+/* split_cone(k): replaces PSD cone k by its blocks, the components of the graph on
+ * its matrix indices whose edges are its off-diagonal coordinates that are not
+ * structurally zero (sp_psd_blocks): a coordinate of G without a row of G or with
+ * one identically zero, or a column held at 0 by a row of one entry with sides
+ * exactly 0. The primitive computes the blocks itself, so no other partition can be
+ * proposed, and rejects one block. A matrix whose cross entries are zero is PSD
+ * exactly when each diagonal block is.
  *
  * Forward. Each block of order two or more becomes a PSD cone appended after the
  * others, on its indices in increasing order (sp_ws_cone_split); a block of order
  * one is an orthant coordinate: a box column with the lower bound 0, or a row
  * g_r'x >= -h_r of A (0 >= 0 without a row of G); the cross coordinates leave, a
  * row of G removed, a column at value 0 with the row of one entry that held it;
- * cone k goes.
- *
- * Record:
- *
- *   (k, alpha) (order, blocks of order two or more) (dim, affine) (m, out)
- *   (x, b)...        the coordinates that leave, in slot order: b = -1 for a cross
- *                    coordinate, -2 for a block of order one; x a column, or an
- *                    input coordinate of G. Of an affine cone, the latter became
- *                    the rows m, m + 1, ... of A, in slot order, and the cross ones
- *                    with a row of G had it removed; a cross one without a row of G
- *                    is not listed (its ẑ is 0). The coordinates that stay keep
- *                    their columns and rows of G, and need nothing.
- *   (Z, 0) Z columns the direct cross coordinates, each with its row of one entry
- *                    (sp_record_zero_column)
- *
- * The work is one pass over the slots of a direct cone, which sp_ws_cone_split
- * needs anyway, or over the rows of G and indices of an affine one (design §6.7),
- * and the rest in the coordinates that leave.
+ * cone k goes. The work is one pass over the slots of a direct cone, or over the
+ * rows of G of an affine one, and the coordinates that leave.
  *
  * Inverses, all exact. PRIMAL and RAY: cross coordinates 0. DUAL: ẑ = 0 on the
  * cross rows of G and ẑ_r = y of its row for a moved one; a direct cross
- * coordinate's row of one entry takes its gradient, y_s = -(∇f_c + Σ_{r≠s} a_rc y_r
- * + g_c'ẑ) / a_sc, so that its cone multiplier is 0 and -z_K is block diagonal with
- * the blocks' multipliers, in K* exactly when each is. FARKAS the same without the
- * gradient. */
+ * coordinate's row of one entry takes its gradient, so that its cone multiplier is
+ * 0 and -z_K is block diagonal with the blocks' multipliers, in K* exactly when
+ * each is. FARKAS the same without the gradient. */
 
 #include "coordinates.h"
 
@@ -97,9 +78,9 @@ static void direct_out(const SpWorkspace *ws, int32_t k, Split *p)
         for (int32_t j = 0; j <= i; ++j, ++s)
             if (b != p->block[j])
                 p->out[p->n_out++] =
-                    (Out){s, CROSS, coords[s], sp_zero_singleton(ws, coords[s])};
+                    (Out) {s, CROSS, coords[s], sp_zero_singleton(ws, coords[s])};
             else if (p->number[b] < 0)
-                p->out[p->n_out++] = (Out){s, SCALAR, coords[s], -1};
+                p->out[p->n_out++] = (Out) {s, SCALAR, coords[s], -1};
     }
 }
 
@@ -119,12 +100,12 @@ static void affine_out(const SpWorkspace *ws, int32_t k, Split *p)
             const int32_t s = c->row_slot[rows[t]];
             held = s == from + i;
             if (b != p->block[s - from])
-                p->out[p->n_out++] = (Out){s, CROSS, rows[t], -1};
+                p->out[p->n_out++] = (Out) {s, CROSS, rows[t], -1};
             else if (p->number[b] < 0)
-                p->out[p->n_out++] = (Out){s, SCALAR, rows[t], -1};
+                p->out[p->n_out++] = (Out) {s, SCALAR, rows[t], -1};
         }
         if (!held && p->number[b] < 0)
-            p->out[p->n_out++] = (Out){from + i, SCALAR, -1, -1};
+            p->out[p->n_out++] = (Out) {from + i, SCALAR, -1, -1};
     }
 }
 
@@ -181,6 +162,18 @@ static SpStatus partition(const SpWorkspace *ws, int32_t k, Split *p)
     return SP_OK;
 }
 
+/* The record:
+ *
+ *   (k, alpha) (order, blocks of order two or more) (dim, affine) (m, out)
+ *   (x, b)...        the coordinates that leave, in slot order: b = -1 for a cross
+ *                    coordinate, -2 for a block of order one; x a column, or an
+ *                    input coordinate of G. Of an affine cone, the latter became
+ *                    the rows m, m + 1, ... of A, in slot order, and the cross ones
+ *                    with a row of G had it removed; a cross one without a row of G
+ *                    is not listed (its ẑ is 0). The coordinates that stay keep
+ *                    their columns and rows of G, and need nothing.
+ *   (Z, 0) Z columns the direct cross coordinates, each with its row of one entry
+ *                    (sp_record_zero_column) */
 static void record(SpWorkspace *ws, int32_t k, const Split *p)
 {
     SpTape *tape = ws->tape;
@@ -275,13 +268,7 @@ static SplitRecord decode(const SpRecord *r)
 static void undo_primal(const SpRecord *record, SpRecoverState *s)
 {
     const SplitRecord d = decode(record);
-    int64_t at = d.columns;
-    for (int32_t t = 0; t < d.zero; ++t)
-    {
-        SpZeroColumn c;
-        at = sp_decode_zero_column(record, at, &c);
-        s->x[c.j] = 0.0;
-    }
+    sp_zero_columns_primal(record, d.columns, d.zero, s);
 }
 
 static void multipliers(const SpRecord *record, SpRecoverState *s, bool gradient)
@@ -291,13 +278,7 @@ static void multipliers(const SpRecord *record, SpRecoverState *s, bool gradient
     for (int64_t t = 0, moved = 0; d.affine && s->affine_z && t < d.out; ++t)
         s->affine_z[d.coord[t]] =
             d.fate[t] == SCALAR ? s->y[d.first_row + moved++] : 0.0;
-    int64_t at = d.columns;
-    for (int32_t t = 0; t < d.zero; ++t)
-    {
-        SpZeroColumn c;
-        at = sp_decode_zero_column(record, at, &c);
-        sp_zero_column_dual(&c, s, gradient);
-    }
+    sp_zero_columns_dual(record, d.columns, d.zero, s, gradient);
 }
 
 static void undo_dual(const SpRecord *record, SpRecoverState *s)

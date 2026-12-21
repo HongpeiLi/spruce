@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Exact free stationarity in recovery (design §10): the least-norm change of the
- * reduced y on equality rows that makes the free columns' stationarity exact. The
- * problems are presolved with every rule off (but fixed columns where a test needs
- * an offset of R), so that the reduced problem is the input, F is known and the
- * correction can be checked by hand. */
+/* Exact free stationarity in recovery: the least-norm change of the reduced y on
+ * equality rows that makes the free columns' stationarity exact. The problems are
+ * presolved with every rule off (but fixed columns where a test needs an offset of
+ * R), so that the reduced problem is the input, F is known and the correction can be
+ * checked by hand. */
 
 #include "support.h"
 #include "test.h"
@@ -355,13 +355,13 @@ static int cone_move(void)
     return 0;
 }
 
-/* Where a column's stationarity residual goes (design §7): with an empty tape, the
- * boxed x0 and x1 inside their bounds miss stationarity by 1e-9 and 1e-4 at y. At
- * the tolerance 1e-7 x0 keeps the z it was given, 0, and its residual, at the scale
- * of its terms (|c0| + |y0| + |y2| = 2.4); x1's residual, beyond it, goes into z1
- * (and so x2's and x3's, 1e-9 and 1e-4 with their bounds active).
- * At the tolerance 0 every residual goes into z, and a Farkas certificate's z is
- * derived whatever the tolerance. */
+/* Where a column's stationarity residual goes: with an empty tape, the boxed x0 and
+ * x1 inside their bounds miss stationarity by 1e-9 and 1e-4 at y. At the tolerance
+ * 1e-7 x0 keeps the z it was given, 0, and its residual, at the scale of its terms
+ * (|c0| + |y0| + |y2| = 2.4); x1's residual, beyond it, goes into z1 (and so x2's
+ * and x3's, 1e-9 and 1e-4 with their bounds active). At the tolerance 0 every
+ * residual goes into z, and a Farkas certificate's z is derived whatever the
+ * tolerance. */
 static int residual_placement(void)
 {
     TestProblem t;

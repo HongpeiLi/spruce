@@ -4,49 +4,26 @@
  */
 
 /* eliminate_block(members, fill_limit): eliminates the pivot columns of several
- * equality rows as one decision (design §8). Member k is column cols[k] and row
- * rows[k], which sp_eliminate(cols[k], rows[k]) would take on its own, x_j implied
- * free so that nothing of the row is left: a block keeps no bound rows.
+ * equality rows as one decision. Member k is column cols[k] and row rows[k], which
+ * sp_eliminate(cols[k], rows[k]) would take on its own, x_j implied free so that
+ * nothing of the row is left: a block keeps no bound rows.
  *
  * A block is for eliminations that grow the problem one at a time and shrink it
  * together: each puts the other columns of its row into Q as a clique, and the
- * cliques of rows that share columns overlap (DPKLO1). Single steps cannot take
- * them, in any order, without growing the problem on the way, and a plan of single
- * steps that stops halfway leaves it grown. The block decides everything before it
- * writes anything, so it commits whole or not at all.
+ * cliques of rows that share columns overlap. Single steps, in any order, grow the
+ * problem on the way, and a plan of single steps that stops halfway leaves it
+ * grown. The block decides everything before it writes anything.
  *
- * Independence. No row of a pivot column, in A or in G, holds another pivot column,
- * so no pivot lies in another member's row and no other row is combined by two
- * members; and no two pivot columns share an entry of Q. A member then reads
- * nothing another writes before its turn: its row, the rows of its column with
- * their activities (by which it is implied free) and the bounds of their columns,
- * its entries of Q, R and G, and its cost. Its precondition, that of sp_eliminate
- * but for the count, is checked once against the workspace as it is, and still
- * holds at its turn.
- *
- * Count. The change of nnz(A) + nnz(upper triangle of Q) + nnz(G) of the whole
- * block, exactly. Each member removes its row and its entries of Q, and combines
- * its row into the other rows of its column and into its rows of G, which no other
- * member touches: each combination is counted as sp_eliminate counts it, with its
- * guard against tiny entries. In Q the members' updates overlap; they are composed
- * in order in an overlay (sp_ws_quad_compose) with the arithmetic of the commit,
- * cancellations included, so the count is that of the commit. R is not counted
- * (design §7).
- *
- * Hessian. Each member passes the bound of a single step (sp_substitution_pivot);
- * the composition must stay within nm.hessian_growth as well. In Q, the magnitude
- * of every entry it changes, that of the entry before plus those of all the terms
- * the members add to it, is at most hessian_growth times the largest entry of Q it
- * combines
- * (the entries it changes, and the members' own). R'DR becomes (RT)'D(RT), with T
- * the composition: its entry (k, l) grows by at most s_k s_l times the largest it
- * combines, s_k = 1 + sum |e_ik| over the members with a pivot in R whose row holds
- * x_k, and max s_k^2 must stay within hessian_growth, as (1 + max |e_k|)^2 must for
- * one step. Neither reads D.
- *
- * Commit. The members in order, each through the commit of sp_eliminate, which
- * records it as a substitution: recovery inverts the records as it would those of
- * single steps, since each is an equivalence on the problem its turn finds. */
+ * Independence: no row of a pivot column, in A or in G, holds another pivot column,
+ * and no two pivot columns share an entry of Q. A member then reads nothing another
+ * writes before its turn (its row, the rows of its column with their activities and
+ * the bounds of their columns, its entries of Q, R and G, its cost), so its
+ * precondition, checked once on the workspace as it is, still holds at its turn.
+ * The count of the whole block is exact, the updates of Q composed in an overlay
+ * with the arithmetic of the commit, and the composition must keep the Hessian
+ * within nm.hessian_growth as each member does alone. The commit applies the
+ * members in order through sp_eliminate's commit, one substitution record each,
+ * which recovery inverts as it would single steps. */
 
 #include "substitute.h"
 

@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The tape (design §7): the ordered records of the primitives, laid out as in PSLP,
- * and the snapshots of rows that the records share.
+/* The tape: the ordered records of the primitives, and the snapshots of rows that
+ * the records share.
  *
  * Record r owns the entries start[r] .. start[r + 1] of two parallel arrays, idx and
  * val; only the primitive that writes a kind of record knows its layout. A record
@@ -31,7 +31,6 @@ typedef enum
     SP_REC_DROP_ROW,
     SP_REC_SUBSTITUTE,
     SP_REC_MERGE,
-    SP_REC_ADD_ROWS,
     SP_REC_RESTRICT_CONE,
     SP_REC_SPLIT_CONE,
     SP_REC_PROJECT,

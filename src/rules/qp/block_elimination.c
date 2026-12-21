@@ -3,58 +3,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Block elimination (design §8, STALLED): proposes sp_eliminate_block for
- * eliminations that grow the problem one at a time and shrink it together. Each
+/* Block elimination (STALLED): proposes sp_eliminate_block for eliminations of
+ * columns of Q that grow the problem one at a time and shrink it together. Each
  * puts the other columns of its row into Q, and where the rows share columns the
- * updates overlap: on DPKLO1 one clique of the shared columns serves every row.
+ * updates overlap, so that one clique of the shared columns can serve every row.
+ * Outside Q the members of a block combine into rows no other member touches, and
+ * the block changes nnz(A) by the sum of its members' changes, which elimination
+ * takes one at a time. The rule runs only once the other levels find nothing more:
+ * a block takes rows and columns that single eliminations may use better a few
+ * rounds later, and where nothing else makes progress it preempts nothing.
  *
- * When. Only once the other levels find nothing more (design §9): a block takes
- * rows and columns that per-step eliminations might use better a few rounds later
- * (on QSCORPIO and QPLIB 8616 blocks of two or three members, each saving a few
- * entries, left the result 14 and 27 entries larger), and where nothing else
- * makes progress it preempts nothing. After a block the loop starts again.
+ * Candidates are the substitutable columns of Q that changed or lie in rows that
+ * changed, each paired with its shortest equality row of two entries or more (then
+ * the larger pivot). In column order a pair joins unless it breaks the independence
+ * sp_eliminate_block requires (independent). Members whose updates of Q may meet
+ * form a component (components); one of a single member is left to elimination or
+ * to the singleton columns. The tests that need values (admitted, linear_change)
+ * run only for the members of larger components, as most components have one.
  *
- * Candidates. Pairs of an equality row i and a column x_j of Q, by structure: x_j
- * substitutable, row i its shortest equality row of two entries or more (then the
- * one with the larger pivot). Only columns of Q: the members of a block combine
- * into rows no other member touches, so outside Q a block changes nnz(A) by the
- * sum of its members' changes, and elimination takes those one at a time.
- * Candidates are the columns that changed and the columns of the rows that
- * changed, those of Q. The tests that need values, sp_eliminate's precondition but
- * for its count (the pivot against the row, sp_substitution_pivot, and against
- * column j; x_j implied free; no tiny entry written), run only for the members of
- * components of two or more, which drop the members that fail: on bdry3, 998,001
- * columns of Q pass them and every component has one member, and running them on
- * every candidate read all of A, 0.15 s of the rule's 0.2 s.
- *
- * Independence. In the order of the columns, a pair joins unless a row of its
- * column, in A or in G, holds a column taken before or its column shares an entry
- * of Q with one: the condition of sp_eliminate_block.
- *
- * Components. Members whose updates of Q may meet, those whose rows or rows of Q
- * share a column, form a component (union-find over the columns). A component of
- * one member is left to elimination or to the singleton columns.
- *
- * Prediction. Per component: the change of nnz(A) + nnz(G) of each member, counted
- * as the primitive counts it;
- * less the members' entries of Q; plus what the updates e_i q_i' + q_i e_i' + q_jj
- * e_i e_i' add to Q, symbolically, without the cancellations, which only lower the
- * count. First a bound: the updates reach C columns, whose C (C + 1) / 2 pairs,
- * less those Q holds, hold all they can add; it settles a component like DPKLO1's
- * in time linear in its rows. Otherwise the union itself: per row k of Q reached,
- * the columns the members' updates give it that it lacks. A component predicted
- * to shrink the problem is proposed with fill limit -1; the primitive counts it
- * again exactly and applies the Hessian bounds, which need values. A block that
- * leaves the size as it was only rearranges the problem: on QPLIB 8602 the one
- * such block, two rows of three entries, left the dependent rows three fewer to
- * find and the result 11 entries larger.
- *
- * Work. Screening reads each candidate column; a component costs its members'
- * tests and combinations, the bound, and, when the union is counted, about sum
- * (|row i| + |Q_j|)^2; a proposed block costs the pairs of its commit. A run
- * spends up to elimination_work times nnz(A) + nnz(Q), the last component taken
- * possibly beyond; a union is counted only within it; the budget counts nnz(G)
- * with them. Without Q the rule does nothing. */
+ * A component predicted to shrink nnz(A) + nnz(Q) + nnz(G) (predict) is proposed
+ * with fill limit -1; the primitive counts it again exactly and applies the Hessian
+ * bounds. One that leaves the size as it is only rearranges the problem, and can
+ * take rows from the dependent-row rule, so it is not proposed. A run spends up to
+ * elimination_work times nnz(A) + nnz(Q) + nnz(G), the last component taken
+ * possibly beyond. */
 
 #include "schedule/rule.h"
 
@@ -287,9 +259,9 @@ static int by_index(const void *x, const void *y)
 
 /* The columns that changed and those of the rows that changed (none more when
  * every live column changed), each once and in increasing order, screened: on the
- * first run the columns as handed, which are every one that can act and so
- * ordered (design §9); otherwise the list sorted, or, when it holds more than a
- * sixteenth of the columns, the marks scanned. */
+ * first run the columns as handed, which the schedule gives as every column that
+ * can act, in increasing order; otherwise the list sorted, or, when it holds more
+ * than a sixteenth of the columns, the marks scanned. */
 static bool screen_candidates(Scan *s, const SpContext *ctx)
 {
     const SpWorkspace *ws = ctx->ws;
@@ -644,9 +616,12 @@ static void costs(const Scan *s, const Component *c, double *count, double *comm
 
 /* Whether the component's block is predicted to shrink the problem. Members that
  * fail sp_eliminate's precondition, or whose combinations write a tiny entry,
- * leave it first. The bound of the clique
- * settles most components; the union is counted when it does not and the count
- * fits the budget. False also when memory runs out (*failed). */
+ * leave it first. The change counts the members' changes of nnz(A) + nnz(G), as the
+ * primitive counts them, less their entries of Q, plus what the updates e_i q_i' +
+ * q_i e_i' + q_jj e_i e_i' add to Q, symbolically, since cancellations only lower
+ * it. The bound of the clique settles most components in time linear in their rows;
+ * the union is counted when it does not and the count fits the budget. False also
+ * when memory runs out (*failed). */
 static bool predict(Scan *s, Component *c, bool *failed)
 {
     const SpWorkspace *ws = s->ws;

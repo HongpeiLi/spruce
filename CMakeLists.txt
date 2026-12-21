@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 cmake_minimum_required(VERSION 3.20)
-project(Spruce VERSION 0.1.0 LANGUAGES C)
+project(Spruce VERSION 0.1.1 LANGUAGES C)
 
 option(BUILD_SHARED_LIBS "Build Spruce as a shared library" ON)
 option(SPRUCE_BUILD_TESTING "Build the Spruce tests" ON)
 option(SPRUCE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
-# The presolver's pool of threads (design §12.7) runs on POSIX threads; OFF builds a
-# serial library, whose results are the same.
+# The presolver's pool of threads runs on POSIX threads; OFF builds a serial library,
+# whose results are the same.
 if(WIN32)
   set(SPRUCE_THREADS_DEFAULT OFF)
 else()
@@ -100,10 +100,10 @@ target_compile_definitions(spruce_objects PRIVATE SPRUCE_BUILDING
 if(MSVC)
   target_compile_options(spruce_objects PRIVATE /W4 /fp:precise)
 else()
-  # Shared numerics must round identically everywhere: no floating-point contraction.
+  # Numerics must round identically everywhere: no floating-point contraction.
   # Every function starts on 64 bytes, so that where its loops lie relative to the
   # fetch blocks depends on its own code alone, not on the size of the code before
-  # it (design §12.8).
+  # it, and its speed does not change with unrelated edits.
   target_compile_options(spruce_objects PRIVATE
     -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes
     -ffp-contract=off -falign-functions=64)

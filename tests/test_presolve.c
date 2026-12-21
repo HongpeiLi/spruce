@@ -153,7 +153,7 @@ static int statuses(void)
 /* MEDIUM leaves work to FAST even when it removes few nonzeros: dropping the
  * parallel row p leaves x0 and x1 as singleton columns of r, and the cost of x0
  * settles the side of r. The block w only adds nonzeros that nothing removes, so
- * that the cycle stays under the 5% of PSLP's rule.
+ * that the cycle removes less than 5% of them, too few for another MEDIUM cycle.
  *   r: x0 + x1 <= 4,  p: 2 x0 + 2 x1 <= 10,  min -x0 - 2 x1,  x0, x1 in [0, 10];
  *   sum_k (1 + i k) w_k <= 100 (1 + 4 i), i < 10,  min -sum w,  w in [0, 100]^5. */
 static int cleanup_after_medium(void)
@@ -223,7 +223,7 @@ static int solved_at(const TestProblem *t, double optimum, double kkt)
     return 0;
 }
 
-/* Bounds read off a row through a tiny coefficient (design §11):
+/* Bounds read off a row through a tiny coefficient:
  *   min -x1  s.t.  -x0 + 4.78e-12 x1 + 1e-12 x2 = 0,  x0 + x1 + x2 <= 20,
  *   x0 - x1 + x2 >= -20,  x0 in [-4, 2], x1 in [1, 10.4], x2 in [0, 1].
  * The first row confines x0 to [4.78e-12, 5.07e-11], whose ends agree within
@@ -240,12 +240,12 @@ static int tiny_coefficient(void)
     return solved_at(&t, -10.4, 1e-10);
 }
 
-/* The same through a chain of rows t_i = a_i y_i, as db-plate-yield-line has them:
+/* The same through a chain of rows t_i = a_i y_i:
  *   min -y0  s.t.  -t_i + a_i y_i = 0 (i < 3),  y0 + y1 + y2 = 4.707,
  *   t0 + t1 + t2 <= 1,  t in [-1, 1]^3,  y in [-5.2, 5.2]^3,
  * with a = (4.78e-12, 1e-12, 3e-10). Row i confines t_i to [-5.2 a_i, 5.2 a_i];
- * closing it at an end fixed y_i at -5.2 or 5.2, where the sum cannot be met, and
- * the problem was found infeasible. The optimum is -5.2. Without doubletons, row i
+ * closing it at an end would fix y_i at -5.2 or 5.2, where the sum cannot be met,
+ * and declare the problem infeasible. The optimum is -5.2. Without doubletons, row i
  * is then dropped as met within tolerance by every point of the bounds, so the
  * recovered t_i meets it to 10.4 a_i, 3.1e-9, only. */
 static int tiny_coefficient_chain(void)

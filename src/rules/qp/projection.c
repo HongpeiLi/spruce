@@ -3,52 +3,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Fourier–Motzkin projection (design §8, EXHAUSTIVE): proposes sp_project for the
- * linear columns of zero cost whose rows are all inequalities, those that fill
- * least first.
+/* Fourier–Motzkin projection (EXHAUSTIVE): proposes sp_project for the linear
+ * columns of zero cost whose rows are all inequalities, those that fill least first.
  *
- * Candidates are the columns whose entries, cost, locks or bounds changed, and the
- * columns of the rows whose size or sides changed, since the rule last ran: what
- * makes a column eligible or its projection smaller. A pass over a candidate's
- * column classes its rows by the sides of x_j they bound, which gives the number of
- * pairs of rows that make a generated row; for a column these leave in, a second
- * pass judges the row each row makes with the bounds of x_j (the row without x_j)
- * through the maintained activities, as the primitive will. With the pairs with
- * the bounds that are not implied, this gives the rows P the projection generates
- * unless a pair of rows is implied, and the fill if no generated row cancelled,
- * shared a column or were implied,
+ * Candidates are the columns whose entries, cost, locks or bounds changed and the
+ * columns of the rows whose size or sides changed. A pass over a column classes its
+ * rows by the sides of x_j they bound, which gives the pairs of rows; for a column
+ * these leave in, each row's pair with the bounds of x_j is judged through the
+ * maintained activities, as the primitive will (box_pairs). This gives the rows P
+ * the projection generates and an upper bound of its fill, the bounds counting as a
+ * row of one entry,
  *
  *     E = sum over the pairs (|S| + |T| - 2) - sum over the rows |S|,
  *
- * the bounds counting as a row of one entry: an upper bound of the exact count the
- * primitive makes. Candidates go in increasing E, ties by index. E > 0 is no
- * verdict, as generated rows of structured models share most of their columns; but
- * a generated row keeps at least the entries in which its two rows differ in
- * number, ||S| - |T||, and a candidate whose rows differ by more than the entries
- * removed, summed over the pairs, is left out. On the regression models no such
- * column projects, and they made most of the rejections (a long row paired with
- * several short ones is copied into each pair).
- *
- * Rows: option projection_rows, the rows a projection may add per row it removes.
- * The interior-point preset adds none; the first-order preset may add as many rows
- * as it removes. A candidate whose P exceeds the rows removed and those allowed is
- * left out. Every plan passes a fill limit of zero, the row limit, and twice the
- * pairs as screened, and eight, as a bound of its work; the primitive counts
- * exactly at commit, after the projections before it in the run, which may have
- * given the column new rows.
- *
- * Work: one pass over each candidate column, and for each proposed column the
- * pairs the primitive combines, sum over the pairs (|S| + |T|), up to
- * SP_PROJECTION_WORK times nnz(A) per run. Columns beyond the budget wait until
- * they change again. */
+ * by which the candidates go, ties by index. E > 0 is no verdict, as generated rows
+ * of structured models share most of their columns; but a column whose rows differ
+ * in length by more than the entries removed (screen), or whose P exceeds the rows
+ * removed by more than projection_rows per row removed, is left out. Each plan
+ * carries a fill limit of zero, that row limit and a bound of the pairs it may
+ * combine; the primitive counts exactly at commit. A run's work goes up to
+ * projection_work times nnz(A); the columns beyond wait until they change. */
 
 #include "schedule/rule.h"
 
 #include <stdlib.h>
-
-/* The work a run may propose, in units of the nonzeros of A: enough for every
- * candidate of the regression models in one run (app1-2 needs 8). */
-#define SP_PROJECTION_WORK 8
 
 static bool enabled(const SpOptions *o)
 {
@@ -114,9 +92,10 @@ static BoxPairs box_pairs(const SpWorkspace *ws, int32_t j)
 /* Screens column j: eligible, and within the row policy. One pass over the column
  * classes its rows; the pairs with the bounds of x_j, which take the activities of
  * the rows, are judged only for a column the pairs of rows leave in. */
-static bool screen(const SpWorkspace *ws, int32_t j, double rows_per_row,
+static bool screen(const SpWorkspace *ws, const SpOptions *o, int32_t j,
                    Candidate *out)
 {
+    const double rows_per_row = o->projection_rows;
     if (!sp_ws_col_live(ws, j) || !sp_col_linear(ws->col_tag[j]) ||
         !(fabs(ws->c[j]) <= ws->nm.zero))
         return false;
@@ -147,7 +126,9 @@ static bool screen(const SpWorkspace *ws, int32_t j, double rows_per_row,
         allowed < (double) INT32_MAX ? (int64_t) allowed : INT32_MAX;
     /* A row of a pair keeps the entries the other lacks, at least ||S| - |T||, and
      * a sum over the pairs of two classes is at least the difference of their
-     * sums. */
+     * sums. A column whose rows differ by more than the entries removed rarely
+     * projects: a long row paired with several short ones is copied into each
+     * pair. */
     const int64_t apart = nb * la - na * lb,
                   inside = (na + nb) * lr - nr * (la + lb);
     const int64_t differ =
@@ -156,7 +137,9 @@ static bool screen(const SpWorkspace *ws, int32_t j, double rows_per_row,
     const BoxPairs box = box_pairs(ws, j);
     /* The pairs the primitive may combine: those screened, with room for the
      * projections committed before it in the run, which may give x_j new rows. */
-    const int64_t pairs = 2 * (row_pairs + box.pairs) + 8;
+    const int64_t pairs =
+        (int64_t) o->projection_pairs_factor * (row_pairs + box.pairs) +
+        (int64_t) o->projection_pairs_extra;
     if (row_pairs + box.kept > k + max_rows || differ + box.fill > removed ||
         pairs > INT32_MAX)
         return false;
@@ -186,19 +169,18 @@ static bool seen(uint8_t *mark, int32_t j)
 }
 
 /* Screens column j unless `mark` (when given) has it marked already. */
-static void consider(const SpWorkspace *ws, int32_t j, double rows_per_row,
+static void consider(const SpWorkspace *ws, const SpOptions *o, int32_t j,
                      uint8_t *mark, Candidate *list, int64_t *count)
 {
-    if (!(mark && seen(mark, j)) && screen(ws, j, rows_per_row, &list[*count]))
-        ++*count;
+    if (!(mark && seen(mark, j)) && screen(ws, o, j, &list[*count])) ++*count;
 }
 
 static void find(const SpContext *ctx)
 {
     const SpWorkspace *ws = ctx->ws;
-    const double rows_per_row = ctx->options->projection_rows;
+    const SpOptions *o = ctx->options;
     /* The columns of the changed rows, unless every live column that can act is a
-     * candidate already: on the first run (design §9), or when every live column
+     * candidate already: on the first run, or when every live column
      * changed. The lists hold no line twice: the marks are needed only with the
      * rows' columns. */
     int64_t live = 0;
@@ -222,17 +204,18 @@ static void find(const SpContext *ctx)
     }
     int64_t count = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
-        consider(ws, ctx->cols[k], rows_per_row, mark, list, &count);
+        consider(ws, o, ctx->cols[k], mark, list, &count);
     for (int64_t k = 0; k < ctx->n_rows && rows; ++k)
     {
         const int32_t i = ctx->rows[k];
         if (!sp_ws_row_live(ws, i)) continue;
         const int32_t *cols = sp_matrix_cols(&ws->A, i);
         for (int64_t q = 0; q < sp_ws_row_len(ws, i); ++q)
-            consider(ws, cols[q], rows_per_row, mark, list, &count);
+            consider(ws, o, cols[q], mark, list, &count);
     }
     if (count > 1) qsort(list, (size_t) count, sizeof(Candidate), by_fill);
-    const int64_t budget = SP_PROJECTION_WORK * (ws->A.nnz > 0 ? ws->A.nnz : 1);
+    const int64_t budget =
+        (int64_t) (o->projection_work * (double) (ws->A.nnz > 0 ? ws->A.nnz : 1));
     int64_t work = 0;
     for (int64_t k = 0; k < count && work <= budget; ++k)
     {

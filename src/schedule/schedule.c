@@ -11,10 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* A level makes progress when it removes this share of the nonzeros (PSLP's rule).
- */
-#define SP_PROGRESS 0.05
-
 typedef struct
 {
     SpWorkspace *ws;
@@ -57,10 +53,10 @@ static void take(SpRun *run, int32_t subscriber, uint32_t kinds, SpIntVec *rows,
 /* Every live cone, for the first run of a rule that watches a kind of cone or of
  * row of G, or of a conic rule that watches a kind of column. A live row of G lies
  * in a live cone, and such a rule reads the rows of G of its first run through
- * their cones (design §8): the run costs the cones, not the rows of G, which may be
- * many more (every entry of an LMI's matrix). The columns of a first run leave out
- * the empty coordinates of direct cones (first_lines.h), which a conic rule reads
- * through their cones in the same way. */
+ * their cones: the run costs the cones, not the rows of G, which may be many more
+ * (every entry of an LMI's matrix). The columns of a first run leave out the empty
+ * coordinates of direct cones (first_lines.h), which a conic rule reads through
+ * their cones in the same way. */
 static SpStatus every_cone(SpRun *run, const SpRule *rule)
 {
     const SpWorkspace *ws = run->ws;
@@ -102,15 +98,15 @@ static SpStatus gather(SpRun *run, int32_t r, Lines *lines)
         if (run->altering[o] >= 0)
             take(run, run->altering[o], alters, &run->altered_rows,
                  &run->altered_cols, &run->altered_cones, &run->altered_affine);
-        *lines = (Lines){run->rows.data, run->cols.data, run->rows.count,
-                         run->cols.count, false};
+        *lines = (Lines) {run->rows.data, run->cols.data, run->rows.count,
+                          run->cols.count, false};
         return SP_OK;
     }
     run->rows.count = run->cols.count = 0;
     run->altered_rows.count = run->altered_cols.count = 0;
     run->cones.count = run->affine.count = 0;
     run->altered_cones.count = run->altered_affine.count = 0;
-    *lines = (Lines){NULL, NULL, 0, 0, true};
+    *lines = (Lines) {NULL, NULL, 0, 0, true};
     const bool again = run->rules[r]->level != SP_FINAL;
     if (alters && again)
     {
@@ -158,7 +154,7 @@ static void retire(SpRun *run)
 }
 
 /* Applies the plans in order; the first rejected step ends its plan. Debug builds
- * check the invariants of the workspace (design §6.4) after every committed step. */
+ * check the invariants of the workspace (sp_ws_check) after every committed step. */
 static SpStatus commit(SpRun *run, SpRuleStats *stats, int64_t *committed)
 {
     for (int64_t p = 0; p < run->plans.n_plans; ++p)
@@ -243,7 +239,7 @@ static SpStatus run_level(SpRun *run, SpLevel level, int64_t *committed)
             const SpStatus status = run_rule(run, r, committed);
             if (status != SP_OK) return status;
             /* a STALLED rule's commit could preempt what the levels before find
-             * next: it ends the round, and the loop starts again (design §9) */
+             * next: it ends the round, and the loop starts again */
             if (level == SP_STALLED && *committed > 0) break;
         }
     return SP_OK;
@@ -261,40 +257,43 @@ static SpStatus run_trivial(SpRun *run)
     return SP_OK;
 }
 
-static bool reduced_enough(int64_t before, int64_t after)
+/* Whether the nonzeros fell from `before` to `after` by round_progress of them or
+ * more: progress. */
+static bool reduced_enough(const SpRun *run, int64_t before, int64_t after)
 {
-    return (double) (before - after) >= SP_PROGRESS * (double) before &&
+    return (double) (before - after) >=
+               run->options->round_progress * (double) before &&
            before > after;
 }
 
-/* The nonzeros the progress of a round is measured on (design §9): those of the
- * constraints, nnz(A) + nnz(G). */
+/* The nonzeros the progress of a round is measured on: those of the constraints,
+ * nnz(A) + nnz(G). */
 static int64_t nonzeros(const SpRun *run)
 {
     return run->ws->A.nnz + run->ws->G.nnz;
 }
 
 /* The coordinates of the live cones, direct and affine: a restriction or a split
- * removes some (design §9). Zero without cones. */
+ * removes some. Zero without cones. */
 static int64_t cone_coordinates(const SpRun *run)
 {
     return run->ws->cones.coords;
 }
 
-/* Progress of a FAST round (design §9): it removed SP_PROGRESS of the nonzeros,
- * eliminated a column or restricted a cone. */
+/* Progress of a FAST round: it removed round_progress of the nonzeros, eliminated
+ * a column or restricted a cone. */
 static bool progressed(const SpRun *run, int64_t nnz, int32_t cols, int64_t coords)
 {
-    return reduced_enough(nnz, nonzeros(run)) || run->ws->live_cols < cols ||
+    return reduced_enough(run, nnz, nonzeros(run)) || run->ws->live_cols < cols ||
            cone_coordinates(run) < coords;
 }
 
-/* The level loop of design §9. FAST, whose rules work on what changed, runs to a
- * fixed point, and again after every MEDIUM, to take up what MEDIUM leaves. A cycle,
- * a MEDIUM round and the FAST rounds after it, that removes SP_PROGRESS of the
- * nonzeros earns another MEDIUM; otherwise EXHAUSTIVE runs. What EXHAUSTIVE commits
- * counts toward the cycle: FAST takes it up, and MEDIUM runs again only when the
- * cycle reaches SP_PROGRESS, or once EXHAUSTIVE finds nothing more, if it committed
+/* The level loop. FAST, whose rules work on what changed, runs to a fixed point,
+ * and again after every MEDIUM, to take up what MEDIUM leaves. A cycle, a MEDIUM
+ * round and the FAST rounds after it, that removes round_progress of the nonzeros
+ * earns another MEDIUM; otherwise EXHAUSTIVE runs. What EXHAUSTIVE commits counts
+ * toward the cycle: FAST takes it up, and MEDIUM runs again only when the cycle
+ * reaches round_progress, or once EXHAUSTIVE finds nothing more, if it committed
  * anything since MEDIUM last ran. A chain of eliminations that each enable the
  * next therefore costs no MEDIUM per link. When EXHAUSTIVE finds nothing more and
  * MEDIUM has seen everything, STALLED runs: what it commits starts the loop again
@@ -324,8 +323,8 @@ static SpStatus run_levels(SpRun *run)
         else if (level == SP_EXHAUSTIVE || level == SP_STALLED)
         {
             /* While STALLED commits, a stalled EXHAUSTIVE hands over to it: MEDIUM
-             * sees the chain's changes once it ends, at 5% or when STALLED stalls
-             * (design §9) */
+             * sees the chain's changes once it ends, at round_progress or when
+             * STALLED stalls */
             if (level == SP_STALLED) linked = committed > 0;
             const SpLevel stalled = level == SP_EXHAUSTIVE ? SP_STALLED : SP_FINAL;
             const bool medium = unseen && !(level == SP_EXHAUSTIVE && linked);
@@ -339,9 +338,10 @@ static SpStatus run_levels(SpRun *run)
         }
         else if (!progressed(run, before, cols, coords))
         {
-            /* a cycle progressed: 5% of the nonzeros, or a cone coordinate */
+            /* a cycle progressed: round_progress of the nonzeros, or a cone
+             * coordinate */
             const bool cycle = cycle_start < 0 ||
-                               reduced_enough(cycle_start, nonzeros(run)) ||
+                               reduced_enough(run, cycle_start, nonzeros(run)) ||
                                cone_coordinates(run) < cycle_coords;
             level = cycle ? SP_MEDIUM : SP_EXHAUSTIVE;
             if (cycle)

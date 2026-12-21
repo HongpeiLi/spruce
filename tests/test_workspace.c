@@ -904,7 +904,7 @@ static int subscriptions(void)
 }
 
 /* An activity is recomputed exactly after as many incremental updates as its row has
- * entries, and at least SP_ACTIVITY_REFRESH, so that a dense row touched by every
+ * entries, and at least nm.activity_refresh, so that a dense row touched by every
  * column costs a constant per update. Row 0 holds 200 columns, row 1 two of them. */
 static int refresh_interval(void)
 {
@@ -937,9 +937,9 @@ static int refresh_interval(void)
     sp_ws_set_bound(ws, N - 1, SP_UPPER, 0.5);
     CHECK(ws->act[0].updates == 0 && activity_close(ws, 0, 0.0));
     /* Row 1 has had two updates, from x0 and x1; 62 more recompute it. */
-    for (int32_t k = 0; k < SP_ACTIVITY_REFRESH - 3; ++k)
+    for (int32_t k = 0; k < ws->nm.activity_refresh - 3; ++k)
         sp_ws_set_bound(ws, 1, SP_UPPER, k % 2 ? 0.5 : 0.25);
-    CHECK(ws->act[1].updates == SP_ACTIVITY_REFRESH - 1 &&
+    CHECK(ws->act[1].updates == ws->nm.activity_refresh - 1 &&
           activity_close(ws, 1, 1e-12));
     sp_ws_set_bound(ws, 1, SP_UPPER, 0.75);
     CHECK(ws->act[1].updates == 0 && sp_ws_check(ws));

@@ -3,17 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Dual fixing (PSLP's simple dual fix). When no row stops a linear column from
- * moving in a direction its cost does not oppose (c_j >= 0 and no down-lock, or
- * c_j <= 0 and no up-lock), some optimal solution has it at the end of that
- * direction:
+/* Dual fixing. When no row stops a linear column from moving in a direction its cost
+ * does not oppose (c_j >= 0 and no down-lock, or c_j <= 0 and no up-lock), some
+ * optimal solution has it at the end of that direction:
  *   - a finite bound there: x_j is fixed at it;
  *   - an infinite bound and a cost that improves along the way: the problem is
  *     unbounded if it is feasible;
  *   - an infinite bound and zero cost: x_j moves to infinity, and its rows, which it
  *     can then always satisfy, go with it.
- * A zero cost opposes neither direction; the lower one is tried first, as in PSLP.
- * Empty columns are left to the empty-column rule. */
+ * A zero cost opposes neither direction; the lower one is tried first. Empty columns
+ * are left to the empty-column rule. */
 
 #include "schedule/rule.h"
 

@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Every tolerance decision of Spruce goes through this header (design §11).
- *
- * The functions are inline and free of host-only constructs, so the device compiles
- * the same code and reaches the same decisions. Shared code is built with
- * floating-point contraction disabled (-ffp-contract=off on the host, --fmad=false
- * on the device). */
+/* Every tolerance decision of Spruce goes through this header; the values come from
+ * the options (options.def, sp_options_numerics). The functions are inline and free
+ * of host-only constructs: SP_HD marks them __host__ __device__ under a CUDA
+ * compiler, which reaches the same decisions when it, too, compiles without
+ * floating-point contraction (--fmad=false; the library builds with
+ * -ffp-contract=off). */
 
 #ifndef SP_NUMERICS_H
 #define SP_NUMERICS_H
@@ -16,6 +16,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 #if defined(__CUDACC__)
 #define SP_HD __host__ __device__
@@ -25,50 +26,38 @@
 
 #define SP_INF INFINITY
 
+/* The numerical parameters of the presolve and of recovery, each the value of an
+ * option (options.def) or derived from one. */
 typedef struct
 {
-    double
-        feasibility; /* bound and side comparisons, relative to max(1, |values|) */
-    double zero;     /* absolute zero for input-scale coefficients */
+    /* bound and side comparisons, relative to max(1, |values|) */
+    double feasibility;
+    double zero;         /* absolute zero for input-scale costs */
     double cancellation; /* relative zero: |v| <= cancellation * magnitude */
-    double huge;     /* finite bounds at or beyond this are not used in activities */
-    double pivot;    /* elimination: |pivot| >= pivot * largest entry of its row */
-    double growth;   /* elimination: sum of |substitution coefficients| <= growth */
-    double tiny;     /* elimination: no rewritten entry below tiny times the largest
-                        entry of its row */
-    double gain_abs; /* a finite bound must improve by more than both gains */
-    double gain_rel;
-    double dependency; /* dependent rows: residual of a combination of rows, relative
-                          to its largest term */
-    double weight;     /* dependent rows: largest |weight| of the combination */
-    bool strict;       /* tests: no tolerance-based model changes */
-    /* substitution into Q or R: entries of the Hessian grow by at most this factor
-     * of those they combine (design §7) */
-    double hessian_growth;
-    /* envelope combinations: weights inflated by this share so that their slices are
-     * certified interior (design §8, §11) */
-    double cone_slack;
+    double huge; /* finite bounds at or beyond this are not used in activities */
+    /* substitutions: |pivot| >= pivot * the largest entry of its row, the sum of
+     * the other |coefficients| <= growth * |pivot|, the entries of the Hessian
+     * grown by at most hessian_growth times those they combine, and no rewritten
+     * entry below tiny times the largest of its row */
+    double pivot, growth, hessian_growth, tiny;
+    double gain_abs, gain_rel; /* a finite bound must improve by more than both */
+    /* dependent rows: the residual of a combination of rows, relative to its
+     * largest term, and the largest |weight| of the combination */
+    double dependency, weight;
+    /* incremental updates of an activity, at least, before it is recomputed; the
+     * drift from the recomputation that the workspace check accepts */
+    int64_t activity_refresh;
+    double activity_check;
+    /* the correction of free stationarity: the residual its solve accepts, relative
+     * to the scale of the residual, and its iterations beyond 2 min(|F|, |E|), at
+     * most free_iterations */
+    double free_residual;
+    int64_t free_extra, free_iterations;
 } SpNumerics;
 
-static inline SpNumerics sp_numerics_default(void)
-{
-    SpNumerics nm;
-    nm.feasibility = 1e-7;
-    nm.zero = 1e-12;
-    nm.cancellation = 64.0 * DBL_EPSILON;
-    nm.huge = 1e8;
-    nm.pivot = 1e-2;
-    nm.growth = 64.0;
-    nm.hessian_growth = 64.0;
-    nm.tiny = 1e-6;
-    nm.gain_abs = 1e-3;
-    nm.gain_rel = 1e-2;
-    nm.dependency = 1e-9;
-    nm.weight = 1e3;
-    nm.cone_slack = 1e-9;
-    nm.strict = false;
-    return nm;
-}
+/* The numerics of the interior-point preset (options.c), for code without options:
+ * the tests. */
+SpNumerics sp_numerics_default(void);
 
 /* ---- Values ------------------------------------------------------------- */
 
@@ -77,9 +66,9 @@ SP_HD static inline bool sp_finite(double x)
     return isfinite(x);
 }
 
-/* The one sanctioned exact comparison with zero (design §11): the sides, bounds
- * and h_r that faces and splits read. A value that rounding made zero was within
- * rounding of zero, which a face may take; a tolerance could not be taken. */
+/* The one sanctioned exact comparison with zero: the sides, bounds and h_r that
+ * faces and splits read. A value that rounding made zero was within rounding of
+ * zero, which a face may take; a tolerance could not be taken. */
 SP_HD static inline bool sp_exact_zero(double x)
 {
     return x == 0.0;
@@ -139,11 +128,11 @@ SP_HD static inline bool sp_eq(double a, double b, const SpNumerics *nm)
     return sp_le(a, b, nm) && sp_le(b, a, nm);
 }
 
-/* ---- Residues ------------------------------------------------------------ */
+/* ---- Residues ----------------------------------------------------------- */
 
 /* The rounding residue of a value computed from terms whose magnitudes sum to
  * `magnitude`: what sp_acc_value takes for zero. A restriction of the problem is
- * exact only up to it (design §11): the tolerance relaxes, it never closes. */
+ * exact only up to it: the tolerance relaxes, it never closes. */
 SP_HD static inline double sp_residue(double magnitude, const SpNumerics *nm)
 {
     return nm->cancellation * magnitude;
@@ -171,7 +160,6 @@ SP_HD static inline bool sp_improves_lower(double proposed, double current,
                                            const SpNumerics *nm)
 {
     if (!isfinite(current)) return isfinite(proposed) || proposed > current;
-    if (nm->strict) return proposed > current;
     const double gain = proposed - current;
     return gain > nm->gain_abs && gain > nm->gain_rel * sp_max(1.0, fabs(current));
 }
@@ -182,8 +170,8 @@ SP_HD static inline bool sp_improves_upper(double proposed, double current,
     return sp_improves_lower(-proposed, -current, nm);
 }
 
-/* a == ratio * b up to rounding: coefficients of rows or columns that are multiples.
- */
+/* a == ratio * b up to rounding: coefficients of rows or columns that are
+ * multiples. */
 SP_HD static inline bool sp_proportional(double a, double ratio, double b,
                                          const SpNumerics *nm)
 {
@@ -241,8 +229,9 @@ SP_HD static inline double sp_combine(double a, double s, double b,
 
 /* ---- Outward rounding --------------------------------------------------- */
 
-/* Interval endpoints are widened by a few units in the last place so that host and
- * device, which may round differently, accept the same intervals. */
+/* A computed bound moved outward by a few units in the last place and the least
+ * normal, so that it holds whatever the rounding of the operations that produced
+ * it. */
 #define SP_WIDEN (4.0 * DBL_EPSILON)
 
 SP_HD static inline double sp_down(double x)

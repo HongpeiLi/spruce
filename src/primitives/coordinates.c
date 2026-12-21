@@ -442,6 +442,28 @@ void sp_zero_column_dual(const SpZeroColumn *c, SpRecoverState *s, bool gradient
         s->z[c->j] = -force;
 }
 
+void sp_zero_columns_primal(const SpRecord *record, int64_t at, int32_t count,
+                            SpRecoverState *s)
+{
+    for (int32_t t = 0; t < count; ++t)
+    {
+        SpZeroColumn c;
+        at = sp_decode_zero_column(record, at, &c);
+        s->x[c.j] = 0.0;
+    }
+}
+
+void sp_zero_columns_dual(const SpRecord *record, int64_t at, int32_t count,
+                          SpRecoverState *s, bool gradient)
+{
+    for (int32_t t = 0; t < count; ++t)
+    {
+        SpZeroColumn c;
+        at = sp_decode_zero_column(record, at, &c);
+        sp_zero_column_dual(&c, s, gradient);
+    }
+}
+
 /* ---- Proofs -------------------------------------------------------------- */
 
 SpStatus sp_prove_unbounded_cone(const SpWorkspace *ws, int32_t k)

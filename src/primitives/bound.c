@@ -7,39 +7,17 @@
  *
  * A tighter bound is implied by the proof and the current bounds of its other
  * columns. A looser bound replaces one that the proof implies. The proof is a row
- * of A, or a row r of G whose coordinate has e_r in K_k* (sp_support_unit), the row
- * g_r'x >= -h_r: the proof (k, e_r) of design §7, v1's affine singleton bounds, for
- * rows of any length. Either is read on its extent (design §6.8): the bounds of its
- * box columns and the supports of its slices on direct cones.
+ * of A, or a row r of G of any length whose coordinate has e_r in K_k*
+ * (sp_support_unit): the valid row g_r'x >= -h_r. Either is read on its extent
+ * (support.h): the bounds of its box columns and the supports of its slices on
+ * direct cones.
  *
- * Record: (j, v) (side, previous bound) (proof, its coefficient of x_j) [(snapshot
- * of the proof row, 0) when tightening], the proof a row of A, or sp_affine_proof of
- * the input coordinate of its row of G (design §6.1), and the snapshot one of a row
- * of A or of G. In a solution
- * of the reduced problem, the normal of a tightened bound belongs to the proof: the
- * inverse moves it there, y_i += delta for a row of A and affine_z_r += delta for a
- * row of G, and the other columns of the row, read from the snapshot, absorb the
- * move. Propagation proves many bounds from one row, and their records share its
- * snapshot until the row changes.
- *
- * The cones stay dual feasible. Of a slice sigma of the proof row, the extent used
- * sigma where the bound came from the row's least activity (an upper side), which
- * needs sigma in K*, and -sigma otherwise; delta has the sign of the row's normal at
- * that side, so the move adds |delta| times that vector to -z_K. A row of G is used
- * at its lower side -h_r, where delta <= 0, and the move adds |delta| e_r, in K_k*,
- * to -affine_z_k. Where the bound is active the proof is tight and every slice of it
- * zero, so complementarity holds.
- *
- * A tighter bound at or past the other bound of x_j is judged by the proof row at
- * its own scale: the problem is infeasible if the row cannot be met with x_j at that
- * other bound. Otherwise the row meets its side within its tolerance there, and the
- * data contradict each other by no more than that: a bound past the other one by no
- * more than x_j's tolerance closes the column at the other bound (the row relaxed by
- * what it misses, design §11); one further past is the row's tolerance divided by a
- * small coefficient, which says nothing on x_j's scale, and is refused. A bound
- * short of the other one is set as it is, however close: closing the column there
- * would cut the problem by the gap, and a rule that finds the two equal up to
- * rounding proposes the other bound itself. */
+ * Record: (j, v) (side, previous bound) (proof, its coefficient of x_j), and
+ * (snapshot of the proof row, 0) when tightening; the proof is a row of A, or
+ * sp_affine_proof of the input coordinate of its row of G. In a solution of the
+ * reduced problem, the normal of a tightened bound belongs to the proof, and the
+ * inverse moves it there (transfer). Propagation proves many bounds from one row,
+ * and their records share its snapshot until the row changes. */
 
 #include "primitives.h"
 
@@ -61,7 +39,7 @@ static bool read_proof(const SpWorkspace *ws, int32_t code, int32_t j, Proof *p)
     if (code >= 0)
     {
         if (code >= ws->m || !sp_ws_row_live(ws, code)) return false;
-        *p = (Proof){false, code, sp_ws_coef(ws, code, j)};
+        *p = (Proof) {false, code, sp_ws_coef(ws, code, j)};
         return true;
     }
     const int32_t r = -2 - code;
@@ -69,7 +47,7 @@ static bool read_proof(const SpWorkspace *ws, int32_t code, int32_t j, Proof *p)
         !sp_support_unit(ws, r))
         return false;
     const int64_t q = sp_matrix_find(&ws->G, &ws->GT, r, j);
-    *p = (Proof){true, r, q < 0 ? 0.0 : ws->G.val[q]};
+    *p = (Proof) {true, r, q < 0 ? 0.0 : ws->G.val[q]};
     return true;
 }
 
@@ -110,6 +88,15 @@ static bool meets_side(const SpWorkspace *ws, const Proof *p, int32_t j, SpSide 
                  lo, &ws->nm);
 }
 
+/* A tighter bound at or past the other bound of x_j is judged by the proof row at
+ * its own scale: the problem is infeasible if the row cannot be met with x_j at
+ * that other bound. Otherwise the row meets its side within its tolerance there,
+ * and a bound past the other one by no more than x_j's tolerance closes the column
+ * at the other bound (the row relaxed by what it misses); one further past is the
+ * row's tolerance divided by a small coefficient, which says nothing on x_j's
+ * scale, and is refused. A bound short of the other one is set as it is, however
+ * close: closing the column there would cut the problem by the gap, and a rule
+ * that finds the two equal up to rounding proposes the other bound itself. */
 SpStatus sp_bound(SpWorkspace *ws, int32_t j, SpSide side, double value,
                   int32_t proof)
 {
@@ -146,7 +133,7 @@ SpStatus sp_bound(SpWorkspace *ws, int32_t j, SpSide side, double value,
  * relaxations before it left it, and recorded as sp_bound records it. The batch adds
  * what one step cannot see: the bounds that its proofs read stay, so that each
  * relaxed bound is implied by one row over bounds of the reduced problem and
- * tolerances do not compound along chains (design §8). */
+ * tolerances do not compound along chains. */
 
 /* Bit of a side in the needed masks. */
 static uint8_t side_bit(SpSide side)
@@ -174,9 +161,9 @@ typedef struct
 
 /* The bound of x_j that row i implies on `side`, read through the row's box part
  * alone: infinite unless every infinite contribution to the activity it reads is
- * x_j's own; or, with `extent`, through its extent (design §6.8): infinite unless
- * those contributions, x_j's aside, are the row's cone entries, each slice supported
- * that way. Where finite, sp_line_implied_bound's value, bit for bit. */
+ * x_j's own; or, with `extent`, through its extent: infinite unless those
+ * contributions, x_j's aside, are the row's cone entries, each slice supported that
+ * way. Where finite, sp_line_implied_bound's value, bit for bit. */
 static double implied(const SpWorkspace *ws, int32_t i, int32_t j, double a,
                       SpSide side, bool extent)
 {
@@ -225,7 +212,7 @@ static void search(const SpWorkspace *ws, int32_t j, const bool wanted[2],
                     continue;
                 const double v = implied(ws, i, j, vals[k], (SpSide) s, pass > 0);
                 if (implies(v, bound[s], (SpSide) s, &ws->nm))
-                    best[s] = (Candidate){i, len, vals[k]};
+                    best[s] = (Candidate) {i, len, vals[k]};
             }
         }
 }
@@ -319,7 +306,15 @@ SpStatus sp_relax_bounds(SpWorkspace *ws, int64_t count, const int32_t *cols)
 /* Moves the normal of a tightened bound to its proof: a_pj * delta = z_j, the
  * proof's multiplier (y of a row of A, affine_z of a row of G) takes delta, and the
  * other columns of the row absorb -a_pk * delta, so stationarity is unchanged. The
- * snapshot holds x_j as well, whose normal then goes to zero exactly. */
+ * snapshot holds x_j as well, whose normal then goes to zero exactly.
+ *
+ * The cones stay dual feasible. Of a slice sigma of the proof row, the extent used
+ * sigma where the bound came from the row's least activity (an upper side), which
+ * needs sigma in K*, and -sigma otherwise; delta has the sign of the row's normal at
+ * that side, so the move adds |delta| times that vector to -z_K. A row of G is used
+ * at its lower side -h_r, where delta <= 0, and the move adds |delta| e_r, in K_k*,
+ * to -affine_z_k. Where the bound is active the proof is tight and every slice of it
+ * zero, so complementarity holds. */
 static void transfer(const SpRecord *r, SpRecoverState *s)
 {
     const int32_t j = r->idx[0], side = r->idx[1], proof = r->idx[2];

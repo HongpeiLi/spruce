@@ -3,93 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* restrict_cone(k, F, proof): reduces cone k to the face or section F that the proof
- * establishes exactly on the stored data (design §7). Its zero coordinates leave the
- * problem, its orthant coordinates leave the cone (box columns, or rows of A for
- * affine ones), and the rest is the reduced cone, which keeps the index k.
+/* restrict_cone(k, proof): reduces cone k to the face or section that the proof
+ * establishes exactly on the stored data (sp_exact_zero). Its zero coordinates
+ * leave the problem, its orthant coordinates leave the cone (box columns, or rows
+ * of A for affine ones), and the rest is the reduced cone, which keeps the index k.
  *
- * The forms (SpRestrictForm), each read exactly (sp_exact_zero):
- *
- *   ORTHANT     affine cone k is an orthant (sp_cone_orthant): each row of G
- *               becomes the row g_r'x >= -h_r of A. The build applies it to every
- *               affine orthant cone (sp_restrict_orthants).
- *   EXPOSED     side s of row i of A is exactly 0, each column of the row outside
- *               the direct cones has the bound its term takes at the row's extreme
- *               toward s exactly 0 (sp_forcing_box), each slice of the row is
- *               supported toward s, and its slice on direct cone k, negated for a
- *               lower side, is a σ in K* that exposes a coordinate face (§7's
- *               table, sp_geometry_face). Meeting the side puts each slice at zero,
- *               so x_k lies in K ∩ σ^⊥. Several rows, each with its side and each
- *               proved so, expose the intersection of their faces, the coordinates
- *               zero on any of them zero (each face is K ∩ {x_Z = 0}); σ is the sum
- *               of their slices, whose face must be that one, so that a collapse
- *               proved row by row repairs as one.
- *   STRUCTURAL  coordinates of affine cone k identically zero (no row of G, or one
- *               without entries and with h exactly 0), named by their slots:
- *               σ = Σ e_r, in K*, exposes the face.
- *   SECTION     SOC or RSOC tail coordinates, or POW z, are zero: held by a row of
- *               one entry with sides exactly 0 (direct), or identically zero
- *               coordinates named by their slots (affine). K ∩ {x_s = 0} is the
- *               cone without them; POW leaves x, y >= 0.
- *   EMPTY       coordinates of direct cone k in no row, Q, R or G, of cost exactly
- *               0, forming SOC or RSOC tail coordinates, PSD indices with their
- *               rows and columns, or POW z, project out; or every coordinate is
- *               empty and the cost is certified in K*, and the cone goes at 0.
- *
- * Each form gives every coordinate a role (sp_geometry_role, SpRole): kept, zero,
- * or an orthant coordinate with a sign; what is left of an orthant shape leaves as
- * orthant coordinates too (sp_settle_roles). A direct cone has a role per slot; an
- * affine cone one per entry of its index map (design §6.7), a PSD index standing for
- * its row and column: zero, kept, or the one index left, whose diagonal is an
- * orthant coordinate. Forward: a direct coordinate that is zero leaves the problem
- * as a column at value 0 (its entries leave their rows, nothing folds), with the row
- * of one entry that held it for a SECTION; a signed one leaves the cone and takes
- * the bound 0 on its side. A row of G that is zero is removed when identically zero
- * and otherwise moves to A as g_r'x = -h_r; a signed one moves as the inequality; a
- * signed coordinate without a row of G moves as the row 0 >= 0 (or <= 0), and a zero
- * one leaves nothing. The kept coordinates form the reduced cone, in slot order (a
- * PSD principal submatrix keeps its indices in increasing order).
- *
- * Record, the cone as it was, then what the form adds:
- *
- *   (k, alpha) (form, 0) (type, affine) (order, 0) (dim, 0)
- *   direct:  (x, mark)...  its dim columns in slot order, each marked 1 when it is
- *                          in Z of an EXPOSED face and 0 otherwise
- *   affine:  (base, base_coord) (e, mark)...  its base and index map, each entry
- *                          marked 1 when it is in Z of a STRUCTURAL face (a PSD
- * index with its row and column) the face list reads the faces from this part alone
- *                  (recover/faces.h)
- *   (M, 0) (m, 0)  the coordinates that moved to A, which became rows m, m + 1, ...
- *   (r, 0)...      each, in the order of their rows of A
- *   ORTHANT ends here. The other forms go on:
- *   (R, 0) (r, 0)...             coordinates whose rows of G were removed,
- *                                identically zero (one without a row of G leaves
- *                                nothing: its ẑ is 0)
- *   (P, face)                    EXPOSED: its P proof rows (0 otherwise); the face
- *   (row, side) (snapshot, 0)... EXPOSED: each proof row of A, with its side and
- *                                its snapshot
- *   (n, sign) (slot, value)...   σ = sign * slice, n entries (EXPOSED, STRUCTURAL):
- *                                the row's slice, or the sum of the signed slices
- *   (n, 0) (i, 0)...             the face's index set I (PSD)
- *   (n, 0) (r, 0)...             STRUCTURAL: the coordinates of σ
- *   (Z, 0) Z columns             the direct coordinates that left at 0
- *                                (sp_record_zero_column)
- *
- * Inverses. PRIMAL and RAY: zero coordinates 0, so that the point lies in K;
- * signed ones keep their values; rows of G keep x as it is. DUAL (FARKAS the same
- * without the gradient): each moved row of G takes the multiplier of its row of A,
- * ẑ_r = y_i; a removed row ẑ_r = 0; each zero column its normal from its
- * stationarity at the record's stage, or, for a SECTION, its row of one entry takes
- * its gradient so that its cone multiplier is 0. The cone's multiplier S = -z_K
- * (-ẑ_K) then lies in the dual of the face, not always in K*: the repair (design
- * §10) adds the least λ >= 0 with S + λσ in K* to the proof's multiplier, y_i of
- * each exposing row (its other columns absorbing -λ a_il through its snapshot) or
- * ẑ_r of the coordinates of σ, which no stationarity reads (they are empty). The
- * side and bounds of the proof are exactly 0, so λ changes neither objective nor
- * complementarity. A collapse (σ interior) always has one; a proper face only where
- * the geometry finds one at the caller's tolerance, and otherwise the recovery
- * fails (SpRecoverState.failed). With face_normals a proper face skips the repair
- * and returns the normal of the face. */
+ *   ORTHANT     affine cone k is an orthant: each row of G becomes g_r'x >= -h_r
+ *               in A (sp_restrict_orthants, at the build).
+ *   EXPOSED     side s of row i of A is exactly 0, its box columns at bounds
+ *               exactly 0 toward s (sp_forcing_box), each of its slices supported
+ *               toward s, and its slice on direct cone k, negated for a lower side,
+ *               a σ in K* that exposes a coordinate face (sp_geometry_face): x_k
+ *               lies in K ∩ σ^⊥. Several such rows expose the intersection of their
+ *               faces; σ, the sum of their slices, must expose exactly it, so that a
+ *               collapse proved row by row repairs as one.
+ *   STRUCTURAL  identically zero coordinates of affine cone k: σ = Σ e_r in K*.
+ *   SECTION     SOC or RSOC tail coordinates, or POW z, held at zero (rows of one
+ *               entry with sides exactly 0, or identically zero coordinates).
+ *   EMPTY       zero-cost coordinates of direct cone k in no row, Q, R or G
+ *               project out; or all are empty, the cost certified in K*, and the
+ *               cone goes at 0. */
 
 #include "coordinates.h"
 
@@ -269,7 +202,7 @@ static SpStatus exposed_rows(const SpWorkspace *ws, int32_t k,
                 zero[s] = 1;
         for (int32_t e = 0; e < slice.n; ++e, ++count)
             terms[count] =
-                (Term){slice.slot[e], (int32_t) count, sign * slice.val[e]};
+                (Term) {slice.slot[e], (int32_t) count, sign * slice.val[e]};
     }
     if (status == SP_OK)
     {
@@ -477,6 +410,19 @@ static SpStatus empty(const SpWorkspace *ws, int32_t k, Restriction *r)
 
 /* ---- Forward ------------------------------------------------------------ */
 
+/* Each form gives every coordinate a role (sp_geometry_role, SpRole): kept, zero,
+ * or an orthant coordinate with a sign; what is left of an orthant shape leaves as
+ * orthant coordinates too (sp_settle_roles). A direct cone has a role per slot; an
+ * affine cone one per entry of its index map, a PSD index standing for its row and
+ * column. A direct zero coordinate leaves the problem as a column at value 0 (its
+ * entries leave their rows, nothing folds), with the row of one entry that held it
+ * for a SECTION; a signed one leaves the cone with the bound 0 on its side. A zero
+ * row of G is removed when identically zero and otherwise moves to A as
+ * g_r'x = -h_r; a signed one moves as the inequality; a signed coordinate without a
+ * row of G moves as the row 0 >= 0 (or <= 0), and a zero one leaves nothing. The
+ * kept coordinates form the reduced cone, in slot order (a PSD principal submatrix
+ * keeps its indices in increasing order). */
+
 /* How a coordinate of an affine cone leaves for its role: -1 stays (or, without a
  * row of G, g = -1, leaves nothing), -2 its row of G removed (identically zero),
  * otherwise moved as that SpAffineMove. */
@@ -520,7 +466,7 @@ static void add_leaving(const SpWorkspace *ws, int32_t s, SpRole role, int32_t g
                         Leaving *list, int64_t *count)
 {
     const int32_t fate = affine_fate(ws, g, role);
-    if (fate != -1) list[(*count)++] = (Leaving){s, g, fate};
+    if (fate != -1) list[(*count)++] = (Leaving) {s, g, fate};
 }
 
 /* The coordinates of affine cone k that leave under the roles, in slot order: its
@@ -605,6 +551,26 @@ static void record_rows(SpWorkspace *ws, int32_t k, const Leaving *out, int64_t 
         if (out[t].fate == -2) sp_tape_push(ws->tape, ws->g_coord[out[t].row], 0.0);
 }
 
+/* The record: the cone as it was, then what the form adds.
+ *
+ *   (k, alpha) (form, 0) (type, affine) (order, 0) (dim, 0)
+ *   direct: (x, mark)...       its columns in slot order
+ *   affine: (base, base_coord) (e, mark)...  its index map
+ *                              mark: 1 for a coordinate (a PSD index) that the
+ *                              face of EXPOSED or STRUCTURAL makes zero; the
+ *                              face list reads faces from this part alone
+ *                              (recover/faces.h)
+ *   (M, 0) (m, 0) (r, 0)...    the M coordinates moved to A, rows m, m + 1, ...
+ *   ORTHANT ends here.
+ *   (R, 0) (r, 0)...           coordinates whose rows of G were removed (one
+ *                              without a row of G leaves nothing: its ẑ is 0)
+ *   (P, face) ((row, side) (snapshot, 0))...  EXPOSED: the proof rows (P = 0
+ *                              otherwise), each with its side and snapshot
+ *   (n, sign) (slot, value)... σ = sign * slice (EXPOSED, STRUCTURAL)
+ *   (n, 0) (i, 0)...           the face's index set I (PSD)
+ *   (n, 0) (r, 0)...           STRUCTURAL: the coordinates of σ
+ *   (Z, 0) Z columns           the direct coordinates that left at 0
+ *                              (sp_record_zero_column) */
 static void record(SpWorkspace *ws, int32_t k, const SpConeProof *proof,
                    const Restriction *r, const int32_t *snapshot, const Leaving *out,
                    int64_t n_out)
@@ -768,7 +734,7 @@ SpStatus sp_restrict_cone(SpWorkspace *ws, int32_t k, const SpConeProof *proof)
             case SP_RESTRICT_EMPTY:
                 status = empty(ws, k, &r);
                 break;
-            default: /* REDUNDANT: the envelopes', not built (design §8) */
+            default:
                 status = SP_REJECTED;
                 break;
         }
@@ -811,6 +777,21 @@ SpStatus sp_restrict_orthants(SpWorkspace *ws)
 }
 
 /* ---- Inverse ------------------------------------------------------------ */
+
+/* PRIMAL and RAY: zero coordinates 0, so that the point lies in K; signed ones keep
+ * their values; rows of G keep x as it is. DUAL (FARKAS the same without the
+ * gradient): each moved row of G takes the multiplier of its row of A, ẑ_r = y_i; a
+ * removed row ẑ_r = 0; each zero column its normal from its stationarity at the
+ * record's stage, or, for a SECTION, its row of one entry takes its gradient so
+ * that its cone multiplier is 0. The cone's multiplier S = -z_K (-ẑ_K) then lies in
+ * the dual of the face, not always in K*: the repair adds the least λ >= 0 with
+ * S + λσ in K* to the proof's multiplier, y_i of each exposing row (its other
+ * columns absorbing -λ a_il through its snapshot) or ẑ_r of the coordinates of σ,
+ * which no stationarity reads (they are empty). The side and bounds of the proof
+ * are exactly 0, so λ changes neither objective nor complementarity. A collapse
+ * (σ interior) always has one; a proper face only where the geometry finds one at
+ * the caller's tolerance, and otherwise the recovery fails. With face_normals a
+ * proper face skips the repair and returns the normal of the face. */
 
 typedef struct
 {
@@ -897,13 +878,7 @@ static void undo_moves(const RestrictRecord *d, SpRecoverState *s)
 static void undo_primal(const SpRecord *record, SpRecoverState *s)
 {
     const RestrictRecord d = decode(record);
-    int64_t at = d.columns;
-    for (int32_t t = 0; t < d.zero; ++t)
-    {
-        SpZeroColumn c;
-        at = sp_decode_zero_column(record, at, &c);
-        s->x[c.j] = 0.0;
-    }
+    sp_zero_columns_primal(record, d.columns, d.zero, s);
 }
 
 /* Adds λ to the multiplier of the proof: y_i of each exposing row, its columns
@@ -926,8 +901,8 @@ static void add_to_proof(const SpRecord *record, const RestrictRecord *d,
     }
 }
 
-/* The repair (design §10): the least λ >= 0 with S + λσ in K*, S = -z_K or -ẑ_K
- * at this stage; a collapse always, a proper face unless face normals do. */
+/* The repair: the least λ >= 0 with S + λσ in K*, S = -z_K or -ẑ_K at this stage; a
+ * collapse always, a proper face unless face normals do. */
 static void repair(const SpRecord *record, const RestrictRecord *d,
                    SpRecoverState *s)
 {
@@ -967,13 +942,7 @@ static void multipliers(const SpRecord *record, SpRecoverState *s, bool gradient
     const RestrictRecord d = decode(record);
     undo_moves(&d, s);
     if (d.form == SP_RESTRICT_ORTHANT) return;
-    int64_t at = d.columns;
-    for (int32_t t = 0; t < d.zero; ++t)
-    {
-        SpZeroColumn c;
-        at = sp_decode_zero_column(record, at, &c);
-        sp_zero_column_dual(&c, s, gradient);
-    }
+    sp_zero_columns_dual(record, d.columns, d.zero, s, gradient);
     if (d.form == SP_RESTRICT_EXPOSED || d.form == SP_RESTRICT_STRUCTURAL)
         repair(record, &d, s);
 }

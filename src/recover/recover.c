@@ -27,14 +27,14 @@ static unsigned required(SpruceRecovery kind)
 }
 
 /* With face_normals, a record of a proper face gives the normals of its face for
- * multipliers and certificates alike (design §10): a certificate whose cone part
- * lies in the dual of a face the rows force proves infeasibility as well. */
+ * multipliers and certificates alike: a certificate whose cone part lies in the dual
+ * of a face the rows force proves infeasibility as well. */
 static bool supports(const SpRecord *record, unsigned need, bool face_normals)
 {
     unsigned have = sp_record_capabilities(record);
     if (face_normals && (have & SP_CAN_FACE_DUAL))
         have |= SP_CAN_DUAL | SP_CAN_FARKAS;
-    /* a standard request is attempted through a repair that may fail (design §10) */
+    /* a standard request is attempted through a repair that may fail */
     if (have & SP_CAN_REPAIR) have |= SP_CAN_DUAL | SP_CAN_FARKAS;
     return (have & need) == need;
 }

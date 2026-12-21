@@ -25,8 +25,6 @@ static int improvement(void)
     CHECK(!sp_improves_lower(1.0 + 1e-4, 1.0, &nm));
     CHECK(sp_improves_lower(1.5, 1.0, &nm));
     CHECK(sp_improves_upper(0.5, 1.0, &nm) && !sp_improves_upper(1.0, 1.0, &nm));
-    nm.strict = true;
-    CHECK(sp_improves_lower(1.0 + 1e-12, 1.0, &nm));
     return 0;
 }
 

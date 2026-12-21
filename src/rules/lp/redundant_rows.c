@@ -3,26 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Redundant rows and sides (PSLP's check_activities): a row whose activity over the
- * bounds lies within its sides is dropped, a single side the activity implies is
- * relaxed to infinity, and a row whose activity cannot meet a side proves the
- * problem infeasible. Work is constant per candidate row: the activities are
- * maintained.
+/* Redundant rows and sides: a row whose activity over the bounds lies within its
+ * sides is dropped, a single side the activity implies is relaxed to infinity, and a
+ * row whose activity cannot meet a side proves the problem infeasible. Work is
+ * constant per candidate row: the activities are maintained.
  *
  * An equality row is only dropped as a whole. Relaxing one of its sides would turn
  * it into an inequality, which most solvers give a slack; and when the activity
  * implies one side, the row forces its columns to their bounds, which propagation
  * proposes.
  *
- * A row with cone entries is judged on its extent (design §6.8), whose slices the
- * rule asks for only when they can decide: for a side whose box part, the activity
+ * A row with cone entries is judged on its extent (support.h), whose slices the rule
+ * asks for only when they can decide: for a side whose box part, the activity
  * without the cone entries, is finite and, its slices supported, would imply that
  * side or miss the other one. An equality row with a cone entry is never asked
  * about: a slice supported both ways is zero, the cones being full-dimensional, so
  * its extent cannot lie within both sides. The candidates include the rows whose
- * coefficients changed, which is how a change of their slices (a cone restricted
- * or split) reaches the rule; without cones each such row is also reported, in the
- * same step, as changed in its activity. */
+ * coefficients changed, which is how a change of their slices (a cone restricted or
+ * split) reaches the rule; without cones each such row is also reported, in the same
+ * step, as changed in its activity. */
 
 #include "schedule/rule.h"
 

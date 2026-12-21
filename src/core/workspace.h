@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The workspace: the mutable problem during presolve (design §6).
+/* The workspace: the mutable problem during presolve.
  *
  * Rules read it; only primitives write it, and only through the maintenance
  * functions at the end of this header, which keep A and A' (and Q, R and R', G and
@@ -48,9 +48,9 @@ typedef struct
     SpIntVec gain, grow, more;
 } SpQuadScratch;
 
-/* The entries of a row in coordinates of direct cones (design §6.3): all of them,
- * and those whose coordinate weighs nonzero in the interior vector of its cone
- * (sp_geometry_probe). Each is infinite both ways in the row's activity. */
+/* The entries of a row in coordinates of direct cones: all of them, and those whose
+ * coordinate weighs nonzero in the interior vector of its cone (sp_geometry_probe).
+ * Each is infinite both ways in the row's activity. */
 typedef struct
 {
     int32_t entries, weighed;
@@ -70,7 +70,7 @@ typedef struct SpWorkspace
     SpNumerics nm;
     SpStatus failed; /* sticky: set when a maintenance step runs out of memory */
 
-    int32_t n, m, m_input;
+    int32_t n, m;
     int32_t row_capacity; /* rows the row vectors hold; grows with generated rows */
     double *row_lo, *row_hi;
     SpRowTag *row_tag;
@@ -88,16 +88,16 @@ typedef struct SpWorkspace
         Q; /* full symmetric pattern, n x n; 0 x 0 without a quadratic objective */
     /* The factor term (Rx + h_R)'D(Rx + h_R) / 2: R and R', 0 x 0 without one, and
      * the offset h_R per row of R, which starts at zero and is folded into c and c0
-     * at emission (design §7, quadratic terms). D is the input's. */
+     * at emission. D is the input's. */
     SpMatrix R, RT;
     double *h_R;
 
-    /* The rows of G (design §6.1, §6.7): those of the coordinates of the affine
-     * cones that are not identically zero, numbered in coordinate order; every other
-     * coordinate is 0 and holds nothing. G and G', stored as A and A', 0 x 0 without
-     * rows of G, with per row of G its coordinate (the model's), its offset h, its
-     * activity over the bounds (of g_r'x, h apart) and its tags. A row that leaves G
-     * keeps its index, inactive. */
+    /* The rows of G: those of the coordinates of the affine cones that are not
+     * identically zero, numbered in coordinate order; every other coordinate is 0
+     * and holds nothing. G and G', stored as A and A', 0 x 0 without rows of G, with
+     * per row of G its coordinate (the model's), its offset h, its activity over the
+     * bounds (of g_r'x, h apart) and its tags. A row that leaves G keeps its index,
+     * inactive. */
     SpMatrix G, GT;
     const int32_t *g_coord;
     double *h;
@@ -110,14 +110,12 @@ typedef struct SpWorkspace
     /* The support cache (support.h): with direct cones only, NULL otherwise. Its
      * readers fill it through a const workspace: the one write a reader makes. */
     struct SpSupport *support;
-    /* Per row of A and of G, its entries in coordinates of direct cones,
-     * maintained with the entries and the cones: with direct cones only, NULL
-     * otherwise. */
+    /* Per row of A and of G, its entries in coordinates of direct cones, maintained
+     * with the entries and the cones: with direct cones only, NULL otherwise. */
     SpConeEntries *cone_entries, *g_cone_entries;
 
-    /* Coefficient epochs (design §6.3): per row of A and of G, a counter that every
-     * change of its coefficients, or of the cone membership of one of its columns,
-     * advances. */
+    /* Coefficient epochs: per row of A and of G, a counter that every change of its
+     * coefficients, or of the cone membership of one of its columns, advances. */
     uint32_t *epoch, *g_epoch;
 
     /* The input model, whose D the factor term keeps. */
@@ -136,12 +134,12 @@ typedef struct SpWorkspace
     int32_t scatter_lines; /* max(n, row_capacity, rows of G) */
     SpQuadScratch quad;    /* of the update of Q (quadratic.c) */
     /* The combinations of a substitution's row into the rows that hold x_j, in A,
-     * in G and in R, planned before they are written (design §6.5, §7). */
+     * in G and in R, planned before they are written (matrix.h). */
     SpCombinationPlan rows_plan, affine_plan, factor_plan;
 
-    /* The presolver's threads (design §12.7), NULL for one: the build and the
-     * emission run on it, and so may a rule's reading passes, as long as their
-     * results do not depend on its workers. It outlives the workspace. */
+    /* The presolver's threads (pool.h), NULL for one: the build and the emission run
+     * on it, and so may a rule's reading passes, as long as their results do not
+     * depend on its workers. It outlives the workspace. */
     SpPool *pool;
 } SpWorkspace;
 
@@ -152,15 +150,15 @@ SpStatus sp_ws_create(SpWorkspace **ws, const SpModel *model, const SpNumerics *
 
 /* The same on a pool (NULL: sp_ws_create), which the workspace keeps: the matrices
  * built, the vectors copied and the tags, activities and locks derived in parts,
- * the workspace the same, bit for bit (design §6.6, §12.7). */
+ * the workspace the same, bit for bit. */
 SpStatus sp_ws_create_on(SpWorkspace **ws, const SpModel *model,
                          const SpNumerics *nm, struct SpTape *tape, SpPool *pool);
 void sp_ws_destroy(SpWorkspace *ws);
 
 /* The reduced problem: live rows and columns, renumbered in order, and the live
- * cones in index order, direct then affine (design §6.6). `col_of[k]` and
- * `row_of[k]` give the workspace index of reduced column and row k. On the
- * workspace's pool, the renumbering and the matrices are written in parts. */
+ * cones in index order, direct then affine. `col_of[k]` and `row_of[k]` give the
+ * workspace index of reduced column and row k. On the workspace's pool, the
+ * renumbering and the matrices are written in parts. */
 SpStatus sp_ws_emit(const SpWorkspace *ws, SpModel *reduced, int32_t **col_of,
                     int32_t **row_of);
 
@@ -177,7 +175,9 @@ SpStatus sp_ws_emit_taking(SpWorkspace *ws, SpModel *reduced, int32_t **col_of,
  * coordinate r; `*rows` their number. */
 SpStatus sp_ws_affine_map(const SpWorkspace *ws, int32_t **affine_of, int32_t *rows);
 
-/* Verifies the invariants of design §6.4; used by tests and debug builds. */
+/* Verifies the invariants of the workspace against a recomputation: every entry has
+ * its twin, live entries lie in live rows and columns, the activities, locks, tags,
+ * cone entries and cone tables are current. Used by tests and debug builds. */
 bool sp_ws_check(const SpWorkspace *ws);
 
 /* ---- Reading ------------------------------------------------------------ */
@@ -277,8 +277,8 @@ double sp_ws_max_activity_without(const SpWorkspace *ws, int32_t i, int32_t j,
 
 /* ---- Maintenance: primitives only --------------------------------------- */
 
-/* Each function changes one line in one pass (design §6.5). Bounds and sides are set
- * together; setting one of them keeps the other. */
+/* Each function changes one line in one pass. Bounds and sides are set together;
+ * setting one of them keeps the other. */
 void sp_ws_set_bounds(SpWorkspace *ws, int32_t j, double lo, double hi);
 void sp_ws_set_bound(SpWorkspace *ws, int32_t j, SpSide side, double value);
 void sp_ws_set_sides(SpWorkspace *ws, int32_t i, double lo, double hi);
@@ -303,16 +303,16 @@ void sp_ws_combine_rows(SpWorkspace *ws, int32_t target, double scale,
                         int32_t source, int32_t eliminate);
 
 /* The combinations of a substitution of x_j = `eliminate` through row `source`,
- * planned before any is written (design §6.5): sp_ws_plan_rows plans, into
- * ws->rows_plan and reading only, rows[p] += -(a[p] / pivot) * source, x_j leaving
- * it, for p < count but the row `except` (-1: none), as sp_ws_combine_rows makes
- * each, and returns the change of nnz(A) they make; INT64_MAX when, with `tiny` >
- * 0, one would write an entry below `tiny` times the largest entry of its row
- * afterwards (sp_eliminate's guard), the plan then incomplete, or when memory runs
- * out (ws->failed). Then sp_ws_reserve_rows reserves, once, the room the new
- * entries take in the columns of A', and sp_ws_write_combination writes planned
- * target k with its activity, locks and reports, as sp_ws_combine_rows does.
- * Nothing but the writes may change A between the plan and the writes. */
+ * planned before any is written: sp_ws_plan_rows plans, into ws->rows_plan and
+ * reading only, rows[p] += -(a[p] / pivot) * source, x_j leaving it, for p < count
+ * but the row `except` (-1: none), as sp_ws_combine_rows makes each, and returns the
+ * change of nnz(A) they make; INT64_MAX when, with `tiny` > 0, one would write an
+ * entry below `tiny` times the largest entry of its row afterwards (sp_eliminate's
+ * guard), the plan then incomplete, or when memory runs out (ws->failed). Then
+ * sp_ws_reserve_rows reserves, once, the room the new entries take in the columns of
+ * A', and sp_ws_write_combination writes planned target k with its activity, locks
+ * and reports, as sp_ws_combine_rows does. Nothing but the writes may change A
+ * between the plan and the writes. */
 int64_t sp_ws_plan_rows(SpWorkspace *ws, int32_t source, int32_t eliminate,
                         double pivot, int64_t count, const int32_t *rows,
                         const double *a, int32_t except, double tiny);
@@ -328,11 +328,11 @@ void sp_ws_write_combination(SpWorkspace *ws, int64_t k);
 void sp_ws_open_rows(SpWorkspace *ws, int32_t source, int32_t eliminate);
 void sp_ws_combine_next(SpWorkspace *ws, int32_t target, double scale);
 
-/* A substitution x_j = e_0 + e'x in the quadratic terms and in G (design §7): e_0 =
- * rhs / pivot and e_k = -a_k / pivot over the `ne` entries (col_e, a) of its row; q
- * the `nq` entries (col_q, q) of row j of Q, qjj = Q_jj; r the `nr` entries (row_r,
- * r) of column j of R; g the `ng` entries (row_g, g) of column j of G. The row and Q
- * may hold column j, which is skipped; no line holds an index twice. */
+/* A substitution x_j = e_0 + e'x in the quadratic terms and in G: e_0 = rhs / pivot
+ * and e_k = -a_k / pivot over the `ne` entries (col_e, a) of its row; q the `nq`
+ * entries (col_q, q) of row j of Q, qjj = Q_jj; r the `nr` entries (row_r, r) of
+ * column j of R; g the `ng` entries (row_g, g) of column j of G. The row and Q may
+ * hold column j, which is skipped; no line holds an index twice. */
 typedef struct
 {
     int32_t j;
@@ -360,8 +360,8 @@ void sp_quad_scratch_free(SpQuadScratch *scratch);
  * the rows of supp(q) following in constant time. An entry that cancels to within
  * `cancellation` of its terms is removed. Row and column j stay: removing column j
  * takes them. Every column whose entries of Q change is reported (SP_COL_LOCKS:
- * the quadratic terms are among the locks of a column, design §6.3). The rows that
- * gain entries are reserved once, before the pass: from the count of
+ * a change of a column's quadratic terms is reported as one of its locks). The rows
+ * that gain entries are reserved once, before the pass: from the count of
  * sp_ws_quad_fill when `counted` says that the scratch holds the one of this
  * substitution on Q as it is, from a count made first otherwise. */
 void sp_ws_update_quad(SpWorkspace *ws, const SpSubstitution *u, bool counted);
@@ -408,9 +408,9 @@ void sp_ws_fold_factor(SpWorkspace *ws, int32_t j, double value);
  * terms is removed, then x_j leaves the row, and the twins in G' follow. Each row's
  * activity is updated once and the row reported (SP_AFFINE_COEFS, its epoch); each
  * column whose entries of G change is reported as a change of its locks, as for Q
- * and R (design §6.3). The combinations are written from ws->affine_plan: the plan
- * of sp_ws_affine_fill when `planned` says that it holds the one of this
- * substitution on G as it is, one made first otherwise. */
+ * and R. The combinations are written from ws->affine_plan: the plan of
+ * sp_ws_affine_fill when `planned` says that it holds the one of this substitution
+ * on G as it is, one made first otherwise. */
 void sp_ws_update_affine(SpWorkspace *ws, const SpSubstitution *u, bool planned);
 
 /* The change of nnz(G) that sp_ws_update_affine would make with the same
@@ -449,17 +449,16 @@ void sp_ws_refresh_affine_activity(SpWorkspace *ws, int32_t r);
 
 /* ---- Cone membership (cones.c) ---- */
 
-/* Cone k keeps the entries keep[0 .. count), increasing, of its index map (design
- * §6.5, §6.7): matrix indices of a PSD cone, which keeps every coordinate between
- * two kept indices and has order `count`, slots of another. A direct coordinate it
- * does not keep leaves the cone: its tag loses SP_COL_IN_CONE, before any bound is
- * set, and its bounds stay as they are. A row of G it does not keep must have left
- * already (sp_ws_move_affine, sp_ws_remove_affine); its other coordinates are 0 and
- * go with nothing. With count = 0 the cone goes (SP_CONE_REMOVED); otherwise it is
- * reported (SP_CONE_COORDS). Every row of A and of G holding a coordinate of a
- * direct cone is reported as changed in its coefficients, its epoch advanced: its
- * slices changed. An affine cone's rows of G keep their entries, and the cone alone
- * is reported. */
+/* Cone k keeps the entries keep[0 .. count), increasing, of its index map: matrix
+ * indices of a PSD cone, which keeps every coordinate between two kept indices and
+ * has order `count`, slots of another. A direct coordinate it does not keep leaves
+ * the cone: its tag loses SP_COL_IN_CONE, before any bound is set, and its bounds
+ * stay as they are. A row of G it does not keep must have left already
+ * (sp_ws_move_affine, sp_ws_remove_affine); its other coordinates are 0 and go with
+ * nothing. With count = 0 the cone goes (SP_CONE_REMOVED); otherwise it is reported
+ * (SP_CONE_COORDS). Every row of A and of G holding a coordinate of a direct cone is
+ * reported as changed in its coefficients, its epoch advanced: its slices changed.
+ * An affine cone's rows of G keep their entries, and the cone alone is reported. */
 void sp_ws_cone_restrict(SpWorkspace *ws, int32_t k, int32_t count,
                          const int32_t *keep);
 

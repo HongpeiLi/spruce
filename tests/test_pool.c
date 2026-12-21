@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The pool (design §12.7): every part runs once, on a worker in range; ranges cover
- * their loop in order, empty ones included, balanced by weight; ordered results come
- * out in the order of the items whatever the workers; a run from within a part runs
- * on its worker; without threads (a NULL pool) the parts run in order on the
- * caller. In a build without threads every pool is NULL, and the same checks hold.
+/* The pool: every part runs once, on a worker in range; ranges cover their loop in
+ * order, empty ones included, balanced by weight; ordered results come out in the
+ * order of the items whatever the workers; a run from within a part runs on its
+ * worker; without threads (a NULL pool) the parts run in order on the caller. In a
+ * build without threads every pool is NULL, and the same checks hold.
  */
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -68,7 +68,7 @@ static int one_thread(void)
     sp_pool_ranges(NULL, &ranges, ITEMS, NULL, NULL, 0);
     CHECK(ranges.parts == 1 && ranges.bound[0] == 0 && ranges.bound[1] == ITEMS);
     sp_pool_destroy(NULL);
-    const int32_t automatic = sp_pool_automatic();
+    const int32_t automatic = sp_pool_automatic(8);
     CHECK(automatic >= 1 && automatic <= 8);
 #ifdef __linux__
     /* In a build with threads, the CPUs of the process's affinity, at most 8
@@ -472,7 +472,7 @@ static int sorts(void)
                             if (kind == 2) v = 77;
                             if (kind == 3) v = (uint32_t) (v % 1000) * 0x01010101u;
                             memcpy(items + (size_t) k * size + key, &v, 4);
-                            ref[k] = (Ref){v, (int32_t) k};
+                            ref[k] = (Ref) {v, (int32_t) k};
                         }
                         qsort(ref, (size_t) n, sizeof(Ref), by_ref);
                         for (int64_t k = 0; k < n; ++k)

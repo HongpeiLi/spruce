@@ -3,21 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Parallel columns (PSLP's parallel-column explorer). Columns that are multiples of
- * each other in A and in the cost act on the problem only through one combination:
- * for column k = scale * column j, x_j + scale * x_k. The first column of each group
- * stays and absorbs the others, one merge(j, k, scale) plan each.
+/* Parallel columns. Columns that are multiples of each other in A and in the cost
+ * act on the problem only through one combination: for column k = scale * column j,
+ * x_j + scale * x_k. The first column of each group stays and absorbs the others,
+ * one merge(j, k, scale) plan each.
  *
  * The groups come from the parallel-rows machinery applied to A' (parallel.h), with
  * the cost as one more coefficient, so that the costs must follow the same ratio as
  * the columns. Only linear columns take part: a quadratic term, a cone or an affine
  * cone sees the two columns separately.
  *
- * Not done: when two columns are parallel in A but their costs are not
- * proportional, PSLP fixes one of them at a bound if the other is unbounded in the
- * direction the costs favour. That fixing is justified by the objective through a
- * second column, which no primitive can check today (fix accepts coinciding bounds,
- * free dual moves and empty columns); it needs a fix reason with a column proof.
+ * Columns parallel in A whose costs are not proportional are left: fixing one of
+ * them at a bound, when the other is unbounded in the direction the costs favour, is
+ * justified by the objective through a second column, which no reason of sp_fix can
+ * carry.
  *
  * Candidates are the columns whose entries, cost or linearity changed: entries
  * through SP_COL_SIZE and SP_COL_LOCKS, which every change of a coefficient emits,

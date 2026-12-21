@@ -3,101 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Support and extent (design §6.8) and what reads them: the support cache, filled
- * at a row's coefficient epoch and tested again only where the epoch moved
- * (counted); the extents; the rules that ask for slices only when they can decide;
- * and the primitives that prove on extents and on (k, e_r): drop_row REDUNDANT,
- * side, bound with a row of A or of G. Each case that changes the problem is
- * applied, a point of the reduced problem is given by hand, and the recovered point
- * must pass the original problem's measures by spruce_evaluate, which shares no
- * code with recovery and checks -z_K in K* and -affine_z in K_G*. */
+/* Support and extent and what reads them: the support cache, filled at a row's
+ * coefficient epoch and tested again only where the epoch moved (counted); the
+ * extents; the rules that ask for slices only when they can decide; and the
+ * primitives that prove on extents and on (k, e_r): drop_row REDUNDANT, side, bound
+ * with a row of A or of G. Each case that changes the problem is applied, a point of
+ * the reduced problem is given by hand, and the recovered point must pass the
+ * original problem's measures by spruce_evaluate, which shares no code with recovery
+ * and checks -z_K in K* and -affine_z in K_G*. */
 
+#include "conic_problem.h"
 #include "core/maintain.h"
 #include "recover/recover.h"
 #include "schedule/rule.h"
-#include "support.h"
 #include "test.h"
 
 #include <stdlib.h>
 
-#define C_MAX 16
 #define EXACT 1e-12
 
 extern const SpRule sp_rule_propagation, sp_rule_redundant_rows,
     sp_rule_relax_bounds;
-
-/* A problem with cones, built from dense data. */
-typedef struct
-{
-    int64_t a_start[C_MAX + 1], g_start[C_MAX + 1];
-    int32_t a_col[C_MAX * C_MAX], g_col[C_MAX * C_MAX], index[C_MAX];
-    double a_val[C_MAX * C_MAX], g_val[C_MAX * C_MAX];
-    double row_lo[C_MAX], row_hi[C_MAX], col_lo[C_MAX], col_hi[C_MAX], c[C_MAX];
-    double h[C_MAX];
-    SpruceCone cones[8], affine[8];
-    SpruceProblem p;
-} Conic;
-
-static void conic_linear(Conic *t, int32_t m, int32_t n, const double *A,
-                         const double *rl, const double *ru, const double *cl,
-                         const double *cu, const double *c)
-{
-    memset(t, 0, sizeof(*t));
-    test_csr(m, n, A, t->a_start, t->a_col, t->a_val);
-    memcpy(t->row_lo, rl, (size_t) m * sizeof(double));
-    memcpy(t->row_hi, ru, (size_t) m * sizeof(double));
-    memcpy(t->col_lo, cl, (size_t) n * sizeof(double));
-    memcpy(t->col_hi, cu, (size_t) n * sizeof(double));
-    memcpy(t->c, c, (size_t) n * sizeof(double));
-    t->p.n = n;
-    t->p.A = (SpruceSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
-    t->p.row_lower = t->row_lo;
-    t->p.row_upper = t->row_hi;
-    t->p.col_lower = t->col_lo;
-    t->p.col_upper = t->col_hi;
-    t->p.c = t->c;
-}
-
-/* Direct cones over the columns of `index`, cone after cone. */
-static void conic_direct(Conic *t, int32_t count, const SpruceCone *cones,
-                         const int32_t *index)
-{
-    int32_t at = 0;
-    for (int32_t k = 0; k < count; ++k)
-    {
-        t->cones[k] = cones[k];
-        t->cones[k].index = t->index + at;
-        memcpy(t->index + at, index + at, (size_t) cones[k].dim * sizeof(int32_t));
-        at += cones[k].dim;
-    }
-    t->p.n_cones = count;
-    t->p.cones = t->cones;
-}
-
-/* Affine cones over the `rows` rows of G (dense, rows x n) and h. */
-static void conic_affine(Conic *t, int32_t rows, const double *G, const double *h,
-                         int32_t count, const SpruceCone *affine)
-{
-    const int32_t n = t->p.n;
-    test_csr(rows, n, G, t->g_start, t->g_col, t->g_val);
-    memcpy(t->h, h, (size_t) rows * sizeof(double));
-    memcpy(t->affine, affine, (size_t) count * sizeof(SpruceCone));
-    t->p.G =
-        (SpruceSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
-    t->p.h = t->h;
-    t->p.n_affine = count;
-    t->p.affine = t->affine;
-}
-
-static SpruceCone cone(SpruceConeType type, int32_t dim, int32_t order)
-{
-    SpruceCone k;
-    memset(&k, 0, sizeof(k));
-    k.type = type;
-    k.dim = dim;
-    k.order = order;
-    return k;
-}
 
 /* ---- Fixture ------------------------------------------------------------ */
 
@@ -278,7 +204,8 @@ static void cache_model(Conic *t)
     for (int32_t j = 0; j < 10; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
     cl[9] = 0, cu[9] = 1;
     conic_linear(t, 2, 10, A, rl, ru, cl, cu, c);
-    const SpruceCone direct[] = {cone(SPRUCE_PSD, 6, 3), cone(SPRUCE_SOC, 3, 0)};
+    const SpruceCone direct[] = {conic_cone(SPRUCE_PSD, 6, 3, 0),
+                                 conic_cone(SPRUCE_SOC, 3, 0, 0)};
     const int32_t index[] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
     conic_direct(t, 2, direct, index);
 }
@@ -394,7 +321,7 @@ static void redundant_model(Conic *t)
     const double cu[] = {INFINITY, INFINITY, INFINITY, 1};
     const double c[] = {0, 0, 1, 1};
     conic_linear(t, 3, 4, A, rl, ru, cl, cu, c);
-    const SpruceCone psd = cone(SPRUCE_PSD, 3, 2);
+    const SpruceCone psd = conic_cone(SPRUCE_PSD, 3, 2, 0);
     const int32_t index[] = {0, 1, 2};
     conic_direct(t, 1, &psd, index);
 }
@@ -410,9 +337,9 @@ static int redundant_rows(void)
     /* Rows 0 and 2 were asked, one slice each; row 1, an equality, never. */
     CHECK(tests_of(&f) == 2 && sp_support_stats(f.ws).fills == 2);
     const double x[] = {1, 0, 0, 0}, y[] = {0, 0}, z[] = {0, 0, -1, -1};
-    CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, NULL}));
+    CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point) {x, y, z, NULL}));
     CHECK(f.y[0] == 0.0 && f.y[2] == 0.0);
-    CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point){x, NULL, NULL, NULL}));
+    CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point) {x, NULL, NULL, NULL}));
     close_fixture(&f);
     return 0;
 }
@@ -452,7 +379,7 @@ static void bound_model(Conic *t, bool infeasible)
     const double cu[] = {INFINITY, INFINITY, INFINITY, 5};
     const double c[] = {0, 0, 0, infeasible ? 0 : -1};
     conic_linear(t, infeasible ? 2 : 1, 4, A, rl, ru, cl, cu, c);
-    const SpruceCone soc = cone(SPRUCE_SOC, 3, 0);
+    const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
     const int32_t index[] = {0, 1, 2};
     conic_direct(t, 1, &soc, index);
 }
@@ -466,7 +393,7 @@ static int bound_through_support(void)
     CHECK(f.ws->col_hi[3] == 2.0 && f.tape.count == 1);
     CHECK(sp_tape_record(&f.tape, 0).idx[2] == 0); /* proved by r0 */
     const double x[] = {0, 0, 0, 2}, y[] = {0}, z[] = {0, 0, 0, 1};
-    CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, NULL}));
+    CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point) {x, y, z, NULL}));
     CHECK(fabs(f.y[0] - 1.0) <= EXACT && fabs(f.z[0] + 1.0) <= EXACT);
     CHECK(f.z[3] == 0.0);
     close_fixture(&f);
@@ -475,7 +402,7 @@ static int bound_through_support(void)
     CHECK(open_fixture(&f, SPRUCE_PRESET_IPM) == 0);
     CHECK(sp_bound(f.ws, 3, SP_UPPER, 2.0, 0) == SP_OK);
     const double fy[] = {0, -1}, fz[] = {0, 0, 0, 1};
-    CHECK(round_trip(&f, SPRUCE_FARKAS, (Point){NULL, fy, fz, NULL}));
+    CHECK(round_trip(&f, SPRUCE_FARKAS, (Point) {NULL, fy, fz, NULL}));
     CHECK(fabs(f.y[0] - 1.0) <= EXACT && fabs(f.z[0] + 1.0) <= EXACT);
     close_fixture(&f);
     /* With x3 >= 3 as a bound, propagation proves r0 cannot be met. */
@@ -501,7 +428,7 @@ static int propagation_asks(void)
         const double cu[] = {INFINITY, INFINITY, INFINITY, INFINITY, INFINITY};
         const double c[] = {0, 0, 0, 0, 0};
         conic_linear(&f.t, 2, 5, A, rl, ru, cl, cu, c);
-        const SpruceCone soc = cone(SPRUCE_SOC, 3, 0);
+        const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
         const int32_t index[] = {0, 1, 2};
         conic_direct(&f.t, 1, &soc, index);
         CHECK(open_fixture(&f, preset ? SPRUCE_PRESET_FIRST_ORDER
@@ -530,7 +457,7 @@ static void affine_model(Conic *t, bool infeasible)
     const double c[] = {infeasible ? 0 : 1, 0, 0};
     conic_linear(t, infeasible ? 2 : 1, 3, A, rl, ru, cl, cu, c);
     const double G[] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, h[] = {1, 0, 0};
-    const SpruceCone soc = cone(SPRUCE_SOC, 3, 0);
+    const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
     conic_affine(t, 3, G, h, 1, &soc);
 }
 
@@ -547,7 +474,7 @@ static int affine_unit_proof(void)
     CHECK(f.ws->col_lo[0] == -1.0 && f.tape.count == 1);
     CHECK(sp_tape_record(&f.tape, 0).idx[2] == sp_affine_proof(0));
     const double x[] = {-1, 0, 0}, y[] = {0}, z[] = {-1, 0, 0}, az[] = {0, 0, 0};
-    CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, az}));
+    CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point) {x, y, z, az}));
     CHECK(fabs(f.affine_z[0] + 1.0) <= EXACT && f.z[0] == 0.0);
     close_fixture(&f);
 
@@ -556,7 +483,7 @@ static int affine_unit_proof(void)
     CHECK(sp_bound(f.ws, 0, SP_LOWER, -1.0, sp_affine_proof(0)) == SP_OK);
     CHECK(sp_prove_infeasible_row(f.ws, sp_affine_proof(0)) == SP_REJECTED);
     const double fy[] = {0, 1}, fz[] = {-1, 0, 0}, faz[] = {0, 0, 0};
-    CHECK(round_trip(&f, SPRUCE_FARKAS, (Point){NULL, fy, fz, faz}));
+    CHECK(round_trip(&f, SPRUCE_FARKAS, (Point) {NULL, fy, fz, faz}));
     CHECK(fabs(f.affine_z[0] + 1.0) <= EXACT);
     close_fixture(&f);
     return 0;
@@ -592,7 +519,8 @@ static void implied_model_at(Conic *t, int32_t x)
     for (int32_t j = 0; j < 7; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
     cl[6] = 0;
     conic_linear(t, 2, 7, A, rl, ru, cl, cu, c);
-    const SpruceCone psd[] = {cone(SPRUCE_PSD, 3, 2), cone(SPRUCE_PSD, 3, 2)};
+    const SpruceCone psd[] = {conic_cone(SPRUCE_PSD, 3, 2, 0),
+                              conic_cone(SPRUCE_PSD, 3, 2, 0)};
     const int32_t index[] = {0, 1, 2, 3, 4, 5};
     conic_direct(t, 2, psd, index);
 }
@@ -639,8 +567,8 @@ static int relax_extents(void)
     return 0;
 }
 
-/* SDPLIB's truss1 in small, end to end: s is substituted through r0, whose bound
- * row -X00 - Y00 <= 0 the extent then drops (v1's redundant row). */
+/* implied_model end to end: s is substituted through r0, whose bound row
+ * -X00 - Y00 <= 0 the extent then proves redundant. */
 static int end_to_end(void)
 {
     Conic t;
