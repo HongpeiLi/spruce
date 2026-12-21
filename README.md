@@ -181,9 +181,8 @@ the few values that cannot be set are listed there too.
 
 ## Testing
 
-`ctest` runs the unit tests of the library. [`tests/python`](tests/python) contains a
-harness that presolves collections of linear, quadratic and conic problems, solves the
-reduced problems and audits the recovered solutions against the original problems.
+`ctest` runs the unit tests of the library: every rule, primitive and recovery, the
+certificates, the cone geometry, the thread pool, and the public API.
 
 ## Acknowledgements
 
