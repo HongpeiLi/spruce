@@ -8,8 +8,8 @@
 # and over structure: no reduction (iis-hc-cov, v150d30-2hopcds), large row reductions
 # (neos-525149, thor50dday, rd-rplusc-21), large column reductions (t1722, 30n20b8),
 # HiGHS-empty (neos-787933), wide (neos-848589, nw04) and tall (neos-3695882-vesdre,
-# z26) models. Includes every model of corpus_smoke.txt. Run it on Slurm
-# (run_corpus.sbatch), not on a login node.
+# z26) models. Includes every model of corpus_smoke.txt. Run it in shards
+# (run_corpus.py --shard-index, --shard-count).
 /projects/p53143/tqd3850/datasets/MIPLIB2017/lp/leo1.mps.gz
 /projects/p53143/tqd3850/datasets/MIPLIB2017/lp/ci-s4.mps.gz
 /projects/p53143/tqd3850/datasets/MIPLIB2017/lp/blp-ic97.mps.gz

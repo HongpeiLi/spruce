@@ -11,83 +11,12 @@
  * problem by spruce_evaluate. Rejections must leave the workspace as it was. */
 
 #include "certificates.h"
-#include "primitives/primitives.h"
-#include "recover/recover.h"
-#include "schedule/rule.h"
-#include "test.h"
+#include "fixture.h"
 
 #include <stdlib.h>
 
-/* Rows of the workspace, generated ones included. */
-#define ROWS 64
-
 /* No limit on fill, rows or pairs: for the cases that test the inverse. */
 #define ANY 1000
-
-typedef struct
-{
-    TestProblem t;
-    SpModel model;
-    SpTape tape;
-    SpWorkspace *ws;
-    double x[T_MAX], y[ROWS], z[T_MAX];
-    double reduced_kkt; /* of the hand solution on the reduced problem */
-} Fixture;
-
-static int open_fixture(Fixture *f)
-{
-    const SpNumerics nm = sp_numerics_default();
-    memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
-    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
-    return 0;
-}
-
-static void close_fixture(Fixture *f)
-{
-    sp_ws_destroy(f->ws);
-    sp_tape_free(&f->tape);
-    sp_model_free(&f->model);
-}
-
-/* Places a point of the reduced problem, in reduced numbering, at its workspace
- * indices, replays the tape and derives z on the original problem. The KKT
- * violation of a primal-dual point on the reduced problem goes to reduced_kkt. */
-static SpStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
-                       const double *y, const double *z)
-{
-    SpModel reduced;
-    int32_t *col_of, *row_of;
-    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return SP_NO_MEMORY;
-    SpruceProblem view;
-    SpruceCone cones[1];
-    sp_model_view(&reduced, &view, cones);
-    f->reduced_kkt = kind == SPRUCE_PRIMAL_DUAL ? test_kkt(&view, x, y, z) : 0.0;
-    memset(f->x, 0, sizeof(f->x));
-    memset(f->y, 0, sizeof(f->y));
-    memset(f->z, 0, sizeof(f->z));
-    for (int32_t k = 0; k < reduced.n; ++k)
-    {
-        if (x) f->x[col_of[k]] = x[k];
-        if (z) f->z[col_of[k]] = z[k];
-    }
-    for (int32_t r = 0; y && r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    SpRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
-    const SpStatus status = sp_replay(&f->tape, &state, false);
-    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
-        sp_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
-    sp_model_free(&reduced);
-    free(col_of);
-    free(row_of);
-    return status;
-}
-
-static double recover(Fixture *f, const double *x, const double *y, const double *z)
-{
-    return replay(f, SPRUCE_PRIMAL_DUAL, x, y, z) == SP_OK
-               ? test_kkt(&f->t.p, f->x, f->y, f->z)
-               : INFINITY;
-}
 
 typedef struct
 {
@@ -442,23 +371,6 @@ static void planted_problem(Fixture *f, uint64_t *seed, int32_t m, int32_t n,
     test_problem(&f->t, m, n, A, rl, ru, cl, cu, c);
 }
 
-/* Residuals of a point on a problem, through spruce_evaluate. */
-static SpruceResiduals audit(const SpruceProblem *p, const double *x,
-                             const double *y, const double *z)
-{
-    SpruceResiduals r;
-    const SprucePointView view = {x, y, z, NULL};
-    if (spruce_evaluate(p, SPRUCE_PRIMAL_DUAL, &view, &r) != SPRUCE_OK)
-        r.primal_residual = r.dual_residual = r.complementarity = INFINITY;
-    return r;
-}
-
-static double worst(const SpruceResiduals *r)
-{
-    return fmax(fmax(r->primal_residual, r->dual_residual),
-                fmax(r->dual_cone_residual, r->complementarity));
-}
-
 /* The reduced problem gets a KKT point: x* without x_j, multipliers of random size
  * on the reduced rows tight at it, a normal on column 0, and the costs that make
  * it stationary, which become the costs of the original problem. The recovered
@@ -476,7 +388,7 @@ static int planted_case(uint64_t seed, double noise, double *ratio)
     SpModel reduced;
     int32_t *col_of, *row_of;
     CHECK(sp_ws_emit(f.ws, &reduced, &col_of, &row_of) == SP_OK);
-    double x[T_MAX], y[ROWS] = {0}, z[T_MAX] = {0};
+    double x[T_MAX], y[FIXTURE_ROWS] = {0}, z[T_MAX] = {0};
     for (int32_t k = 0; k < reduced.n; ++k) x[k] = xs[col_of[k]];
     for (int32_t r = 0; r < reduced.m; ++r)
     {

@@ -5,8 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 
 # Spruce test and benchmark harness (Python)
 
-Differential tests and corpus benchmarks for Spruce against two reference presolvers,
-PSLP and PreFOS v1. Every presolver runs the same pipeline
+Differential tests and corpus runs of Spruce, with two other presolvers, PSLP and PreFOS v1,
+as optional oracles. Every presolver runs the same pipeline
 
 ```
 presolve -> solve the reduced model -> postsolve -> audit on the original model
@@ -14,28 +14,23 @@ presolve -> solve the reduced model -> postsolve -> audit on the original model
 ```
 
 LPs are solved with HiGHS; conic models with Clarabel; models with a quadratic objective
-with Clarabel (default) or HiGHS (`--qp-solver`). This is what milestones M1 to M3 ask for
-(docs/design.md §17: M1, reduced LP sizes match PSLP's; M2, reduced nnz(A) + nnz(Q) on QP
-sets no larger than PreFOS v1's; M3, conic and SOS sets no larger than v1's and ChainSDP's
-audits passing; recovered solutions pass the audit). Spruce is picked up automatically once
-its library exports the presolve API; until then its records say `unavailable`. PSLP takes
-LPs only and is `unavailable` on QPs.
+with Clarabel (default) or HiGHS (`--qp-solver`). A presolver whose library is not found
+records `unavailable`; PSLP takes LPs only and is `unavailable` on other models. None of
+this runs under ctest: the C tests in `tests/` are the library's own tests.
 
 ## Files
 
 | File | Content |
 |---|---|
 | `spruce.py` | ctypes binding of `include/spruce/spruce.h`: structures, enums, prototypes; `Problem` (Model -> `SpruceProblem`, arrays kept alive), `read_problem` (back to numpy/scipy), `Presolver` (create, presolve, reduced, release, recover in every kind, faces, affine row map, free), `evaluate` (with faces: `spruce_evaluate_faces`) |
-| `prefos_v1.py` | ctypes binding of PreFOS v1 (the oracle), layouts copied from PreFOS-general/tests and its header; direct and affine cones both ways, full (and extended) conic recovery |
+| `prefos_v1.py` | ctypes binding of PreFOS v1 (an oracle), layouts from its header; direct and affine cones both ways, full (and extended) conic recovery |
 | `oracles.py` | PSLP binding; oracles `none`, `pslp`, `pslp-relax`, `v1-ipm`, `v1-fo`, `spruce-ipm`, `spruce-fo`; `run_pipeline` |
 | `models.py` | `Model` (the Spruce problem form; `size()` with nnz(Q) of the upper triangle, nnz(G) and, for conic models, `cone_sizes()`), `read_model_list`, `read_optima`, `load_model` (picks the reader by name), CBF, SDPA and ChainSDP SOS readers (see "Conic models"), MPS loading through HiGHS (also `.QPS` and `.qps.gz` names, through an `.mps` symlink; the fixed-format parser when an RHS or RANGES set is named like a row, which HiGHS' free-format parser misreads), seeded generators with a planted KKT point (LP, QP with `Q` or `R`/`D`, SOC/RSOC conic), `tiny_lp` |
 | `solve.py` | HiGHS (LP, QP) and Clarabel (QP; SOC, RSOC, PSD, EXP, POW, nonnegative cones, direct and affine) solves returning `x, y, z, affine_z` in the Spruce convention; `solve_model` picks the solver; `psd_load` |
 | `audit.py` | numpy KKT measures, independent of the C library (definitions in its docstring); EXP and POW projections (ports of src/verify/cones.c) and dual-cone distances by Moreau; `chainsdp_audit`, ChainSDP's canonical measures |
 | `run_corpus.py` | corpus CLI: JSON lines per (model, presolver), Markdown summary, child process per model |
-| `run_corpus.sbatch` | Slurm array job for corpus-wide runs |
 | `chainsdp_bridge.py` | a reduced Model as ChainSDP's input NPZ (`write_npz`, GIPM apps/prefos_presolve.c's mapping) and ChainSDP's solution back to the reduced point (`read_solution`); `write_original_point` for GIPM's original_audit.py (see "ChainSDP end to end") |
-| `chainsdp_e2e.py`, `chainsdp_e2e.sbatch` | ChainSDP on an SOS model without presolve, through its v1 route, through Spruce and the bridge, and through v1 and the bridge; audited by original_audit.py; `--summarize` |
-| `build_pslp.sh` | builds upstream PSLP into `/scratch/tqd3850/prefos-v2/pslp/libPSLP.so` |
+| `chainsdp_e2e.py` | ChainSDP on an SOS model without presolve, through its v1 route, through Spruce and the bridge, and through v1 and the bridge; audited by original_audit.py; `--summarize` |
 | `corpus_smoke.txt`, `corpus_regression.txt` | LP model lists (one path per line, `#` comments) |
 | `corpus_qp_mm.txt`, `corpus_qp_qplib.txt`, `corpus_qp_large.txt` | QP lists: Maros-Meszaros (134), QPLIB up to about 2e6 nonzeros (17), four QPLIB models of 5e6 to 2e7 nonzeros |
 | `corpus_conic_sos.txt`, `corpus_conic_sdplib.txt`, `corpus_conic_sdplib_lmi.txt`, `corpus_conic_cblib.txt` | conic lists: ChainSDP's PushT SOS models (7), SDPLIB (92) in the primal and in the LMI form, a continuous CBLIB subset (see "Conic models") |
@@ -45,24 +40,20 @@ LPs only and is `unavailable` on QPs.
 
 ## Setup
 
-```sh
-PY=/projects/p53143/tqd3850/prefos-research/env/bin/python   # numpy, scipy, highspy, clarabel
-bash tests/python/build_pslp.sh                               # once: PSLP shared library
-```
-
-Libraries and how to point elsewhere:
+Python 3 with numpy, scipy, highspy and clarabel. The libraries:
 
 | Library | Default | Override |
 |---|---|---|
-| Spruce | `/scratch/tqd3850/prefos-v2/release/libspruce.so` | `SPRUCE_LIB`, `--spruce-lib` |
-| PSLP | `/scratch/tqd3850/prefos-v2/pslp/libPSLP.so` | `PSLP_LIB`, `--pslp-lib` |
-| PreFOS v1 | `/scratch/tqd3850/chainsdp-release/prefos-sos-cpu/libPreFOS.so` | `PREFOS_V1_LIB`, `--v1-lib` |
-| PreFOS v1 headers (layout tests) | `/projects/p53143/tqd3850/PreFOS-general/include` | `PREFOS_V1_INCLUDE` |
+| Spruce | the shared library in the repository's `build/` | `SPRUCE_LIB`, `--spruce-lib` |
+| PSLP | none | `PSLP_LIB`, `--pslp-lib` |
+| PreFOS v1 | `prefos_v1.DEFAULT_LIBRARY` | `PREFOS_V1_LIB`, `--v1-lib` |
+| PreFOS v1 headers (layout tests) | `prefos_v1.HEADER_DIR` | `PREFOS_V1_INCLUDE` |
 
-The corpus lists name models where they live on Quest. On another machine, copy them
-under one root with their absolute paths (`$ROOT/projects/p53143/...`) and set
-`SPRUCE_DATA_ROOT=$ROOT`: a listed path that does not exist is read from its copy under the
-root when the copy exists (`models.data_path`).
+Build Spruce as a shared library (`-DBUILD_SHARED_LIBS=ON`), and PSLP the same way from its
+source, to use them. The corpus lists name models by absolute paths. On another machine,
+copy the files under one root with their absolute paths (`$ROOT/a/b/model.mps.gz` for
+`/a/b/model.mps.gz`) and set `SPRUCE_DATA_ROOT=$ROOT`: a listed path that does not exist is
+read from its copy under the root when the copy exists (`models.data_path`).
 
 `spruce.Library()` never fails: `available` says whether the presolve path is exported,
 `complete` whether every header function is, and `reason()` lists what is missing.
@@ -70,35 +61,29 @@ root when the copy exists (`models.data_path`).
 ## Unit tests
 
 ```sh
-cd tests/python && $PY -m unittest discover -p "test_*.py" -v
+cd tests/python && python -m unittest discover -p "test_*.py" -v
 ```
 
-About three seconds. They check the binding layout against the header (field names, enum
-values and prototypes from the header text; sizes and offsets through a compiled probe when a
-C compiler is found), the `Problem`/`read_problem` round trip, model loading (a hand-written
-maximization MPS with RANGES and bound types, MPS round trips in both senses), the generators
-(planted points audit to exactly zero), the HiGHS sign mapping (audit below 1e-9 for LPs and
-1e-6 for QPs in both senses, in memory and from files), the audit itself, the oracles on
-tiny and planted LPs including infeasible and unbounded ones, and the outcomes against known
-optima (`read_optima`, `optima_mm.txt`). Tests needing a library skip when
-it is absent; `EvaluateAgainstAudit` activates when `spruce_evaluate` appears.
+They check the binding layout against the header (field names, enum values and prototypes
+from the header text; sizes and offsets through a compiled probe when a C compiler is
+found), the `Problem`/`read_problem` round trip, model loading (a hand-written
+maximization MPS with RANGES and bound types, MPS round trips in both senses), the
+generators (planted points audit to exactly zero), the HiGHS sign mapping (audit below
+1e-9 for LPs and 1e-6 for QPs in both senses, in memory and from files), the audit itself,
+the oracles on tiny and planted LPs including infeasible and unbounded ones, and the
+outcomes against known optima (`read_optima`, `optima_mm.txt`). Tests needing a library or
+a data file skip when it is absent.
 
 ## Corpus runs
 
-Interactive runs are for the smoke list only (10 models, about a minute):
-
 ```sh
-$PY tests/python/run_corpus.py --list tests/python/corpus_smoke.txt \
-    --out /scratch/$USER/prefos-v2/runs/smoke.jsonl --summary /scratch/$USER/prefos-v2/runs/smoke.md
+python tests/python/run_corpus.py --list tests/python/corpus_smoke.txt \
+    --out smoke.jsonl --summary smoke.md
 ```
 
-Everything larger goes through Slurm:
-
-```sh
-mkdir -p /scratch/$USER/prefos-v2/runs/slurm
-sbatch tests/python/run_corpus.sbatch                      # corpus_regression.txt, 8 shards
-$PY tests/python/run_corpus.py --summarize /scratch/$USER/prefos-v2/runs/corpus_regression-<job>/shard-*.jsonl
-```
+The smoke list (10 models) takes about a minute. Run larger lists in shards
+(`--shard-index/--shard-count`, one process per shard) and merge them with
+`run_corpus.py --summarize shard-*.jsonl`.
 
 Options: `--presolvers` (default `none,pslp,v1-ipm,v1-fo,spruce-ipm,spruce-fo`; `none` always
 runs first, it is the reference), `--solve-time-limit` (per solve), `--model-timeout`
@@ -113,32 +98,26 @@ of a model whose PSD cones give Clarabel dense blocks of more entries than this,
 "Conic models"; outcome `sized`). Each record names its `corpus`, the stem of its `--list`
 file; summaries of records from several corpora aggregate per corpus and presolver.
 
+Each model runs in a child process; a hang or crash in a C library becomes a `timeout` or
+`crash` record (with the stderr tail) and the remaining presolvers continue in a new child.
+
 ### QPs
 
-The QP lists are `corpus_qp_mm.txt` (Maros-Meszaros, 134 models, up to 6.5e5 nonzeros),
-`corpus_qp_qplib.txt` (17 QPLIB models up to 1.3e6) and `corpus_qp_large.txt` (twod, QPLIB
-8547 and 9008, bdry3: 5e6 to 2e7). PSLP does not take QPs, so leave it out; M2 compares
-Spruce with v1:
+The QP lists are `corpus_qp_mm.txt` (Maros-Meszaros), `corpus_qp_qplib.txt` (QPLIB up to
+about 2e6 nonzeros) and `corpus_qp_large.txt` (5e6 to 2e7 nonzeros, best run with
+`--no-solve`). Leave PSLP out:
 
 ```sh
-$PY tests/python/run_corpus.py --list tests/python/corpus_qp_qplib.txt \
-    --presolvers none,v1-ipm,v1-fo,spruce-ipm,spruce-fo \
-    --compare v1-ipm:spruce-ipm --compare v1-fo:spruce-fo --out ... --summary ...
-$PY tests/python/run_corpus.py --list tests/python/corpus_qp_mm.txt \
-    --optima tests/python/optima_mm.txt ...        # the same, against the official optima
+python tests/python/run_corpus.py --list tests/python/corpus_qp_mm.txt \
+    --presolvers none,spruce-ipm,spruce-fo --optima tests/python/optima_mm.txt \
+    --out ... --summary ...
 ```
 
 QPs are solved with Clarabel (`solve.solve_clarabel_qp`): tolerance 1e-12, retried without
 equilibration and then at Clarabel's default 1e-8 while Clarabel reports neither Solved nor
-an infeasibility certificate (`reduced_solve_detail` lists the attempts). HiGHS 1.15
-(`--qp-solver highs`) solves QPs with its active-set method only: slow on large models,
-loose duals, and no solve when the null space exceeds 4000 columns. Clarabel does not reach
-the 1e-6 audit on every model either; see the baseline in
-`/projects/p53143/tqd3850/prefos-v2-qp-baseline/` for which ones.
-
-Each model runs in a child process; a hang or crash in a C library becomes a `timeout` or
-`crash` record (with the stderr tail) and the remaining presolvers continue in a new child.
-
+an infeasibility certificate (`reduced_solve_detail` lists the attempts). HiGHS
+(`--qp-solver highs`) solves QPs with its active-set method only: slow on large models and
+with loose duals.
 
 ### Conic models
 
@@ -194,26 +173,20 @@ measures of GIPM `tools/original_audit.py` with `S` derived from `y` as ChainSDP
 in the `chainsdp_*` fields (`chainsdp_max` the largest); the summary counts those below
 the audit tolerance.
 
-The M3 baseline (v1 against Spruce as of 539b0a1, which passes cones through, on all four
-conic lists) is in `/projects/p53143/tqd3850/prefos-v2-conic-baseline/` (README.txt: run
-settings, totals per corpus and preset, the models where v1 is smaller, v1's failures):
-
 ```sh
-$PY tests/python/run_corpus.py --list tests/python/corpus_conic_sdplib.txt \
-    --presolvers none,v1-ipm,v1-fo,spruce-ipm,spruce-fo --clarabel-tolerance 1e-9 --threads 2 \
+python tests/python/run_corpus.py --list tests/python/corpus_conic_sdplib.txt \
+    --presolvers none,spruce-ipm,spruce-fo --clarabel-tolerance 1e-9 --threads 2 \
     --max-psd-load 6.1e7 --solve-time-limit 900 --optima tests/python/optima_sdplib.txt \
-    --compare v1-ipm:spruce-ipm --compare v1-fo:spruce-fo --out ... --summary ...
+    --out ... --summary ...
 ```
-
-On the SOS list add `v1-chainsdp` (v1 as ChainSDP's PreFOS route configures it: scaled
-local-elimination budgets, dependent rows) and `--compare v1-chainsdp:spruce-ipm`.
 
 v1 takes direct cones as blocks on their columns (nonnegative ones as box bounds) and
 affine cones as its affine-cone matrix; its conventions are Spruce's (prefos_v1.py's
 docstring). Conic points are recovered with `prefos_postsolve_full_primal_dual`; after a
 facial reduction v1 declines that and `prefos_postsolve_full_extended_dual` returns normals
-to the exposed face (`postsolve_variant` 'extended'), which can fail the audit's dual-cone
-check by design. v1's cone counters are in `presolver_stats`.
+to the exposed face (`postsolve_variant` 'extended'), which, being normals of the face and
+not points of the dual cone, can fail the audit's dual-cone check. v1's cone counters are in
+`presolver_stats`.
 
 ### Records
 
@@ -245,12 +218,10 @@ One JSON object per line and (model, presolver). Main fields:
 
 ### Known optima
 
-A direct solve can pass the audit and still miss the optimum: on UBH1 Clarabel ends
-AlmostSolved at 1.1166281, audit 5e-8, while the official optimum is 1.1160008, which the
-presolved models reach with audits near 1e-10. `--optima optima_mm.txt` gives the harness the
-official Maros-Meszaros values (the OPT column of the set's 00README.QP, BPMPD's, 8
-significant digits); the file says where they come from and why HUES-MOD and HUESTIS, whose
-listed values are 6.5e-6 above their exact optima, are left out. Where a model has one:
+A direct solve can pass the audit and still miss the optimum. `--optima optima_mm.txt`
+gives the harness the official Maros-Meszaros values (the OPT column of the set's
+00README.QP, 8 significant digits; the file says where they come from and which values are
+left out), and `optima_sdplib.txt` SDPLIB's. Where a model has one:
 
 - the recovered objective (and the reduced one) is compared with it, `objective_basis` says
   so, and the direct solve's objective stays in `reference_objective` with its deviation in
@@ -258,9 +229,7 @@ listed values are 6.5e-6 above their exact optima, are left out. Where a model h
 - the model counts as settled, so a presolver's record can pass, or fail, when the direct
   solve did not settle it, and a claim of infeasibility fails;
 - a direct solve that misses it, audit passed or not, is `inaccurate`: the solver's miss.
-  The summary lists these models. With the file: UBH1 (5.6e-4), and LISWET1, 7 to 12 and
-  YAO, whose direct and reduced solves also fail the audit, so that their presolver records
-  stay `inaccurate`.
+  The summary lists these models.
 
 Values are in the source's own sense; a maximization's is negated with the stored objective.
 
@@ -273,9 +242,8 @@ recovered point that fails the audit is still a `fail`; one that passes it is `u
 reduced point already fails the audit on the reduced model is `inaccurate`: the solver
 missed the tolerance before recovery began, and recovery promises nothing for such a
 point. A direct solve that fails its own audit is no basis either: a recovered point that
-passes the audit and differs from it only in the objective is `unsolved` (SOS models, where
-Clarabel stalls short of 1e-6 and the presolved models solve better). Only a `fail` points
-at the presolver.
+passes the audit and differs from it only in the objective is `unsolved`. Only a `fail`
+points at the presolver.
 
 The summary has one row per model (sizes as `rows x cols (nnz(A)+nnz(Q)+G nnz(G))`, time, objective
 agreement, audit, outcome per presolver) and one aggregate row per presolver; size ratios
@@ -285,44 +253,20 @@ larger in total.
 
 ### ChainSDP end to end
 
-`chainsdp_bridge.py` hands a reduced Spruce model to ChainSDP as a file, mapped as
-ChainSDP's own PreFOS route (GIPM apps/prefos_presolve.c) maps v1's in memory: PSD blocks,
-one order-one block per side of a bounded column and per inequality slack, rows
-s + t = u - l for two-sided bounds and ranged rows, free columns as ChainSDP's free
+`chainsdp_bridge.py` hands a reduced Spruce model to the ChainSDP solver as a file:
+PSD blocks, one order-one block per side of a bounded column and per inequality slack,
+rows s + t = u - l for two-sided bounds and ranged rows, free columns as ChainSDP's free
 variables, rows equilibrated to unit norm, b and the cost to norm at most one (bs, cs).
-`read_solution` maps ChainSDP's point back with its SeDuMi signs
-(y = -cs D y_chainsdp, z = -cs s on the PSD cones, stationarity on the bounded columns).
-On v1's reduced PushT models the writer gives the rows, blocks and free variables
-ChainSDP's route reports. `test_chainsdp_bridge.py` solves the written files with Clarabel
-through an independent reader of ChainSDP's format (and with ChainSDP itself when
-`CHAINSDP_BIN` names a binary).
-
-`chainsdp_e2e.py` runs one SOS model through ChainSDP without presolve (`none`), through
-`chainsdp --presolve prefos` (`v1`), through Spruce's IPM preset and the bridge
-(`spruce`, recovered by `spruce_recover`) and through v1 configured as ChainSDP does it and
-the bridge (`v1-bridge`, the check of the bridge) and through `chainsdp --presolve brisk`
-(`brisk`: BRISK's presolve and scaling, postsolved inside ChainSDP; GIPM's committed route, so a
-second binary built with `SOS_WITH_BRISK`, `--brisk-chainsdp` or `BRISK_CHAINSDP`), and audits
-every point with GIPM's `tools/original_audit.py`:
-
-```sh
-ROUTES=v1,spruce EPS_LIST="1e-7 1e-8" MODEL=$DATA_MF/PushT_MF_MF_N_30_stage.npz \
-    sbatch --export=ALL tests/python/chainsdp_e2e.sbatch   # ENV_FILE: PY, CHAINSDP, GIPM_TOOLS, libraries
-$PY tests/python/chainsdp_e2e.py --summarize $OUT/*.jsonl
-```
-
-(Not `--export=ALL,ROUTES=v1,spruce`: sbatch splits that list at the comma and runs v1 only.)
+`read_solution` maps ChainSDP's point back with its SeDuMi signs (y = -cs D y_chainsdp,
+z = -cs s on the PSD cones, stationarity on the bounded columns).
+`test_chainsdp_bridge.py` solves the written files with Clarabel through an independent
+reader of ChainSDP's format (and with ChainSDP itself when `CHAINSDP_BIN` names a binary).
+`chainsdp_e2e.py` runs one SOS model through ChainSDP with and without a presolve and
+audits every point with ChainSDP's own audit script (`--gipm-tools`); its docstring lists
+the routes.
 
 ChainSDP's tolerance applies to the equilibrated reduced problem, whose objective is the
-original's divided by cs (27 to 171 on the PushT models): the original relative gap comes
-out near cs times ChainSDP's, so `-e 1e-7` does not give 1e-6 on the original model after
-either presolve.
-
-ChainSDP's CPU cone loops (scaling, W^2) run in parallel only while no cone needs more than
-4096 doubles of scratch (src/cones/ipm_cone.c, `parallel_small_cones`), and its free
-variables form one SOC whose length counts: with 4096 or more free columns (Spruce on
-PushT MF N=100) every cone is scaled on one thread. Compare IPM times with that in mind;
-the `[profile]` line of each route's log splits them by phase.
+original's divided by cs: the original relative gap comes out near cs times ChainSDP's.
 
 ## Conventions
 

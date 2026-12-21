@@ -617,7 +617,7 @@ class Certificates(unittest.TestCase):
                                                                  record.get("error")))
                     if record["presolve_status"] == "unbounded_or_infeasible":
                         # the presolve decides it: a direct cone in no row whose cost
-                        # leaves K* (empty cones, design §8)
+                        # leaves K* (the empty cones rule)
                         continue
                     self.assertEqual(record["presolve_status"], "reduced")
                     self.assertTrue(record["certificate_passed"], (preset, model.name))

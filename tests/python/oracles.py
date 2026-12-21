@@ -23,18 +23,17 @@ Conic models carry affine_z (the normal of Gx + h in K_G) through solve, postsol
 free columns, direct PSD and nonnegative cones) also gets ChainSDP's own audit
 (audit.chainsdp_audit) in the ``chainsdp_*`` fields.
 
-PSLP (include/PSLP/PSLP_API.h at /projects/p53143/tqd3850/prefos-research/upstream/PSLP,
-built by build_pslp.sh into /scratch/tqd3850/prefos-v2/pslp/libPSLP.so, or env PSLP_LIB)
+PSLP (include/PSLP/PSLP_API.h of its source; the shared library from env PSLP_LIB)
 documents its postsolve input as: z = c - A'y are the bound multipliers, z >= 0 at a
 lower bound and <= 0 at an upper bound, y >= 0 at a row's lhs and <= 0 at its rhs. That is
-HiGHS' minimization convention and the negative of ours, so
+HiGHS' minimization convention and the negative of Spruce's, so
 
     PSLP -> Spruce:  y = -y_pslp,  z = -z_pslp      (and back the same way).
 
 new_presolver takes no objective offset: the reduced offset counts only the fixings, so the
 reduced model's c0 is model.c0 + reduced_prob->obj_offset.
 
-PreFOS v1 (prefos_v1.py) shares our convention. Its interior-point preset sets
+PreFOS v1 (prefos_v1.py) shares Spruce's convention. Its interior-point preset sets
 ``propagated_bound_policy = 1`` (no new finite bound on an infinite side); its first-order
 preset is the library default.
 """
@@ -57,7 +56,7 @@ from audit import (audit, certificate_passes, chainsdp_audit, chainsdp_form, far
 from models import Model, canonical_csr
 from solve import solve_model
 
-DEFAULT_PSLP_LIBRARY = "/scratch/tqd3850/prefos-v2/pslp/libPSLP.so"
+DEFAULT_PSLP_LIBRARY = ""
 INFEASIBLE_STATUSES = ("infeasible", "unbounded", "infeasible_or_unbounded",
                        "unbounded_or_infeasible")
 
@@ -163,7 +162,7 @@ class PSLPLibrary:
     def __init__(self, path=None):
         self.path = str(path or os.environ.get("PSLP_LIB") or DEFAULT_PSLP_LIBRARY)
         if not os.path.exists(self.path):
-            raise Unavailable(f"PSLP library {self.path} not found; run build_pslp.sh")
+            raise Unavailable(f"PSLP library '{self.path}' not found; set PSLP_LIB")
         lib = self.lib = ct.CDLL(self.path)
         lib.default_settings.restype = ct.POINTER(PSLPSettings)
         lib.default_settings.argtypes = []
@@ -316,7 +315,7 @@ class PSLPRun(PresolveRun):
             library.lib.free_presolver_reduced_problem(self.handle)
 
     def postsolve(self, x, y, z):
-        """Our (x, y, z) of the reduced model -> ours of the original (signs flipped
+        """A reduced (x, y, z) in Spruce's convention -> the original's (signs flipped
         around PSLP's postsolve, see the module docstring)."""
         x, y_pslp, z_pslp = _nonempty(x), _nonempty(-np.asarray(y)), _nonempty(-np.asarray(z))
         self.library.lib.postsolve(self.handle, x.ctypes.data_as(_double_p),
@@ -441,8 +440,8 @@ class SpruceRun(PresolveRun):
         return point["x"], point["y"], point["z"], point.get("affine_z")
 
     def postsolve_free(self, x, y, z, affine_z=None):
-        """postsolve_conic with free_stationarity (design §10): the point and the
-        correction's report."""
+        """postsolve_conic with free_stationarity: the point and the correction's
+        report."""
         point = self.presolver.recover(x=x, y=y, z=z, affine_z=affine_z,
                                        kind=spruce.Recovery.PRIMAL_DUAL,
                                        tolerance=self.tolerance, free_stationarity=True)
@@ -512,8 +511,8 @@ class PSLPOracle(Oracle):
 
 
 class PreFOSv1Oracle(Oracle):
-    """PreFOS v1 with preset 'ipm' (propagated_bound_policy = 1) or 'fo' (defaults), the
-    M2 baseline's presets; or 'chainsdp', v1 as ChainSDP's PreFOS route runs it (GIPM
+    """PreFOS v1 with preset 'ipm' (propagated_bound_policy = 1) or 'fo' (defaults); or
+    'chainsdp', v1 as ChainSDP's PreFOS route runs it (GIPM
     apps/prefos_presolve.c, create_presolver): the interior-point policy, no affine cone
     aggregation, local elimination budgets scaled with the model
     (prefos_v1.chainsdp_local_elimination) and dependent-row removal."""
@@ -595,9 +594,9 @@ def _audit_fields(result):
 
 
 def _free_stationarity(run, model, solution, record):
-    """The reduced point recovered once more with free_stationarity (design §10) and
-    audited on the original: fs_* fields beside the plain recovery's (fs_report_* the
-    correction's report, fs_audit_* the audit, fs_chainsdp_* ChainSDP's measures)."""
+    """The reduced point recovered once more with free_stationarity and audited on the
+    original: fs_* fields beside the plain recovery's (fs_report_* the correction's
+    report, fs_audit_* the audit, fs_chainsdp_* ChainSDP's measures)."""
     try:
         start = time.perf_counter()
         x, y, z, affine_z, report = run.postsolve_free(solution.x, solution.y, solution.z,
@@ -687,7 +686,7 @@ def run_pipeline(oracle, model, reference=None, solve_options=None, objective_to
     with the direct solve (``objective_basis``: 'official' or 'reference'); either settles
     the model. The record keeps the direct solve's objective in ``reference_objective`` and
     its deviation from the known optimum in ``reference_official_rel_diff``: a solver can
-    pass the audit and still miss the optimum (UBH1, by 5.6e-4).
+    pass the audit and still miss the optimum.
 
     A direct solve that fails its own audit (``reference`` has its ``audit``) is no basis
     either: a recovered point that passes the audit but whose objective differs from such

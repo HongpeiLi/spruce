@@ -10,8 +10,10 @@
  * comparison of every pair, and both rules run end to end through the public
  * interface. */
 
-#include "parallel_fixture.h"
+#include "fixture.h"
 #include "rules/lp/parallel.h"
+
+extern const SpRule sp_rule_parallel_rows, sp_rule_parallel_columns;
 
 /* ---- Parallel rows ------------------------------------------------------ */
 
@@ -244,9 +246,9 @@ static int rows_candidates(void)
 
 /* Sides close to each other. sp_side makes a row an equality when a new side
  * coincides with the other one up to rounding, or crosses it within tolerance; one
- * within tolerance but short of the other leaves a range (design §11). The rule
- * follows it, so that later rows of the group meet the sides the kept row really
- * has, and it proposes no side that would change nothing.
+ * within tolerance but short of the other leaves a range. The rule follows it, so
+ * that later rows of the group meet the sides the kept row really has, and it
+ * proposes no side that would change nothing.
  *   row 0:  5 <= x0 + x1 + x2 <= 10        row 1:  x0 + x1 + x2 <= 5 + 1e-9
  *   row 2:       x0 + x1 + x2 <= 5 + 2^-48
  *   row 3:  x0 - x1 = 1                    row 4:  2 x0 - 2 x1 <= 2 - 2e-10
@@ -732,7 +734,8 @@ static int index_incremental(void)
         cl[j] = 0, cu[j] = 5, c[j] = (double) (j % 2);
     SpruceProblem problem = {0};
     problem.n = BIG_COLS;
-    problem.A = (SpruceSparse) {BIG_ROWS, BIG_COLS, start[BIG_ROWS], start, col, val};
+    problem.A =
+        (SpruceSparse) {BIG_ROWS, BIG_COLS, start[BIG_ROWS], start, col, val};
     problem.row_lower = rl, problem.row_upper = ru;
     problem.col_lower = cl, problem.col_upper = cu, problem.c = c;
     SpModel model;

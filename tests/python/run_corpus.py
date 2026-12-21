@@ -20,11 +20,11 @@ its corpus (the stem of its --list file).
 
 Each model runs in a child process with a wall-clock limit (--model-timeout), so a hang
 or a crash inside a C library is recorded (outcome 'timeout' or 'crash') and the run goes
-on with the remaining presolvers in a fresh child. Spruce records say 'unavailable'
-until its library exports the API.
+on with the remaining presolvers in a fresh child. A presolver whose library cannot be
+loaded is recorded as 'unavailable'.
 
 Examples:
-    python run_corpus.py --list corpus_smoke.txt --out /scratch/$USER/smoke.jsonl
+    python run_corpus.py --list corpus_smoke.txt --out smoke.jsonl
     python run_corpus.py --list corpus_regression.txt --shard-index 3 --shard-count 8 ...
     python run_corpus.py --list corpus_qp_mm.txt --optima optima_mm.txt ...
     python run_corpus.py --summarize results-*.jsonl
@@ -250,8 +250,8 @@ def _fmt(value, spec):
 
 
 def _total(record, prefix=""):
-    """nnz(A) + nnz(Q) of a record (``prefix`` 'reduced_' for the reduced model); records
-    written before nnz_q was recorded count nnz(A) only."""
+    """nnz(A) + nnz(Q) of a record (``prefix`` 'reduced_' for the reduced model): its
+    nnz_total, else nnz + nnz_q, a missing nnz_q counting as zero."""
     total = record.get(f"{prefix}nnz_total")
     if total is None and record.get(f"{prefix}nnz") is not None:
         total = record[f"{prefix}nnz"] + (record.get(f"{prefix}nnz_q") or 0)
@@ -424,7 +424,7 @@ def _cone_row(corpus, presolver, records, corpora):
 def compare(records, base, other):
     """Markdown comparison of two presolvers' reduced sizes per model: rows, cols, nnz(A),
     nnz(Q), their total, outcome and presolve time, and other's total minus base's. Ends
-    with the models where ``other`` is larger in total (the M2 acceptance asks for none)."""
+    with the models where ``other`` is larger in total."""
     by_model, order = _group(records)
     corpora = _corpora(order)
     conic = any(_conic(r) for g in by_model.values() for r in g.values())
@@ -544,7 +544,7 @@ def main(argv=None):
                         help="SpruceRequest.tolerance for Spruce recovery")
     parser.add_argument("--free-stationarity", action="store_true",
                         help="Spruce: also recover each solved point with "
-                             "free_stationarity (design §10) and audit it (fs_* fields)")
+                             "free_stationarity and audit it (fs_* fields)")
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
     parser.add_argument("--pslp-lib")

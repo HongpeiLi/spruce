@@ -82,9 +82,8 @@ static int32_t proof_of(const Fixture *f, int64_t r)
     return record.kind == SP_REC_BOUND ? record.idx[2] : -2;
 }
 
-/* Options for the public interface with the rules other parts of milestone M1
- * implement switched off, so the reduced problems depend on the rules under test.
- */
+/* Options for the public interface with the rules of other files switched off, so
+ * that the reduced problems depend on the rules under test. */
 static SpruceOptions *options_for(SprucePreset preset)
 {
     SpruceOptions *o = spruce_options_create(preset);
@@ -272,11 +271,11 @@ static int fixing(void)
     return 0;
 }
 
-/* A row that meets its side within its tolerance but implies bounds past the
- * other bounds of its columns proves no infeasibility. Past them within a column's
+/* A row that meets its side within its tolerance but implies bounds past the other
+ * bounds of its columns proves no infeasibility. Past them within a column's
  * tolerance, the column closes; further past, through a small coefficient, the
- * excess is the row's tolerance divided by the coefficient, which bounds nothing
- * (design §11):  1e-6 x0 + x1 <= 1, x0 in [0, 5], x1 in [1 + 1e-8, 5]. */
+ * excess is the row's tolerance divided by the coefficient, which bounds nothing:
+ *   1e-6 x0 + x1 <= 1, x0 in [0, 5], x1 in [1 + 1e-8, 5]. */
 static int tolerance_fix(void)
 {
     Fixture f;
@@ -722,11 +721,11 @@ static int relax_chain(void)
     return 0;
 }
 
-/* The removals the rule planned before the batch (2d81bce), as a reference: against
- * its own copy of the activities, which counts the planned removals as infinite,
+/* A reference for relax_bounds' batch: the removals planned one column at a time,
+ * against a copy of the activities that counts the planned removals as infinite,
  * the shortest proof row first, the bounds a planned proof reads needed; each plan
  * then committed through sp_bound. Without cones, and with fewer updates of a row
- * than SP_ACTIVITY_REFRESH, the batch makes the same removals with the same proofs,
+ * than nm.activity_refresh, the batch makes the same removals with the same proofs,
  * in the same order, and writes the same records. */
 typedef struct
 {
@@ -780,7 +779,7 @@ static void reference_need(Reference *r, int32_t i, int32_t j, bool least)
         *state = -1;
 }
 
-/* Plans as the rule did and commits each plan through sp_bound. */
+/* Plans each removal on its own and commits each plan through sp_bound. */
 static int reference_relax(Fixture *f, int64_t count, const int32_t *order)
 {
     Reference r = {f->ws, {{0}}, {0}, {0}, {0}};

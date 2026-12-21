@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The write path of a substitution (design §6.1, §6.5, §7): combinations planned
- * and then written, the room of the lines they add to reserved once, and the update
- * of Q reserved from its count. Each is compared, line for line and in the order of
- * the entries, with the same changes made entry by entry (sp_matrix_insert, which
- * reserves one entry at a time), as the path before it made them. */
+/* The write path of a substitution: combinations planned and then written, the room
+ * of the lines they add to reserved once, and the update of Q reserved from its
+ * count. Each is compared, line for line and in the order of the entries, with the
+ * same changes made entry by entry (sp_matrix_insert, which reserves one entry at a
+ * time). */
 
 #include "core/maintain.h"
 #include "core/workspace.h"
@@ -659,8 +659,8 @@ static void linear_problem(LinearProblem *r, uint64_t *state)
         r->row_lo[i] = r->row_hi[i] = b;
     }
     r->p.n = SP_COLS;
-    r->p.A = (SpruceSparse){SP_ROWS,  SP_COLS, r->start[SP_ROWS],
-                            r->start, r->col,  r->val};
+    r->p.A = (SpruceSparse) {SP_ROWS,  SP_COLS, r->start[SP_ROWS],
+                             r->start, r->col,  r->val};
     r->p.row_lower = r->row_lo;
     r->p.row_upper = r->row_hi;
     r->p.col_lower = r->col_lo;

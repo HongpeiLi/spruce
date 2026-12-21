@@ -9,80 +9,11 @@
  * original problem. Rejections must leave the workspace as it was. */
 
 #include "certificates.h"
-#include "primitives/primitives.h"
-#include "recover/recover.h"
-#include "test.h"
+#include "fixture.h"
 
 #include <stdlib.h>
 
 /* ---- Primitive fixture -------------------------------------------------- */
-
-typedef struct
-{
-    TestProblem t;
-    SpModel model;
-    SpTape tape;
-    SpWorkspace *ws;
-    double x[T_MAX], y[T_MAX], z[T_MAX];
-    double reduced_kkt; /* of the hand solution on the reduced problem */
-} Fixture;
-
-static int open_fixture(Fixture *f)
-{
-    const SpNumerics nm = sp_numerics_default();
-    memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
-    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
-    return 0;
-}
-
-static void close_fixture(Fixture *f)
-{
-    sp_ws_destroy(f->ws);
-    sp_tape_free(&f->tape);
-    sp_model_free(&f->model);
-}
-
-/* Places a point of the current workspace, in reduced numbering, at its workspace
- * indices, replays the tape and derives z on the original problem. The KKT
- * violation of a primal-dual point on the reduced problem goes to reduced_kkt. */
-static SpStatus replay(Fixture *f, SpruceRecovery kind, const double *x,
-                       const double *y, const double *z)
-{
-    SpModel reduced;
-    int32_t *col_of, *row_of;
-    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return SP_NO_MEMORY;
-    SpruceProblem view;
-    SpruceCone cones[1];
-    sp_model_view(&reduced, &view, cones);
-    f->reduced_kkt = kind == SPRUCE_PRIMAL_DUAL ? test_kkt(&view, x, y, z) : 0.0;
-    memset(f->x, 0, sizeof(f->x));
-    memset(f->y, 0, sizeof(f->y));
-    memset(f->z, 0, sizeof(f->z));
-    for (int32_t k = 0; k < reduced.n; ++k)
-    {
-        if (x) f->x[col_of[k]] = x[k];
-        if (z) f->z[col_of[k]] = z[k];
-    }
-    for (int32_t r = 0; y && r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    SpRecoverState state = {kind, 1e-9, f->x, f->y, f->z};
-    const SpStatus status = sp_replay(&f->tape, &state, false);
-    if (kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS)
-        sp_derive_z(&f->model, kind, f->x, f->y, NULL, f->z);
-    sp_model_free(&reduced);
-    free(col_of);
-    free(row_of);
-    return status;
-}
-
-/* The KKT violation on the original problem of the point recovered from (x, y, z).
- */
-static double recover(Fixture *f, const double *x, const double *y, const double *z)
-{
-    return replay(f, SPRUCE_PRIMAL_DUAL, x, y, z) == SP_OK
-               ? test_kkt(&f->t.p, f->x, f->y, f->z)
-               : INFINITY;
-}
 
 /* What a rejected primitive must leave as it was. */
 typedef struct
@@ -731,11 +662,10 @@ static int rejections(void)
     return 0;
 }
 
-/* A bounded singleton column whose pivot is far below its row's largest entry
- * (SDPLIB arch: a slack of coefficient 1 in rows up to 6,930): nothing receives the
- * row, so the substitution only moves the bound of x0 into a side and the cost
- * into the objective; the record keeps the bounds of x0, and recovery clips x0
- * into them.
+/* A bounded singleton column whose pivot is far below its row's largest entry (a
+ * slack of coefficient 1 in a row of entries up to 1024): nothing receives the row,
+ * so the substitution only moves the bound of x0 into a side and the cost into the
+ * objective; the record keeps the bounds of x0, and recovery clips x0 into them.
  *   min -2^-10 x0 + x1 - 2 x2  s.t.  x0 + 1024 x1 + 1024 x2 = 2,  x1 + x2 <= 5,
  *   x0 >= 0, x1, x2 in [0, 10]. */
 static int clipped_pivot(void)
@@ -869,7 +799,7 @@ static int infeasible_transfer(void)
     CHECK(sp_substitute(f.ws, 0, 0, 0) == SP_OK && sp_ws_check(f.ws));
     CHECK(f.ws->col_lo[1] == 8 - 1e-9 && f.ws->col_hi[1] == 8 - 1e-9);
     close_fixture(&f);
-    /* Further apart, the row decides (design §11): x0 + 1e-9 x1 = 10 with x0 in
+    /* Further apart, the row decides: x0 + 1e-9 x1 = 10 with x0 in
      * [0, 10 - 5e-8] moves x1 into [50, 1e10], far past its bounds [0, 10], yet the
      * row is met within its tolerance at x0 = 10 - 5e-8, x1 = 10. The excess is that
      * tolerance divided by 1e-9, and the substitution is refused. */

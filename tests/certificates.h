@@ -71,8 +71,7 @@ static inline double test_ray(const SpruceProblem *p, const double *d, double *s
     return worst;
 }
 
-/* ---- Problems with cones --------------------------------------------------------
- */
+/* ---- Problems with cones ------------------------------------------------ */
 
 typedef long double TWide;
 

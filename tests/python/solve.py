@@ -59,26 +59,19 @@ CLARABEL_STATUS = {
 # solve_clarabel_qp: Clarabel at the requested tolerance, then the same without
 # equilibration, until one attempt ends Solved, with a certificate or at the time limit;
 # only if neither produced a point (Solved or AlmostSolved) once more at Clarabel's default
-# tolerance 1e-8. Surveyed on the 151 Maros-Meszaros and QPLIB models (audit <= 1e-6 of the
-# direct solve, with Clarabel's default infeasibility tolerance): 1e-9 alone 129, 1e-12
-# alone 134, this policy 140 (combining the runs of each setting, the 1e-9 run standing in
-# for 1e-8). Equilibration off rescues
-# models where Clarabel stalls (BOYD1, BOYD2, QSIERRA, QISRAEL, QPLIB 8515); the default
-# tolerance one where 1e-12 cannot progress (QPLIB 8792). It is not run after an
-# AlmostSolved point: on LISWET2 its Solved point is worse than AlmostSolved at 1e-12.
+# tolerance 1e-8. Equilibration off rescues models where Clarabel stalls; the default
+# tolerance ones where 1e-12 cannot progress. Nothing runs after an AlmostSolved point,
+# whose further Solved point can be worse.
 CLARABEL_ATTEMPTS = (("", {}), ("equilibration off", {"equilibrate_enable": False}))
 CLARABEL_FALLBACK = ("tolerance 1e-8", 1e-8)
 CLARABEL_FINAL = ("Solved", "PrimalInfeasible", "DualInfeasible", "MaxTime")
-# Clarabel's infeasibility tolerances (its default 1e-8) for every attempt. At 1e-8 to 1e-10
-# Clarabel stops at iteration 1 with a false DualInfeasible on feasible, strictly convex QPs
-# whose first-order presolve added large finite bounds (AUG2DCQP, AUG2DQP, QPLIB 8495, both
-# v1-fo and spruce-fo) and calls the feasible POWELL20 primal infeasible; at 1e-12 it
-# returns AlmostSolved at -5e19 on an unbounded planted QP instead of DualInfeasible. 1e-11
+# Clarabel's infeasibility tolerances (its default 1e-8) for every attempt. Looser ones
+# give false infeasibility certificates on feasible, strictly convex QPs with large finite
+# bounds; 1e-12 gives AlmostSolved points of unbounded QPs instead of a certificate. 1e-11
 # avoids both and still certifies every planted infeasible and unbounded QP.
 CLARABEL_INFEASIBILITY_TOLERANCE = 1e-11
 # Which attempt is kept (lowest rank, then the earliest). A certificate after an
-# AlmostSolved point does not replace it: the point can be audited, the certificate not
-# (without equilibration Clarabel calls the feasible QSHELL primal infeasible).
+# AlmostSolved point does not replace it: the point can be audited, the certificate not.
 CLARABEL_RANK = {"Solved": 0, "AlmostSolved": 1, "PrimalInfeasible": 2, "DualInfeasible": 2,
                  "AlmostPrimalInfeasible": 3, "AlmostDualInfeasible": 3}
 

@@ -342,7 +342,7 @@ class SosChain(unittest.TestCase):
                 self.chain(staged_sos_model(Path(directory) / "staged.npz", seed), self.clarabel)
 
     def test_elimination_with_fill(self):
-        """The interior-point preset's elimination with fill (design §8) on PushT's chain:
+        """The interior-point preset's elimination with fill on a chained SOS model:
         fewer rows and free columns than without it, more nonzeros, and the chain's audits
         pass on the recovered point."""
         def sizes(layout):
@@ -357,7 +357,7 @@ class SosChain(unittest.TestCase):
                 self.assertGreater(nnz, nnz0)
 
     def test_free_stationarity_matches_python(self):
-        """spruce_recover with free_stationarity (design §10) against the harness's
+        """spruce_recover with free_stationarity against the harness's
         chainsdp_bridge.exact_free_dual before recovery, on chains whose reduced problem
         keeps free columns (no elimination with fill): the same recovered point within
         rounding, with the reduced free columns' stationarity exact."""

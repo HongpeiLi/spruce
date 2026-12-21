@@ -3,51 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The eliminate primitive and the elimination rule (design §8, EXHAUSTIVE).
- * Primitive: what it takes beyond substitute (an equality that implies both bounds
- * of x_j, a pivot against its column), every refusal leaving the workspace as it
- * was, and stale plans that reject themselves at commit. Rule: the screening of
- * candidates, implied freeness, the Markowitz order, the fill count, one plan per
- * row and column, and batches of disjoint footprints. Planted LPs and QPs: free and
- * implied-free columns eliminated, a planted KKT point of the reduced problem,
- * recovered and audited on the original by spruce_evaluate, exact and perturbed.
- * Through the public interface: a problem that elimination opens up. */
+/* The eliminate primitive and the elimination rule (EXHAUSTIVE). Primitive: what it
+ * takes beyond substitute (an equality that implies both bounds of x_j, a pivot
+ * against its column), every refusal leaving the workspace as it was, and stale
+ * plans that reject themselves at commit. Rule: the screening of candidates, implied
+ * freeness, the Markowitz order, the fill count, one plan per row and column, and
+ * batches of disjoint footprints. Planted LPs and QPs: free and implied-free columns
+ * eliminated, a planted KKT point of the reduced problem, recovered and audited on
+ * the original by spruce_evaluate, exact and perturbed. Through the public
+ * interface: a problem that elimination opens up. */
 
-#include "primitives/primitives.h"
-#include "recover/recover.h"
-#include "schedule/rule.h"
-#include "support.h"
-#include "test.h"
+#include "fixture.h"
 
 #include <stdlib.h>
 
 /* No limit on fill. */
 #define ANY 1000
-
-typedef struct
-{
-    TestProblem t;
-    SpModel model;
-    SpTape tape;
-    SpWorkspace *ws;
-    double x[T_MAX], y[T_MAX], z[T_MAX];
-} Fixture;
-
-static int open_fixture(Fixture *f)
-{
-    const SpNumerics nm = sp_numerics_default();
-    memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
-    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
-    return 0;
-}
-
-static void close_fixture(Fixture *f)
-{
-    sp_ws_destroy(f->ws);
-    sp_tape_free(&f->tape);
-    sp_model_free(&f->model);
-}
 
 /* What a rejected primitive must leave as it was. */
 typedef struct
@@ -291,6 +262,7 @@ static int fill_in_q(void)
     for (int32_t k = 0; k < 8; ++k) Q[k * 8 + k] = 1;
     test_quadratic(&f.t, Q);
     CHECK(open_fixture(&f) == 0);
+    f.ws->nm.hessian_growth = 64.0;
     const Snapshot before = snapshot(&f);
     CHECK(sp_eliminate(f.ws, 6, 1, ANY) == SP_REJECTED && unchanged(&f, before));
     CHECK(sp_eliminate(f.ws, 0, 0, 2) == SP_REJECTED && unchanged(&f, before));
@@ -355,9 +327,10 @@ extern const SpRule sp_rule_elimination;
 /* The pairs the rule proposes in one run, in order, as (column, row), with the memo
  * given (one byte per column), the state given (or none kept), the rows given as
  * altered, and every line a candidate or, with `none`, none. */
-static int64_t run_rule_with(const Fixture *f, uint8_t *memo, SpRuleState **state,
-                             const int32_t *altered, int64_t n_altered, bool none,
-                             int32_t *cols, int32_t *rows)
+static int64_t run_elimination_with(const Fixture *f, uint8_t *memo,
+                                    SpRuleState **state, const int32_t *altered,
+                                    int64_t n_altered, bool none, int32_t *cols,
+                                    int32_t *rows)
 {
     SpOptions options;
     sp_options_preset(&options, SPRUCE_PRESET_IPM);
@@ -391,16 +364,18 @@ static int64_t run_rule_with(const Fixture *f, uint8_t *memo, SpRuleState **stat
     return count;
 }
 
-static int64_t run_rule(const Fixture *f, uint8_t *memo, const int32_t *altered,
-                        int64_t n_altered, int32_t *cols, int32_t *rows)
+static int64_t run_elimination(const Fixture *f, uint8_t *memo,
+                               const int32_t *altered, int64_t n_altered,
+                               int32_t *cols, int32_t *rows)
 {
-    return run_rule_with(f, memo, NULL, altered, n_altered, false, cols, rows);
+    return run_elimination_with(f, memo, NULL, altered, n_altered, false, cols,
+                                rows);
 }
 
 static int64_t proposed(const Fixture *f, int32_t *cols, int32_t *rows)
 {
     uint8_t memo[T_MAX] = {0};
-    return run_rule(f, memo, NULL, 0, cols, rows);
+    return run_elimination(f, memo, NULL, 0, cols, rows);
 }
 
 /* The screen and the batches. Free columns unless said.
@@ -445,12 +420,12 @@ static int rule_screen(void)
     CHECK(cols[2] == 3 && rows[2] == 2);
     uint8_t memo[T_MAX] = {0};
     SpRuleState *state = NULL;
-    CHECK(run_rule_with(&f, memo, &state, NULL, 0, false, cols, rows) == 3);
+    CHECK(run_elimination_with(&f, memo, &state, NULL, 0, false, cols, rows) == 3);
     CHECK(state != NULL);
-    CHECK(run_rule_with(&f, memo, &state, NULL, 0, true, cols, rows) == 1);
+    CHECK(run_elimination_with(&f, memo, &state, NULL, 0, true, cols, rows) == 1);
     CHECK(cols[0] == 9 && rows[0] == 6);
-    CHECK(run_rule_with(&f, memo, &state, NULL, 0, true, cols, rows) == 0);
-    CHECK(run_rule_with(&f, memo, NULL, NULL, 0, true, cols, rows) == 0);
+    CHECK(run_elimination_with(&f, memo, &state, NULL, 0, true, cols, rows) == 0);
+    CHECK(run_elimination_with(&f, memo, NULL, NULL, 0, true, cols, rows) == 0);
     state->release(state);
     close_fixture(&f);
     return 0;
@@ -592,16 +567,16 @@ static int rule_memo(void)
     CHECK(sp_implied_free(f.ws, 0) && !sp_implied_free(f.ws, 5));
     uint8_t memo[T_MAX] = {0};
     int32_t cols[T_MAX], rows[T_MAX];
-    CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 1 && cols[0] == 1);
+    CHECK(run_elimination(&f, memo, NULL, 0, cols, rows) == 1 && cols[0] == 1);
     CHECK(memo[0] == 1 && memo[1] == 0 && memo[5] == 0); /* REFUSED */
     memo[1] = 1;
-    CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 1 && cols[0] == 2);
+    CHECK(run_elimination(&f, memo, NULL, 0, cols, rows) == 1 && cols[0] == 2);
     CHECK(memo[5] == 2); /* BOUNDED */
     const int32_t altered[] = {4};
-    CHECK(run_rule(&f, memo, altered, 1, cols, rows) == 1 && cols[0] == 1);
+    CHECK(run_elimination(&f, memo, altered, 1, cols, rows) == 1 && cols[0] == 1);
     CHECK(memo[0] == 1 && memo[1] == 0 && memo[5] == 2);
     sp_ws_set_bounds(f.ws, 5, -INFINITY, INFINITY);
-    CHECK(run_rule(&f, memo, NULL, 0, cols, rows) == 2 && cols[0] == 5 &&
+    CHECK(run_elimination(&f, memo, NULL, 0, cols, rows) == 2 && cols[0] == 5 &&
           rows[0] == 7 && cols[1] == 1);
     close_fixture(&f);
     return 0;
@@ -752,7 +727,7 @@ static int64_t run_shared(const SpRule *rule, const Fixture *f, double rate,
     int32_t all_rows[T_MAX], all_cols[T_MAX];
     for (int32_t i = 0; i < f->ws->m; ++i) all_rows[i] = i;
     for (int32_t j = 0; j < f->ws->n; ++j) all_cols[j] = j;
-    *plans = (SpPlans){0};
+    *plans = (SpPlans) {0};
     uint8_t *held = memo;
     const SpContext ctx = {.ws = f->ws,
                            .options = &options,
@@ -987,12 +962,12 @@ static int fill_through_columns(void)
     return 0;
 }
 
-/* One elimination state for both rates (design §8, *Elimination with fill*):
- * elimination's run refuses the pair of fill_accepted and keeps it for the run with
- * fill, its state marking work at STALLED; that run, with no candidate, proposes it
- * with the allowance, from elimination's screen and count, and leaves no work. A
- * column screened again keeps its pairs once: two runs of elimination leave one
- * pair. A column the memo refuses with the allowance keeps none. */
+/* One elimination state for both rates: elimination's run refuses the pair of
+ * fill_accepted and keeps it for the run with fill, its state marking work at
+ * STALLED; that run, with no candidate, proposes it with the allowance, from
+ * elimination's screen and count, and leaves no work. A column screened again keeps
+ * its pairs once: two runs of elimination leave one pair. A column the memo refuses
+ * with the allowance keeps none. */
 static int fill_shared(void)
 {
     Fixture f;
@@ -1191,23 +1166,6 @@ static void planted_problem(TestProblem *t, uint64_t *seed, bool quadratic,
         Q[k * N + j] = Q[j * N + k] = 0.25 * sign(seed);
     }
     test_quadratic(t, Q);
-}
-
-/* Residuals of a point on a problem, through spruce_evaluate. */
-static SpruceResiduals audit(const SpruceProblem *p, const double *x,
-                             const double *y, const double *z)
-{
-    SpruceResiduals r;
-    const SprucePointView view = {x, y, z, NULL};
-    if (spruce_evaluate(p, SPRUCE_PRIMAL_DUAL, &view, &r) != SPRUCE_OK)
-        r.primal_residual = r.dual_residual = r.complementarity = INFINITY;
-    return r;
-}
-
-static double worst(const SpruceResiduals *r)
-{
-    return fmax(fmax(r->primal_residual, r->dual_residual),
-                fmax(r->dual_cone_residual, r->complementarity));
 }
 
 /* Eliminates the pivot columns of the planted problem, each through its row. */
@@ -1426,7 +1384,7 @@ static int fill_through_schedule(void)
  * beyond its allowance (2); once x0 is gone, rows 2 and 3 hold x2, x3, x4 already
  * and x1's elimination grows it by 2: the run with fill commits twice, one link of
  * the chain enabling the next. MEDIUM runs once for the chain, after it, as for a
- * chain of EXHAUSTIVE links (design §9); before it ran after each link. */
+ * chain of EXHAUSTIVE links, not after each link. */
 static int fill_chain(void)
 {
     static const char *const off[] = {
@@ -1461,7 +1419,7 @@ static int fill_chain(void)
     SprucePresolver *p = NULL;
     CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK);
     CHECK(spruce_presolve(p) == SPRUCE_OK);
-    /* MEDIUM: the first cycle's, then once after the chain (it was 3) */
+    /* MEDIUM: the first cycle's, then once after the chain */
     double plain = -1.0, fill = -1.0, calls = -1.0, medium = -1.0;
     CHECK(spruce_stat(p, "elimination.steps", &plain) == SPRUCE_OK);
     CHECK(spruce_stat(p, "elimination_with_fill.steps", &fill) == SPRUCE_OK);

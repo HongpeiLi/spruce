@@ -227,7 +227,7 @@ class Model:
         """rows, cols, nnz (of A), nnz_q (upper triangle of Q) and nnz_total = nnz + nnz_q +
         nnz(G), the measure reduced sizes are ranked by. For a conic model (``conic``
         None: is_conic; give the original's for a reduced model) also nnz_g and
-        cone_sizes(); LP and QP sizes keep the M2 keys."""
+        cone_sizes(); LP and QP sizes keep only the keys above."""
         nnz, nnz_q, nnz_g = int(self.nnz), self.nnz_q, self.nnz_g
         out = {"rows": int(self.m), "cols": int(self.n), "nnz": nnz, "nnz_q": nnz_q,
                "nnz_total": nnz + nnz_q + nnz_g}
@@ -463,10 +463,10 @@ def write_mps(model, path, maximize=False):
 
 
 def data_path(path):
-    """A model path as this machine holds it. The corpus lists name the files where they
-    live on Quest; with SPRUCE_DATA_ROOT set, an absolute path that does not exist here is
-    taken under that root when the copy is there (/projects/p53143/... as
-    $SPRUCE_DATA_ROOT/projects/p53143/...), and left as it is otherwise."""
+    """A model path as this machine holds it. The corpus lists name the files by
+    absolute paths; with SPRUCE_DATA_ROOT set, an absolute path that does not exist here
+    is taken under that root when the copy is there (/a/b as $SPRUCE_DATA_ROOT/a/b), and
+    left as it is otherwise."""
     path = Path(path)
     root = os.environ.get("SPRUCE_DATA_ROOT")
     if root and path.is_absolute() and not path.exists():
@@ -1363,8 +1363,8 @@ _CERTIFICATE_BLOCKS = {
 
 def planted_conic_certificate(seed, kind, cone="SOC"):
     """planted_conic(seed) with a block appended that makes it infeasible or unbounded
-    through a cone, for the certificates of design §10 (planted status 'infeasible' or
-    'unbounded').
+    through a cone, for the recovery of Farkas certificates and rays (planted status
+    'infeasible' or 'unbounded').
 
     The block holds columns a and b, a column f fixed inside the cone's expression,
     which the presolve folds into h, and a free linear column w tied to a by the

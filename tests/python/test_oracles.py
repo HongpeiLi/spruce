@@ -73,11 +73,11 @@ class TinyLPs(unittest.TestCase):
                     self.assertEqual(record["outcome"], "pass", (oracle.name, kind, seed))
 
 
-@unittest.skipUnless(HAVE_PSLP, "PSLP is not built (run build_pslp.sh)")
+@unittest.skipUnless(HAVE_PSLP, "no PSLP library (PSLP_LIB)")
 class PSLPSigns(unittest.TestCase):
     def test_postsolve_signs(self):
-        """PSLP's postsolve with flipped signs returns our convention; feeding it our
-        signs unflipped breaks the audit, which shows the flip is needed."""
+        """PSLP's postsolve with flipped signs returns Spruce's convention; feeding it
+        Spruce's signs unflipped breaks the audit, which shows the flip is needed."""
         model = tiny_lp()
         with PSLPOracle().presolve(model) as run:
             solution = solve_highs(run.reduced)

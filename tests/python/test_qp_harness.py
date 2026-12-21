@@ -90,7 +90,7 @@ class UnsolvedReference(unittest.TestCase):
             self.assertIn(status, record["error"])
 
     def test_both_solves_error(self):
-        """The case that used to pass: the same error on both sides."""
+        """The same error on both sides is no pass."""
         for status in ("error", "iteration_limit"):
             with solver_returning(status):
                 reference = run_pipeline(NoPresolve(), self.model)

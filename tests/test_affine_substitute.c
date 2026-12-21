@@ -4,89 +4,23 @@
  */
 
 /* fix, substitute, eliminate and eliminate_block over the columns of G, and the
- * affine orthants (restrict_cone, ORTHANT), round trip (design §7, §10): each case
- * is applied, a point of the reduced problem is given by hand and checked on the
- * reduced problem, and the recovered point must pass the original problem's
- * measures, by spruce_evaluate, which shares no code with recovery: PRIMAL,
- * PRIMAL_DUAL with the multipliers of G, FARKAS and RAY. The counts of G's change,
- * its growth and tiny-entry guards, and the independence of blocks over rows of G
- * are checked against the commits. */
+ * affine orthants (restrict_cone, ORTHANT), round trip: each case is applied, a
+ * point of the reduced problem is given by hand and checked on the reduced problem,
+ * and the recovered point must pass the original problem's measures, by
+ * spruce_evaluate, which shares no code with recovery: PRIMAL, PRIMAL_DUAL with the
+ * multipliers of G, FARKAS and RAY. The counts of G's change, its growth and
+ * tiny-entry guards, and the independence of blocks over rows of G are checked
+ * against the commits. */
 
+#include "conic_problem.h"
 #include "core/maintain.h"
 #include "primitives/primitives.h"
 #include "recover/recover.h"
-#include "support.h"
 #include "test.h"
 
 #include <stdlib.h>
 
-#define C_MAX 16
 #define EXACT 1e-12
-
-typedef struct
-{
-    int64_t a_start[C_MAX + 1], g_start[C_MAX + 1], q_start[C_MAX + 1];
-    int32_t a_col[C_MAX * C_MAX], g_col[C_MAX * C_MAX], q_col[C_MAX * C_MAX];
-    double a_val[C_MAX * C_MAX], g_val[C_MAX * C_MAX], q_val[C_MAX * C_MAX];
-    double row_lo[C_MAX], row_hi[C_MAX], col_lo[C_MAX], col_hi[C_MAX], c[C_MAX];
-    double h[C_MAX];
-    SpruceCone affine[8];
-    SpruceProblem p;
-} Conic;
-
-static void conic_linear(Conic *t, int32_t m, int32_t n, const double *A,
-                         const double *rl, const double *ru, const double *cl,
-                         const double *cu, const double *c)
-{
-    memset(t, 0, sizeof(*t));
-    test_csr(m, n, A, t->a_start, t->a_col, t->a_val);
-    memcpy(t->row_lo, rl, (size_t) m * sizeof(double));
-    memcpy(t->row_hi, ru, (size_t) m * sizeof(double));
-    memcpy(t->col_lo, cl, (size_t) n * sizeof(double));
-    memcpy(t->col_hi, cu, (size_t) n * sizeof(double));
-    memcpy(t->c, c, (size_t) n * sizeof(double));
-    t->p.n = n;
-    t->p.A = (SpruceSparse){m, n, t->a_start[m], t->a_start, t->a_col, t->a_val};
-    t->p.row_lower = t->row_lo;
-    t->p.row_upper = t->row_hi;
-    t->p.col_lower = t->col_lo;
-    t->p.col_upper = t->col_hi;
-    t->p.c = t->c;
-}
-
-static void conic_affine(Conic *t, int32_t rows, const double *G, const double *h,
-                         int32_t count, const SpruceCone *affine)
-{
-    const int32_t n = t->p.n;
-    test_csr(rows, n, G, t->g_start, t->g_col, t->g_val);
-    memcpy(t->h, h, (size_t) rows * sizeof(double));
-    memcpy(t->affine, affine, (size_t) count * sizeof(SpruceCone));
-    t->p.G =
-        (SpruceSparse){rows, n, t->g_start[rows], t->g_start, t->g_col, t->g_val};
-    t->p.h = t->h;
-    t->p.n_affine = count;
-    t->p.affine = t->affine;
-}
-
-/* Adds x'Qx / 2, Q given densely by its upper triangle. */
-static void conic_quadratic(Conic *t, const double *Q)
-{
-    const int32_t n = t->p.n;
-    double upper[C_MAX * C_MAX] = {0};
-    for (int32_t i = 0; i < n; ++i)
-        for (int32_t j = i; j < n; ++j) upper[i * n + j] = Q[i * n + j];
-    test_csr(n, n, upper, t->q_start, t->q_col, t->q_val);
-    t->p.Q = (SpruceSparse){n, n, t->q_start[n], t->q_start, t->q_col, t->q_val};
-}
-
-static SpruceCone cone(SpruceConeType type, int32_t dim)
-{
-    SpruceCone k;
-    memset(&k, 0, sizeof(k));
-    k.type = type;
-    k.dim = dim;
-    return k;
-}
 
 /* ---- Fixture ------------------------------------------------------------ */
 
@@ -240,7 +174,7 @@ static void fix_model(Conic *t, Case kind)
     const double cl[] = {-INFINITY, -INFINITY, 1}, cu[] = {INFINITY, INFINITY, 1};
     conic_linear(t, 1, 3, rows[kind], &rl[kind], &ru[kind], cl, cu, cost[kind]);
     const double G[] = {1, 0, 0, 0, 1, -1, 0, 0, 1}, h[] = {2, 0, 1};
-    const SpruceCone soc = cone(SPRUCE_SOC, 3);
+    const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
     conic_affine(t, 3, G, h, 1, &soc);
 }
 
@@ -257,21 +191,21 @@ static int fix_column_of_g(void)
         if (kind == OPTIMAL)
         {
             const double x[] = {0, 1}, y[] = {0}, z[] = {0, 0}, az[] = {-1, 0, 1};
-            CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point){x, NULL, NULL, NULL}));
+            CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point) {x, NULL, NULL, NULL}));
             CHECK(f.x[2] == 1.0 && f.original.primal_objective == -1.0);
-            CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, az}));
+            CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point) {x, y, z, az}));
             CHECK(f.z[2] == 0.0 && f.affine_z[2] == 1.0);
         }
         else if (kind == INFEASIBLE)
         {
             const double y[] = {2}, z[] = {0, 0}, az[] = {-2, 0, -1};
-            CHECK(round_trip(&f, SPRUCE_FARKAS, (Point){NULL, y, z, az}));
+            CHECK(round_trip(&f, SPRUCE_FARKAS, (Point) {NULL, y, z, az}));
             CHECK(f.z[2] == 1.0); /* g'affine_z moves to the bound of x2 */
         }
         else
         {
             const double d[] = {1, 1};
-            CHECK(round_trip(&f, SPRUCE_RAY, (Point){d, NULL, NULL, NULL}));
+            CHECK(round_trip(&f, SPRUCE_RAY, (Point) {d, NULL, NULL, NULL}));
             CHECK(f.x[2] == 0.0);
         }
         close_fixture(&f);
@@ -298,7 +232,7 @@ static void sub_model(Conic *t, Case kind, bool bounded)
                          bounded ? 5 : INFINITY};
     conic_linear(t, m, 3, A, rl, ru, cl, cu, cost[kind]);
     const double G[] = {1, 0, 0, 0, 1, -1, 0, 0, 1}, h[] = {2, 0, 1};
-    const SpruceCone soc = cone(SPRUCE_SOC, 3);
+    const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
     conic_affine(t, 3, G, h, 1, &soc);
 }
 
@@ -320,21 +254,21 @@ static int substitute_case(Substitution substitute, Case kind, bool bounded)
     if (kind == OPTIMAL)
     {
         const double x[] = {0, 1}, z[] = {0, 0}, az[] = {-1, 0, 1};
-        CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point){x, NULL, NULL, NULL}));
+        CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point) {x, NULL, NULL, NULL}));
         CHECK(f.x[2] == 1.0 && f.original.primal_objective == -2.0);
-        CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, NULL, z, az}));
+        CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point) {x, NULL, z, az}));
         CHECK(fabs(f.y[0] - 0.5) <= EXACT && f.z[2] == 0.0);
     }
     else if (kind == INFEASIBLE)
     {
         const double y[] = {2}, z[] = {0, -1}, az[] = {-2, 0, -1};
-        CHECK(round_trip(&f, SPRUCE_FARKAS, (Point){NULL, y, z, az}));
+        CHECK(round_trip(&f, SPRUCE_FARKAS, (Point) {NULL, y, z, az}));
         CHECK(f.y[0] == 1.0 && f.y[1] == 2.0);
     }
     else
     {
         const double d[] = {3, 1};
-        CHECK(round_trip(&f, SPRUCE_RAY, (Point){d, NULL, NULL, NULL}));
+        CHECK(round_trip(&f, SPRUCE_RAY, (Point) {d, NULL, NULL, NULL}));
         CHECK(f.x[2] == -1.0);
     }
     close_fixture(&f);
@@ -368,7 +302,8 @@ static void orthant_model(Conic *t, Case kind)
     const double cl[] = {-INFINITY, -INFINITY}, cu[] = {INFINITY, INFINITY};
     conic_linear(t, m, 2, A, rl, ru, cl, cu, cost[kind]);
     const double G[] = {1, 1, 1, -1, 1, 0, 0, 1}, h[] = {-1, 1, 0, 0};
-    const SpruceCone affine[] = {cone(SPRUCE_NONNEGATIVE, 2), cone(SPRUCE_RSOC, 2)};
+    const SpruceCone affine[] = {conic_cone(SPRUCE_NONNEGATIVE, 2, 0, 0),
+                                 conic_cone(SPRUCE_RSOC, 2, 0, 0)};
     conic_affine(t, 4, G, h, 2, affine);
 }
 
@@ -386,21 +321,21 @@ static int orthant_round_trip(void)
         if (kind == OPTIMAL)
         {
             const double x[] = {1, 0}, y[] = {-1, 0, 0, -1}, z[] = {0, 0};
-            CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point){x, NULL, NULL, NULL}));
-            CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, NULL}));
+            CHECK(round_trip(&f, SPRUCE_PRIMAL, (Point) {x, NULL, NULL, NULL}));
+            CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point) {x, y, z, NULL}));
             CHECK(f.affine_z[0] == -1.0 && f.affine_z[3] == -1.0);
             CHECK(f.affine_z[1] == 0.0 && f.original.primal_objective == 1.0);
         }
         else if (kind == INFEASIBLE)
         {
             const double y[] = {1, -1, 0, 0, 0}, z[] = {0, 0};
-            CHECK(round_trip(&f, SPRUCE_FARKAS, (Point){NULL, y, z, NULL}));
+            CHECK(round_trip(&f, SPRUCE_FARKAS, (Point) {NULL, y, z, NULL}));
             CHECK(f.affine_z[0] == -1.0 && f.y[0] == 1.0);
         }
         else
         {
             const double d[] = {1, 0};
-            CHECK(round_trip(&f, SPRUCE_RAY, (Point){d, NULL, NULL, NULL}));
+            CHECK(round_trip(&f, SPRUCE_RAY, (Point) {d, NULL, NULL, NULL}));
         }
         close_fixture(&f);
     }
@@ -416,7 +351,8 @@ static int orthant_then_substitute(void)
      * + x3 + 1) after the SOC: x3 is a column of G that fixes. */
     const double G[] = {1, 0, 0, 0, 0, 1, -1, 0, 0, 0, 1, 0, 1, 1, 0, 1};
     const double h[] = {2, 0, 1, 1};
-    const SpruceCone affine[] = {cone(SPRUCE_SOC, 3), cone(SPRUCE_NONNEGATIVE, 1)};
+    const SpruceCone affine[] = {conic_cone(SPRUCE_SOC, 3, 0, 0),
+                                 conic_cone(SPRUCE_NONNEGATIVE, 1, 0, 0)};
     double A[] = {0, 1, 1, 0};
     const double rl[] = {2}, ru[] = {2}, c[] = {1, -0.5, -1.5, 0};
     const double cl[] = {-INFINITY, 0, -INFINITY, 0},
@@ -429,7 +365,7 @@ static int orthant_then_substitute(void)
     CHECK(sp_substitute(f.ws, 2, 0, 0) == SP_OK && sp_ws_check(f.ws));
     /* Reduced: the SOC as before, and the row x0 + x1 >= -1 (slack at x). */
     const double x[] = {0, 1}, y[] = {0}, z[] = {0, 0}, az[] = {-1, 0, 1};
-    CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point){x, y, z, az}));
+    CHECK(round_trip(&f, SPRUCE_PRIMAL_DUAL, (Point) {x, y, z, az}));
     CHECK(f.x[2] == 1.0 && f.x[3] == 0.0 && f.affine_z[3] == 0.0);
     CHECK(fabs(f.y[0] - 0.5) <= EXACT);
     close_fixture(&f);
@@ -450,7 +386,7 @@ static void fill_model(Conic *t, int32_t rows)
     double G[8 * 5] = {0}, h[8] = {0};
     for (int32_t r = 0; r < rows; ++r) G[r * 5 + 2] = 1, G[r * 5 + 4] = 1;
     G[1] = 1;
-    const SpruceCone nonnegative = cone(SPRUCE_NONNEGATIVE, rows);
+    const SpruceCone nonnegative = conic_cone(SPRUCE_NONNEGATIVE, rows, 0, 0);
     /* Not an orthant for the purpose: the cone is used as a store of rows of G. */
     conic_affine(t, rows, G, h, 1, &nonnegative);
 }
@@ -493,7 +429,7 @@ static int growth_in_g(void)
         const double cl[] = {0, 0, -INFINITY}, cu[] = {1, 1, INFINITY};
         conic_linear(&f.t, 1, 3, A, rl, ru, cl, cu, c);
         const double G[] = {0, 0, 1, 1, 0, 0}, h[] = {0, 0};
-        const SpruceCone soc = cone(SPRUCE_SOC, 2);
+        const SpruceCone soc = conic_cone(SPRUCE_SOC, 2, 0, 0);
         conic_affine(&f.t, 2, G, h, 1, &soc);
         if (!in_g) /* the SOC (x0, 0), x2 in no row of G */
         {
@@ -522,7 +458,7 @@ static int tiny_in_g(void)
         for (int32_t j = 0; j < 5; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
         conic_linear(&f.t, 1, 5, A, rl, ru, cl, cu, c);
         const double G[] = {1, 0, 0, 0, 0, 0, 0, 1, 0, 1000}, h[] = {0, 0};
-        const SpruceCone soc = cone(SPRUCE_SOC, 2);
+        const SpruceCone soc = conic_cone(SPRUCE_SOC, 2, 0, 0);
         conic_affine(&f.t, 2, G, h, 1, &soc);
         CHECK(open_fixture(&f) == 0);
         const Snapshot s = snapshot(&f);
@@ -555,7 +491,7 @@ static void block_model(Conic *t, bool shared)
     G[0] = 1, G[6] = 1, G[8 + 1] = 1, G[8 + 7] = 1, G[16 + 2] = 1;
     if (shared) G[6] = 0, G[1] = 1, G[8 + 1] = 0;
     const double h[] = {1, 0, 0};
-    const SpruceCone soc = cone(SPRUCE_SOC, 3);
+    const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
     conic_affine(t, 3, G, h, 1, &soc);
 }
 

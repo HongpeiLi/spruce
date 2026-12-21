@@ -7,62 +7,9 @@
  * hand and the recovered point must satisfy the KKT conditions of the original
  * problem. */
 
-#include "primitives/primitives.h"
-#include "recover/recover.h"
-#include "support.h"
-#include "test.h"
+#include "fixture.h"
 
 #include <stdlib.h>
-
-typedef struct
-{
-    TestProblem t;
-    SpModel model;
-    SpTape tape;
-    SpWorkspace *ws;
-    double x[T_MAX], y[T_MAX], z[T_MAX];
-} Fixture;
-
-static int open_fixture(Fixture *f)
-{
-    const SpNumerics nm = sp_numerics_default();
-    memset(&f->tape, 0, sizeof(f->tape));
-    CHECK(sp_model_copy(&f->model, &f->t.p) == SP_OK);
-    CHECK(sp_ws_create(&f->ws, &f->model, &nm, &f->tape) == SP_OK);
-    return 0;
-}
-
-static void close_fixture(Fixture *f)
-{
-    sp_ws_destroy(f->ws);
-    sp_tape_free(&f->tape);
-    sp_model_free(&f->model);
-}
-
-/* Recovers a primal-dual point of the original problem from one of the current
- * workspace, given in reduced numbering, and returns its KKT violation. */
-static double recover(Fixture *f, const double *x, const double *y, const double *z)
-{
-    SpModel reduced;
-    int32_t *col_of, *row_of;
-    if (sp_ws_emit(f->ws, &reduced, &col_of, &row_of) != SP_OK) return INFINITY;
-    memset(f->x, 0, sizeof(f->x));
-    memset(f->y, 0, sizeof(f->y));
-    memset(f->z, 0, sizeof(f->z));
-    for (int32_t k = 0; k < reduced.n; ++k)
-    {
-        f->x[col_of[k]] = x[k];
-        f->z[col_of[k]] = z[k];
-    }
-    for (int32_t r = 0; r < reduced.m; ++r) f->y[row_of[r]] = y[r];
-    SpRecoverState state = {SPRUCE_PRIMAL_DUAL, 1e-9, f->x, f->y, f->z};
-    const SpStatus status = sp_replay(&f->tape, &state, false);
-    sp_derive_z(&f->model, SPRUCE_PRIMAL_DUAL, f->x, f->y, NULL, f->z);
-    sp_model_free(&reduced);
-    free(col_of);
-    free(row_of);
-    return status == SP_OK ? test_kkt(&f->t.p, f->x, f->y, f->z) : INFINITY;
-}
 
 /* drop_row(i, PARALLEL): row i is `ratio` times row p. */
 static SpStatus drop_parallel(SpWorkspace *ws, int32_t i, int32_t p, double ratio)
@@ -96,7 +43,7 @@ static int fix_column(void)
  * leaves the sides, and its bounds as they are leave the activities, exactly here
  * since the numbers are binary fractions. x0 in [1, 1 + 2^-47] is fixed at
  * 1 + 2^-48 in min x1  s.t.  2 x0 + x1 >= 1,  x0 - x1 <= 3,  x1 in [0, 10]. Bounds
- * that agree only within tolerance, [1, 1 + 2^-40], are not fixed (design §11). */
+ * that agree only within tolerance, [1, 1 + 2^-40], are not fixed. */
 static int fix_between_bounds(void)
 {
     Fixture f;
@@ -345,7 +292,7 @@ static int infeasibility(void)
  * past 1 by more than x0's tolerance: the row's tolerance divided by a small
  * coefficient, which bounds nothing. Row 2 implies x2 <= 1 - 5e-8, within x2's
  * tolerance: x2 closes at 1. Row 3 implies x3 <= 1 + 5e-8, short of 1: the bound
- * is set as it is and x3 stays open (design §11). */
+ * is set as it is and x3 stays open. */
 static int scaled_crossing(void)
 {
     Fixture f;

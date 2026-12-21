@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* split_cone round trips (design §7): PSD cones, direct (cross coordinates held at
- * zero by rows of one entry) and affine (identically zero rows of G), into blocks of
- * order two or more and orthant coordinates, in PRIMAL, PRIMAL_DUAL, FARKAS and RAY;
- * what does not split. And the conic rules end to end through the public API: the
+/* split_cone round trips: PSD cones, direct (cross coordinates held at zero by rows
+ * of one entry) and affine (identically zero rows of G), into blocks of order two or
+ * more and orthant coordinates, in PRIMAL, PRIMAL_DUAL, FARKAS and RAY; what does
+ * not split. And the conic rules end to end through the public API: the
  * faces a forcing row exposes, with standard multipliers by the repair or
  * SPRUCE_NUMERICAL where none exists, empty cones, zero affine coordinates and
  * splits. */
@@ -210,7 +210,7 @@ static int no_split(void)
     fixture_close(&f);
     const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
     conic_init(&f.t, 0, 3, NULL, NULL, NULL);
-    conic_affine(&f.t, 3, G, (const double[]){0, 0, 0}, 1, &soc);
+    conic_affine(&f.t, 3, G, (const double[]) {0, 0, 0}, 1, &soc);
     CHECK(fixture_open(&f) == 0);
     CHECK(sp_split_cone(f.ws, 0) == SP_REJECTED);
     fixture_close(&f);
@@ -413,8 +413,7 @@ static int zero_affine_rule(void)
 }
 
 /* The split rule: the affine PSD of order 4 with zero cross rows splits into two
- * blocks of order 2; v1's affine PSD decomposition case (four columns, diagonal
- * rows x_i, h of X10 and X32 at 1/4). */
+ * blocks of order 2 (four columns, diagonal rows x_i, h of X10 and X32 at 1/4). */
 static int split_rule(void)
 {
     Conic c;
@@ -470,8 +469,8 @@ static bool listed_ids(const SpIntVec *v, const int32_t *ids, int64_t count)
     return true;
 }
 
-/* The lines of first runs (design §9). PSD order 2 on x0..x2 (X00, X10, X11), x3
- * and x4 free:
+/* The lines of a rule's first run. PSD order 2 on x0..x2 (X00, X10, X11), x3 and
+ * x4 free:
  *   row 0:  x0 + x3 = 1        row 1:  2 x1 = 0
  * X11 is an empty coordinate, left out; x4, empty but in no cone, is not. The split
  * makes X00 and X11 orthant coordinates and takes X10 with row 1: X11 is released

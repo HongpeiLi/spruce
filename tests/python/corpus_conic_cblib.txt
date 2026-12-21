@@ -6,7 +6,7 @@
 # representable in Spruce; compressed file at most 2.5 MB (10 MB for constraint RSOC); PSD
 # orders at most 60; per cone class and side up to a target count (SOC 10 + 10, RSOC 8 + 2, EXP
 # 26, POW 10, PSD 24), round-robin over families at evenly spaced sizes; then kept when Clarabel
-# (1e-9 with the harness' retries, 600 s, 2 threads, on nebula) ends Solved or AlmostSolved with
+# (1e-9 with the harness' retries, 600 s, 2 threads) ends Solved or AlmostSolved with
 # an audit at most 1e-3, or with an infeasibility certificate.
 # CBLIB's 934 continuous models have no constraint EXP, POW or PSD cones (those occur only in its
 # integer models), constraint RSOC only in db-plate-yield-line (kept, 1.3e6 nonzeros) and -fox

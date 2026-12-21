@@ -3,13 +3,11 @@
 """ctypes binding of the Spruce public API (include/spruce/spruce.h).
 
 The library path comes from the ``path`` argument, else the environment variable
-SPRUCE_LIB, else /scratch/tqd3850/prefos-v2/release/libspruce.so.
+SPRUCE_LIB, else the shared library in the repository's ``build`` directory.
 
-The library may predate parts of the API: while the presolve functions are being written
-only the header exists. Loading never fails: a missing file or symbol is recorded,
-``Library.available`` (the presolve path) or ``Library.complete`` (every function) is
-False, ``Library.reason()`` says why, and any call that needs a missing symbol raises
-SpruceUnavailable naming it.
+Loading never fails: a missing file or symbol is recorded, ``Library.available`` (the
+presolve path) or ``Library.complete`` (every function) is False, ``Library.reason()``
+says why, and any call that needs a missing symbol raises SpruceUnavailable naming it.
 
 Layer by layer:
 
@@ -30,14 +28,18 @@ from __future__ import annotations
 import ctypes as ct
 import enum
 import os
+import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import scipy.sparse as sp
 
 from models import CONE_TYPES, Cone, Model, canonical_csr
 
-DEFAULT_LIBRARY = "/scratch/tqd3850/prefos-v2/release/libspruce.so"
+DEFAULT_LIBRARY = str(Path(__file__).resolve().parents[2] / "build" / (
+    "libspruce.dylib" if sys.platform == "darwin" else
+    "spruce.dll" if sys.platform == "win32" else "libspruce.so"))
 
 
 class Status(enum.IntEnum):
@@ -658,8 +660,9 @@ class Presolver:
         x, y, z, affine_z for PRIMAL_DUAL; y, z, affine_z of a Farkas certificate for
         FARKAS (x unused); the ray x for RAY (only x read). affine_z is returned when
         the original problem has rows of G. With ``free_stationarity`` the request
-        asks for the correction of the reduced free columns' stationarity (design
-        §10), and the dict has its SpruceFreeReport as ``free_report`` (a dict).
+        asks for the least-norm correction of the reduced y that makes the reduced free
+        columns' stationarity exact, and the dict has its SpruceFreeReport as
+        ``free_report`` (a dict).
 
         Call reduced() first (it records the reduced dimensions)."""
         if self.reduced_sizes is None:
