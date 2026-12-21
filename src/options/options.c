@@ -59,6 +59,7 @@ SpNumerics sp_options_numerics(const SpOptions *options)
     SpNumerics nm = sp_numerics_default();
     nm.feasibility = options->feasibility_tolerance;
     nm.hessian_growth = options->hessian_growth;
+    nm.growth = options->elimination_growth;
     return nm;
 }
 

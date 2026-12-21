@@ -23,6 +23,8 @@ SP_OPTION(elimination_fill, 8, 0, 0, 1024,
           "nonzeros an elimination that removes its row may add, per entry of the row")
 SP_OPTION(elimination_fill_budget, 1, 0, 0, INFINITY,
           "growth elimination with fill may reach, in units of the input's nnz(A) + nnz(Q)")
+SP_OPTION(elimination_growth, 64, 64, 1, INFINITY,
+          "largest sum of |coefficients| of a substitution, relative to its pivot")
 SP_OPTION(elimination_fill_tiny, 1e-2, 1e-2, 0, 1,
           "smallest entry elimination with fill may write, relative to its row's largest")
 SP_OPTION(projection_rows, 0, 1, 0, INFINITY,
