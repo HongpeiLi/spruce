@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Elimination (design §8, EXHAUSTIVE): proposes sp_eliminate(j, i, 0) for pairs of
+/* Elimination (EXHAUSTIVE): proposes sp_eliminate(j, i, 0) for pairs of
  * an equality row i and a substitutable column x_j of it whose substitution does
  * not grow nnz(A) + nnz(Q) + nnz(G). When x_j is implied free (sp_implied_free) the
  * row goes; otherwise the bounds that its rows do not imply stay as sides of what
@@ -11,10 +11,10 @@
  * shared test of sp_substitution_pivot against the row (size, growth, the Hessian)
  * and reaches nm.pivot of the largest entry of column j. The primitive checks all
  * of it again at commit, with the exact fill. The rows of G that hold x_j receive
- * the row as its other rows of A do (design §7): they count in the fill, the tiny
+ * the row as its other rows of A do: they count in the fill, the tiny
  * entries and the footprint.
  *
- * With fill (design §8, *Elimination with fill*): the interior-point preset runs
+ * With fill: the interior-point preset runs
  * the rule a second time, at STALLED, after block elimination, as
  * elimination_with_fill, with elimination's candidates, memo and state
  * (sp_rule_shares). There a pair whose row goes, of a column free as the solver
@@ -47,7 +47,7 @@
  * rows of G, sizes and locks of columns).
  * The credit of the row, removed or kept, depends on implied freeness, that is on
  * the activities of the rows of x_j and on the bounds of x_j. The rule keeps, per
- * column, a memo of what the coefficients alone settle (design §2, principle 6):
+ * column, a memo of what the coefficients alone settle:
  * MEMO_REFUSED, no row passes the pivot test, or its pairs grow the problem even
  * with the row removed or write a tiny entry; MEMO_BOUNDED, they grow it with the
  * row kept but not removed. A run first clears the memo of the columns of the
@@ -66,7 +66,7 @@
  * since one of the columns that hold the row's weight may pivot on the equality
  * first, and comes after every other pair of its run, since it saves its entry
  * and no more, the least any pair saves. A column enters
- * its best SP_ELIMINATION_TRIES pairs. When dependent equality rows are removed
+ * its best elimination_tries pairs. When dependent equality rows are removed
  * (the interior-point preset), a bound row is made only of a row that the
  * dependent-row rule peels, one with a column in no other equality row: such a row
  * is in no vanishing combination of equalities, while another could be one and, as
@@ -99,7 +99,7 @@
  * 682). Letting every pair of a column follow so, loose or not, changed the order
  * on models without loose pivots and grew some (QSCFXM2, first order, by 53).
  *
- * Selection. In that order, a row is tried at most SP_ELIMINATION_TRIES times per
+ * Selection. In that order, a row is tried at most elimination_tries times per
  * run, and a row or a column pivots once at most. A pair is counted as
  * the primitive counts it: entry by entry through sp_combine in A, less the entries
  * of Q_j and the credit of its row, then the update of Q by the primitive's own
@@ -110,14 +110,14 @@
  * commit writes, is the rows of x_j (in A and in G), the columns of row i and of Q_j
  * (their lines of A', G' and Q, costs and locks) and the rows of R that hold x_j. A
  * plan's batch is
- * one more than the latest batch of any line of its footprint (level scheduling,
- * design §12.6); plans go out batch by batch. A plan of a later batch was counted
+ * one more than the latest batch of any line of its footprint (level
+ * scheduling); plans go out batch by batch. A plan of a later batch was counted
  * on rows an earlier batch may rewrite, and rejects itself at commit if it no
  * longer holds: half do on grid models (CONT-300, QPLIB_8500), at the cost of one
  * count each, and none elsewhere. Holding them back instead, with or without their
- * lines, lost reductions (design §8).
+ * lines, lost reductions.
  *
- * On a pool (design §12.7). A run that screens many columns screens them in parts
+ * On a pool. A run that screens many columns screens them in parts
  * (screen_on), and a pass of many pairs has its pairs counted ahead, a window at a
  * time, by the workers (measure_ahead); the selection then takes each count from
  * its measure, in its order, and decides as it would without a pool, so that the
@@ -146,19 +146,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Pairs kept per column, and tried per row and per column, in one run. */
-#define SP_ELIMINATION_TRIES 2
-
-/* A pass of the selection ends once it has made, since its last choice or its
- * start, more counts than this, and more than it made up to that choice (dry). */
-#define SP_ELIMINATION_DRY 65536
+/* The most pairs kept per column, and tried per row and per column, in one run
+ * (elimination_tries): an implementation limit, as a row counts its tries in two
+ * bits (TRY). */
+#define SP_ELIMINATION_MOST_TRIES 3
 
 enum
 {
     MEMO_REFUSED = 1, /* grows the problem, or writes a tiny entry, row removed */
     MEMO_BOUNDED = 2, /* grows the problem with the row kept, not removed */
     MEMO_PLAIN = 3,   /* the bits of the two above: elimination's own */
-    MEMO_FILL = 4     /* refused with the allowance too (design §8, with fill) */
+    MEMO_FILL = 4     /* refused with the allowance too (with fill) */
 };
 
 enum
@@ -260,8 +258,7 @@ typedef struct
  * hold the other rows of x_j while their meetings are gathered through the columns
  * of row i; the meetings, by place in column j; the map of the count of Q, all -1,
  * made when a count first walks Q. The rule has its own; with a pool each worker
- * has one more (Scan.workers), which it alone uses while it measures (design
- * §12.7). */
+ * has one more (Scan.workers), which it alone uses while it measures. */
 typedef struct
 {
     int32_t *at_col;    /* per column: 1 + its offset in row i, 0 when not in it */
@@ -321,9 +318,11 @@ typedef struct
 {
     SpRuleState base;
     const SpWorkspace *ws;
-    SpPool *pool;  /* the workspace's, or NULL */
-    uint8_t *memo; /* the rule's, per column, from run to run */
-    bool peel;     /* bound rows only through rows that dependent rows peel */
+    SpPool *pool;   /* the workspace's, or NULL */
+    uint8_t *memo;  /* the rule's, per column, from run to run */
+    bool peel;      /* bound rows only through rows that dependent rows peel */
+    int32_t tries;  /* elimination_tries */
+    int64_t dry;    /* elimination_dry */
     bool rows_read; /* largest and sum hold for every row in this run */
     uint8_t *peels; /* per row, once read_peels read them: PEELS or 0 */
     int64_t peel_capacity;
@@ -355,7 +354,7 @@ typedef struct
     uint32_t *tried_run; /* per column: the run that `tried` and `last` hold */
     uint8_t *tried;      /* per column: its pairs entered in this run */
     Pair *last;          /* per column: the last of them in order */
-    /* With fill (design §8): the nonzeros a removed row of a column that earns the
+    /* With fill: the nonzeros a removed row of a column that earns the
      * allowance may add per entry, 0 when the run with fill is off and no column
      * earns it; the smallest entry a pair counted with the allowance may write,
      * relative to the largest of its row; whether the pass counts with it; what
@@ -571,6 +570,8 @@ static Scan *open_scan(const SpContext *ctx, bool with_fill)
     s->pool = ctx->ws->pool;
     s->rows_read = s->peels_read = false;
     s->peel = o->remove_dependent_rows != 0.0;
+    s->tries = (int32_t) o->elimination_tries;
+    s->dry = (int64_t) o->elimination_dry;
     s->fill_tiny = sp_max(ctx->ws->nm.tiny, o->elimination_fill_tiny);
     s->room = with_fill
                   ? (1.0 + o->elimination_fill_budget) * input_size(ctx->ws->input) -
@@ -600,7 +601,7 @@ static void set_col(Scan *s, int32_t j, unsigned flag)
 /* Counts a try of row i; false once it has had its tries. */
 static bool try_row(Scan *s, int32_t i)
 {
-    if (((s->row_flag[i] / TRY) & 3) >= SP_ELIMINATION_TRIES) return false;
+    if (((s->row_flag[i] / TRY) & 3) >= s->tries) return false;
     set_row(s, i, s->row_flag[i] + TRY);
     return true;
 }
@@ -807,10 +808,10 @@ static bool postpone(Scan *s, Part *part, Pair pair)
         if (sp_grow((void **) &part->waiting, &part->waiting_capacity,
                     part->n_waiting + 1, sizeof(Waiting)) != SP_OK)
             return false;
-        part->waiting[part->n_waiting++] = (Waiting){pair, s->generation[pair.col]};
+        part->waiting[part->n_waiting++] = (Waiting) {pair, s->generation[pair.col]};
         return true;
     }
-    if (s->n_waiting >= 2 * SP_ELIMINATION_TRIES * s->col_capacity)
+    if (s->n_waiting >= 2 * s->tries * s->col_capacity)
     {
         int64_t kept = 0;
         for (int64_t k = 0; k < s->n_waiting; ++k)
@@ -820,7 +821,7 @@ static bool postpone(Scan *s, Part *part, Pair pair)
     if (sp_grow((void **) &s->waiting, &s->waiting_capacity, s->n_waiting + 1,
                 sizeof(Waiting)) != SP_OK)
         return false;
-    s->waiting[s->n_waiting++] = (Waiting){pair, s->generation[pair.col]};
+    s->waiting[s->n_waiting++] = (Waiting) {pair, s->generation[pair.col]};
     return true;
 }
 
@@ -862,11 +863,11 @@ static bool before(const Pair *x, const Pair *y)
 }
 
 /* Puts `pair` among the `*kept` best pairs of a column so far, in order of key, of
- * which it keeps SP_ELIMINATION_TRIES. A tie of keys goes by the row of the pair
+ * which it keeps `tries`. A tie of keys goes by the row of the pair
  * put in, also for a kept pair it moves down: that one passes a pair of its key
  * whose row is higher than the new pair's, whatever its own row. Ranked by their
  * own rows, CONT-101, 201 and 300 end 30, 64 and 97 nonzeros larger. */
-static void keep_best(Pair *best, int *kept, Pair pair)
+static void keep_best(Pair *best, int *kept, int32_t tries, Pair pair)
 {
     const int32_t row = pair.row;
     for (int t = 0; t < *kept; ++t)
@@ -876,7 +877,7 @@ static void keep_best(Pair *best, int *kept, Pair pair)
             best[t] = pair;
             pair = next;
         }
-    if (*kept < SP_ELIMINATION_TRIES) best[(*kept)++] = pair;
+    if (*kept < tries) best[(*kept)++] = pair;
 }
 
 /* The pairs of column j: the rows that pass the pivot test and, when x_j is not
@@ -884,7 +885,7 @@ static void keep_best(Pair *best, int *kept, Pair pair)
  * (*unpeeled tells that a row was passed over so); *free, -1 when not looked at yet,
  * is looked at once a row passes the pivot test. A pivot of a column of the Hessian
  * whose spread squared exceeds nm.growth is loose: only nm.hessian_growth, a bound
- * of the preset, admits it. With `after` NULL, the best SP_ELIMINATION_TRIES pairs
+ * of the preset, admits it. With `after` NULL, the best s->tries pairs
  * that are not loose, or, without such a pair, the best loose ones, into `best`,
  * their number as the result; with `after`, the best loose pair after it. Each gets
  * the number of pairs the column may enter in a run: the first ones, and the loose
@@ -905,7 +906,8 @@ static int rank_pairs(Scan *s, const Part *part, int32_t j, int *free,
     /* the lines that receive row i: the other rows of x_j, in A and in G, and Q_j */
     const int64_t receiving = len - 1 + sp_ws_col_affine_len(ws, j) + in_q;
     const bool quadratic = sp_col_quadratic(ws->col_tag[j]);
-    Pair ranked[2][SP_ELIMINATION_TRIES]; /* the best tight pairs, and loose ones */
+    /* the best tight pairs, and loose ones */
+    Pair ranked[2][SP_ELIMINATION_MOST_TRIES];
     int kept[2] = {0, 0};
     int64_t found[2] = {0, 0}; /* the pairs found, tight and loose */
     for (int64_t p = 0; p < len; ++p)
@@ -940,7 +942,7 @@ static int rank_pairs(Scan *s, const Part *part, int32_t j, int *free,
                            (uint8_t) loose,
                            0};
         if (!after)
-            keep_best(ranked[loose], &kept[loose], pair);
+            keep_best(ranked[loose], &kept[loose], s->tries, pair);
         else if (before(after, &pair) &&
                  (kept[1] == 0 || before(&pair, &ranked[1][0])))
         {
@@ -949,8 +951,7 @@ static int rank_pairs(Scan *s, const Part *part, int32_t j, int *free,
         }
     }
     const int loose = after || found[0] == 0; /* which pairs the column enters */
-    const int64_t first =
-        found[0] < SP_ELIMINATION_TRIES ? found[0] : SP_ELIMINATION_TRIES;
+    const int64_t first = found[0] < s->tries ? found[0] : s->tries;
     const int64_t total = first + found[1];
     for (int t = 0; t < kept[loose]; ++t)
     {
@@ -1019,10 +1020,10 @@ static bool keep_filling(Scan *s, Part *part, Pair pair, bool first)
                     sizeof(Filling)) != SP_OK)
             return false;
         part->fills[part->n_fills++] =
-            (Filling){pair, s->generation[pair.col], UNCOUNTED, 0};
+            (Filling) {pair, s->generation[pair.col], UNCOUNTED, 0};
         return true;
     }
-    if (first && s->n_fills >= 2 * SP_ELIMINATION_TRIES * s->col_capacity)
+    if (first && s->n_fills >= 2 * s->tries * s->col_capacity)
     {
         int64_t kept = 0;
         for (int64_t k = 0; k < s->n_fills; ++k)
@@ -1039,7 +1040,7 @@ static bool keep_filling(Scan *s, Part *part, Pair pair, bool first)
                 sizeof(Filling)) != SP_OK)
         return false;
     if (first) s->fill_at[pair.col] = (int32_t) s->n_fills;
-    s->fills[s->n_fills++] = (Filling){pair, s->generation[pair.col], UNCOUNTED, 0};
+    s->fills[s->n_fills++] = (Filling) {pair, s->generation[pair.col], UNCOUNTED, 0};
     s->base.work = SP_LEVEL_BIT(sp_rule_elimination_with_fill.level);
     return true;
 }
@@ -1058,7 +1059,7 @@ static Filling *filling(Scan *s, int32_t i, int32_t j)
     return NULL;
 }
 
-/* Screens column j with each of its rows and keeps its best SP_ELIMINATION_TRIES
+/* Screens column j with each of its rows and keeps its best s->tries
  * pairs, unless its memo settles it: for this run if x_j is implied free, in the
  * waiting list if not; false when memory runs out. Implied freeness is looked at
  * once a row passes the pivot test (first, for a column the memo bounds), the
@@ -1091,7 +1092,7 @@ static bool screen(Scan *s, Part *part, int32_t j)
     int free = -1; /* not looked at yet */
     if ((memo & MEMO_PLAIN) == MEMO_BOUNDED && !(free = sp_implied_free(ws, j)))
         return true;
-    Pair best[SP_ELIMINATION_TRIES];
+    Pair best[SP_ELIMINATION_MOST_TRIES];
     bool unpeeled = false;
     const int kept = rank_pairs(s, part, j, &free, NULL, best, &unpeeled);
     if (kept == 0 && !unpeeled)
@@ -1217,7 +1218,7 @@ static void add_candidate(Scan *s, int32_t j, int64_t *count)
 }
 
 /* Whether every live column that can act is a candidate already, and the columns
- * of the rows that changed need not be: on the first run (design §9), or when every
+ * of the rows that changed need not be: on the first run, or when every
  * live column changed. */
 static bool every_column(const SpContext *ctx)
 {
@@ -1254,7 +1255,7 @@ static bool any_screenable(const SpContext *ctx, bool every)
     return false;
 }
 
-/* ---- The screen on a pool (design §12.7) -------------------------------- */
+/* ---- The screen on a pool ----------------------------------------------- */
 
 /* A column weighs as much as about four entries (screen_on). */
 static int64_t column_weight(const void *data, int64_t k)
@@ -1330,7 +1331,7 @@ static void join_part(void *context, int32_t part, int32_t worker)
  * (postpone, keep_filling), before a parallel screen adds `more`. */
 static void compact(Scan *s, int64_t more_waiting, int64_t more_fills)
 {
-    const int64_t limit = 2 * SP_ELIMINATION_TRIES * s->col_capacity;
+    const int64_t limit = 2 * s->tries * s->col_capacity;
     if (s->n_waiting + more_waiting > limit)
     {
         int64_t kept = 0;
@@ -1648,7 +1649,7 @@ static void meet_by_columns(Scan *s, Counter *c, int32_t i, int32_t j)
         if (r == i) continue;
         if (c->cached) read_row(s, r); /* a worker's rows are read */
         c->at_row[r] = (int32_t) p + 1;
-        c->meet[p] = (Meet){0, 0, SP_INF, s->largest[r], -a[p] / c->pivot};
+        c->meet[p] = (Meet) {0, 0, SP_INF, s->largest[r], -a[p] / c->pivot};
     }
     const int32_t *cols = sp_matrix_cols(&ws->A, i);
     const double *vals = sp_matrix_vals(&ws->A, i);
@@ -1695,7 +1696,7 @@ static int64_t reach(Reach *cache, uint32_t run, const SpMatrix *M,
         for (int64_t p = 0; p < sp_matrix_len(M, k); ++p)
             entries += sp_matrix_len(T, at[p]);
         if (!cache) return entries;
-        cache[k] = (Reach){entries, run};
+        cache[k] = (Reach) {entries, run};
     }
     return cache[k].entries;
 }
@@ -1953,7 +1954,7 @@ static bool follow(Scan *s, const Pair *refused)
         s->tried[j] >= refused->pairs)
         return true;
     int free = refused->free;
-    Pair best[SP_ELIMINATION_TRIES];
+    Pair best[SP_ELIMINATION_MOST_TRIES];
     bool unpeeled = false;
     if (rank_pairs(s, NULL, j, &free, &s->last[j], best, &unpeeled) == 0)
         return true;
@@ -1962,8 +1963,8 @@ static bool follow(Scan *s, const Pair *refused)
     return push_next(s, best[0]);
 }
 
-/* The nonzeros pair (i, j) may add when its row goes (design §8, *Elimination
- * with fill*): in the pass of the run with fill, `rate` per entry of the row, of a
+/* The nonzeros pair (i, j) may add when its row goes: in the pass of the run with
+ * fill, `rate` per entry of the row, of a
  * column that earns it. */
 static int64_t allowance(const Scan *s, int32_t j, int64_t len)
 {
@@ -1979,7 +1980,7 @@ static Thresholds thresholds_of(const Scan *s, const Filling *f)
 {
     const double tiny = s->allow ? s->fill_tiny : s->ws->nm.tiny;
     const double fill_tiny = f && !s->allow ? s->fill_tiny : 0.0;
-    return (Thresholds){tiny, fill_tiny, sp_max(tiny, fill_tiny)};
+    return (Thresholds) {tiny, fill_tiny, sp_max(tiny, fill_tiny)};
 }
 
 /* Whether the pass with the allowance takes the count of pair f, kept for it, from
@@ -2107,7 +2108,7 @@ static bool tied_pair(Scan *s, int64_t k, const Pair *pair)
            !(s->row_flag[next->row] & USED) && try_row(s, next->row);
 }
 
-/* ---- Counts made ahead on a pool (design §12.7) ------------------------- */
+/* ---- Counts made ahead on a pool ---------------------------------------- */
 
 /* Whether the selection passes over a pair of its list without counting it: its
  * row or column pivots already, or its row has had its tries. Once so, so for the
@@ -2115,7 +2116,7 @@ static bool tied_pair(Scan *s, int64_t k, const Pair *pair)
 static bool passed_over(const Scan *s, const Pair *pair)
 {
     return (s->row_flag[pair->row] & USED) || (s->col_flag[pair->col] & USED) ||
-           ((s->row_flag[pair->row] / TRY) & 3) >= SP_ELIMINATION_TRIES;
+           ((s->row_flag[pair->row] / TRY) & 3) >= s->tries;
 }
 
 typedef struct
@@ -2265,21 +2266,21 @@ static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work,
 }
 
 /* Whether a pass that has made `counted` counts, `last` of them up to its last
- * choice, is dry: the counts since outnumber both SP_ELIMINATION_DRY and those up
- * to the choice. The pairs come in increasing Markowitz count, and the ones that
- * pass come early: on bdry3 (first order) the first run chose 7,988 pivots with its
- * first 7,988 counts, then made 6.7 million more, every one refused, until its
+ * choice, is dry: the counts since outnumber both s->dry (elimination_dry) and
+ * those up to the choice. The pairs come in increasing Markowitz count, and the ones
+ * that pass come early: on bdry3 (first order) the first run chose 7,988 pivots with
+ * its first 7,988 counts, then made 6.7 million more, every one refused, until its
  * budget was spent. Over the corpora no pass made more than 17,513 refused counts
  * before a choice (PushT NON N=100, after 129,422 counts), nor more than 12,699
  * before its first (app1-2). */
-static inline bool dry(int64_t counted, int64_t last)
+static inline bool dry(const Scan *s, int64_t counted, int64_t last)
 {
-    return counted - last > (last > SP_ELIMINATION_DRY ? last : SP_ELIMINATION_DRY);
+    return counted - last > (last > s->dry ? last : s->dry);
 }
 
 /* Takes the pairs in order, one per row and per column, whose fill, less the credit
  * of the row, is not positive, until the work reaches the budget or the pass runs
- * dry (dry), and gives each its batch. A row is tried at most SP_ELIMINATION_TRIES
+ * dry (dry), and gives each its batch. A row is tried at most s->tries
  * times per run; a column, with the pairs it entered and its loose ones (follow).
  * The pass reckons its counts in its order, whoever measured the pairs: a pool
  * ends it where one thread does.
@@ -2303,8 +2304,8 @@ static bool select_pivots(Scan *s, double budget)
     s->ahead_window = 0;
     bool ahead = measures_pay(s);
     int64_t counted = 0, last = 0; /* the counts made, and up to the last choice */
-    for (int64_t k = 0;
-         work <= budget && (k < s->n_pairs || s->n_next > 0) && !dry(counted, last);)
+    for (int64_t k = 0; work <= budget && (k < s->n_pairs || s->n_next > 0) &&
+                        !dry(s, counted, last);)
     {
         if (ahead && k >= s->ahead_to && k < s->n_pairs) ahead = measure_ahead(s, k);
         const bool listed = k < s->n_pairs &&
@@ -2337,7 +2338,7 @@ static bool select_pivots(Scan *s, double budget)
                               : net < INT32_MAX ? (int32_t) net
                                                 : INT32_MAX;
         s->room -= (double) limit;
-        s->choices[s->n_choices++] = (Choice){s->order++, i, j, batch, limit};
+        s->choices[s->n_choices++] = (Choice) {s->order++, i, j, batch, limit};
     }
     if (s->n_choices > 1)
         qsort(s->choices, (size_t) s->n_choices, sizeof(Choice), by_batch);
@@ -2360,7 +2361,7 @@ static void tidy(Scan *s)
         footprint(s, s->choices[k].row, s->choices[k].col, CLEAR);
 }
 
-/* The pass with the allowance (design §8, *Elimination with fill*): the pairs kept
+/* The pass with the allowance: the pairs kept
  * for it since it last ran (keep_filling) that are current, of live columns, in
  * the order of a pass, by key, then column, then rank within the column, as if
  * their columns were screened now and in order. The flags of the run are cleared,
@@ -2390,7 +2391,7 @@ static bool fill_pairs(Scan *s)
  * ones). Its scratch is sized by the columns, so the first run of a problem whose
  * columns are coordinates of cones costs its candidates, not the columns.
  *
- * The run with fill (design §8) is elimination's run at STALLED, with the state,
+ * The run with fill is elimination's run at STALLED, with the state,
  * memo and candidates it shares: it proposes the free pivots of its candidates
  * that elimination would, and when there are none, the pairs kept for it with the
  * allowance (fill_pairs), counted once (counted_fill). Bound rows are left to

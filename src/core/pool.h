@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* A fork-join pool of threads, one per presolver (design §12.7).
+/* A fork-join pool of threads, one per presolver.
  *
  * A run hands parts of the work to the pool's workers, the caller one of them, and
  * returns when every part is done. Which worker runs a part varies from run to run,
@@ -25,17 +25,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The most threads a pool takes, and the most parts a loop is cut into. */
+/* The most threads a pool takes, and the most parts a loop is cut into:
+ * implementation limits, the sizes of the pool's arrays. */
 #define SP_POOL_MOST_THREADS 64
 #define SP_POOL_MOST_PARTS 256
 
 typedef struct SpPool SpPool;
 
-/* The threads `threads` = 0 means (design §13): the cores of every performance
- * level but the slowest on macOS (Super and Performance cores; all of them on a
- * machine of one level), on Linux the CPUs of the process's affinity, the online
- * cores elsewhere; at most 8. 1 in a build without threads. */
-int32_t sp_pool_automatic(void);
+/* The threads `threads` = 0 means: the cores of every performance level but the
+ * slowest on macOS (Super and Performance cores; all of them on a machine of one
+ * level), on Linux the CPUs of the process's affinity, the online cores elsewhere;
+ * at most `most` (threads_automatic_max). 1 in a build without threads. */
+int32_t sp_pool_automatic(int32_t most);
 
 /* A pool of `threads` workers, the caller one of them: threads - 1 threads, started
  * here and waiting for work. With threads <= 1, or in a build without threads,
@@ -50,8 +51,8 @@ void sp_pool_destroy(SpPool *pool);
 int32_t sp_pool_workers(const SpPool *pool);
 
 /* The least work a part of a loop takes (sp_pool_ranges), in the units of its
- * weight; 32768 by default. The tests set 1, which cuts loops as finely as the
- * workers allow. */
+ * weight; parallel_grain (options.def) by default. The tests set 1, which cuts
+ * loops as finely as the workers allow. */
 void sp_pool_set_grain(SpPool *pool, int64_t grain);
 
 /* The pool's grain; the default for NULL. Work a loop takes a piece at a time (a

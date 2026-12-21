@@ -3,14 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Rules (design §8): detectors of reductions. A rule reads the workspace and
+/* Rules: detectors of reductions. A rule reads the workspace and
  * proposes plans; it never writes the workspace, only its own memo and state. The
  * schedule hands it the rows and columns, and the cones and rows of G, that changed
  * in the ways it watches since it last ran, each once, in the order of their first
  * change, and commits its plans afterwards. Its first run gets, of each sort whose
  * kinds of change it watches, every line that can act, in increasing order: every
  * live row; every live column but the empty coordinates of direct cones, which
- * only a conic rule acts on, through their cones (first_lines.h, design §9); the
+ * only a conic rule acts on, through their cones (first_lines.h); the
  * rows of G through their cones — every live cone, for a rule that watches a kind
  * of cone or of row of G, or a conic rule that watches a kind of column. */
 
@@ -38,7 +38,7 @@ typedef enum
  * from a new one, and loses only the work left. `work` names the levels
  * (SP_LEVEL_BIT) at which a rule of the state has work left without candidates;
  * the schedule runs it there all the same: elimination's runs leave the run with
- * fill its pairs (design §8). */
+ * fill its pairs. */
 typedef struct SpRuleState
 {
     void (*release)(struct SpRuleState *state);
@@ -58,7 +58,7 @@ typedef struct
     /* For a rule with `alters` kinds: the candidates that changed in one of them,
      * and its memo, one byte per column that it keeps from run to run, zero until
      * the rule writes it: *memo is NULL until sp_rule_memo makes it. The memo holds
-     * facts about coefficients (design §2, principle 6); the rule clears what the
+     * facts about coefficients; the rule clears what the
      * altered lines invalidate. */
     const int32_t *altered_rows, *altered_cols;
     int64_t n_altered_rows, n_altered_cols;
@@ -86,7 +86,8 @@ typedef struct
 } SpRule;
 
 /* A rule may keep a memo of facts about coefficients (SpContext): `watches` then
- * also holds, as SP_ALTERS(bits), the kinds of change that invalidate it. */
+ * also holds, as SP_ALTERS(bits), the kinds of change that invalidate it. The shift
+ * is an implementation limit, the bit layout of `watches`. */
 #define SP_ALTERS_SHIFT 16
 #define SP_ALTERS(bits) ((uint32_t) (bits) << SP_ALTERS_SHIFT)
 
@@ -109,12 +110,12 @@ uint8_t *sp_rule_memo(const SpContext *ctx);
 /* Every rule, in the order the rules of a level run. */
 const SpRule *const *sp_rules(int32_t *count);
 
-/* Whether rule r runs only while the problem has a cone (design §8, conic rules). */
+/* Whether rule r runs only while the problem has a cone: a conic rule. */
 bool sp_rule_conic(const SpRule *r);
 
 /* The rule whose candidates, memo and state rule r shares, or r itself: the same
- * rule run at a second level, as elimination with fill is elimination at STALLED
- * (design §8). Both watch the same kinds, and a run of either takes the changes
+ * rule run at a second level, as elimination with fill is elimination at STALLED.
+ * Both watch the same kinds, and a run of either takes the changes
  * since either last ran. */
 const SpRule *sp_rule_shares(const SpRule *r);
 

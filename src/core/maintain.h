@@ -16,11 +16,6 @@
 #define SP_BOUND_TAGS                                                               \
     (SP_COL_LOWER_INF | SP_COL_UPPER_INF | SP_COL_LOWER_HUGE | SP_COL_UPPER_HUGE)
 
-/* Incremental updates an activity accepts before it is recomputed exactly: as many
- * as its row has entries, and at least this many. An update is the change of one
- * entry's contribution. */
-#define SP_ACTIVITY_REFRESH 64
-
 static inline SpRowTag sp_row_tags(double lo, double hi)
 {
     SpRowTag tag = 0;
@@ -94,7 +89,7 @@ static inline void sp_activity_add(SpActivity *act, SpContribution part,
 }
 
 /* Reports that the coefficients of row i of A, or of row r of G, changed, and
- * advances its epoch (design §6.5). */
+ * advances its epoch. */
 static inline void sp_coefs_changed(SpWorkspace *ws, int32_t i)
 {
     ++ws->epoch[i];
@@ -117,7 +112,7 @@ static inline SpActivity sp_affine_activity_exact(const SpWorkspace *ws, int32_t
 void sp_affine_activity_changed(SpWorkspace *ws, int32_t r, int64_t updates);
 
 /* Keeps the tag SP_COL_IN_G of column j after its entries of G changed, and
- * reports the change as one of its locks (design §6.3). */
+ * reports the change as one of its locks. */
 void sp_affine_col_changed(SpWorkspace *ws, int32_t j);
 
 /* sp_ws_combine_rows with the target's entries found through a position map over

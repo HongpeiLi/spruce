@@ -155,9 +155,10 @@ extern "C"
      * problem has nnz(A) + nnz(Q) + nnz(G), or columns and rows, of
      * `parallel_min_nonzeros` (3e5) or more: `threads` of them (0, the default:
      * the Super and Performance cores on macOS, the CPUs of the process's
-     * affinity on Linux, the online cores elsewhere, at most 8; 1: none). The
-     * threads live only during the call, and every result is the same, bit for
-     * bit, whatever their number. A presolver is used by one thread at a time. */
+     * affinity on Linux, the online cores elsewhere, at most
+     * `threads_automatic_max` (8); 1: none). The threads live only during the
+     * call, and every result is the same, bit for bit, whatever their number. A
+     * presolver is used by one thread at a time. */
     SPRUCE_API SpruceStatus spruce_create(const SpruceProblem *problem,
                                           const SpruceOptions *options,
                                           SprucePresolver **presolver);

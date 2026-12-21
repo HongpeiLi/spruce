@@ -3,40 +3,119 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Every option of Spruce, once (design §13).
- * SP_OPTION(key, interior point, first order, minimum, maximum, description)
- * Options are doubles in the key-value API; switches take 0 or 1. */
+/* Every option and every fixed value of Spruce, once: tolerances, limits, budgets
+ * and switches are set here and nowhere else.
+ *
+ * SP_OPTION(key, interior point, first order, minimum, maximum, description): an
+ * option of spruce_options_set, by key. Options are doubles; switches take 0 or 1,
+ * and counts are rounded down.
+ *
+ * SP_FIXED(key, value, description): a value that no option sets, for code that
+ * runs without options: spruce_evaluate, the cone geometry, which recovery also
+ * runs, and the thread pool. A file that includes this one defines both macros. */
 
-SP_OPTION(feasibility_tolerance, 1e-7, 1e-6, 0.0, 1e-2,
-          "relative tolerance of bound and side comparisons")
 SP_OPTION(time_limit, INFINITY, INFINITY, 0.0, INFINITY,
           "wall-clock limit of spruce_presolve in seconds")
+SP_OPTION(verbose, 0, 0, 0, 2, "0 quiet, 1 summary, 2 every round")
 SP_OPTION(expose_new_bounds, 0, 1, 0, 1,
           "propagation may give an infinite bound a finite value")
 SP_OPTION(remove_dependent_rows, 1, 0, 0, 1, "remove linearly dependent equality rows")
 SP_OPTION(relax_bounds, 1, 0, 0, 1, "remove bounds that the rows imply")
+
+/* Tolerances */
+SP_OPTION(feasibility_tolerance, 1e-7, 1e-6, 0.0, 1e-2,
+          "relative tolerance of bound and side comparisons")
+SP_OPTION(zero_tolerance, 1e-12, 1e-12, 0, 1e-2,
+          "largest |cost| of a column that projection takes for zero")
+SP_OPTION(cancellation_factor, 64, 64, 0, 1e6,
+          "a sum within this many DBL_EPSILON of the magnitude of its terms is zero")
+SP_OPTION(huge_bound, 1e8, 1e8, 1, INFINITY,
+          "finite bounds at least this large in magnitude stay out of row activities")
+SP_OPTION(bound_gain_absolute, 1e-3, 1e-3, 0, INFINITY,
+          "a finite bound is tightened only by more than this")
+SP_OPTION(bound_gain_relative, 1e-2, 1e-2, 0, INFINITY,
+          "and by more than this times max(1, |bound|)")
+
+/* Substitutions: every rule that eliminates a column through a row */
+SP_OPTION(elimination_pivot, 1e-2, 1e-2, 0, 1,
+          "smallest |pivot| of a substitution, relative to the largest entry of its row")
+SP_OPTION(elimination_growth, 64, 64, 1, INFINITY,
+          "largest sum of |coefficients| of a substitution, relative to its pivot")
 SP_OPTION(hessian_growth, 400, 64, 1, INFINITY,
           "factor by which a substitution into Q or R may grow the Hessian's entries")
+SP_OPTION(elimination_tiny, 1e-6, 1e-6, 0, 1,
+          "smallest entry a substitution may write, relative to the largest of its row")
+
+/* Elimination */
 SP_OPTION(elimination_work, 16, 8, 0, INFINITY,
           "work an elimination run may propose, in units of nnz(A) + nnz(Q)")
+SP_OPTION(elimination_tries, 2, 2, 1, 3,
+          "pairs kept per column, and tried per row and per column, in one run")
+SP_OPTION(elimination_dry, 65536, 65536, 0, 1e15,
+          "a selection pass ends once its counts since its last choice exceed this and those before")
 SP_OPTION(elimination_fill, 8, 0, 0, 1024,
           "nonzeros an elimination that removes its row may add, per entry of the row")
 SP_OPTION(elimination_fill_budget, 1, 0, 0, INFINITY,
           "growth elimination with fill may reach, in units of the input's nnz(A) + nnz(Q)")
-SP_OPTION(elimination_growth, 64, 64, 1, INFINITY,
-          "largest sum of |coefficients| of a substitution, relative to its pivot")
 SP_OPTION(elimination_fill_tiny, 1e-2, 1e-2, 0, 1,
           "smallest entry elimination with fill may write, relative to its row's largest")
+
+/* Projection */
 SP_OPTION(projection_rows, 0, 1, 0, INFINITY,
           "rows a projection may add per row it removes; nonzeros never grow")
-SP_OPTION(verbose, 0, 0, 0, 2, "0 quiet, 1 summary, 2 every round")
+SP_OPTION(projection_work, 8, 8, 0, 1e6,
+          "work a projection run may propose, in units of nnz(A)")
+SP_OPTION(projection_pairs_factor, 2, 2, 0, 1e6,
+          "pairs a projection may combine, per pair its screen counted, plus projection_pairs_extra")
+SP_OPTION(projection_pairs_extra, 8, 8, 0, 1e6,
+          "room for the rows that the projections before it in the run give its column")
 
-/* Threads (design §12.7): the result is the same, bit for bit, for every value. */
+/* Dependent rows */
+SP_OPTION(dependent_tolerance, 1e-9, 1e-9, 0, 1,
+          "a row is dependent when a combination of others misses it by this, relative to its largest term")
+SP_OPTION(dependent_weight, 1e3, 1e3, 0, INFINITY,
+          "largest |weight| of a row in the combination that removes a dependent row")
+SP_OPTION(dependent_pivot, 0.1, 0.1, 0, 1,
+          "smallest pivot, relative to the largest remaining coefficient of its row")
+SP_OPTION(dependent_later_weight, 7, 7, 0, 1e6,
+          "count of a row to come that holds a candidate pivot column")
+SP_OPTION(dependent_basis_weight, 3, 3, 0, 1e6,
+          "count of a basis row that holds a candidate pivot column")
+SP_OPTION(dependent_work, 128, 128, 0, 1e6,
+          "work of a component, in units of its nonzeros")
+SP_OPTION(dependent_idle, 64, 64, 0, 1e6,
+          "work of a component since its last dependent row, in units of its nonzeros")
+SP_OPTION(dependent_fill, 32, 32, 0, 1e6,
+          "entries of a component's basis and factor, in units of its nonzeros")
+
+/* Propagation, activities and progress */
+SP_OPTION(propagation_visits, 3, 3, 1, 127,
+          "waves of a propagation run a row may join")
+SP_OPTION(activity_refresh, 64, 64, 1, 1e9,
+          "updates an activity takes before it is recomputed, or its row's entries if more")
+SP_OPTION(activity_check, 1e-9, 1e-9, 0, INFINITY,
+          "debug builds' check: drift of an activity from its recomputation, relative to 1 + its size")
+SP_OPTION(round_progress, 0.05, 0.05, 0, 1,
+          "share of nnz(A) + nnz(G) a round must remove to count as progress")
+
+/* Recovery: the correction of free stationarity (SpruceRequest.free_stationarity) */
+SP_OPTION(free_stationarity_factor, 64, 64, 0, 1e6,
+          "its least-squares solve stops at residuals within this many DBL_EPSILON of their scale")
+SP_OPTION(free_stationarity_iterations, 1000, 1000, 0, 1e9,
+          "most iterations of the solve")
+SP_OPTION(free_stationarity_extra, 50, 50, 0, 1e9,
+          "iterations of the solve beyond twice the smaller dimension of its system")
+
+/* Threads: the result is the same, bit for bit, for every value. */
 SP_OPTION(threads, 0, 0, 0, 64,
           "threads of the presolver's pool: 0 automatic (macOS: Super and Performance cores; "
-          "Linux: the process's CPUs; elsewhere: online cores; at most 8), 1 serial")
+          "Linux: the process's CPUs; elsewhere: online cores; at most threads_automatic_max), "
+          "1 serial")
+SP_OPTION(threads_automatic_max, 8, 8, 1, 64, "most threads that threads = 0 takes")
 SP_OPTION(parallel_min_nonzeros, 3e5, 3e5, 0, INFINITY,
           "nnz(A) + nnz(Q) + nnz(G) of the input, and its columns and rows, below which the presolve runs on one thread")
+SP_FIXED(parallel_grain, 32768,
+         "least work of a part of a parallel loop; the tests set their own")
 
 /* Rules: 1 runs the rule, 0 skips it. */
 SP_OPTION(rule_fixed_columns, 1, 1, 0, 1, "fix columns whose bounds coincide")
@@ -62,3 +141,17 @@ SP_OPTION(rule_psd_split, 1, 1, 0, 1, "split PSD cones into the blocks their str
 /* Cones */
 SP_OPTION(proper_faces, 1, 1, 0, 1,
           "restrict cones to proper faces; 0 keeps only restrictions with exact standard multipliers")
+SP_FIXED(geometry_jacobi_sweeps, 64,
+         "sweeps of the cyclic Jacobi method of repairs and directions; about ten converge")
+SP_FIXED(geometry_search_steps, 2200,
+         "doublings of a repair's search; overflow comes first, after 2098 from DBL_TRUE_MIN")
+SP_FIXED(geometry_bisections, 200,
+         "bisections of a repair's multiplier once the search brackets it")
+
+/* spruce_evaluate */
+SP_FIXED(evaluate_bisections, 4096,
+         "most bisections of a projection onto an exponential or power cone; adjacent doubles end it")
+SP_FIXED(evaluate_exp_range, 1e100,
+         "largest |rho| of the exponential cone's boundary rays its projection searches")
+SP_FIXED(evaluate_jacobi_sweeps, 64,
+         "sweeps of the cyclic Jacobi method of PSD distances; about ten converge")

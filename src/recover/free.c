@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Exact free stationarity (design §10).
+/* Exact free stationarity.
  *
  * dy is the least-norm least-squares solution of A_EF' dy = -r_F, A_EF the rows E
  * that hold an entry of F, on the columns F: dy = -(A_EF')^+ r_F. E is the equality
@@ -19,20 +19,9 @@
 #include "core/clock.h"
 #include "core/numerics.h"
 
-#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* CGLS stops when every residual of F is within FREE_ETA of the magnitude of the
- * largest terms of a residual (exact to the rounding of the residual itself), when
- * the residual is orthogonal to the range of A_EF' within FREE_ETA (the
- * least-squares solution of an inconsistent system), or after 2 min(|F|, |E|) +
- * FREE_SLACK iterations, at most FREE_CAP. In exact arithmetic it ends within
- * rank(A_EF). */
-#define FREE_ETA (64.0 * DBL_EPSILON)
-#define FREE_SLACK 50
-#define FREE_CAP 1000
 
 /* ---- Building ------------------------------------------------------------------
  */
@@ -438,10 +427,15 @@ static void backward(const SpFreeSystem *s, const int32_t *use, int32_t ne,
 }
 
 /* CGLS for min ||A_EF' dy + r|| from dy = 0, with work vectors e, q (|F|) and t,
- * p (|E|). Returns its iterations. */
-static int32_t cgls(const SpFreeSystem *s, const int32_t *use, int32_t ne,
-                    const double *r, double scale, double *dy, double *e, double *q,
-                    double *t, double *p)
+ * p (|E|). Returns its iterations. It stops when every residual of F is within eta
+ * (nm.free_residual) of the magnitude of the largest terms of a residual (exact to
+ * the rounding of the residual itself), when the residual is orthogonal to the
+ * range of A_EF' within eta (the least-squares solution of an inconsistent system),
+ * or after 2 min(|F|, |E|) + nm.free_extra iterations, at most nm.free_iterations.
+ * In exact arithmetic it ends within rank(A_EF). */
+static int32_t cgls(const SpFreeSystem *s, const SpNumerics *nm, const int32_t *use,
+                    int32_t ne, const double *r, double scale, double *dy, double *e,
+                    double *q, double *t, double *p)
 {
     const int32_t nf = s->n_free;
     double frobenius = 0.0;
@@ -454,13 +448,15 @@ static int32_t cgls(const SpFreeSystem *s, const int32_t *use, int32_t ne,
     backward(s, use, ne, e, t);
     memcpy(p, t, (size_t) ne * sizeof(double));
     double gamma = dot(t, t, ne);
-    const int64_t bound = 2 * (int64_t) (nf < ne ? nf : ne) + FREE_SLACK;
-    const int32_t limit = (int32_t) (bound < FREE_CAP ? bound : FREE_CAP);
+    const double eta = nm->free_residual;
+    const int64_t bound = 2 * (int64_t) (nf < ne ? nf : ne) + nm->free_extra;
+    const int32_t limit =
+        (int32_t) (bound < nm->free_iterations ? bound : nm->free_iterations);
     int32_t k = 0;
     for (; k < limit; ++k)
     {
-        if (max_abs(e, nf) <= FREE_ETA * scale ||
-            sqrt(gamma) <= FREE_ETA * sqrt(frobenius * dot(e, e, nf)))
+        if (max_abs(e, nf) <= eta * scale ||
+            sqrt(gamma) <= eta * sqrt(frobenius * dot(e, e, nf)))
             break;
         forward(s, use, ne, p, q);
         const double qq = dot(q, q, nf);
@@ -530,14 +526,15 @@ static void factor_point(const SpCsr *R, const double *D, const double *x, doubl
 /* The solve and its verdict on a point whose residual r (magnitudes `size`) is
  * known, on the rows `use` (|use| = ne); applies dy and dz when they pass. `w` holds
  * the work vectors. */
-static void correct(const SpFreeSystem *s, const int32_t *use, int32_t ne,
-                    const double *g, double *r, const double *size, double tolerance,
-                    double *y, double *z, double *w, SpruceFreeReport *report)
+static void correct(const SpFreeSystem *s, const SpNumerics *nm, const int32_t *use,
+                    int32_t ne, const double *g, double *r, const double *size,
+                    double tolerance, double *y, double *z, double *w,
+                    SpruceFreeReport *report)
 {
     const int32_t nf = s->n_free;
     double *dy = w, *e = dy + ne, *q = e + nf, *t = q + nf, *p = t + ne;
     double *dz = p + ne, *sums = dz + s->n_touched;
-    report->iterations = cgls(s, use, ne, r, max_abs(size, nf), dy, e, q, t, p);
+    report->iterations = cgls(s, nm, use, ne, r, max_abs(size, nf), dy, e, q, t, p);
     residual(s, g, y, dy, use, ne, r, NULL);
     report->residual_after = max_abs(r, nf);
     report->step = max_abs(dy, ne);
@@ -554,9 +551,9 @@ static void correct(const SpFreeSystem *s, const int32_t *use, int32_t ne,
     report->applied = 1;
 }
 
-SpStatus sp_free_correct(const SpFreeSystem *s, const SpCsr *R, const double *D,
-                         const double *x, double tolerance, double *y, double *z,
-                         SpruceFreeReport *out)
+SpStatus sp_free_correct(const SpFreeSystem *s, const SpNumerics *nm, const SpCsr *R,
+                         const double *D, const double *x, double tolerance,
+                         double *y, double *z, SpruceFreeReport *out)
 {
     const double start = sp_seconds();
     SpruceFreeReport report = {0};
@@ -587,7 +584,7 @@ SpStatus sp_free_correct(const SpFreeSystem *s, const SpCsr *R, const double *D,
         /* the solve's vectors follow u */
         double *rest = r + nf + (u ? R->rows : 0);
         if (ne > 0 && report.residual > 0.0)
-            correct(s, use, ne, g, r, size, tolerance, y, z, rest, &report);
+            correct(s, nm, use, ne, g, r, size, tolerance, y, z, rest, &report);
     }
     free(work);
     free(use);

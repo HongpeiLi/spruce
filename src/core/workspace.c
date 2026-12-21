@@ -731,7 +731,8 @@ SpStatus sp_ws_emit_taking(SpWorkspace *ws, SpModel *out, int32_t **col_of,
 static bool activity_matches(const SpWorkspace *ws, int32_t i)
 {
     const SpActivity have = ws->act[i], exact = sp_activity_exact(ws, i);
-    const double tol = 1e-9 * (1.0 + fabs(exact.min) + fabs(exact.max));
+    const double tol =
+        ws->nm.activity_check * (1.0 + fabs(exact.min) + fabs(exact.max));
     return have.inf_min == exact.inf_min && have.inf_max == exact.inf_max &&
            fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
 }
@@ -764,7 +765,8 @@ static bool storage_valid(const SpWorkspace *ws)
 static bool affine_activity_matches(const SpWorkspace *ws, int32_t r)
 {
     const SpActivity have = ws->g_act[r], exact = sp_affine_activity_exact(ws, r);
-    const double tol = 1e-9 * (1.0 + fabs(exact.min) + fabs(exact.max));
+    const double tol =
+        ws->nm.activity_check * (1.0 + fabs(exact.min) + fabs(exact.max));
     return have.inf_min == exact.inf_min && have.inf_max == exact.inf_max &&
            fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
 }

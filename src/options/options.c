@@ -5,6 +5,7 @@
 
 #include "options.h"
 
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -20,7 +21,17 @@ typedef struct
 static const SpOptionInfo option_table[] = {
 #define SP_OPTION(key, ipm, first_order, minimum, maximum, description)             \
     {#key, offsetof(SpOptions, key), ipm, first_order, minimum, maximum},
+#define SP_FIXED(key, value, description)
 #include "options.def"
+#undef SP_FIXED
+#undef SP_OPTION
+};
+
+const SpFixed sp_fixed = {
+#define SP_OPTION(key, ipm, first_order, minimum, maximum, description)
+#define SP_FIXED(key, value, description) value,
+#include "options.def"
+#undef SP_FIXED
 #undef SP_OPTION
 };
 
@@ -54,13 +65,35 @@ void sp_options_preset(SpOptions *options, SprucePreset preset)
                                                : option_table[k].ipm;
 }
 
-SpNumerics sp_options_numerics(const SpOptions *options)
+SpNumerics sp_options_numerics(const SpOptions *o)
 {
-    SpNumerics nm = sp_numerics_default();
-    nm.feasibility = options->feasibility_tolerance;
-    nm.hessian_growth = options->hessian_growth;
-    nm.growth = options->elimination_growth;
+    SpNumerics nm;
+    nm.feasibility = o->feasibility_tolerance;
+    nm.zero = o->zero_tolerance;
+    nm.cancellation = o->cancellation_factor * DBL_EPSILON;
+    nm.huge = o->huge_bound;
+    nm.pivot = o->elimination_pivot;
+    nm.growth = o->elimination_growth;
+    nm.hessian_growth = o->hessian_growth;
+    nm.tiny = o->elimination_tiny;
+    nm.gain_abs = o->bound_gain_absolute;
+    nm.gain_rel = o->bound_gain_relative;
+    nm.dependency = o->dependent_tolerance;
+    nm.weight = o->dependent_weight;
+    nm.activity_refresh = (int64_t) o->activity_refresh;
+    nm.activity_check = o->activity_check;
+    nm.free_residual = o->free_stationarity_factor * DBL_EPSILON;
+    nm.free_extra = (int64_t) o->free_stationarity_extra;
+    nm.free_iterations = (int64_t) o->free_stationarity_iterations;
+    nm.strict = false;
     return nm;
+}
+
+SpNumerics sp_numerics_default(void)
+{
+    SpOptions options;
+    sp_options_preset(&options, SPRUCE_PRESET_IPM);
+    return sp_options_numerics(&options);
 }
 
 SpruceOptions *spruce_options_create(SprucePreset preset)

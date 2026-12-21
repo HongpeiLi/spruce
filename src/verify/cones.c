@@ -5,6 +5,7 @@
 
 #include "cones.h"
 #include "eigen.h"
+#include "options/options.h"
 
 #include <float.h>
 #include <math.h>
@@ -12,14 +13,12 @@
 
 #define SP_VERIFY_SQRT1_2 0.70710678118654752440
 
-/* Bisections stop at adjacent doubles; this many halvings reach them from any
- * bracket the projections use. */
-#define SP_VERIFY_BISECTIONS 4096
-
-/* Exponential-cone boundary rays with |rho| beyond this lie within 1e-100 of an edge
- * of the cone, where the projection onto the face {x <= 0, y = 0, z >= 0} or the
- * origin is exact to that order; the bisection therefore stays inside. */
-#define SP_VERIFY_EXP_RANGE 1e100
+/* The limits of the projections are fixed values of options.def (sp_fixed).
+ * Bisections stop at adjacent doubles; evaluate_bisections halvings reach them
+ * from any bracket the projections use. Exponential-cone boundary rays with |rho|
+ * beyond evaluate_exp_range (1e100) lie within 1e-100 of an edge of the cone, where
+ * the projection onto the face {x <= 0, y = 0, z >= 0} or the origin is exact to
+ * that order; the bisection therefore stays inside. */
 
 double sp_verify_norm2(const double *v, int64_t n)
 {
@@ -212,7 +211,7 @@ bool sp_verify_in_exp_dual(const double v[3])
  * Friberg (2023): v = y (rho, 1, e^rho) + mu (e^rho, (1 - rho) e^rho, -1), a point
  * of the curved boundary plus an outward normal there, exactly when h vanishes;
  * then y = a / q and mu = b exp(-rho) / q. The scaling keeps every term finite for
- * |rho| <= SP_VERIFY_EXP_RANGE and |v| <= 1. */
+ * |rho| <= evaluate_exp_range and |v| <= 1. */
 static double exp_equation(const double v[3], double rho)
 {
     const double a = (rho - 1.0) * v[0] + v[1];
@@ -248,7 +247,7 @@ static bool exp_boundary_point(const double v[3], double rho, double p[3])
  * always lie in the cone guard the extremes where the root leaves the range. */
 static void exp_project_boundary(const double v[3], double p[3])
 {
-    const double range = SP_VERIFY_EXP_RANGE;
+    const double range = sp_fixed.evaluate_exp_range;
     double lo = v[0] > 0.0 ? 1.0 - v[1] / v[0] : -range;
     double hi = v[1] > 0.0 ? v[0] / v[1] : range;
     if (!(v[1] > 0.0)) /* the equation grows without bound as rho does */
@@ -265,7 +264,7 @@ static void exp_project_boundary(const double v[3], double p[3])
         }
     lo = fmax(lo, -range);
     hi = fmin(hi, range);
-    for (int k = 0; k < SP_VERIFY_BISECTIONS && lo < hi; ++k)
+    for (int k = 0; k < sp_fixed.evaluate_bisections && lo < hi; ++k)
     {
         const double mid = lo + 0.5 * (hi - lo);
         if (mid <= lo || mid >= hi) break;
@@ -365,7 +364,7 @@ static double pow_equation(const double v[3], double alpha, double r)
 static void pow_project_boundary(const double v[3], double alpha, double p[3])
 {
     double lo = 0.0, hi = fabs(v[2]);
-    for (int k = 0; k < SP_VERIFY_BISECTIONS; ++k)
+    for (int k = 0; k < sp_fixed.evaluate_bisections; ++k)
     {
         const double mid = lo + 0.5 * (hi - lo);
         if (mid <= lo || mid >= hi) break;

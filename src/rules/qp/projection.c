@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Fourier–Motzkin projection (design §8, EXHAUSTIVE): proposes sp_project for the
+/* Fourier–Motzkin projection (EXHAUSTIVE): proposes sp_project for the
  * linear columns of zero cost whose rows are all inequalities, those that fill
  * least first.
  *
@@ -32,23 +32,20 @@
  * Rows: option projection_rows, the rows a projection may add per row it removes.
  * The interior-point preset adds none; the first-order preset may add as many rows
  * as it removes. A candidate whose P exceeds the rows removed and those allowed is
- * left out. Every plan passes a fill limit of zero, the row limit, and twice the
- * pairs as screened, and eight, as a bound of its work; the primitive counts
+ * left out. Every plan passes a fill limit of zero, the row limit, and
+ * projection_pairs_factor times the pairs as screened plus projection_pairs_extra,
+ * as a bound of its work; the primitive counts
  * exactly at commit, after the projections before it in the run, which may have
  * given the column new rows.
  *
  * Work: one pass over each candidate column, and for each proposed column the
  * pairs the primitive combines, sum over the pairs (|S| + |T|), up to
- * SP_PROJECTION_WORK times nnz(A) per run. Columns beyond the budget wait until
- * they change again. */
+ * projection_work times nnz(A) per run. Columns beyond the budget wait until they
+ * change again. */
 
 #include "schedule/rule.h"
 
 #include <stdlib.h>
-
-/* The work a run may propose, in units of the nonzeros of A: enough for every
- * candidate of the regression models in one run (app1-2 needs 8). */
-#define SP_PROJECTION_WORK 8
 
 static bool enabled(const SpOptions *o)
 {
@@ -114,9 +111,10 @@ static BoxPairs box_pairs(const SpWorkspace *ws, int32_t j)
 /* Screens column j: eligible, and within the row policy. One pass over the column
  * classes its rows; the pairs with the bounds of x_j, which take the activities of
  * the rows, are judged only for a column the pairs of rows leave in. */
-static bool screen(const SpWorkspace *ws, int32_t j, double rows_per_row,
+static bool screen(const SpWorkspace *ws, const SpOptions *o, int32_t j,
                    Candidate *out)
 {
+    const double rows_per_row = o->projection_rows;
     if (!sp_ws_col_live(ws, j) || !sp_col_linear(ws->col_tag[j]) ||
         !(fabs(ws->c[j]) <= ws->nm.zero))
         return false;
@@ -156,7 +154,9 @@ static bool screen(const SpWorkspace *ws, int32_t j, double rows_per_row,
     const BoxPairs box = box_pairs(ws, j);
     /* The pairs the primitive may combine: those screened, with room for the
      * projections committed before it in the run, which may give x_j new rows. */
-    const int64_t pairs = 2 * (row_pairs + box.pairs) + 8;
+    const int64_t pairs =
+        (int64_t) o->projection_pairs_factor * (row_pairs + box.pairs) +
+        (int64_t) o->projection_pairs_extra;
     if (row_pairs + box.kept > k + max_rows || differ + box.fill > removed ||
         pairs > INT32_MAX)
         return false;
@@ -186,19 +186,18 @@ static bool seen(uint8_t *mark, int32_t j)
 }
 
 /* Screens column j unless `mark` (when given) has it marked already. */
-static void consider(const SpWorkspace *ws, int32_t j, double rows_per_row,
+static void consider(const SpWorkspace *ws, const SpOptions *o, int32_t j,
                      uint8_t *mark, Candidate *list, int64_t *count)
 {
-    if (!(mark && seen(mark, j)) && screen(ws, j, rows_per_row, &list[*count]))
-        ++*count;
+    if (!(mark && seen(mark, j)) && screen(ws, o, j, &list[*count])) ++*count;
 }
 
 static void find(const SpContext *ctx)
 {
     const SpWorkspace *ws = ctx->ws;
-    const double rows_per_row = ctx->options->projection_rows;
+    const SpOptions *o = ctx->options;
     /* The columns of the changed rows, unless every live column that can act is a
-     * candidate already: on the first run (design §9), or when every live column
+     * candidate already: on the first run, or when every live column
      * changed. The lists hold no line twice: the marks are needed only with the
      * rows' columns. */
     int64_t live = 0;
@@ -222,17 +221,18 @@ static void find(const SpContext *ctx)
     }
     int64_t count = 0;
     for (int64_t k = 0; k < ctx->n_cols; ++k)
-        consider(ws, ctx->cols[k], rows_per_row, mark, list, &count);
+        consider(ws, o, ctx->cols[k], mark, list, &count);
     for (int64_t k = 0; k < ctx->n_rows && rows; ++k)
     {
         const int32_t i = ctx->rows[k];
         if (!sp_ws_row_live(ws, i)) continue;
         const int32_t *cols = sp_matrix_cols(&ws->A, i);
         for (int64_t q = 0; q < sp_ws_row_len(ws, i); ++q)
-            consider(ws, cols[q], rows_per_row, mark, list, &count);
+            consider(ws, o, cols[q], mark, list, &count);
     }
     if (count > 1) qsort(list, (size_t) count, sizeof(Candidate), by_fill);
-    const int64_t budget = SP_PROJECTION_WORK * (ws->A.nnz > 0 ? ws->A.nnz : 1);
+    const int64_t budget =
+        (int64_t) (o->projection_work * (double) (ws->A.nnz > 0 ? ws->A.nnz : 1));
     int64_t work = 0;
     for (int64_t k = 0; k < count && work <= budget; ++k)
     {

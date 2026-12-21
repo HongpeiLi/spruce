@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The geometry of the cones (design §6.8, §7, §8, §10, §11).
+/* The geometry of the cones.
  *
  * Certification. A slice is accepted in K* only when a bound on the rounding error
  * of its test is exceeded, so that the exact vector, as stored, is a member:
@@ -25,9 +25,11 @@
  * certifies a strict inequality, so it is interior.
  *
  * Repairs and envelopes use small dense factorizations of the cone's size: a
- * Cholesky factorization and the cyclic Jacobi method. */
+ * Cholesky factorization and the cyclic Jacobi method. Their iteration limits are
+ * the fixed values geometry_* of options.def (sp_fixed). */
 
 #include "cone_geometry.h"
+#include "options/options.h"
 
 #include <float.h>
 #include <math.h>
@@ -36,9 +38,6 @@
 #define SP_GEOM_U (0.5 * DBL_EPSILON) /* unit roundoff */
 #define SP_GEOM_SQRT1_2 0.70710678118654752440
 #define SP_GEOM_LOG_MARGIN (16.0 * DBL_EPSILON)
-#define SP_GEOM_JACOBI_SWEEPS 64
-#define SP_GEOM_SEARCH_STEPS 2200 /* doublings from DBL_TRUE_MIN overflow first */
-#define SP_GEOM_BISECTIONS 200
 
 /* gamma_k = k u / (1 - k u): k roundings stay within it, relatively. */
 SP_HD static double gamma_k(double k)
@@ -565,7 +564,7 @@ SP_HD SpFace sp_geometry_face(const SpConeShape *cone, SpSlice s, double sign,
             if (v[0] > 0.0) face.kind = SP_FACE_POW_X;
             if (v[1] > 0.0) face.kind = SP_FACE_POW_Y;
             break;
-        default: /* an SOC ray or a partial orthant: not a cone face of §7 */
+        default: /* an SOC ray or a partial orthant: not an SpFaceKind */
             break;
     }
     return face;
@@ -642,7 +641,7 @@ SP_HD static void jacobi(int32_t n, double *a, double *v)
             for (int32_t j = 0; j < n; ++j) v[(int64_t) i * n + j] = i == j;
     double norm = 0.0;
     for (int64_t k = 0; k < (int64_t) n * n; ++k) norm += a[k] * a[k];
-    for (int sweep = 0; sweep < SP_GEOM_JACOBI_SWEEPS; ++sweep)
+    for (int sweep = 0; sweep < sp_fixed.geometry_jacobi_sweeps; ++sweep)
     {
         double off = 0.0;
         for (int32_t p = 0; p < n; ++p)
@@ -696,8 +695,7 @@ SP_HD static double smat_entry(const double *svec, int32_t i, int32_t j)
     return i == j ? v : v * SP_GEOM_SQRT1_2;
 }
 
-/* ---- Repair (§10) ----------------------------------------------------------------
- */
+/* ---- Repair ------------------------------------------------------------------ */
 
 SP_HD SpGeometrySize sp_geometry_repair_work(const SpConeShape *cone)
 {
@@ -856,12 +854,13 @@ SP_HD static bool certified_search(const SpConeShape *cone, SpSlice s, double si
     for (int k = 0; !found; ++k, step *= 2.0)
     {
         hi = base + step;
-        if (!isfinite(hi) || k > SP_GEOM_SEARCH_STEPS) return false;
+        if (!isfinite(hi) || k > sp_fixed.geometry_search_steps) return false;
         shifted(cone, s, sign, S, hi, b);
         found = sp_geometry_dual(cone, dense, 1.0, rest) != SP_DUAL_UNCERTIFIED;
         if (!found) lo = hi;
     }
-    for (int k = 0; k < SP_GEOM_BISECTIONS && hi - lo > 4.0 * SP_GEOM_U * hi; ++k)
+    for (int k = 0;
+         k < sp_fixed.geometry_bisections && hi - lo > 4.0 * SP_GEOM_U * hi; ++k)
     {
         const double mid = lo + 0.5 * (hi - lo);
         if (mid <= lo || mid >= hi) break;
@@ -1111,8 +1110,7 @@ SP_HD bool sp_geometry_repair(const SpConeShape *cone, const SpFace *face,
     return false;
 }
 
-/* ---- Envelope steps (§8)
- * ----------------------------------------------------------- */
+/* ---- Envelope steps ---------------------------------------------------------- */
 
 /* A certificate d being written. */
 typedef struct

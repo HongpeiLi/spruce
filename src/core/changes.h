@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Change subscriptions (design §6.3, §8). The maintenance functions report every
- * change as a kind and the id of the changed line: a row or a column, and for conic
- * problems a cone or a row of G, which are lines of their own. A subscriber, a rule
- * now and the device mirror later, watches some kinds. Each line holds a bitmask of
+/* Change subscriptions. The maintenance functions report every change as a kind
+ * and the id of the changed line: a row or a column, and for conic problems a cone
+ * or a row of G, which are lines of their own. A subscriber, a rule, watches some
+ * kinds. Each line holds a bitmask of
  * the subscribers for which it is pending, and each subscriber a list of its
  * pending lines of each sort, in the order of their first change since it last
  * took them. Nothing else is stored. A zeroed SpChanges has no subscriber; the
@@ -35,7 +35,7 @@ typedef enum
     SP_COL_LOCKS,
     SP_COL_REMOVED,
     SP_COL_RELEASED, /* left its direct cone: a coordinate no cone holds now */
-    /* cones, direct and affine (design §6.7) */
+    /* cones, direct and affine */
     SP_CONE_COORDS,  /* its slots changed */
     SP_CONE_REMOVED, /* restricted to nothing, or split */
     /* rows of G */
@@ -57,7 +57,8 @@ typedef enum
 #define SP_AFFINE_CHANGES                                                           \
     (SP_CHANGE(SP_CHANGE_KINDS) - SP_CHANGE(SP_FIRST_AFFINE_CHANGE))
 
-/* One bit per subscriber: every rule, and room for the few the mirror will hold. */
+/* One bit per subscriber, every rule: SP_MAX_SUBSCRIBERS is an implementation
+ * limit, the width of the mask. */
 typedef uint32_t SpSubscribers;
 #define SP_MAX_SUBSCRIBERS 32
 

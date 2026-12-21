@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The pool on POSIX threads (design §12.7). Apple's headers declare everything by
+/* The pool on POSIX threads. Apple's headers declare everything by
  * default; elsewhere the build is strict C11, which hides POSIX, and on Linux the
  * process's affinity (sched_getaffinity, CPU_COUNT) is a GNU extension. */
 #if defined(SPRUCE_THREADS) && defined(__linux__) && !defined(_GNU_SOURCE)
@@ -14,6 +14,7 @@
 #endif
 
 #include "pool.h"
+#include "options/options.h"
 #include "stack.h"
 
 #include <stdbool.h>
@@ -32,9 +33,6 @@
 #include <sched.h>
 #endif
 #endif
-
-#define DEFAULT_GRAIN 32768
-#define AUTOMATIC_MOST 8
 
 #ifdef SPRUCE_THREADS
 
@@ -164,11 +162,11 @@ SpStatus sp_pool_create(SpPool **out, int32_t threads)
         return SP_NO_MEMORY;
     }
     pool->workers = threads;
-    pool->grain = DEFAULT_GRAIN;
+    pool->grain = (int64_t) sp_fixed.parallel_grain;
     atomic_init(&pool->next, 0);
     for (int32_t k = 0; k < threads - 1; ++k)
     {
-        pool->seats[k] = (Seat){pool, k + 1};
+        pool->seats[k] = (Seat) {pool, k + 1};
         if (pthread_create(&pool->threads[k], NULL, work, &pool->seats[k]) != 0)
         {
             stop_pool(pool, k);
@@ -226,7 +224,7 @@ void sp_pool_run(SpPool *pool, int32_t parts, SpPoolTask task, void *context)
     pthread_mutex_unlock(&pool->lock);
 }
 
-int32_t sp_pool_automatic(void)
+int32_t sp_pool_automatic(int32_t most)
 {
     long cores = 0;
 #ifdef __APPLE__
@@ -255,7 +253,7 @@ int32_t sp_pool_automatic(void)
     if (cores <= 0) cores = sysconf(_SC_NPROCESSORS_ONLN);
 #endif
     if (cores < 1) cores = 1;
-    return (int32_t) (cores < AUTOMATIC_MOST ? cores : AUTOMATIC_MOST);
+    return (int32_t) (cores < most ? cores : most);
 }
 
 #else /* a build without threads: no pool */
@@ -284,8 +282,9 @@ void sp_pool_run(SpPool *pool, int32_t parts, SpPoolTask task, void *context)
     for (int32_t part = 0; part < parts; ++part) task(context, part, 0);
 }
 
-int32_t sp_pool_automatic(void)
+int32_t sp_pool_automatic(int32_t most)
 {
+    (void) most;
     return 1;
 }
 
@@ -303,7 +302,7 @@ void sp_pool_set_grain(SpPool *pool, int64_t grain)
 
 int64_t sp_pool_grain(const SpPool *pool)
 {
-    return pool ? pool->grain : DEFAULT_GRAIN;
+    return pool ? pool->grain : (int64_t) sp_fixed.parallel_grain;
 }
 
 /* ---- Loops over ranges -------------------------------------------------- */
@@ -472,7 +471,7 @@ void *sp_pool_sort(SpPool *pool, void *items, void *scratch, int64_t count,
         free(counts);
         return NULL;
     }
-    *s = (Sort){.from = items, .to = scratch, .size = size, .key = key};
+    *s = (Sort) {.from = items, .to = scratch, .size = size, .key = key};
     s->count = counts;
     s->first = key_at(items, key);
     sp_pool_for(pool, &ranges, sort_differ, s);

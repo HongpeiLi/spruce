@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Exact free stationarity (design §10): the least-norm change of the reduced y on
+/* Exact free stationarity: the least-norm change of the reduced y on
  * the rows of F that can take one that makes the stationarity of the reduced
  * problem's free columns exact, applied to the reduced point before the replay when
  * a PRIMAL_DUAL request asks for it (SpruceRequest.free_stationarity). */
@@ -12,6 +12,7 @@
 #define SP_RECOVER_FREE_H
 
 #include "core/model.h"
+#include "core/numerics.h"
 
 /* What the correction reads of the reduced problem, built by the request that reads
  * it, or kept apart from the reduced problem when the caller releases it: F, the
@@ -51,11 +52,12 @@ void sp_free_destroy(SpFreeSystem *system);
  * Rx)_F + (A'y)_F (in the least-squares sense when A_EF is rank-deficient), the
  * normals of the other columns of those rows by -A'dy, and z_F to 0; unless another
  * normal, or the y of an inequality row, would move by more than `tolerance` at its
- * scale, or nothing improves (design §10). R is the reduced R (rows x n, 0 rows
- * without one) and D its weights, read only as factors. `report` may be NULL. Fails
- * only for memory, with the point unchanged. */
-SpStatus sp_free_correct(const SpFreeSystem *system, const SpCsr *R, const double *D,
-                         const double *x, double tolerance, double *y, double *z,
+ * scale, or nothing improves. The solve stops as nm's free_* say. R is the reduced R
+ * (rows x n, 0 rows without one) and D its weights, read only as factors. `report`
+ * may be NULL. Fails only for memory, with the point unchanged. */
+SpStatus sp_free_correct(const SpFreeSystem *system, const SpNumerics *nm,
+                         const SpCsr *R, const double *D, const double *x,
+                         double tolerance, double *y, double *z,
                          SpruceFreeReport *report);
 
 #endif

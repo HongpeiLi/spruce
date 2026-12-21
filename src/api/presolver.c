@@ -25,7 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The size of a problem (design §13): nnz(A), nnz(Q) by its upper triangle,
+/* The size of a problem: nnz(A), nnz(Q) by its upper triangle,
  * nnz(G), the direct cones and their dimension, the affine cones and theirs (rows of
  * G), and the orders of the PSD cones, summed and largest. */
 typedef struct
@@ -38,7 +38,7 @@ typedef struct
 struct SprucePresolver
 {
     SpOptions options;
-    /* Whether the calls run on a pool (design §12.7): the input's nnz(A) + nnz(Q) +
+    /* Whether the calls run on a pool: the input's nnz(A) + nnz(Q) +
      * nnz(G), or its columns and rows, reach the option parallel_min_nonzeros, and
      * the option threads asks for more than one. Decided once, from the input as
      * given. */
@@ -58,15 +58,15 @@ struct SprucePresolver
     int32_t *row_origin;      /* reduced row -> input row, or -1 */
     int32_t *affine_of;       /* reduced coordinate of G -> input coordinate */
     int32_t *direct_of;       /* direct cone of the model -> of the input */
-    SpFaceList faces;         /* the proper faces on the tape (design §10) */
+    SpFaceList faces;         /* the proper faces on the tape */
     int64_t records[SP_RECORD_KINDS]; /* on the tape, per kind */
     /* R of the reduced problem and the final offsets h_R, which recovery takes w =
-     * D(Rx + h_R) from (design §7); kept apart from the reduced problem, which the
+     * D(Rx + h_R) from; kept apart from the reduced problem, which the
      * caller may release. */
     SpCsr factor;
     double *offset;
-    /* What the correction of free stationarity reads of the reduced problem (design
-     * §10). A request builds it from the reduced problem; spruce_release_reduced
+    /* What the correction of free stationarity reads of the reduced problem. A
+     * request builds it from the reduced problem; spruce_release_reduced
      * builds it here before it frees its source (free_kept), so that a presolve
      * whose caller never asks for the correction pays nothing for it. */
     SpFreeSystem free_system;
@@ -96,7 +96,7 @@ static SpruceStatus public_status(SpStatus status)
  * option's, 0 taken as sp_pool_automatic. The gate takes the longer of the passes
  * over the entries (copy, build, the matrices' emission) and those over the
  * columns and rows (the vectors, tags, renumbering): the nonzeros of A, Q and G,
- * or the columns and rows (design §12.7). */
+ * or the columns and rows. */
 static int32_t threads_for(const SpOptions *options, const SpruceProblem *problem)
 {
     const double nonzeros = (double) (problem->A.nnz > 0 ? problem->A.nnz : 0) +
@@ -108,7 +108,8 @@ static int32_t threads_for(const SpOptions *options, const SpruceProblem *proble
         lines < options->parallel_min_nonzeros)
         return 1;
     const int32_t threads = (int32_t) options->threads;
-    return threads > 0 ? threads : sp_pool_automatic();
+    return threads > 0 ? threads
+                       : sp_pool_automatic((int32_t) options->threads_automatic_max);
 }
 
 /* The pool of one call, or NULL: one thread, or no threads to be had, which changes
@@ -161,7 +162,7 @@ static void drop_reduced(SprucePresolver *p)
     p->has_reduced = false;
 }
 
-/* The free system is built before its source goes (design §10). Without memory for
+/* The free system is built before its source goes. Without memory for
  * it the reduced problem stays, and requests build the system from it as before. */
 static void release_reduced(void *context)
 {
@@ -227,7 +228,7 @@ static void add_cones(SpSizes *s, const SpCone *cones, int32_t count, bool affin
 }
 
 /* The sizes of a model: its direct cones are those the copy keeps, orthants being
- * bounds (design §5). */
+ * bounds. */
 static SpSizes sizes_of(const SpModel *m)
 {
     SpSizes s = {
@@ -468,7 +469,7 @@ static bool request_valid(const SprucePresolver *p, const SpruceRequest *request
     return false;
 }
 
-/* Copies of the reduced y and z, corrected for free stationarity (design §10). */
+/* Copies of the reduced y and z, corrected for free stationarity. */
 static SpruceStatus corrected_point(const SprucePresolver *p,
                                     const SpFreeSystem *system,
                                     const SpruceRequest *request,
@@ -481,9 +482,10 @@ static SpruceStatus corrected_point(const SprucePresolver *p,
     if (!*y || !*z) return SPRUCE_NO_MEMORY;
     if (m > 0) memcpy(*y, in->y, (size_t) m * sizeof(double));
     if (n > 0) memcpy(*z, in->z, (size_t) n * sizeof(double));
+    const SpNumerics nm = sp_options_numerics(&p->options);
     const SpStatus status =
-        sp_free_correct(system, &p->factor, p->original.D, in->x, request->tolerance,
-                        *y, *z, request->free_report);
+        sp_free_correct(system, &nm, &p->factor, p->original.D, in->x,
+                        request->tolerance, *y, *z, request->free_report);
     return status == SP_OK ? SPRUCE_OK : SPRUCE_NO_MEMORY;
 }
 
@@ -516,7 +518,7 @@ static SpruceStatus recover(const SprucePresolver *p, const SpruceRequest *reque
     double *x = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
     double *y = calloc((size_t) (p->rows > 0 ? p->rows : 1), sizeof(double));
     double *z = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
-    /* affine_z over every coordinate of G, replayed as y is (design §10) */
+    /* affine_z over every coordinate of G, replayed as y is */
     double *affine_z =
         multipliers && g > 0 ? calloc((size_t) g, sizeof(double)) : NULL;
     const bool factor = request->kind == SPRUCE_PRIMAL_DUAL && p->factor.rows > 0;
@@ -556,7 +558,7 @@ static SpruceStatus recover(const SprucePresolver *p, const SpruceRequest *reque
                             .affine_z = affine_z};
     const SpStatus replayed = sp_replay(&p->tape, &state, request->face_normals);
     /* An inverse that could not meet the request at its tolerance (a repair that
-     * finds no multiplier, design §10) fails the recovery; a record that does not
+     * finds no multiplier) fails the recovery; a record that does not
      * support it makes it unavailable. */
     status = state.failed ? SPRUCE_NUMERICAL : SPRUCE_UNAVAILABLE;
     if (state.failed || replayed != SP_OK) goto done;
@@ -635,8 +637,8 @@ static bool primitive_stat(const SprucePresolver *p, const char *key, double *va
     return false;
 }
 
-/* A size of design §13 by key, for the input or, with the prefix reduced_, the
- * reduced problem. */
+/* A size of the problem (SpSizes) by key, for the input or, with the prefix
+ * reduced_, the reduced problem. */
 static bool size_stat(const SprucePresolver *p, const char *key, double *value)
 {
     const char *prefix = "reduced_";
@@ -668,7 +670,7 @@ static bool size_stat(const SprucePresolver *p, const char *key, double *value)
 
 /* ---- Entry points ------------------------------------------------------- */
 
-/* The calls that work run on a stack placed by sp_on_stack (design §12.8). */
+/* The calls that work run on a stack placed by sp_on_stack. */
 
 typedef struct
 {

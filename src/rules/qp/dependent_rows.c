@@ -46,20 +46,21 @@
  * shuffles). Listing a component breadth first and taking it last row first, as
  * reverse Cuthill-McKee does, shows 2,013 and 12,506 of them shuffled, but no more
  * than model order as they stand (2,083 and 12,468), and it drops other rows of the
- * dependent sets, which left nursesched-sprint02 a third more nonzeros (design §17).
+ * dependent sets, which left nursesched-sprint02 a third more nonzeros.
  *
  * Pivots. A row still to come that holds the pivot column takes the basis row's
  * entries when it eliminates it; a basis row that holds it passes them on only to
  * the rows that eliminate that basis row. The pivot is therefore the column that the
- * fewest rows hold, a row to come counting LATER_WEIGHT and a basis row
- * BASIS_WEIGHT, among those within PIVOT_THRESHOLD of the largest remaining
- * coefficient (threshold partial pivoting); ties go to the larger coefficient, then
- * to the lower column of the workspace, so that the choice depends on the problem,
- * not on the order of the entries. Counting the rows to come alone lets pivots chain
- * through the basis: QPLIB 8785 then shows 480 dependent rows within the budgets.
- * Counting both alike fills networks: a grid of 200 by 200 nodes, numbered line by
- * line, that all conserve flow then shows its one dependent row for 38 times its
- * nonzeros in work, against 7. Ratios between 2 and 3 do about equally well on both.
+ * fewest rows hold, a row to come counting dependent_later_weight and a basis row
+ * dependent_basis_weight, among those within dependent_pivot of the largest
+ * remaining coefficient (threshold partial pivoting); ties go to the larger
+ * coefficient, then to the lower column of the workspace, so that the choice depends
+ * on the problem, not on the order of the entries. Counting the rows to come alone
+ * lets pivots chain through the basis: QPLIB 8785 then shows 480 dependent rows
+ * within the budgets. Counting both alike fills networks: a grid of 200 by 200
+ * nodes, numbered line by line, that all conserve flow then shows its one dependent
+ * row for 38 times its nonzeros in work, against 7. Ratios between 2 and 3 do about
+ * equally well on both.
  *
  * Weights. Basis row b is (row source_b - sum_q f_q basis_{t_q}) / pivot_b and
  * keeps its eliminations (t_q, f_q): a sparse triangular factor, one entry per
@@ -84,19 +85,19 @@
  * elimination touches, the factor entries the solves read and the rows of the
  * proofs, which drop_row reads again. An elimination stops, and its remaining rows
  * stay, when
- *  - it has spent IDLE_PER_NONZERO since the last dependent row it found, or since
+ *  - it has spent dependent_idle since the last dependent row it found, or since
  *    the start: what finds nothing soon rarely finds anything. The widest gap before
  *    a find is 47 on the corpora (neos-525149), and 37 on networks of 2,000 to
  *    40,000 nodes (grids, planar and random graphs, periods) whose one dependent
  *    row comes last. nql180 and db-plate-yield-line, where the rule spends most
  *    without a find, show none within 1,000;
- *  - it has spent WORK_PER_NONZERO in all, which bounds the rule on a model that
+ *  - it has spent dependent_work in all, which bounds the rule on a model that
  *    keeps finding rows (QPLIB 8602);
- *  - the basis and factor would hold more than FILL_PER_NONZERO entries, which
+ *  - the basis and factor would hold more than dependent_fill entries, which
  *    bounds the memory. On the corpora they reach 21.
  * The idle limit has a price: the elimination of a dense block of k rows costs about
  * k / 3 times its nonzeros, so that a block of more than 185 rows whose only
- * dependent row comes last stops before it (WORK_PER_NONZERO alone: 377).
+ * dependent row comes last stops before it (dependent_work alone: 377).
  *
  * The rule proposes every dependent row it finds. drop_row keeps those whose
  * right-hand side disagrees with that of the combination, or whose weights are too
@@ -108,13 +109,6 @@
 #include "schedule/rule.h"
 
 #include <stdlib.h>
-
-#define PIVOT_THRESHOLD 0.1
-#define LATER_WEIGHT 7
-#define BASIS_WEIGHT 3
-#define WORK_PER_NONZERO 128
-#define IDLE_PER_NONZERO 64
-#define FILL_PER_NONZERO 32
 
 static void *zeros(int64_t count, size_t size)
 {
@@ -457,9 +451,9 @@ static void components_free(Components *g)
 
 /* What the rule keeps per column of the copy, together because one term of a
  * reduction reads and writes all of it: the row being reduced there and the
- * magnitude of its terms, the rows that hold the column, LATER_WEIGHT for each row
- * still to come and BASIS_WEIGHT for each basis row, the basis row whose pivot the
- * column is (-1: none), and whether the row being reduced has touched it. */
+ * magnitude of its terms, the rows that hold the column, a row still to come
+ * counting by.later and a basis row by.basis (Pivoting), the basis row whose pivot
+ * the column is (-1: none), and whether the row being reduced has touched it. */
 typedef struct
 {
     double value, magnitude;
@@ -490,11 +484,22 @@ typedef struct
     SpDblVec val, factor;
 } Basis;
 
+/* The options of the elimination (dependent_*): the pivot threshold, the weights
+ * of a row to come and of a basis row in a column's count, and the budgets, per
+ * nonzero of a component. */
+typedef struct
+{
+    double pivot;
+    int64_t later, basis;
+    int64_t work, idle, fill;
+} Pivoting;
+
 typedef struct
 {
     const SpWorkspace *ws;
     const Remaining *s;
     SpPlans *plans;
+    Pivoting by;
     Column *column;
     int32_t *touched; /* the columns touched */
     int64_t n_touched;
@@ -526,8 +531,8 @@ static bool elimination_create(Elimination *e)
         !b->entry || !b->step || !e->g || !set_create(&e->pending, s->m))
         return false;
     for (int32_t c = 0; c < s->n; ++c)
-        e->column[c] = (Column){.rows = LATER_WEIGHT * (s->held[c + 1] - s->held[c]),
-                                .pivot_of = -1};
+        e->column[c] = (Column) {.rows = e->by.later * (s->held[c + 1] - s->held[c]),
+                                 .pivot_of = -1};
     return true;
 }
 
@@ -555,8 +560,8 @@ static void elimination_free(Elimination *e)
  * memory, in a struct reached through a pointer or spilled to the stack, would read
  * it back after each store, since a store of a term may alias it in C (a bool, or an
  * int64_t beside a uint64_t); and the compiler reads two such words with one pair
- * access, which in some placements of the stack straddles a page boundary (design
- * §12.8): ns1456591 then ran this rule 5.7 times slower (§17 M5 acceptance). The
+ * access, which in some placements of the stack straddles a page boundary and
+ * then slows the loop several times over. The
  * loops below therefore copy what they keep into locals, whose addresses are not
  * taken, and write them back after; a vector they fill is reserved first, for the
  * most it can take. */
@@ -613,10 +618,11 @@ static double reduce(Elimination *e, int32_t r, double *largest)
     double *const factor = b->factor.data;
     Set pending = e->pending;
     int64_t n_touched = e->n_touched, eliminations = b->by.count, work = e->work;
+    const int64_t later = e->by.later;
     double most = 0.0;
     for (int64_t q = start[r]; q < start[r + 1]; ++q)
     {
-        column[col[q]].rows -= LATER_WEIGHT;
+        column[col[q]].rows -= later;
         add(column, touched, &n_touched, &pending, col[q], val[q]);
         most = sp_max(most, fabs(val[q]));
     }
@@ -699,7 +705,7 @@ static void propose(Elimination *e, int32_t r)
     {
         const int32_t t = m - 1 - set_pop(&pending);
         const Coefficient c = g[t];
-        g[t] = (Coefficient){0.0, 0.0};
+        g[t] = (Coefficient) {0.0, 0.0};
         if (fabs(c.value) <= cancellation * c.magnitude) continue;
         const double w = c.value * scale[t];
         const int32_t from = source[t];
@@ -738,11 +744,13 @@ static bool keep(Elimination *e, int32_t r, double remainder, int64_t limit)
     const int64_t n_touched = e->n_touched;
     const int64_t entries = b->col.count + n_touched - 1;
     if (entries + b->by.count > limit) return false;
+    const double threshold = e->by.pivot;
+    const int64_t weight = e->by.basis;
     int32_t p = -1;
     for (int64_t k = 0; k < n_touched; ++k)
     {
         const int32_t c = touched[k];
-        if (fabs(column[c].value) >= PIVOT_THRESHOLD * remainder &&
+        if (fabs(column[c].value) >= threshold * remainder &&
             better(column, number, c, p))
             p = c;
     }
@@ -762,7 +770,7 @@ static bool keep(Elimination *e, int32_t r, double remainder, int64_t limit)
         if (c == p) continue;
         basis_col[at] = c;
         basis_val[at++] = column[c].value * scale;
-        column[c].rows += BASIS_WEIGHT;
+        column[c].rows += weight;
     }
     b->col.count = b->val.count = at;
     const int32_t t = b->count++;
@@ -790,8 +798,8 @@ static void component(Elimination *e, const int32_t *row, int32_t count)
     e->work = 0;
     b->count = 0;
     b->col.count = b->val.count = b->by.count = b->factor.count = 0;
-    for (int32_t k = 0; k < count && e->work <= WORK_PER_NONZERO * nonzeros &&
-                        e->work - found_at <= IDLE_PER_NONZERO * nonzeros;
+    for (int32_t k = 0; k < count && e->work <= e->by.work * nonzeros &&
+                        e->work - found_at <= e->by.idle * nonzeros;
          ++k)
     {
         double largest;
@@ -803,7 +811,7 @@ static void component(Elimination *e, const int32_t *row, int32_t count)
             found_at = e->work;
         }
         else if (more)
-            more = keep(e, row[k], remainder, FILL_PER_NONZERO * nonzeros);
+            more = keep(e, row[k], remainder, e->by.fill * nonzeros);
         Column *const column = e->column;
         const int32_t *const touched = e->touched;
         for (int64_t q = 0, n = e->n_touched; q < n; ++q) clear(column, touched[q]);
@@ -828,7 +836,14 @@ static void find(const SpContext *ctx)
     if (ok && s.m > 0)
     {
         Components g = {0};
-        Elimination e = {.ws = ctx->ws, .s = &s, .plans = ctx->plans};
+        const SpOptions *o = ctx->options;
+        Elimination e = {
+            .ws = ctx->ws,
+            .s = &s,
+            .plans = ctx->plans,
+            .by = {o->dependent_pivot, (int64_t) o->dependent_later_weight,
+                   (int64_t) o->dependent_basis_weight, (int64_t) o->dependent_work,
+                   (int64_t) o->dependent_idle, (int64_t) o->dependent_fill}};
         ok = split(&s, &g) && elimination_create(&e);
         for (int32_t k = 0; ok && k < g.count; ++k)
         {
