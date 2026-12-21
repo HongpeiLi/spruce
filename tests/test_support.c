@@ -319,7 +319,8 @@ static int cache_epochs(void)
     CHECK(sp_support_stats(ws).fills == 4);
     /* Faces are classified on demand, once, and are no support test. */
     CHECK(sp_support_slices(ws, false, 0, true, &s) == 1);
-    CHECK(s[0].flags == (SP_SUPPORT_BELOW | SP_SUPPORT_FACE) && tests_of(&f) == 6);
+    CHECK(s[0].flags == ((uint32_t) SP_SUPPORT_BELOW | (uint32_t) SP_SUPPORT_FACE) &&
+          tests_of(&f) == 6);
     CHECK(sp_support_slices(ws, false, 1, true, &s) == 2);
     CHECK(s[0].flags == 0 && (s[1].flags & SP_SUPPORT_FACE) && tests_of(&f) == 6);
     close_fixture(&f);

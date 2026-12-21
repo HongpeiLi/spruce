@@ -21,6 +21,9 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# The sources are UTF-8, their comments holding a few mathematical symbols; MSVC would
+# read them in the system's code page. The public header is ASCII.
+add_compile_options($<$<C_COMPILER_ID:MSVC>:/utf-8>)
 
 set(SPRUCE_SOURCES
   src/api/presolver.c

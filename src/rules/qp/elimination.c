@@ -1174,9 +1174,10 @@ static bool sort_pairs_by(Scan *s, bool by_column)
  * gives the same stable order. */
 static bool sort_pairs(Scan *s)
 {
+    if (!s->pool) return sort_pairs_by(s, false);
     SpRanges ranges;
-    if (s->pool) sp_pool_ranges(s->pool, &ranges, s->n_pairs, NULL, NULL, 0);
-    if (!s->pool || ranges.parts < 2) return sort_pairs_by(s, false);
+    sp_pool_ranges(s->pool, &ranges, s->n_pairs, NULL, NULL, 0);
+    if (ranges.parts < 2) return sort_pairs_by(s, false);
     if (sp_grow((void **) &s->sorted, &s->sorted_capacity, s->n_pairs,
                 sizeof(Pair)) != SP_OK)
         return false;
