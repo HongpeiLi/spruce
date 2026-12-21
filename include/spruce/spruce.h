@@ -37,7 +37,7 @@
 
 #define SPRUCE_VERSION_MAJOR 0
 #define SPRUCE_VERSION_MINOR 1
-#define SPRUCE_VERSION_PATCH 0
+#define SPRUCE_VERSION_PATCH 1
 #define SPRUCE_VERSION                                                              \
     (10000 * SPRUCE_VERSION_MAJOR + 100 * SPRUCE_VERSION_MINOR +                    \
      SPRUCE_VERSION_PATCH)
