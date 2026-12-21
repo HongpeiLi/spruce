@@ -5,7 +5,7 @@
 
 /* Spruce: a presolver for linear, quadratic and conic optimization problems.
  *
- *   minimize    ½ x'Qx + ½ (Rx)'D(Rx) + c'x + c0
+ *   minimize    (1/2) x'Qx + (1/2) (Rx)'D(Rx) + c'x + c0
  *   subject to  row_lower <= Ax <= row_upper
  *               col_lower <=  x <= col_upper
  *               x[cone k] in K_k                (direct cones, disjoint column sets)
@@ -15,7 +15,7 @@
  * row interval at Ax, z a normal to the variable domain at x, and -affine_z lies in
  * the dual of K_G. Thus y_i <= 0 when row i is at its lower side and y_i >= 0 at its
  * upper side; the same holds for z_j and the bounds of column j; and -z restricted
- * to a direct cone lies in its dual cone. See docs/design.md. */
+ * to a direct cone lies in its dual cone. */
 
 #ifndef SPRUCE_H
 #define SPRUCE_H
@@ -169,8 +169,8 @@ extern "C"
     SPRUCE_API const SpruceProblem *spruce_reduced(const SprucePresolver *presolver);
 
     /* Frees the reduced problem after the caller has copied it; recovery stays
-     * available. What recovery may read of it (the free columns' system, design
-     * §10) is kept first; without memory for that, the reduced problem stays, as if
+     * available. What recovery may read of it (the free columns' system) is kept
+     * first; without memory for that, the reduced problem stays, as if
      * not released (spruce_reduced still returns it), until spruce_presolve or
      * spruce_free. */
     SPRUCE_API void spruce_release_reduced(SprucePresolver *presolver);
@@ -192,9 +192,9 @@ extern "C"
     SPRUCE_API SpruceStatus spruce_reduced_affine_indices(
         const SprucePresolver *presolver, const int32_t **affine_rows);
 
-    /* A proper face of a cone of the input problem to which the presolve reduced it
-     * (design §7, restrict_cone): the points of the cone whose `zero` slots vanish,
-     * F = K ∩ {x_zero = 0}. The rows that expose it force every feasible point onto
+    /* A proper face of a cone of the input problem to which the presolve reduced it:
+     * the points of the cone whose `zero` slots vanish, F = {x in K : x_zero = 0}.
+     * The rows that expose it force every feasible point onto
      * it, so normals to F serve as well as normals to K, and its dual F* =
      * cl(K* + span e_zero), larger than K*, holds the normals SPRUCE_PRIMAL_DUAL and
      * SPRUCE_FARKAS recover with face_normals. Several faces of one cone (later
@@ -229,10 +229,9 @@ extern "C"
         SPRUCE_RAY          /* recession direction x: unboundedness certificate */
     } SpruceRecovery;
 
-    /* What the correction of free stationarity did (SpruceRequest.free_stationarity,
-     * design §10). F is the set of the reduced problem's free columns: both bounds
-     * infinite, in no direct cone and in no row of G, so that their normal z is 0.
-     */
+    /* What the correction of SpruceRequest.free_stationarity did. F is the set of
+     * the reduced problem's free columns: both bounds infinite, in no direct cone
+     * and in no row of G, so that their normal z is 0. */
     typedef struct
     {
         int32_t columns;    /* |F| */
@@ -265,16 +264,16 @@ extern "C"
         int face_normals;
         /* feasibility tolerance of the reduced point: the scale at which an inverse
          * judges what the reduced point leaves, such as whether the repair of a
-         * multiplier after a face exists (design §10), and at which PRIMAL_DUAL
+         * multiplier after a face exists, and at which PRIMAL_DUAL
          * returns a column's z as given, its stationarity residual within the
          * tolerance at the scale of its terms, rather than derived from
-         * stationarity (design §7) */
+         * stationarity */
         double tolerance;
         /* Nonzero, for PRIMAL_DUAL: before the replay, change the reduced y on the
          * equality rows, and the inequality rows x meets within `tolerance`, by the
          * least-norm amount that makes the stationarity of the reduced problem's
          * free columns exact, grad f_j + (A'y)_j = 0, and move the other normals of
-         * those rows' columns with it (design §10). Refused, and the point recovered
+         * those rows' columns with it. Refused, and the point recovered
          * as it is, when another normal, or the y of an inequality row, would move
          * by more than `tolerance` at its scale. Ignored by the other kinds; 0
          * leaves recovery as it was. */
@@ -329,8 +328,8 @@ extern "C"
      * proper face, for standard multipliers, supports them only through a repair),
      * SPRUCE_NUMERICAL when a repair finds no standard multiplier at the request's
      * tolerance: the reduced point's multiplier of a face lies too far from the
-     * cone's dual to be moved into it (design §10; face_normals returns the face's
-     * normal instead), and SPRUCE_INVALID for a missing vector. Original vectors are
+     * cone's dual to be moved into it (face_normals returns the face's normal
+     * instead), and SPRUCE_INVALID for a missing vector. Original vectors are
      * written only on SPRUCE_OK. */
     SPRUCE_API SpruceStatus spruce_recover(const SprucePresolver *presolver,
                                            const SpruceRequest *request,
@@ -394,7 +393,7 @@ extern "C"
     /* ---- Statistics
      * --------------------------------------------------------------------- */
 
-    /* A statistic of the last presolve, by key (design §13); SPRUCE_INVALID for an
+    /* A statistic of the last presolve, by key; SPRUCE_INVALID for an
      * unknown key.
      *
      * The problem, input and reduced (prefix "reduced_"):
@@ -413,7 +412,7 @@ extern "C"
      *   "seconds", "rounds"   the presolve's time and level rounds
      *   "records"             the reductions on the tape, which recovery replays
      *   "faces"               input cones reduced to a proper face (spruce_faces)
-     *   "support_tests"       cone slices tested for support (design §6.8)
+     *   "support_tests"       cone slices tested for support
      * Per rule, by its name ("propagation", "elimination", ...):
      *   "<rule>.calls", "<rule>.plans", "<rule>.steps" (steps committed),
      *   "<rule>.rejected" (steps its primitives refused), "<rule>.nonzeros"

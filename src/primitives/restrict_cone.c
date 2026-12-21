@@ -240,7 +240,7 @@ static SpStatus exposed_rows(const SpWorkspace *ws, int32_t k,
     SpStatus status = zero ? SP_OK : SP_NO_MEMORY;
     for (int32_t t = 0; status == SP_OK && t < n; ++t)
     {
-        int32_t i, at;
+        int32_t i, at = -1; /* forcing() sets it when it succeeds */
         SpSide side;
         exposed_row(proof, t, &i, &side);
         for (int32_t u = 0; u < t; ++u)
