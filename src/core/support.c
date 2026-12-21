@@ -397,7 +397,7 @@ static bool test_slices(const SpWorkspace *ws, bool affine, int32_t i, Lines *l,
         if (!room_for(s, l, i, slices)) return false;
         SpSliceInfo *info = s->pool + l->first[i];
         for (int32_t t = 0; t < slices; ++t)
-            info[t] = (SpSliceInfo){s->cone_of[t], slice_at(s, t).n, 0};
+            info[t] = (SpSliceInfo) {s->cone_of[t], slice_at(s, t).n, 0};
         l->count[i] = slices;
         l->tested[i] = 0;
         r->state |= GROUPED;

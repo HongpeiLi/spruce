@@ -92,7 +92,7 @@ static void first_run(const SpContext *ctx)
             if (coords[s] < least && sp_ws_col_live(ws, coords[s]) &&
                 sp_column_empty(ws, coords[s]))
                 least = coords[s];
-        empty[count++] = (Empty){least, k, kind};
+        empty[count++] = (Empty) {least, k, kind};
     }
     if (count > 1) qsort(empty, (size_t) count, sizeof(Empty), by_least);
     for (int64_t t = 0; t < count; ++t) propose(ctx, empty[t].cone, empty[t].kind);

@@ -142,7 +142,7 @@ static void classify(const SpContext *ctx, State *s, int32_t k, int32_t slot,
             ctx->plans->failed = true;
             return;
         }
-        s->zero[s->count++] = (Zero){k, dual ? 0 : 1, slot};
+        s->zero[s->count++] = (Zero) {k, dual ? 0 : 1, slot};
     }
 }
 

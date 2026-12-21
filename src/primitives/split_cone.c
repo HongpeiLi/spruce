@@ -97,9 +97,9 @@ static void direct_out(const SpWorkspace *ws, int32_t k, Split *p)
         for (int32_t j = 0; j <= i; ++j, ++s)
             if (b != p->block[j])
                 p->out[p->n_out++] =
-                    (Out){s, CROSS, coords[s], sp_zero_singleton(ws, coords[s])};
+                    (Out) {s, CROSS, coords[s], sp_zero_singleton(ws, coords[s])};
             else if (p->number[b] < 0)
-                p->out[p->n_out++] = (Out){s, SCALAR, coords[s], -1};
+                p->out[p->n_out++] = (Out) {s, SCALAR, coords[s], -1};
     }
 }
 
@@ -119,12 +119,12 @@ static void affine_out(const SpWorkspace *ws, int32_t k, Split *p)
             const int32_t s = c->row_slot[rows[t]];
             held = s == from + i;
             if (b != p->block[s - from])
-                p->out[p->n_out++] = (Out){s, CROSS, rows[t], -1};
+                p->out[p->n_out++] = (Out) {s, CROSS, rows[t], -1};
             else if (p->number[b] < 0)
-                p->out[p->n_out++] = (Out){s, SCALAR, rows[t], -1};
+                p->out[p->n_out++] = (Out) {s, SCALAR, rows[t], -1};
         }
         if (!held && p->number[b] < 0)
-            p->out[p->n_out++] = (Out){from + i, SCALAR, -1, -1};
+            p->out[p->n_out++] = (Out) {from + i, SCALAR, -1, -1};
     }
 }
 

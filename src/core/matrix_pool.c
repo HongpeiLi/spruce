@@ -313,7 +313,7 @@ SpStatus sp_matrix_from_upper_on(SpMatrix *Q, int32_t n, const int64_t *row_star
     memset(Q, 0, sizeof(*Q));
     Upper *u = calloc(1, sizeof(Upper));
     if (!u) return SP_NO_MEMORY;
-    *u = (Upper){.Q = Q, .n = n, .row_start = row_start, .col = col, .val = val};
+    *u = (Upper) {.Q = Q, .n = n, .row_start = row_start, .col = col, .val = val};
     SpRanges rows, lines;
     sp_pool_ranges(pool, &rows, n, sp_pool_starts, row_start, 0);
     sp_pool_for(pool, &rows, upper_strict, u);
@@ -496,12 +496,12 @@ SpStatus sp_csr_copy_on(SpCsr *out, int32_t **key, double **offset_out, int32_t 
     const int64_t entries = row_start[rows];
     Copy *c = calloc(1, sizeof(Copy));
     if (!c) return SP_NO_MEMORY;
-    *c = (Copy){.out = out,
-                .cols = cols,
-                .row_start = row_start,
-                .col = col,
-                .val = val,
-                .offset = offset};
+    *c = (Copy) {.out = out,
+                 .cols = cols,
+                 .row_start = row_start,
+                 .col = col,
+                 .val = val,
+                 .offset = offset};
     const Starts starts = {row_start, entries < 0 ? 0 : entries};
     SpRanges ranges;
     sp_pool_ranges(pool, &ranges, rows, clamped_starts, &starts, 0);
@@ -886,7 +886,7 @@ static SpStatus sweep_on(const Emit *e, int32_t n_unsorted, SpPool *pool)
 {
     Sweep *s = calloc(1, sizeof(Sweep));
     if (!s) return SP_NO_MEMORY;
-    *s = (Sweep){.e = e, .n_unsorted = n_unsorted};
+    *s = (Sweep) {.e = e, .n_unsorted = n_unsorted};
     s->slot = allocate(e->A->rows, sizeof(int32_t));
     s->line = allocate(e->cols, sizeof(int32_t));
     s->least = allocate(n_unsorted, sizeof(int32_t));
@@ -946,16 +946,16 @@ SpStatus sp_matrix_rows_to_csr_on(const SpMatrix *A, const SpMatrix *T,
         sp_csr_destroy(out);
         return SP_NO_MEMORY;
     }
-    *e = (Emit){.A = A,
-                .T = T,
-                .row_of = row_of,
-                .key = key,
-                .count = count,
-                .rows = rows,
-                .col_map = col_map,
-                .cols = cols,
-                .upper = upper,
-                .out = out};
+    *e = (Emit) {.A = A,
+                 .T = T,
+                 .row_of = row_of,
+                 .key = key,
+                 .count = count,
+                 .rows = rows,
+                 .col_map = col_map,
+                 .cols = cols,
+                 .upper = upper,
+                 .out = out};
     e->ends = key ? allocate(count, sizeof(int64_t)) : out->row_start + 1;
     e->unsorted = allocate(count, sizeof(int32_t));
     if (!e->ends || !e->unsorted) status = SP_NO_MEMORY;

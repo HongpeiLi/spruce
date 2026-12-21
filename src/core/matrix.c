@@ -868,7 +868,7 @@ SpStatus sp_combination_plan(SpCombinationPlan *plan, const SpMatrix *M,
     const int64_t zero_at = pass ? scan_target(plan, M, target, written) : -2;
     const double *vals = M->val + M->span[target].start;
     SpPlannedRow *row = &plan->rows[plan->n_rows++];
-    *row = (SpPlannedRow){target, plan->n_edits, 0, length};
+    *row = (SpPlannedRow) {target, plan->n_edits, 0, length};
     SpEdit *edit = plan->edits + plan->n_edits;
     int64_t count = 0, now = length; /* the target's length as the edits are made */
     bool zeroed = false;
@@ -895,7 +895,7 @@ SpStatus sp_combination_plan(SpCombinationPlan *plan, const SpMatrix *M,
             written->largest = sp_max(written->largest, fabs(value));
         }
         if (value == old) continue;
-        edit[count++] = (SpEdit){col, (int32_t) at, old, value};
+        edit[count++] = (SpEdit) {col, (int32_t) at, old, value};
         if (old != 0.0 && value != 0.0) continue;
         if (value == 0.0)
         {
@@ -917,7 +917,7 @@ SpStatus sp_combination_plan(SpCombinationPlan *plan, const SpMatrix *M,
         const int64_t at = pass ? zero_at : find_in(M, T, target, source->zero);
         if (at >= 0)
         {
-            edit[count++] = (SpEdit){source->zero, (int32_t) at, vals[at], 0.0};
+            edit[count++] = (SpEdit) {source->zero, (int32_t) at, vals[at], 0.0};
             --now;
         }
     }

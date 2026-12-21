@@ -138,7 +138,7 @@ static void leave(SpWorkspace *ws, int32_t r, SpAffineTag why)
     sp_matrix_clear_row(&ws->G, r);
     ws->g_tag[r] |= (SpAffineTag) (SP_AFF_INACTIVE | why);
     memset(&ws->g_act[r], 0, sizeof(SpActivity));
-    if (ws->g_cone_entries) ws->g_cone_entries[r] = (SpConeEntries){0, 0};
+    if (ws->g_cone_entries) ws->g_cone_entries[r] = (SpConeEntries) {0, 0};
     --ws->live_g_rows;
     ws->cones.row_cone[r] = ws->cones.row_slot[r] = -1;
     sp_changes_emit(&ws->changes, SP_AFFINE_REMOVED, r);

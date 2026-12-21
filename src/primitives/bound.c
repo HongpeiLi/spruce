@@ -61,7 +61,7 @@ static bool read_proof(const SpWorkspace *ws, int32_t code, int32_t j, Proof *p)
     if (code >= 0)
     {
         if (code >= ws->m || !sp_ws_row_live(ws, code)) return false;
-        *p = (Proof){false, code, sp_ws_coef(ws, code, j)};
+        *p = (Proof) {false, code, sp_ws_coef(ws, code, j)};
         return true;
     }
     const int32_t r = -2 - code;
@@ -69,7 +69,7 @@ static bool read_proof(const SpWorkspace *ws, int32_t code, int32_t j, Proof *p)
         !sp_support_unit(ws, r))
         return false;
     const int64_t q = sp_matrix_find(&ws->G, &ws->GT, r, j);
-    *p = (Proof){true, r, q < 0 ? 0.0 : ws->G.val[q]};
+    *p = (Proof) {true, r, q < 0 ? 0.0 : ws->G.val[q]};
     return true;
 }
 
@@ -225,7 +225,7 @@ static void search(const SpWorkspace *ws, int32_t j, const bool wanted[2],
                     continue;
                 const double v = implied(ws, i, j, vals[k], (SpSide) s, pass > 0);
                 if (implies(v, bound[s], (SpSide) s, &ws->nm))
-                    best[s] = (Candidate){i, len, vals[k]};
+                    best[s] = (Candidate) {i, len, vals[k]};
             }
         }
 }

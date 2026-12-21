@@ -534,7 +534,7 @@ static void list_write(void *context, int64_t begin, int64_t end, int32_t part,
     Index *x = run->x;
     int64_t at = run->at[part];
     for (int64_t i = begin; i < end; ++i)
-        if (x->indexed[i]) x->sorted[at++] = (Keyed){x->hash[i], (int32_t) i};
+        if (x->indexed[i]) x->sorted[at++] = (Keyed) {x->hash[i], (int32_t) i};
 }
 
 /* Rebuilds `sorted` from the hashes of the indexed lines, in increasing order of
@@ -563,7 +563,7 @@ static void rebuild(Index *x, const SpMatrix *M, SpPool *pool)
     else
     {
         for (int32_t i = 0; i < M->rows; ++i)
-            if (x->indexed[i]) x->sorted[n++] = (Keyed){x->hash[i], i};
+            if (x->indexed[i]) x->sorted[n++] = (Keyed) {x->hash[i], i};
         sort_by_key(x->sorted, x->scratch, n);
     }
     x->n_sorted = n;
@@ -729,7 +729,7 @@ SpStatus sp_parallel_find(const SpWorkspace *ws, const SpMatrix *M,
             }
             else if ((x->indexed[i] = eligible(ws, i)) != 0)
                 x->hash[i] = line_hash(M, i, extra ? extra[i] : 0.0, &x->pivot[i]);
-            if (x->indexed[i]) x->delta[x->n_delta++] = (Keyed){x->hash[i], i};
+            if (x->indexed[i]) x->delta[x->n_delta++] = (Keyed) {x->hash[i], i};
         }
         free(hashed);
     }

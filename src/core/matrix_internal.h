@@ -147,7 +147,7 @@ static inline int64_t copy_row(const int32_t *col, const double *val, int64_t le
 static inline SpStatus allocate_csr(SpCsr *out, int32_t rows, int32_t cols,
                                     int64_t nnz)
 {
-    *out = (SpCsr){rows, cols, 0, NULL, NULL, NULL};
+    *out = (SpCsr) {rows, cols, 0, NULL, NULL, NULL};
     out->row_start = allocate((int64_t) rows + 1, sizeof(int64_t));
     out->col = allocate(nnz, sizeof(int32_t));
     out->val = allocate(nnz, sizeof(double));

@@ -144,8 +144,8 @@ static bool expose(const SpContext *ctx, State *s, int32_t i, SpSide side)
             break;
         }
         s->exposure[s->count] =
-            (Exposure){s->slices.cone[t], sp_exposed_entry(i, side),
-                       (int32_t) s->count, face == SP_FACE_COLLAPSE};
+            (Exposure) {s->slices.cone[t], sp_exposed_entry(i, side),
+                        (int32_t) s->count, face == SP_FACE_COLLAPSE};
         ++s->count;
     }
     ctx->plans->failed = ctx->plans->failed || failed;
@@ -252,7 +252,7 @@ static Section section_of(const SpWorkspace *ws, int32_t i)
     if (k < 0) return none;
     const SpConeShape shape = sp_cone_shape(ws, k);
     if (!sp_section_slot(&shape, ws->cones.col_slot[j])) return none;
-    return (Section){k, i};
+    return (Section) {k, i};
 }
 
 static void find(const SpContext *ctx)
@@ -276,7 +276,7 @@ static void find(const SpContext *ctx)
         const bool lower = sp_forcing_side(ws, i, SP_LOWER);
         if (!upper && !lower) continue;
         const Section section =
-            upper && lower ? section_of(ws, i) : (Section){-1, i};
+            upper && lower ? section_of(ws, i) : (Section) {-1, i};
         if (section.cone >= 0)
             found[n++] = section;
         else if (!(upper && expose(ctx, s, i, SP_UPPER)) && lower)

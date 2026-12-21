@@ -376,7 +376,7 @@ typedef struct
 static bool change_within(SpWorkspace *ws, int32_t j, int32_t row, int32_t mode,
                           double pivot, int64_t limit, double tiny, Planned *planned)
 {
-    *planned = (Planned){false, false, false};
+    *planned = (Planned) {false, false, false};
     const int64_t len = sp_ws_row_len(ws, row), others = sp_ws_col_len(ws, j) - 1;
     const int64_t in_q = ws->Q.rows > 0 ? sp_matrix_len(&ws->Q, j) : 0;
     const int64_t in_g = sp_ws_col_affine_len(ws, j);

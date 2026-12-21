@@ -269,7 +269,7 @@ static SpStatus exposed_rows(const SpWorkspace *ws, int32_t k,
                 zero[s] = 1;
         for (int32_t e = 0; e < slice.n; ++e, ++count)
             terms[count] =
-                (Term){slice.slot[e], (int32_t) count, sign * slice.val[e]};
+                (Term) {slice.slot[e], (int32_t) count, sign * slice.val[e]};
     }
     if (status == SP_OK)
     {
@@ -520,7 +520,7 @@ static void add_leaving(const SpWorkspace *ws, int32_t s, SpRole role, int32_t g
                         Leaving *list, int64_t *count)
 {
     const int32_t fate = affine_fate(ws, g, role);
-    if (fate != -1) list[(*count)++] = (Leaving){s, g, fate};
+    if (fate != -1) list[(*count)++] = (Leaving) {s, g, fate};
 }
 
 /* The coordinates of affine cone k that leave under the roles, in slot order: its
