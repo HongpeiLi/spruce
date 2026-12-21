@@ -8,7 +8,7 @@ type: software
 authors:
   - family-names: Li
     given-names: Hongpei
-version: 2.0.0-dev
+version: 0.1.0
 repository-code: "https://github.com/HongpeiLi/spruce"
 url: "https://github.com/HongpeiLi/spruce"
 license: Apache-2.0
