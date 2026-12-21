@@ -6,11 +6,11 @@
 /* side(i, side, v, proof, ratio): sets a side of row i.
  *
  * Without a proof row the side is relaxed to infinity, which requires that the
- * extent of the row implies it: its activity over the bounds and the supports of
- * its slices (design §6.8), which, being facts about the cones, stay. With a proof
- * row p, row i is `ratio` times row p and the new side is implied by the matching
- * side of p. Record: (i, v) (side, previous side) (proof, ratio). The normal of a
- * side taken from row p belongs to p; the inverse moves it there. */
+ * extent of the row implies it: its activity over the bounds and the supports of its
+ * slices, which, being facts about the cones, stay. With a proof row p, row i is
+ * `ratio` times row p and the new side is implied by the matching side of p. Record:
+ * (i, v) (side, previous side) (proof, ratio). The normal of a side taken from row p
+ * belongs to p; the inverse moves it there. */
 
 #include "primitives.h"
 
@@ -59,8 +59,7 @@ static SpStatus check_tighten(const SpWorkspace *ws, int32_t i, SpSide side,
         return SP_INFEASIBLE;
     /* The row becomes an equality when the sides cross, within tolerance (row p
      * relaxed by the excess), or coincide up to rounding; sides that agree only
-     * within tolerance stay apart, as closing them would cut the problem (design
-     * §11). */
+     * within tolerance stay apart, as closing them would cut the problem. */
     if (side == SP_UPPER ? sp_closed(other, *value, &ws->nm)
                          : sp_closed(*value, other, &ws->nm))
         *value = other;

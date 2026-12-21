@@ -3,20 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Empty cones and coordinates (design §8, TRIVIAL). A coordinate of a direct cone
- * is empty when its column has no entry in A, Q, R or G, read from the lengths of
- * its lines (sp_column_empty). Empty coordinates of cost exactly 0 that form SOC or
- * RSOC tail coordinates, POW z, or a PSD index with every coordinate of its row and
- * column project out: restrict_cone (EMPTY). When every coordinate of a cone is
- * empty the cost c_K decides: certified in K*, the cone goes at x_K = 0 (EMPTY);
- * certified outside, a direction of K with c'x < 0 proves the problem unbounded if
- * it is feasible (sp_prove_unbounded_cone). One plan per cone.
+/* Empty cones and coordinates (TRIVIAL). A coordinate of a direct cone is empty when
+ * its column has no entry in A, Q, R or G, read from the lengths of its lines
+ * (sp_column_empty). Empty coordinates of cost exactly 0 that form SOC or RSOC tail
+ * coordinates, POW z, or a PSD index with every coordinate of its row and column
+ * project out: restrict_cone (EMPTY). When every coordinate of a cone is empty the
+ * cost c_K decides: certified in K*, the cone goes at x_K = 0 (EMPTY); certified
+ * outside, a direction of K with c'x < 0 proves the problem unbounded if it is
+ * feasible (sp_prove_unbounded_cone). One plan per cone.
  *
  * Candidates: the coordinates whose size, cost or terms (reported as locks) changed;
  * a cone is examined only when one of them is empty, so the work is a few lengths
- * per candidate and the cone's coordinates when one became empty. The first run
- * is handed every live cone instead of the empty coordinates (design §9), and
- * examines each, in the order of their least empty coordinate, as candidates in
+ * per candidate and the cone's coordinates when one became empty. The first run,
+ * which the schedule hands every live cone instead of the empty coordinates,
+ * examines each in the order of their least empty coordinate, as candidates in
  * increasing order would. */
 
 #include "primitives/coordinates.h"

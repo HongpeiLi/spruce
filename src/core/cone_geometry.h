@@ -3,20 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The geometry of the cones, without a workspace: membership in K*, supports,
- * faces, repairs, envelopes and directions.
+/* The geometry of the cones, without a workspace: membership in K*, supports, faces,
+ * repairs, envelopes and directions.
  *
- * Every function is SP_HD and pure: it reads its arguments, writes its outputs and
- * the scratch the caller passes, allocates nothing and keeps no state, so that
- * threads and a device call it as the host does. Its iteration limits are the
- * fixed values geometry_* of options.def. The scratch a call
- * needs is given by the *_work functions; calls on small cones need none.
+ * Every function is pure (and SP_HD, numerics.h): it reads its arguments, writes its
+ * outputs and the scratch the caller passes, allocates nothing and keeps no state,
+ * so that any thread may call it. Its iteration limits are the fixed values
+ * geometry_* of options.def. The scratch a call needs is given by the *_work
+ * functions; calls on small cones need none.
  *
- * Conventions are those of spruce.h: SOC (t, x), RSOC (u, v, x) with
- * ||x||^2 <= 2uv, PSD as the row-major lower svec with sqrt 2 off the diagonal
- * (slot i(i+1)/2 + j holds X_ij, i >= j), EXP (x, y, z) with y exp(x / y) <= z,
- * POW (x, y, z) with x^alpha y^(1 - alpha) >= |z|. A vector over a cone is a slice:
- * its nonzero entries by slot, distinct, in any order. */
+ * Conventions are those of spruce.h: SOC (t, x), RSOC (u, v, x) with ||x||^2 <= 2uv,
+ * PSD as the row-major lower svec with sqrt 2 off the diagonal (slot i(i+1)/2 + j
+ * holds X_ij, i >= j), EXP (x, y, z) with y exp(x / y) <= z, POW (x, y, z) with
+ * x^alpha y^(1 - alpha) >= |z|. A vector over a cone is a slice: its nonzero entries
+ * by slot, distinct, in any order. */
 
 #ifndef SP_CONE_GEOMETRY_H
 #define SP_CONE_GEOMETRY_H
@@ -60,7 +60,7 @@ typedef struct
     int64_t ints, doubles;
 } SpGeometrySize;
 
-/* ---- PSD slots ---------------------------------------------------------------- */
+/* ---- PSD slots ---------------------------------------------------------- */
 
 /* The slot of X_ij in the svec, for either order of i and j. */
 SP_HD static inline int32_t sp_geometry_psd_slot(int32_t i, int32_t j)
@@ -88,7 +88,7 @@ SP_HD static inline bool sp_geometry_psd_diagonal(int32_t slot)
     return q * q == n;
 }
 
-/* ---- The probe ---------------------------------------------------------------- */
+/* ---- The probe ---------------------------------------------------------- */
 
 /* The weight of a slot in a vector e interior to K: <sigma, e> > 0 for every
  * nonzero sigma in K*, which tells the side a slice can be supported on. A nonzero
@@ -114,7 +114,7 @@ SP_HD static inline double sp_geometry_probe(const SpConeShape *cone, int32_t sl
     return 0.0;
 }
 
-/* ---- Certified membership in K* -------------------------------------------- */
+/* ---- Certified membership in K* ----------------------------------------- */
 
 /* Whether sign * s lies in the dual cone, certified: accepted only when rounding
  * cannot have produced it. BOUNDARY is a member on the boundary of K*, which only
@@ -176,7 +176,7 @@ enum
 SP_HD unsigned sp_geometry_support(const SpConeShape *cone, SpSlice s,
                                    SpGeometryWork work);
 
-/* ---- Faces ----------------------------------------------------------------- */
+/* ---- Faces -------------------------------------------------------------- */
 
 /* The face K ∩ σ^⊥ a certified σ = sign * s exposes, when it is a coordinate face.
  * Other boundary vectors of K* expose faces that are not coordinate subspaces, and
@@ -223,7 +223,7 @@ SP_HD SpRole sp_geometry_role(const SpConeShape *cone, const SpFace *face,
  * face leaves no cone. */
 SP_HD int32_t sp_geometry_reduced_order(const SpConeShape *cone, const SpFace *face);
 
-/* ---- Repair ----------------------------------------------------------------- */
+/* ---- Repair ------------------------------------------------------------- */
 
 /* The least lambda >= 0 with S + lambda σ in K*, σ = sign * s the slice that exposes
  * `face` (with `index` as sp_geometry_face wrote it) and S the cone multiplier,
@@ -240,7 +240,7 @@ SP_HD bool sp_geometry_repair(const SpConeShape *cone, const SpFace *face,
 
 SP_HD SpGeometrySize sp_geometry_repair_work(const SpConeShape *cone);
 
-/* ---- Envelope steps ---------------------------------------------------------- */
+/* ---- Envelope steps ----------------------------------------------------- */
 
 /* One step of the cone envelopes: a bound on coordinate `slot` (an upper one when
  * `upper` is set) over the intervals [lo, hi] of the cone's coordinates (dense over
@@ -255,7 +255,7 @@ SP_HD bool sp_geometry_envelope(const SpConeShape *cone, const double *lo,
                                 double slack, int32_t *d_slot, double *d_val,
                                 int32_t *d_n, double *bound);
 
-/* ---- Directions -------------------------------------------------------------- */
+/* ---- Directions --------------------------------------------------------- */
 
 /* For a cost c (dense over the cone) certified outside K*: a direction x in K,
  * certified, with c'x < 0, certified. Returns false otherwise. */

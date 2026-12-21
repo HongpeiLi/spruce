@@ -3,18 +3,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Doubleton equations (PSLP's DtonsEq): equality rows a_p x_p + a_q x_q = b.
+/* Doubleton equations: equality rows a_p x_p + a_q x_q = b.
  *
  * One of the columns is substituted through the row (sp_substitute): its bounds move
  * to the other column and the row disappears. The eliminated column must be
  * substitutable and pass the pivot and growth tests of the primitive. Among those,
  * the column with fewer entries goes: its fill is its entries in rows without the
- * other column, and since the rows the two columns share count for both, the
- * shorter column always fills less (a singleton column fills nothing). Ties go to
- * the larger pivot, then to the lower column, whatever the order of the row's
- * entries. A column of Q takes its quadratic terms to the other column, with a fill
- * limit of zero (design §8): if the primitive refuses it, a second plan offers the
- * other column, which a committed first plan leaves without its row.
+ * other column, and since the rows the two columns share count for both, the shorter
+ * column always fills less (a singleton column fills nothing). Ties go to the larger
+ * pivot, then to the lower column, whatever the order of the row's entries. A column
+ * of Q takes its quadratic terms to the other column, with a fill limit of zero: if
+ * the primitive refuses it, a second plan offers the other column, which a committed
+ * first plan leaves without its row.
  *
  * Candidates: rows whose size, sides or coefficients changed. A doubleton whose two
  * columns are not substitutable is tried again when the row changes. */

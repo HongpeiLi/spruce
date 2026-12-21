@@ -129,6 +129,10 @@ void *sp_pool_sort(SpPool *pool, void *items, void *scratch, int64_t count,
 /* memcpy of `bytes`, in parts on the pool. */
 void sp_pool_copy(SpPool *pool, void *to, const void *from, size_t bytes);
 
+/* A new array holding the `count` doubles of `from`, copied in parts on the pool;
+ * NULL when memory runs out. */
+double *sp_pool_copy_doubles(SpPool *pool, const double *from, int64_t count);
+
 /* to[k] = value for k < count, in parts on the pool. */
 void sp_pool_fill(SpPool *pool, int32_t *to, int32_t value, int64_t count);
 

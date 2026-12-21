@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The schedule (design §9): rules run by level until progress stalls. */
+/* The schedule: rules run by level until progress stalls. */
 
 #ifndef SP_SCHEDULE_H
 #define SP_SCHEDULE_H

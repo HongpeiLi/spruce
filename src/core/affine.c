@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The maintenance of G (design §6.5, §7): substitution and fixing of its columns,
- * and the rows that leave it.
+/* The maintenance of G: substitution and fixing of its columns, and the rows that
+ * leave it.
  *
  * A substitution x_j = e_0 + e'x combines its row into each row t of G that holds
  * x_j, G_t += g_tj e' and h_t += g_tj e_0, as a combination of rows of A combines

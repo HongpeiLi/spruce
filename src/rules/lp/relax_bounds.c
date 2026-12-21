@@ -3,36 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Redundant bounds (PSLP's remove_redundant_bounds), for interior-point solvers,
- * which pay for every finite bound: a bound that a row implies, given the bounds of
- * the row's other columns, is removed.
+/* Redundant bounds, for interior-point solvers, which pay for every finite bound: a
+ * bound that a row implies, given the bounds of the row's other columns, is removed.
  *
  * Removals interact: a removed bound leaves its column's rows with an infinite
  * activity on one side, and those rows can then no longer prove bounds of their
  * other columns. The rule only orders the candidates; sp_relax_bounds takes them in
- * that order and proves each removal against the workspace as the removals before it
- * left it, then commits it, so the activities are computed once, by the primitive
- * that guarantees the removals (design §7, §8). The choices aim at removing many
- * bounds:
- *
- *   - columns are visited shortest first, as PSLP does: a removal there takes the
- *     fewest rows out of play;
- *   - among the rows that imply a bound, the primitive takes the shortest;
- *   - the bounds a proof reads are needed and stay, which the primitive keeps. Each
- *     removed bound is then implied by one row and bounds of the reduced problem,
- *     so tolerances do not compound along chains of removals.
+ * that order, proves each removal against the workspace as the removals before it
+ * left it, and commits it. To remove many bounds, columns are visited shortest
+ * first, so that a removal takes the fewest rows out of play; the primitive proves a
+ * bound by the shortest row that implies it and keeps the bounds a proof reads, so
+ * that each removed bound is implied by one row and bounds of the reduced problem
+ * and tolerances do not compound along chains of removals.
  *
  * A fixed column keeps its bounds, and singleton rows, which the trivial rules turn
- * into bounds, prove nothing. One run costs O(nnz + m + n): a counting sort of the
- * columns by length, then, in the primitive, one scan of each column for both of
- * its bounds.
- *
- * A row with cone entries proves on its extent (design §6.8): its cone entries,
- * never relaxed, count as infinite in the activities, and the slices of the row
- * are asked for only when they are all the infinite contributions left on the side
- * the bound needs; supported that way, they contribute zero. Supports are facts
- * about the cones, so no removal can take them from a proof, and an extent cannot
- * come from the bound it removes. */
+ * into bounds, prove nothing. One run costs O(nnz + m + n). A row with cone entries
+ * proves on its extent (support.h): its cone entries count as infinite in the
+ * activities, and its slices are asked for only when they are all the infinite
+ * contributions left on the side the bound needs. Supports are facts about the
+ * cones, so no removal can take them from a proof. */
 
 #include "schedule/rule.h"
 

@@ -7,8 +7,8 @@
 #define SP_STATUS_H
 
 /* Outcome of an internal operation. A primitive that returns SP_REJECTED left the
- * workspace unchanged; SP_INFEASIBLE and SP_UNBOUNDED are proofs about the problem.
- */
+ * workspace unchanged; SP_INFEASIBLE and SP_UNBOUNDED are proofs about the
+ * problem. */
 typedef enum
 {
     SP_OK = 0,

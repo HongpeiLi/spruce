@@ -66,8 +66,7 @@ static void keep_closer(const double v[3], const double candidate[3], double bes
     for (int i = 0; i < 3; ++i) best[i] = candidate[i];
 }
 
-/* ---- Self-dual cones: nonnegative, second-order, PSD
- * -------------------------------- */
+/* ---- Self-dual cones: nonnegative, second-order, PSD -------------------- */
 
 static double nonnegative_distance(const double *v, int64_t n)
 {
@@ -178,8 +177,7 @@ static double psd_distance(const double *v, int32_t order, const unsigned char *
     return scale * sqrt(sum);
 }
 
-/* ---- Exponential cone
- * --------------------------------------------------------------- */
+/* ---- Exponential cone --------------------------------------------------- */
 
 bool sp_verify_in_exp(const double v[3])
 {
@@ -313,8 +311,7 @@ void sp_verify_project_exp(const double v[3], double p[3])
     for (int i = 0; i < 3; ++i) p[i] = scale * q[i];
 }
 
-/* ---- Power cone
- * --------------------------------------------------------------------- */
+/* ---- Power cone --------------------------------------------------------- */
 
 bool sp_verify_in_pow(const double v[3], double alpha)
 {
@@ -415,7 +412,7 @@ void sp_verify_project_pow(const double v[3], double alpha, double p[3])
     for (int i = 0; i < 3; ++i) p[i] = scale * q[i];
 }
 
-/* ---- Upper bounds from simple points ----------------------------------------- */
+/* ---- Upper bounds from simple points ------------------------------------ */
 
 /* The projections above work at the scale of the largest entry, so that a distance
  * far below it (1e-13 of it or less where the boundary is steep, much less where the
@@ -515,8 +512,7 @@ static double bounded(double projected, double upper)
     return projected > 0.0 ? fmin(projected, upper) : upper;
 }
 
-/* ---- Dispatch
- * ----------------------------------------------------------------------- */
+/* ---- Dispatch ----------------------------------------------------------- */
 
 bool sp_verify_cone_valid(const SpruceCone *cone)
 {
@@ -591,7 +587,7 @@ double sp_verify_cone_distance(const SpruceCone *cone, const double *v, bool dua
     return NAN;
 }
 
-/* ---- Faces ------------------------------------------------------------------ */
+/* ---- Faces -------------------------------------------------------------- */
 
 /* The norm of the parts of v outside the given signs: entry k is held to s[k] v_k >=
  * 0 when s[k] is +1 or -1 and is free when it is 0. */

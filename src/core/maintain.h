@@ -73,8 +73,8 @@ static inline void sp_cone_entry_add(SpWorkspace *ws, bool affine, int32_t i,
     count->weighed += sign * sp_cone_weighs(&ws->cones, col);
 }
 
-/* Adds (sign = +1) or removes (sign = -1) one entry's contribution to an activity.
- */
+/* Adds (sign = +1) or removes (sign = -1) one entry's contribution to an
+ * activity. */
 static inline void sp_activity_add(SpActivity *act, SpContribution part,
                                    int32_t sign)
 {

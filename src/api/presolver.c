@@ -25,9 +25,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The size of a problem: nnz(A), nnz(Q) by its upper triangle,
- * nnz(G), the direct cones and their dimension, the affine cones and theirs (rows of
- * G), and the orders of the PSD cones, summed and largest. */
+/* The size of a problem: nnz(A), nnz(Q) by its upper triangle, nnz(G), the direct
+ * cones and their dimension, the affine cones and theirs (rows of G), and the orders
+ * of the PSD cones, summed and largest. */
 typedef struct
 {
     double nonzeros, quadratic_nonzeros, affine_nonzeros;
@@ -38,10 +38,9 @@ typedef struct
 struct SprucePresolver
 {
     SpOptions options;
-    /* Whether the calls run on a pool: the input's nnz(A) + nnz(Q) +
-     * nnz(G), or its columns and rows, reach the option parallel_min_nonzeros, and
-     * the option threads asks for more than one. Decided once, from the input as
-     * given. */
+    /* Whether the calls run on a pool: the input's nnz(A) + nnz(Q) + nnz(G), or its
+     * columns and rows, reach the option parallel_min_nonzeros, and the option
+     * threads asks for more than one. Decided once, from the input as given. */
     int32_t threads;
     SpModel original;
     SpTape tape;
@@ -61,14 +60,14 @@ struct SprucePresolver
     SpFaceList faces;         /* the proper faces on the tape */
     int64_t records[SP_RECORD_KINDS]; /* on the tape, per kind */
     /* R of the reduced problem and the final offsets h_R, which recovery takes w =
-     * D(Rx + h_R) from; kept apart from the reduced problem, which the
-     * caller may release. */
+     * D(Rx + h_R) from; kept apart from the reduced problem, which the caller may
+     * release. */
     SpCsr factor;
     double *offset;
     /* What the correction of free stationarity reads of the reduced problem. A
-     * request builds it from the reduced problem; spruce_release_reduced
-     * builds it here before it frees its source (free_kept), so that a presolve
-     * whose caller never asks for the correction pays nothing for it. */
+     * request builds it from the reduced problem; spruce_release_reduced builds it
+     * here before it frees its source (free_kept), so that a presolve whose caller
+     * never asks for the correction pays nothing for it. */
     SpFreeSystem free_system;
     bool free_kept;
 };
@@ -162,8 +161,8 @@ static void drop_reduced(SprucePresolver *p)
     p->has_reduced = false;
 }
 
-/* The free system is built before its source goes. Without memory for
- * it the reduced problem stays, and requests build the system from it as before. */
+/* The free system is built before its source goes. Without memory for it the
+ * reduced problem stays, and requests build the system from it. */
 static void release_reduced(void *context)
 {
     SprucePresolver *p = context;
@@ -558,8 +557,8 @@ static SpruceStatus recover(const SprucePresolver *p, const SpruceRequest *reque
                             .affine_z = affine_z};
     const SpStatus replayed = sp_replay(&p->tape, &state, request->face_normals);
     /* An inverse that could not meet the request at its tolerance (a repair that
-     * finds no multiplier) fails the recovery; a record that does not
-     * support it makes it unavailable. */
+     * finds no multiplier) fails the recovery; a record that does not support it
+     * makes it unavailable. */
     status = state.failed ? SPRUCE_NUMERICAL : SPRUCE_UNAVAILABLE;
     if (state.failed || replayed != SP_OK) goto done;
     if (multipliers)
@@ -586,8 +585,7 @@ done:
     return status;
 }
 
-/* ---- Statistics ----------------------------------------------------------------
- */
+/* ---- Statistics --------------------------------------------------------- */
 
 static bool rule_stat(const SpScheduleStats *stats, const char *key, double *value)
 {

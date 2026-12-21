@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The pool on POSIX threads. Apple's headers declare everything by
- * default; elsewhere the build is strict C11, which hides POSIX, and on Linux the
- * process's affinity (sched_getaffinity, CPU_COUNT) is a GNU extension. */
+/* The pool on POSIX threads. Apple's headers declare everything by default;
+ * elsewhere the build is strict C11, which hides POSIX, and on Linux the process's
+ * affinity (sched_getaffinity, CPU_COUNT) is a GNU extension. */
 #if defined(SPRUCE_THREADS) && defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -535,6 +535,14 @@ void sp_pool_copy(SpPool *pool, void *to, const void *from, size_t bytes)
     sp_pool_ranges(pool, &ranges, (int64_t) bytes, bytes_weight, NULL, 0);
     Block block = {to, from, NULL, 0};
     sp_pool_for(pool, &ranges, copy_range, &block);
+}
+
+double *sp_pool_copy_doubles(SpPool *pool, const double *from, int64_t count)
+{
+    double *to = malloc((size_t) (count > 0 ? count : 1) * sizeof(double));
+    if (to && count > 0)
+        sp_pool_copy(pool, to, from, (size_t) count * sizeof(double));
+    return to;
 }
 
 static void zero_range(void *context, int64_t begin, int64_t end, int32_t part,

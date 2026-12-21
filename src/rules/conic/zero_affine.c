@@ -3,24 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Zero affine coordinates (design §8, TRIVIAL). A coordinate without a row of G,
- * or whose row r has no entry and h_r exactly 0, is identically zero: when e_r lies
- * in K* of its cone (SOC t, RSOC u and v, a PSD diagonal, EXP y and z, POW x and y)
- * it exposes a face, and the coordinates of one cone that do so expose together the
- * face of σ = Σ e_r: restrict_cone (STRUCTURAL); an SOC or RSOC tail coordinate or
- * POW z gives a SECTION; a PSD off-diagonal is the split rule's. With h_r < 0 beyond
- * the tolerance and e_r in K*, the coordinate is a constant outside the cone, and
- * the problem is infeasible (sp_prove_infeasible_affine). One plan per cone: the
- * STRUCTURAL coordinates, or else its SECTION ones, named by their slots; the face
- * moves the cone's other coordinates that it makes zero or orthant to A, where every
- * rule of A takes them (v1 reduces such faces only when every coupled row is zero).
+/* Zero affine coordinates (TRIVIAL). A coordinate without a row of G, or whose row r
+ * has no entry and h_r exactly 0, is identically zero: when e_r lies in K* of its
+ * cone (SOC t, RSOC u and v, a PSD diagonal, EXP y and z, POW x and y) it exposes a
+ * face, and the coordinates of one cone that do so expose together the face of σ = Σ
+ * e_r: restrict_cone (STRUCTURAL); an SOC or RSOC tail coordinate or POW z gives a
+ * SECTION; a PSD off-diagonal is the split rule's. With h_r < 0 beyond the tolerance
+ * and e_r in K*, the coordinate is a constant outside the cone, and the problem is
+ * infeasible (sp_prove_infeasible_affine). One plan per cone: the STRUCTURAL
+ * coordinates, or else its SECTION ones, named by their slots; the face moves the
+ * cone's other coordinates that it makes zero or orthant to A, where every rule of A
+ * takes them.
  *
  * Candidates: the rows of G whose entries or h changed, and the affine cones whose
  * coordinates changed (a restriction or a split moves rows of G between cones
- * without changing them), each read whole. A PSD cone is read through its
- * diagonals, once per run, whatever number of its rows changed: only diagonals
- * expose faces, found with their rows of G in one pass of the cone's rows (design
- * §6.7). */
+ * without changing them), each read whole. A PSD cone is read through its diagonals,
+ * once per run, whatever number of its rows changed: only diagonals expose faces,
+ * found with their rows of G in one pass of the cone's rows. */
 
 #include "primitives/coordinates.h"
 #include "schedule/rule.h"

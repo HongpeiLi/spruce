@@ -9,8 +9,8 @@ extern const SpRecordOps sp_fix_ops, sp_fix_at_infinity_ops, sp_bound_ops,
     sp_side_ops, sp_drop_row_ops, sp_substitute_ops, sp_merge_ops, sp_project_ops,
     sp_restrict_cone_ops, sp_split_cone_ops;
 
-/* Kinds without an implementation yet never reach the tape; refusing them keeps the
- * capability check honest if one ever does. */
+/* The operations of a kind out of range, which no record has: no capability, so a
+ * recovery that met one would be refused rather than skip it. */
 static const SpRecordOps unsupported = {"unsupported", 0, NULL, NULL, NULL, NULL};
 
 const SpRecordOps *sp_record_ops(SpRecordKind kind)

@@ -3,8 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The maintenance of the quadratic terms under a substitution x_j = e_0 + e'x
- * (design §6.5, §7).
+/* The maintenance of the quadratic terms under a substitution x_j = e_0 + e'x.
  *
  * Q += e q' + q e' + qjj e e', with q column j of Q off the diagonal. Entry (k, l)
  * changes by e_k q_l + q_k e_l + qjj e_k e_l, so only the pairs with k in supp(e)
@@ -13,19 +12,16 @@
  * earlier of their two columns in e, the others from their column in e. The twin of
  * each changed entry, in row l, follows in constant time. Counting the fill and
  * applying the update walk the same pairs with the same arithmetic, so the count is
- * exact. The count also notes the entries each row gains, the pair's row and, off
- * the diagonal, its twin's, so that the update reserves the room of every row it
- * adds to once, before it writes (sp_matrix_reserve_lines): from the substitution's
- * own count when its precondition made one on Q as it is, from a count made first
- * otherwise. The pairs, their order and so the order of the entries in each row are
- * those of an update that reserves entry by entry. Composing several substitutions
- * (sp_ws_quad_compose) walks the same pairs once more with the same arithmetic, into
- * an overlay that holds the entries they change, so that a block of substitutions
- * is counted exactly before any is applied.
+ * exact; the count also notes the entries each row gains, so that the update
+ * reserves every row's room once, before it writes, in the order of the entries an
+ * update that reserved entry by entry would leave. Composing several substitutions
+ * (sp_ws_quad_compose) walks the same pairs into an overlay, so that a block of
+ * substitutions is counted exactly before any is applied.
  *
  * R += r e' and h_R += e_0 r, with r column j of R: each row of R that holds x_j
  * combines with the row of the substitution, as the rows of A do, planned and then
- * written (sp_combination_plan, matrix.h). Fill in R is not counted (design §8). */
+ * written (sp_combination_plan, matrix.h). Fill in R is not counted: a
+ * substitution's fill limit bounds the growth of A, G and Q alone. */
 
 #include "maintain.h"
 
@@ -101,7 +97,7 @@ static void quad_changed(SpWorkspace *ws, int32_t k)
     sp_changes_emit(&ws->changes, SP_COL_LOCKS, k);
 }
 
-/* ---- The overlay of a composition ---------------------------------------- */
+/* ---- The overlay of a composition --------------------------------------- */
 
 static uint64_t hash_key(int64_t key)
 {

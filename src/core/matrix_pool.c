@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The construction, the copy and the output on a pool (design §6.6, §12.7). Each
- * writes what its serial version writes, bit for bit, whatever the parts and the
- * workers: a part writes only its own rows, and the places in other lines that the
- * counts of the parts before it leave to it; those places, the row starts and the
- * room come from integer counts put together in the order of the parts. No value is
- * computed, only moved. */
+/* The construction, the copy and the output on a pool. Each writes what its serial
+ * version writes, bit for bit, whatever the parts and the workers: a part writes
+ * only its own rows, and the places in other lines that the counts of the parts
+ * before it leave to it; those places, the row starts and the room come from integer
+ * counts put together in the order of the parts. No value is computed, only
+ * moved. */
 
 #include "matrix_internal.h"
 

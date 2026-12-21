@@ -3,45 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Fourier–Motzkin projection (EXHAUSTIVE): proposes sp_project for the
- * linear columns of zero cost whose rows are all inequalities, those that fill
- * least first.
+/* Fourier–Motzkin projection (EXHAUSTIVE): proposes sp_project for the linear
+ * columns of zero cost whose rows are all inequalities, those that fill least first.
  *
- * Candidates are the columns whose entries, cost, locks or bounds changed, and the
- * columns of the rows whose size or sides changed, since the rule last ran: what
- * makes a column eligible or its projection smaller. A pass over a candidate's
- * column classes its rows by the sides of x_j they bound, which gives the number of
- * pairs of rows that make a generated row; for a column these leave in, a second
- * pass judges the row each row makes with the bounds of x_j (the row without x_j)
- * through the maintained activities, as the primitive will. With the pairs with
- * the bounds that are not implied, this gives the rows P the projection generates
- * unless a pair of rows is implied, and the fill if no generated row cancelled,
- * shared a column or were implied,
+ * Candidates are the columns whose entries, cost, locks or bounds changed and the
+ * columns of the rows whose size or sides changed. A pass over a column classes its
+ * rows by the sides of x_j they bound, which gives the pairs of rows; for a column
+ * these leave in, each row's pair with the bounds of x_j is judged through the
+ * maintained activities, as the primitive will (box_pairs). This gives the rows P
+ * the projection generates and an upper bound of its fill, the bounds counting as a
+ * row of one entry,
  *
  *     E = sum over the pairs (|S| + |T| - 2) - sum over the rows |S|,
  *
- * the bounds counting as a row of one entry: an upper bound of the exact count the
- * primitive makes. Candidates go in increasing E, ties by index. E > 0 is no
- * verdict, as generated rows of structured models share most of their columns; but
- * a generated row keeps at least the entries in which its two rows differ in
- * number, ||S| - |T||, and a candidate whose rows differ by more than the entries
- * removed, summed over the pairs, is left out. On the regression models no such
- * column projects, and they made most of the rejections (a long row paired with
- * several short ones is copied into each pair).
- *
- * Rows: option projection_rows, the rows a projection may add per row it removes.
- * The interior-point preset adds none; the first-order preset may add as many rows
- * as it removes. A candidate whose P exceeds the rows removed and those allowed is
- * left out. Every plan passes a fill limit of zero, the row limit, and
- * projection_pairs_factor times the pairs as screened plus projection_pairs_extra,
- * as a bound of its work; the primitive counts
- * exactly at commit, after the projections before it in the run, which may have
- * given the column new rows.
- *
- * Work: one pass over each candidate column, and for each proposed column the
- * pairs the primitive combines, sum over the pairs (|S| + |T|), up to
- * projection_work times nnz(A) per run. Columns beyond the budget wait until they
- * change again. */
+ * by which the candidates go, ties by index. E > 0 is no verdict, as generated rows
+ * of structured models share most of their columns; but a column whose rows differ
+ * in length by more than the entries removed (screen), or whose P exceeds the rows
+ * removed by more than projection_rows per row removed, is left out. Each plan
+ * carries a fill limit of zero, that row limit and a bound of the pairs it may
+ * combine; the primitive counts exactly at commit. A run's work goes up to
+ * projection_work times nnz(A); the columns beyond wait until they change. */
 
 #include "schedule/rule.h"
 
@@ -145,7 +126,9 @@ static bool screen(const SpWorkspace *ws, const SpOptions *o, int32_t j,
         allowed < (double) INT32_MAX ? (int64_t) allowed : INT32_MAX;
     /* A row of a pair keeps the entries the other lacks, at least ||S| - |T||, and
      * a sum over the pairs of two classes is at least the difference of their
-     * sums. */
+     * sums. A column whose rows differ by more than the entries removed rarely
+     * projects: a long row paired with several short ones is copied into each
+     * pair. */
     const int64_t apart = nb * la - na * lb,
                   inside = (na + nb) * lr - nr * (la + lb);
     const int64_t differ =

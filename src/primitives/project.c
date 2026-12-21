@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* project(j): Fourier–Motzkin elimination of column j (design §7, §8).
+/* project(j): Fourier–Motzkin elimination of column j.
  *
  * x_j is linear, its cost is zero and its rows are inequalities. Its sources of
  * bounds are its rows, lo_S <= a_S x_j + r_S(x) <= hi_S, and its own bounds, a row
@@ -13,52 +13,17 @@
  *
  *     g = row Q + w row P,  w = -a_Q / a_P,  lies in  [lo_Q, hi_Q] + w [lo_P, hi_P],
  *
- * the projection of the box of the two row values along (a_Q, a_P). This is the
- * pairing of Fourier–Motzkin with both sides of each source at once: a ranged row
- * counts on both sides, the two orientations of a pair of ranged rows make one
- * ranged row, and two sources that bound x_j on the same side only make a free row,
- * which is no row. Paired with the box, g is row S without x_j, its sides moved by
- * -a_S [l_j, u_j]. P is the source with the larger |a|, and the box for a pair with
- * the box, so that |w| <= 1: no entry grows by more than the entry it adds to.
+ * the projection of the box of the two row values along (a_Q, a_P). Both sides of
+ * each source pair at once: a ranged row counts on both sides, and two sources that
+ * bound x_j on the same side only make no row. P is the source with the larger |a|,
+ * and the box in a pair with the box, so that |w| <= 1: no entry grows by more than
+ * the entry it adds to.
  *
  * The rows of column j and the column go; the generated rows follow the existing
- * rows, tagged SP_ROW_GENERATED. A generated row whose activity over the current
- * bounds lies within its sides is not added, as drop_row drops a redundant row (its
- * multiplier is zero), and an empty one whose sides hold zero is such a row.
+ * rows, tagged SP_ROW_GENERATED. A generated row that the bounds of its columns
+ * imply is not added, as drop_row drops a redundant row (its multiplier is zero).
  * Entries that cancel within `cancellation` of their terms are dropped (sp_combine).
- * The precondition counts what the projection adds exactly: it is rejected when the
- * change of nnz(A) would exceed `max_fill`, the generated rows would outnumber the
- * removed rows by more than `max_rows`, or more than `max_pairs` pairs of sources
- * would be combined.
- *
- * Record, with the data as they are before the change:
- *   (j, c_j) (rows, l_j) (generated, u_j) (first, 0)
- *   per generated row first, first + 1, ...:  (Q, 1) (P, w)     P = -1: the box
- *   per row S of column j:  (S, a_S) (others, lo_S) (0, hi_S) (k, a_Sk)...
- * The rows are copied, not shared through snapshots: they leave the problem with x_j
- * (tape.h). Generated rows that later records remove or use read their multipliers
- * from y before this record's inverse runs.
- *
- * Inverse.
- *   Dual: y_g goes to its sources, y_Q += y_g and y_P += w y_g; the share of the box
- *     is z_j = -(c_j + sum_S a_S y_S). Stationarity of every other column holds, as
- *     sum_S a_Sk y_S = sum_g g_k y_g up to the dropped cancellations, and the signs
- *     are those of normals: y_g > 0 puts g at hi_g, which g meets only with Q at
- * hi_Q and P at the side w selects, where y_Q = y_g and w y_g are normals.
- *     Complementarity asks x_j to sit where the sources carrying multipliers are
- *     tight. Any point of the interval below leaves source Q of g with a slack no
- *     larger than that of g, so it costs no more than the reduced point does; x_j
- *     goes to the tight point of the source with the largest |a_S y_S| (or |z_j|,
- * for the box), clipped to the interval, which is exact when the reduced point is.
- *   Primal: x_j in the interval [L, U] that the sources leave it, given the other
- *     columns: the point of it nearest zero. A reduced point that meets the
- * generated rows only within a tolerance may leave L > U; x_j then balances the
- * violations of the two sources that bind, |a_L| (L - x_j) = |a_U| (x_j - U).
- *   Farkas: the multipliers map as for the dual, without c_j. The support value of
- *     the sources is at most that of the generated rows: each y_g splits into parts
- *     at the sides it selects, and a support function is subadditive.
- *   Ray: the interval with its finite sides and bounds at zero; c_j = 0 keeps the
- *     slope. */
+ * The limits on fill, rows and pairs are checked on an exact count first. */
 
 #include "primitives.h"
 
@@ -319,6 +284,15 @@ static SpStatus generate(const SpWorkspace *ws, int32_t j, int64_t max_fill,
 
 /* ---- Record, then apply ------------------------------------------------- */
 
+/* The record, with the data as they are before the change:
+ *
+ *   (j, c_j) (rows, l_j) (generated, u_j) (first, 0)
+ *   per generated row first, first + 1, ...:  (Q, 1) (P, w)     P = -1: the box
+ *   per row S of column j:  (S, a_S) (others, lo_S) (0, hi_S) (k, a_Sk)...
+ *
+ * The rows are copied, not shared through snapshots: they leave the problem with
+ * x_j. Generated rows that later records remove or use read their multipliers from
+ * y before this record's inverse runs. */
 static void record(SpWorkspace *ws, int32_t j, const Projection *pr)
 {
     SpTape *tape = ws->tape;
@@ -384,6 +358,20 @@ SpStatus sp_project(SpWorkspace *ws, int32_t j, int64_t max_fill, int32_t max_ro
 }
 
 /* ---- Inverse ------------------------------------------------------------ */
+
+/* Dual: y_g goes to its sources, y_Q += y_g and y_P += w y_g; the share of the box
+ * is z_j = -(c_j + sum_S a_S y_S). Stationarity of every other column holds, as
+ * sum_S a_Sk y_S = sum_g g_k y_g up to the dropped cancellations, and the signs are
+ * those of normals: y_g > 0 puts g at hi_g, which g meets only with Q at hi_Q and P
+ * at the side w selects, where y_Q = y_g and w y_g are normals. Complementarity
+ * asks x_j to sit where the sources carrying multipliers are tight. Any point of
+ * the interval the sources leave x_j keeps source Q of g within the slack of g, so
+ * x_j goes to the tight point of the source with the largest |a_S y_S| (or |z_j|,
+ * for the box), clipped to the interval, which is exact when the reduced point is.
+ *
+ * Farkas: the multipliers map as for the dual, without c_j. The support value of
+ * the sources is at most that of the generated rows: each y_g splits into parts at
+ * the sides it selects, and a support function is subadditive. */
 
 typedef struct
 {
@@ -520,8 +508,11 @@ static Interval interval(const ProjectRecord *p, const double *x, const double *
     return v;
 }
 
-/* The point of the interval nearest the target (zero without one); with crossed
- * ends, the point that balances the violations of the two binding sources. */
+/* The point of the interval nearest the target (zero without one). A reduced point
+ * that meets the generated rows only within a tolerance may cross the ends; x_j
+ * then balances the violations of the two binding sources, |a_L| (L - x_j) =
+ * |a_U| (x_j - U). A ray takes the interval with its finite sides and bounds at
+ * zero, and c_j = 0 keeps the slope. */
 static double place(const Interval *v)
 {
     if (v->lower > v->upper)

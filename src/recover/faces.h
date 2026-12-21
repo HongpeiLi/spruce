@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The proper faces on the tape, as the presolver lists them (design §10): per cone
- * of the input problem, the slots that are zero on the face its cone was reduced to.
+/* The proper faces on the tape, as the presolver lists them: per cone of the input
+ * problem, the slots that are zero on the face its cone was reduced to.
  *
  * A face is read from the record restrict_cone writes, through the part every form
  * shares (restrict_cone.c): the cone before the change, (k, alpha) (form, 0) (type,
@@ -16,8 +16,8 @@
  * records are proper faces their capabilities say (SP_CAN_FACE_DUAL,
  * sp_record_capabilities). A column names its input cone and slot whatever
  * restrictions and splits came before, since a column of a direct cone belongs to
- * one input cone at one slot; an affine cone names its input cone itself, its base.
- */
+ * one input cone at one slot; an affine cone names its input cone itself, its
+ * base. */
 
 #ifndef SP_RECOVER_FACES_H
 #define SP_RECOVER_FACES_H
@@ -36,8 +36,8 @@ typedef struct
 } SpFaceMap;
 
 /* The input direct cone of each direct cone of the model, whose copy drops the
- * orthants and keeps the others in order (design §5): `direct_of` has room for the
- * input's direct cones. */
+ * orthants and keeps the others in order: `direct_of` has room for the input's
+ * direct cones. */
 void sp_faces_direct_of(const SpruceProblem *problem, int32_t *direct_of);
 
 /* The map of a workspace built on `model` (its cone table, which keeps the cones

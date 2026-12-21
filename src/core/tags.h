@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Row and column tags (design §6.2). A tag is a set of bits; facts that are cheap to
- * test and read often live here rather than in separate arrays. */
+/* Row and column tags. A tag is a set of bits; facts that are cheap to test and read
+ * often live here rather than in separate arrays. */
 
 #ifndef SP_TAGS_H
 #define SP_TAGS_H
@@ -40,7 +40,7 @@ enum
 };
 
 /* Rows of G. A row keeps its input index to the end; one that leaves G is inactive,
- * and moved when it became a row of A (design §6.7). */
+ * and moved when it became a row of A. */
 typedef uint8_t SpAffineTag;
 enum
 {
@@ -61,17 +61,17 @@ static inline bool sp_affine_active(SpAffineTag tag)
     return !(tag & SP_AFF_INACTIVE);
 }
 
-/* A column whose gradient is its constant cost (design §6.2): the rules that argue
- * from costs (dual fixing, fix_at_infinity, the singleton columns whose cost settles
- * a side) and the merge of parallel columns take only these. */
+/* A column whose gradient is its constant cost: the rules that argue from costs
+ * (dual fixing, fix_at_infinity, the singleton columns whose cost settles a side)
+ * and the merge of parallel columns take only these. */
 static inline bool sp_col_linear(SpColTag tag)
 {
     return !(tag & (SP_COL_IN_CONE | SP_COL_IN_Q | SP_COL_IN_R | SP_COL_IN_G));
 }
 
-/* A column that an affine expression may replace (design §6.2): substitution
- * rewrites Q, R and G with it. Coordinates of direct cones keep their place: the
- * reduced cone needs them as free columns. */
+/* A column that an affine expression may replace: substitution rewrites Q, R and G
+ * with it. Coordinates of direct cones keep their place: the reduced cone needs them
+ * as free columns. */
 static inline bool sp_col_substitutable(SpColTag tag)
 {
     return !(tag & SP_COL_IN_CONE);

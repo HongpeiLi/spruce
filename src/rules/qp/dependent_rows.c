@@ -3,107 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Dependent equality rows (v1's dependent-row stage), for interior-point solvers,
- * whose normal equations are singular when equality rows are linearly dependent.
- * A row that is a combination of other equality rows goes, with the combination as
- * the proof that drop_row checks:
+/* Dependent equality rows (FINAL), for interior-point solvers, whose normal
+ * equations are singular when equality rows are linearly dependent. A row that is a
+ * combination of other equality rows goes, with the combination as the proof that
+ * drop_row checks:
  *
  *     drop_row(d, DEPENDENT, {(k, w_k)})        row d = sum_k w_k row k
  *
- * Peeling. A row holding a column that no other equality row holds has weight zero
- * in every combination of the rows that vanishes: it is neither dependent nor part
- * of a proof. Such rows are peeled, which may give other rows a private column,
- * until none is left. Each column keeps the number of remaining rows that hold it
- * and the exclusive or of their indices, so that when its count falls to 1 the
- * exclusive or is the row left: peeling reads the entries of the equality rows and
- * nothing else. The two arrays are allocated zeroed and never swept, so a model pays
- * for the columns its equality rows hold, not for all its columns (maxG60: 7,000
- * entries among 24.5M columns). The rows peeling leaves are found dependent exactly
- * as they would be with the peeled rows present. Of the 50 smoke and regression
- * models with equality rows at the end of the presolve, 37 keep none, and the rule
- * stops there; 16% of the rows remain overall.
- *
- * What remains. The rows peeling leaves are copied, in model order, into a matrix of
- * their own, with the rows of each column listed beside it. Everything the rule
- * keeps per row or per column from here on is sized by that matrix.
- *
- * Components. Rows that share no column, directly or through other rows, cannot
- * depend on each other: they form components, each reduced on its own, in the order
- * of their first rows, with budgets of its own.
- *
- * Elimination. The rows of a component are taken in model order, each reduced
- * against the rows kept so far, a basis in echelon form: basis row b has coefficient
- * 1 in its pivot column and is zero in the pivot columns of the basis rows before
- * it, so that eliminating the pivots a row holds in the order of their basis rows
- * never brings back one already eliminated. A row whose remainder is at most
- * nm.dependency times its largest coefficient is dependent; otherwise its remainder
- * joins the basis. Of a dependent set, the row that comes last in the model goes.
- *
- * Model order. Models tend to list near each other the rows that couple, and the
- * fill then stays low: QPLIB 8785 shows all its 2,290 dependent rows within the
- * budgets, and QPLIB 8602 12,606 of 16,241. The price is that what is found depends
- * on the numbering: with their rows shuffled the two show 838 and 641 (means of ten
- * shuffles). Listing a component breadth first and taking it last row first, as
- * reverse Cuthill-McKee does, shows 2,013 and 12,506 of them shuffled, but no more
- * than model order as they stand (2,083 and 12,468), and it drops other rows of the
- * dependent sets, which left nursesched-sprint02 a third more nonzeros.
- *
- * Pivots. A row still to come that holds the pivot column takes the basis row's
- * entries when it eliminates it; a basis row that holds it passes them on only to
- * the rows that eliminate that basis row. The pivot is therefore the column that the
- * fewest rows hold, a row to come counting dependent_later_weight and a basis row
- * dependent_basis_weight, among those within dependent_pivot of the largest
- * remaining coefficient (threshold partial pivoting); ties go to the larger
- * coefficient, then to the lower column of the workspace, so that the choice depends
- * on the problem, not on the order of the entries. Counting the rows to come alone
- * lets pivots chain through the basis: QPLIB 8785 then shows 480 dependent rows
- * within the budgets. Counting both alike fills networks: a grid of 200 by 200
- * nodes, numbered line by line, that all conserve flow then shows its one dependent
- * row for 38 times its nonzeros in work, against 7. Ratios between 2 and 3 do about
- * equally well on both.
- *
- * Weights. Basis row b is (row source_b - sum_q f_q basis_{t_q}) / pivot_b and
- * keeps its eliminations (t_q, f_q): a sparse triangular factor, one entry per
- * elimination. A dependent row is the sum of its own eliminations f basis_t, and a
- * backward solve through the factor, from the last basis row to the first, turns
- * them into weights on the source rows. Keeping each basis row's weights instead
- * fills quadratically along chains (a path of flow-conservation rows, the stages of
- * a dynamic system), where every row inherits the weights of the one before.
- *
- * Both walks need the next basis row among those pending, the first or the last, and
- * take it from a bitmap with summaries (Set), which costs a word per level where a
- * heap costs a path of comparisons. That pays where many are pending (QPLIB 8602's
- * backward solves: 11 ms against 16); where few are, a heap is a little faster
- * (nql180's elimination: 25 ms against 28).
- *
- * v1 tried short rows first: on SOS models that kept nearly dependent short rows,
- * and the removed rows then needed weights in the hundreds, which amplify the
- * solver's residuals in recovery. drop_row refuses weights beyond nm.weight; in
- * model order the largest in a proof it accepts is 6 on the corpora.
- *
- * Budgets, in units of the nonzeros of the component. Work counts the entries the
- * elimination touches, the factor entries the solves read and the rows of the
- * proofs, which drop_row reads again. An elimination stops, and its remaining rows
- * stay, when
- *  - it has spent dependent_idle since the last dependent row it found, or since
- *    the start: what finds nothing soon rarely finds anything. The widest gap before
- *    a find is 47 on the corpora (neos-525149), and 37 on networks of 2,000 to
- *    40,000 nodes (grids, planar and random graphs, periods) whose one dependent
- *    row comes last. nql180 and db-plate-yield-line, where the rule spends most
- *    without a find, show none within 1,000;
- *  - it has spent dependent_work in all, which bounds the rule on a model that
- *    keeps finding rows (QPLIB 8602);
- *  - the basis and factor would hold more than dependent_fill entries, which
- *    bounds the memory. On the corpora they reach 21.
- * The idle limit has a price: the elimination of a dense block of k rows costs about
- * k / 3 times its nonzeros, so that a block of more than 185 rows whose only
- * dependent row comes last stops before it (dependent_work alone: 377).
- *
- * The rule proposes every dependent row it finds. drop_row keeps those whose
- * right-hand side disagrees with that of the combination, or whose weights are too
- * large, and the rule's statistics count them as rejected. Dependence is a property
- * of all the equality rows together, so the rule reads them all, whatever its
- * candidates; FINAL runs it once. */
+ * Dependence is a property of all the equality rows together, so the rule reads
+ * them all, whatever its candidates. Rows that hold a column no other equality row
+ * holds are peeled first (peel); those left are copied (Remaining) and split into
+ * components that share no column, each reduced on its own, with its own budgets.
+ * The rows of a component are taken in model order, each reduced against the rows
+ * kept so far, a basis in echelon form; a row whose remainder is at most
+ * nm.dependency times its largest coefficient is dependent, so that of a dependent
+ * set the row that comes last in the model goes. Models tend to list the rows that
+ * couple near each other, which keeps the fill low; the price is that what is found
+ * depends on the numbering. Short rows are not taken first: that keeps nearly
+ * dependent short rows, whose proofs then need large weights, which amplify the
+ * solver's residuals in recovery. The rule proposes every dependent row it finds;
+ * drop_row rejects those whose right-hand side disagrees with the combination's or
+ * whose weights exceed nm.weight. */
 
 #include "core/bits.h"
 #include "schedule/rule.h"
@@ -118,9 +38,11 @@ static void *zeros(int64_t count, size_t size)
 /* ---- A set of integers --------------------------------------------------- */
 
 /* A subset of [0, size), 1 <= size <= 2^31, that gives up its members in
- * increasing order: bit k of level 0 says whether k is in it, bit w of level l + 1
- * whether word w of level l has a bit. The last level is one word, so that inserting
- * a member, or finding and removing the first, reads one word per level, at most 6.
+ * increasing order: the basis rows pending in the elimination and in the backward
+ * solve. Bit k of level 0 says whether k is in it, bit w of level l + 1 whether word
+ * w of level l has a bit. The last level is one word, so that inserting a member, or
+ * finding and removing the first, reads one word per level, at most 6, where a heap
+ * costs a path of comparisons.
  * The levels lie one after another in `word`, level 0 first, and level l has
  * ceil(size / 64^(l + 1)) words: a walk computes their places from the size, and a
  * set copied into a loop's locals is four registers (the hot loops, below). */
@@ -473,7 +395,12 @@ typedef struct
  * 1 in column pivot[b] and its other entries at [entry[b], entry[b + 1]) of col and
  * val, and is (row source[b] - sum_q factor[q] basis by[q]) * scale[b] over q in
  * [step[b], step[b + 1]). The eliminations of the row being reduced follow those of
- * the last basis row. Rows and columns are those of the copy. */
+ * the last basis row. Rows and columns are those of the copy. The eliminations form
+ * a sparse triangular factor, one entry per elimination, through which a backward
+ * solve gives a dependent row's weights (propose); keeping each basis row's weights
+ * on the source rows instead would fill quadratically along chains of rows (a path
+ * of flow conservation, the stages of a dynamic system), where each row inherits
+ * the weights of the one before. */
 typedef struct
 {
     int32_t count;
@@ -556,15 +483,12 @@ static void elimination_free(Elimination *e)
     sp_dbl_free(&e->proof_weight);
 }
 
-/* The hot loops. A loop over terms that kept a counter, a pointer or a size in
- * memory, in a struct reached through a pointer or spilled to the stack, would read
- * it back after each store, since a store of a term may alias it in C (a bool, or an
- * int64_t beside a uint64_t); and the compiler reads two such words with one pair
- * access, which in some placements of the stack straddles a page boundary and
- * then slows the loop several times over. The
- * loops below therefore copy what they keep into locals, whose addresses are not
- * taken, and write them back after; a vector they fill is reserved first, for the
- * most it can take. */
+/* The hot loops copy the counters, pointers and sizes they keep into locals whose
+ * addresses are not taken, and write them back after; a vector they fill is
+ * reserved first, for the most it can take. Kept in memory, in a struct reached
+ * through a pointer or spilled to the stack, such a value would be read back after
+ * each store of a term, which C lets alias it (a bool, or an int64_t beside a
+ * uint64_t), and a pair load of two of them can straddle a page boundary. */
 
 /* Adds a term to column c of the row being reduced; the basis row of a pivot column
  * becomes pending. */
@@ -591,8 +515,9 @@ static inline void clear(Column *column, int32_t c)
 /* Reduces row r, which no longer counts as a row to come, against the basis,
  * recording its eliminations after those of the basis, and leaves the remainder in
  * the columns touched. Returns the largest coefficient of the remainder; *largest
- * is that of the row. Each basis row eliminates at most once: its pivot column is
- * touched once. */
+ * is that of the row. A basis row is zero in the pivot columns of the basis rows
+ * before it, so that eliminating the pivots in the order of their basis rows never
+ * brings back one already eliminated: each basis row eliminates at most once. */
 static double reduce(Elimination *e, int32_t r, double *largest)
 {
     const Remaining *s = e->s;
@@ -734,6 +659,14 @@ static inline bool better(const Column *column, const int32_t *number, int32_t c
 }
 
 /* Row r is independent: its remainder joins the basis, scaled to a pivot of 1.
+ * The pivot is the column the fewest rows hold (Column.rows), among those within
+ * by.pivot of the largest coefficient of the remainder (threshold partial
+ * pivoting); ties go to the larger coefficient, then to the lower column of the
+ * workspace, so that the choice does not depend on the order of the entries. A row
+ * to come that holds the pivot column takes the basis row's entries when it
+ * eliminates it; a basis row that holds it passes them on only to the rows that
+ * eliminate that basis row. Hence the two weights: counting the rows to come alone
+ * lets pivots chain through the basis, and counting both alike fills networks.
  * Returns false when the basis would hold more than limit entries and factors. */
 static bool keep(Elimination *e, int32_t r, double remainder, int64_t limit)
 {
@@ -784,8 +717,14 @@ static bool keep(Elimination *e, int32_t r, double remainder, int64_t limit)
     return true;
 }
 
-/* Reduces the rows row[0, count) of a component, in this order, until a budget runs
- * out. */
+/* Reduces the rows row[0, count) of a component, in this order, until a budget, in
+ * units of its nonzeros, runs out; its remaining rows then stay. Work counts the
+ * entries the elimination touches, the factor entries the solves read and the rows
+ * of the proofs, which drop_row reads again. The budgets: by.idle since the last
+ * dependent row found, or since the start, as what finds nothing soon rarely finds
+ * anything (a dense block whose one dependent row comes last is given up); by.work
+ * in all, for a component that keeps finding rows; and a basis and factor of at
+ * most by.fill entries (keep), which bounds the memory. */
 static void component(Elimination *e, const int32_t *row, int32_t count)
 {
     const Remaining *s = e->s;

@@ -3,14 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Change subscriptions. The maintenance functions report every change as a kind
- * and the id of the changed line: a row or a column, and for conic problems a cone
- * or a row of G, which are lines of their own. A subscriber, a rule, watches some
- * kinds. Each line holds a bitmask of
- * the subscribers for which it is pending, and each subscriber a list of its
- * pending lines of each sort, in the order of their first change since it last
- * took them. Nothing else is stored. A zeroed SpChanges has no subscriber; the
- * masks grow with the ids reported, generated rows and appended cones included. */
+/* Change subscriptions. The maintenance functions report every change as a kind and
+ * the id of the changed line: a row or a column, and for conic problems a cone or a
+ * row of G, which are lines of their own. A subscriber, a rule, watches some kinds.
+ * Each line holds a bitmask of the subscribers for which it is pending, and each
+ * subscriber a list of its pending lines of each sort, in the order of their first
+ * change since it last took them. Nothing else is stored. A zeroed SpChanges has no
+ * subscriber; the masks grow with the ids reported, generated rows and appended
+ * cones included. */
 
 #ifndef SP_CHANGES_H
 #define SP_CHANGES_H

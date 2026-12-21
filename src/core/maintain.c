@@ -4,11 +4,11 @@
  */
 
 /* The maintenance functions of the workspace: the only code that changes its state.
- * Each one changes one line, a row or a column, in one pass over it:
- * an entry it removes leaves the crossing line through its twin in constant time,
- * an entry it adds joins the end of both lines, and each activity it affects is
- * updated once. Each leaves A and A' consistent, activities and locks current, and
- * every change reported to the subscribers. */
+ * Each one changes one line, a row or a column, in one pass over it: an entry it
+ * removes leaves the crossing line through its twin in constant time, an entry it
+ * adds joins the end of both lines, and each activity it affects is updated once.
+ * Each leaves A and A' consistent, activities and locks current, and every change
+ * reported to the subscribers. */
 
 #include "maintain.h"
 
@@ -236,7 +236,7 @@ void sp_ws_set_coef(SpWorkspace *ws, int32_t i, int32_t j, double value)
         sp_changes_emit(&ws->changes, SP_ROW_SIZE, i);
 }
 
-/* ---- Combinations of rows ------------------------------------------------ */
+/* ---- Combinations of rows ----------------------------------------------- */
 
 /* Opens ws->rows_plan for combinations with row `source`, `eliminate` leaving the
  * targets (-1: none). */

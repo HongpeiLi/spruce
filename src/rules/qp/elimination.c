@@ -3,141 +3,32 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Elimination (EXHAUSTIVE): proposes sp_eliminate(j, i, 0) for pairs of
- * an equality row i and a substitutable column x_j of it whose substitution does
- * not grow nnz(A) + nnz(Q) + nnz(G). When x_j is implied free (sp_implied_free) the
- * row goes; otherwise the bounds that its rows do not imply stay as sides of what
- * is left of the row, a bound row, which the count keeps. The pivot passes the
- * shared test of sp_substitution_pivot against the row (size, growth, the Hessian)
- * and reaches nm.pivot of the largest entry of column j. The primitive checks all
- * of it again at commit, with the exact fill. The rows of G that hold x_j receive
- * the row as its other rows of A do: they count in the fill, the tiny
- * entries and the footprint.
+/* Elimination (EXHAUSTIVE): proposes sp_eliminate for pairs of an equality row i
+ * and a substitutable column x_j of it whose substitution does not grow nnz(A) +
+ * nnz(Q) + nnz(G), counted entry by entry as the primitive counts it; the primitive
+ * checks it all again at commit. When x_j is implied free the row goes; otherwise
+ * the bounds its rows do not imply stay as the sides of what is left of the row, a
+ * bound row. The rows of G that hold x_j receive the row as its other rows of A do.
  *
- * With fill: the interior-point preset runs
- * the rule a second time, at STALLED, after block elimination, as
- * elimination_with_fill, with elimination's candidates, memo and state
- * (sp_rule_shares). There a pair whose row goes, of a column free as the solver
- * would see it (no finite bound in the input, in no cone and no row of G), may grow
- * the problem by up to elimination_fill times the entries of the row, as long as
- * the problem stays within 1 + elimination_fill_budget times the input's nnz(A) +
- * nnz(Q) + nnz(G), and writes no entry below elimination_fill_tiny (1e-2) of its
- * row's largest instead of nm.tiny. Its plan carries the growth it counted as its
- * fill limit; the budget left in a run is the room less the growth of its choices
- * so far. A refusal for the budget alone is, like one through Q, not remembered.
+ * Candidates are the columns that changed and those of the rows that changed,
+ * screened in index order: a column of two entries or more in an equality row of
+ * three or more, with each row whose pivot passes (rank_pairs). Rows of two entries
+ * and columns of one belong to the doubleton and singleton rules, but for clipped
+ * singletons (clipped_singleton). The pairs of an implied-free column are proposed
+ * in the run that screens them; bound rows wait for a run without free pivots
+ * (bound_rows). Pairs go in Markowitz order (order_key), and a pass takes them one
+ * per row and per column (select_pivots). A memo per column keeps what the
+ * coefficients alone settle (refuse, forget), so that moving activities cost a look
+ * at each candidate and no count. A run spends up to elimination_work times nnz(A)
+ * + nnz(Q) + nnz(G) and keeps its scratch from run to run, so that it costs what it
+ * reads; on a pool it makes the same plans, in the same order, for every number of
+ * threads.
  *
- * One state for both rates. A run screens a column once for both: the pairs of an
- * implied-free column that earns the allowance are kept for the run with fill
- * (keep_filling) with the column's generation, and elimination's count of such a
- * pair also tests the smaller entries the allowance refuses and keeps its fill with
- * the pair (counted_fill). The run with fill screens its own candidates and
- * proposes elimination's free pivots first; when there are none, it takes the
- * pairs kept since it last ran whose column was not screened again since, in the
- * order of a pass (fill_pairs), and counts only those no run has counted. The memo
- * keeps elimination's refusals (MEMO_REFUSED, MEMO_BOUNDED) and the one with the
- * allowance (MEMO_FILL) apart. While pairs are kept, the state names STALLED as a
- * level with work (SpRuleState.work): the schedule runs the rule with fill there
- * without candidates, elimination's run at EXHAUSTIVE having taken the changes.
- * Bound rows are left to elimination's runs.
- *
- * What a pair depends on. Its count of fill in A and G and its test of tiny entries
- * depend on the coefficients of row i and of the other rows of x_j, in A and in G,
- * and on |Q_j|: they change only when one of these lines changes its entries or Q_j
- * its length (`alters`: sizes, coefficients and sides of rows, coefficients of
- * rows of G, sizes and locks of columns).
- * The credit of the row, removed or kept, depends on implied freeness, that is on
- * the activities of the rows of x_j and on the bounds of x_j. The rule keeps, per
- * column, a memo of what the coefficients alone settle:
- * MEMO_REFUSED, no row passes the pivot test, or its pairs grow the problem even
- * with the row removed or write a tiny entry; MEMO_BOUNDED, they grow it with the
- * row kept but not removed. A run first clears the memo of the columns of the
- * altered lines. A refused column is then skipped until its lines change; a bounded
- * one is counted again only once it is implied free. Activities that move, which
- * propagation makes everywhere, cost a look at each candidate column and nothing
- * more. The fill in Q depends on the entries of Q in the columns of row i, which
- * are not lines of the column: a pair refused there is not remembered.
- *
- * Candidates are the columns that changed and the columns of the rows that
- * changed, screened in index order: a column of two entries or more in an equality
- * row of three or more, with each row whose pivot passes. Rows of two entries and
- * columns of one belong to the doubleton and singleton rules (FAST), but for a
- * column of one entry whose pivot only sp_unreceived_pivot admits and that has a
- * bound (sp_clipped_singleton): its pair, a bound row, waits as the others do,
- * since one of the columns that hold the row's weight may pivot on the equality
- * first, and comes after every other pair of its run, since it saves its entry
- * and no more, the least any pair saves. A column enters
- * its best elimination_tries pairs. When dependent equality rows are removed
- * (the interior-point preset), a bound row is made only of a row that the
- * dependent-row rule peels, one with a column in no other equality row: such a row
- * is in no vanishing combination of equalities, while another could be one and, as
- * a bound row, would no longer go (nursesched-sprint02 grew by 2,560 nonzeros that
- * way). Either way the other rows keep their dependences: they absorb multiples
- * of the row, and the coefficient of x_j vanishes in any combination of them.
- *
- * Bound rows wait. The pairs of an implied-free column are proposed in the run
- * that screens them; those of another column wait, in the rule's state, for a run
- * that proposes no free pivot, and are proposed then if their column was not
- * screened again since. A row kept now could be removed later by a column that the
- * eliminations around it make implied free (QSCAGR7 grew by 2 nonzeros that way),
- * and a bound row takes only rows and columns that no removed row wants
- * (interleaved by count, CONT-300 lost 296 nonzeros).
- *
- * Order. Markowitz: (|row i| - 1)(|col j| - 1 + |G_j|) + (|row i| - 1) |Q_j|, the
- * rows of G of x_j counted with its other rows; then the columns outside Q and R,
- * then the larger pivot relative to its row (order_key);
- * then the lower column, and the order of the rows within it. A stable radix sort
- * of the keys gives it.
- *
- * Loose pivots. A pivot of a column of the Hessian whose spread squared exceeds
- * nm.growth is loose: only nm.hessian_growth, a bound of the preset (400 for the
- * interior point), admits it. A column enters its best pairs among the others; its
- * loose ones follow one by one, each at its place in the order, once every pair of
- * the column that entered is refused, and a column is remembered refused only once
- * they are too. Ranked with the others, loose pivots took a column's places from
- * the pair that does (QSEBA: five rows whose pivot is a ninth of their largest entry
- * came first by count, and the one row that does came sixth; 599 nonzeros became
- * 682). Letting every pair of a column follow so, loose or not, changed the order
- * on models without loose pivots and grew some (QSCFXM2, first order, by 53).
- *
- * Selection. In that order, a row is tried at most elimination_tries times per
- * run, and a row or a column pivots once at most. A pair is counted as
- * the primitive counts it: entry by entry through sp_combine in A, less the entries
- * of Q_j and the credit of its row, then the update of Q by the primitive's own
- * walk (sp_quad_fill). A pair that fails is passed over, and its row and column
- * stay free for their next pairs. A pair that passes and ties with its column's
- * next pair (the same key) is compared with it by count, when no other pair of the
- * pass wants either row (select_pivots). The footprint of a plan, the lines its
- * commit writes, is the rows of x_j (in A and in G), the columns of row i and of Q_j
- * (their lines of A', G' and Q, costs and locks) and the rows of R that hold x_j. A
- * plan's batch is
- * one more than the latest batch of any line of its footprint (level
- * scheduling); plans go out batch by batch. A plan of a later batch was counted
- * on rows an earlier batch may rewrite, and rejects itself at commit if it no
- * longer holds: half do on grid models (CONT-300, QPLIB_8500), at the cost of one
- * count each, and none elsewhere. Holding them back instead, with or without their
- * lines, lost reductions.
- *
- * On a pool. A run that screens many columns screens them in parts
- * (screen_on), and a pass of many pairs has its pairs counted ahead, a window at a
- * time, by the workers (measure_ahead); the selection then takes each count from
- * its measure, in its order, and decides as it would without a pool, so that the
- * plans are the same, in the same order, for every number of threads. The parts
- * read rows that read_rows read for all of them, and write only what is their
- * columns' or their own; each worker counts with its own scratch. The pairs are
- * sorted in parts (sp_pool_sort). Below the size gate there is no pool, and the
- * run is serial as before.
- *
- * Work. A run costs what it reads, not the size of the problem: its scratch is kept
- * from run to run, and it clears what it set. Counting a pair reads row i and
- * either the rows of x_j or the columns of row i, whichever reads less (by_columns):
- * read by rows, a row of length L is read once for each of its L columns that is
- * counted, which on PushT NON 100, after elimination with fill, read 328 million
- * entries where the columns read 61 million (the count is the same). Committing it
- * costs about |row i| + |row r| for each other row r of x_j, in A and in G, and, in
- * Q, (|row i| - 1)(|row i| - 1 + |Q_j|). A run spends up to elimination_work times
- * nnz(A) + nnz(Q) + nnz(G) on both, the count reckoned as read by rows, and a pass
- * ends sooner once its counts stop finding pivots (select_pivots); the pairs beyond
- * wait until they change again. */
+ * With fill (elimination_with_fill, at STALLED, sharing this rule's state): a pair
+ * whose row goes, of a column free as the solver sees it (earns_allowance), may grow
+ * the problem by up to elimination_fill times the entries of its row, as long as it
+ * stays within 1 + elimination_fill_budget times the input's nnz(A) + nnz(Q) +
+ * nnz(G), and writes no entry below elimination_fill_tiny of its row's largest. */
 
 #include "schedule/rule.h"
 
@@ -748,8 +639,11 @@ static bool shared_column(Scan *s, int32_t k)
 
 /* Whether the dependent-row rule peels row i, an equality: one of its columns is in
  * no other equality row, so row i is in no vanishing combination of equalities.
- * Known once per run; for a part of a parallel screen (`part`), which writes no
- * flag, from read_peels. */
+ * When dependent rows are removed, only such a row makes a bound row: another could
+ * be dependent and, kept as a bound row, would no longer go. The other rows keep
+ * their dependences, since they absorb multiples of the row and x_j vanishes from
+ * any combination of them. Known once per run; for a part of a parallel screen
+ * (`part`), which writes no flag, from read_peels. */
 static bool peelable(Scan *s, const Part *part, int32_t i)
 {
     if (part) return s->peels[i] != 0;
@@ -863,10 +757,10 @@ static bool before(const Pair *x, const Pair *y)
 }
 
 /* Puts `pair` among the `*kept` best pairs of a column so far, in order of key, of
- * which it keeps `tries`. A tie of keys goes by the row of the pair
- * put in, also for a kept pair it moves down: that one passes a pair of its key
- * whose row is higher than the new pair's, whatever its own row. Ranked by their
- * own rows, CONT-101, 201 and 300 end 30, 64 and 97 nonzeros larger. */
+ * which it keeps `tries`. A tie of keys goes by the row of the pair put in, also
+ * for a kept pair it moves down: that one passes a pair of its key whose row is
+ * higher than the new pair's, whatever its own row. Ranking the moved pair by its
+ * own row instead costs reductions. */
 static void keep_best(Pair *best, int *kept, int32_t tries, Pair pair)
 {
     const int32_t row = pair.row;
@@ -889,10 +783,12 @@ static void keep_best(Pair *best, int *kept, int32_t tries, Pair pair)
  * that are not loose, or, without such a pair, the best loose ones, into `best`,
  * their number as the result; with `after`, the best loose pair after it. Each gets
  * the number of pairs the column may enter in a run: the first ones, and the loose
- * ones after them, which come one by one as those are refused (follow). One pass
- * over the rows ranks both kinds: the loose pairs are kept while no other is found,
- * and only counted once one is, as a pass over the others and then over the loose
- * ones would. */
+ * ones after them, which come one by one as those are refused (follow). Ranked with
+ * the others, loose pivots would take a column's places from a pair that passes;
+ * and only loose pairs follow so, which leaves the order unchanged where there are
+ * none. One pass over the rows ranks both kinds: the loose pairs are kept while no
+ * other is found, and only counted once one is, as a pass over the others and then
+ * over the loose ones would. */
 static int rank_pairs(Scan *s, const Part *part, int32_t j, int *free,
                       const Pair *after, Pair *best, bool *unpeeled)
 {
@@ -1494,8 +1390,11 @@ static void reset_tries(Scan *s)
 
 /* The bound rows, once no implied-free pivot is left and work is: the waiting pairs
  * that still hold, whose row the dependent-row rule still peels if it must, in the
- * order they came. They leave the list; the lines tried in the run may be tried
- * again. */
+ * order they came. They wait because the eliminations around a kept row may yet
+ * make a column of it implied free and remove it, and so that bound rows take only
+ * rows and columns no removed row wants, which otherwise costs reductions. A clipped
+ * singleton comes last in its pass (rank_pairs). They leave the list; the lines
+ * tried in the run may be tried again. */
 static bool bound_rows(Scan *s)
 {
     reset_tries(s);
@@ -1532,8 +1431,10 @@ static int32_t levels(int32_t *level, const SpMatrix *matrix, int32_t line,
     return latest;
 }
 
-/* The latest batch of the lines in the footprint of pivot (i, j), and, with
- * `batch` > 0, puts them in that batch, or, with CLEAR, clears them. */
+/* The latest batch of the lines in the footprint of pivot (i, j), the lines its
+ * commit writes: the rows of x_j in A and in G, the columns of row i and of Q_j
+ * (their lines of A', G' and Q, costs and locks) and the rows of R that hold x_j.
+ * With `batch` > 0, puts them in that batch, or, with CLEAR, clears them. */
 static int32_t footprint(Scan *s, int32_t i, int32_t j, int32_t batch)
 {
     const SpWorkspace *ws = s->ws;
@@ -2156,14 +2057,11 @@ static int64_t pair_weight(const void *data, int64_t k)
  * the end of a dry pass, or passed over since, was measured for nothing.
  *
  * The windows grow while they pay: the first holds 1/256 of the largest, a quarter
- * of the pool's grain per worker (8,192 by default, four by the tests'), and each
- * next one twice the last, as long as the selection counted at least half of the
- * last one's measures; below that the pass counts the rest itself. Where the pairs
- * of a pass share their rows, choices pass over most of them: on square23 (first
- * order) 111 of 2,254 measures were counted, on rocII-5-11 1,759 of 31,342, and
- * their elimination, with that of QSHIP12L, QPLIB 8845 and 8906, took 1.8 to 8
- * times as long on the pool as without; on bdry3 73,525 of 98,304 were. Nothing is
- * measured when memory runs out, and the selection counts. */
+ * of the pool's grain per worker, and each next one twice the last, as long as the
+ * selection counted at least half of the last one's measures; below that the pass
+ * counts the rest itself, since where the pairs of a pass share their rows the
+ * choices pass over most of them and measuring them costs more than it saves.
+ * Nothing is measured when memory runs out, and the selection counts. */
 static bool measure_ahead(Scan *s, int64_t k)
 {
     const int32_t workers = sp_pool_workers(s->pool);
@@ -2212,9 +2110,8 @@ static const Measure *measured(const Scan *s, int64_t k)
 /* Whether the pass's pairs are measured ahead: on a pool, of pairs enough to cut
  * into parts, and enough to pay for reading every row first (read_rows), a
  * sixteenth of the live rows, unless the screen read them. Not in the pass with the
- * allowance, which takes most of its counts from elimination's (kept_count): on
- * PushT NON N=100 (interior point) its reading of the rows cost more than its
- * counts. */
+ * allowance, which takes most of its counts from elimination's (kept_count), so
+ * that reading the rows would cost more than its counts. */
 static bool measures_pay(Scan *s)
 {
     if (!s->pool || s->allow || s->n_pairs < 2) return false;
@@ -2268,11 +2165,8 @@ static int choose_pair(Scan *s, Pair *pair, int64_t k, double *work,
 /* Whether a pass that has made `counted` counts, `last` of them up to its last
  * choice, is dry: the counts since outnumber both s->dry (elimination_dry) and
  * those up to the choice. The pairs come in increasing Markowitz count, and the ones
- * that pass come early: on bdry3 (first order) the first run chose 7,988 pivots with
- * its first 7,988 counts, then made 6.7 million more, every one refused, until its
- * budget was spent. Over the corpora no pass made more than 17,513 refused counts
- * before a choice (PushT NON N=100, after 129,422 counts), nor more than 12,699
- * before its first (app1-2). */
+ * that pass come early: a long run of refusals after the choices rarely ends in
+ * another, and would otherwise spend the whole budget. */
 static inline bool dry(const Scan *s, int64_t counted, int64_t last)
 {
     return counted - last > (last > s->dry ? last : s->dry);
@@ -2280,22 +2174,23 @@ static inline bool dry(const Scan *s, int64_t counted, int64_t last)
 
 /* Takes the pairs in order, one per row and per column, whose fill, less the credit
  * of the row, is not positive, until the work reaches the budget or the pass runs
- * dry (dry), and gives each its batch. A row is tried at most s->tries
- * times per run; a column, with the pairs it entered and its loose ones (follow).
- * The pass reckons its counts in its order, whoever measured the pairs: a pool
- * ends it where one thread does.
+ * dry (dry). A row is tried at most s->tries times per run; a column, with the
+ * pairs it entered and its loose ones (follow). The pass reckons its counts in its
+ * order, whoever measured the pairs: a pool ends it where one thread does.
+ *
+ * A plan's batch is one more than the latest batch of any line its commit writes
+ * (footprint), and plans go out batch by batch. A plan of a later batch was counted
+ * on rows an earlier batch may rewrite, and rejects itself at commit if its count
+ * no longer holds; that costs a count, where holding such plans back loses
+ * reductions.
  *
  * Ties. The key cannot tell apart the pairs of a column whose Markowitz counts and
- * pivots agree, and the order then follows the rows. When a column's pair passes
- * and its next pair ties with it, the next is counted too, and the one whose count
- * is lower pivots, if no other pair of the pass wants either row: the choice is
- * then the column's alone. On CBLIB chainsing-10000-2 a column of four entries ties
- * in three rows of three; the first row by index overlaps none of its other rows,
- * the next overlaps one, and the order left 4,997 nonzeros more than the counts. A
- * row another pair wants makes the choice one of more than two counts: taking it,
- * QSEBA's x56 would save 21 entries instead of 3 and cost x257's pair 25; leaving
- * it, stockholm's 22 ties (first order) would save 2 entries each, and the run
- * end 2 larger. */
+ * pivots agree, and the order then follows the rows, whatever their overlap. When
+ * a column's pair passes and its next pair ties with it, the next is counted too,
+ * and the one whose count is lower pivots, if no other pair of the pass wants
+ * either row: the choice is then the column's alone. When another pair wants a
+ * row, the lower count can cost that pair more than it saves, and the order
+ * decides. */
 static bool select_pivots(Scan *s, double budget)
 {
     double work = s->work;
@@ -2391,11 +2286,12 @@ static bool fill_pairs(Scan *s)
  * ones). Its scratch is sized by the columns, so the first run of a problem whose
  * columns are coordinates of cones costs its candidates, not the columns.
  *
- * The run with fill is elimination's run at STALLED, with the state,
- * memo and candidates it shares: it proposes the free pivots of its candidates
- * that elimination would, and when there are none, the pairs kept for it with the
- * allowance (fill_pairs), counted once (counted_fill). Bound rows are left to
- * elimination's runs. */
+ * The run with fill is elimination's run at STALLED, with the state, memo and
+ * candidates it shares (sp_rule_shares): it proposes the free pivots of its
+ * candidates that elimination would, and when there are none, the pairs kept for it
+ * with the allowance (fill_pairs), each counted once for both (kept_count). While
+ * pairs are kept, the state reports work at STALLED (SpRuleState.work), so that the
+ * schedule runs it without candidates. Bound rows are left to elimination's runs. */
 static void run(const SpContext *ctx, bool with_fill)
 {
     const SpWorkspace *ws = ctx->ws;

@@ -3,32 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Support and extent (design §6.8).
+/* Support and extent.
  *
  * A slice of a row on a direct cone k, the row's entries in the coordinates of k, is
  * supported below when it lies in K_k*, so that its activity is at least zero on
  * K_k, and above when its negative does. The extent of a row is its activity with
  * the contribution of each cone entry, infinite both ways in the maintained
- * activity, replaced by its slice's: zero on each side where the slice is
- * supported, infinite otherwise. A row without cone entries has its activity as
- * extent, so that decisions without cones are those of the activities, to the bit.
+ * activity, replaced by its slice's: zero on each side where the slice is supported,
+ * infinite otherwise. A row without cone entries has its activity as extent, so that
+ * decisions without cones are those of the activities, to the bit.
  *
- * The support cache holds, per row of A and of G, the sides refuted so far and its
- * slices, each with its cone and supports, tested in order as far as the questions
- * asked of the row needed, all valid at the coefficient epoch of the row at which
- * they were filled (design §6.3): every change of a row's coefficients, and of the
- * cone membership of one of its columns, advances it, so that a stale row is
- * refilled when it is next read and invalidation costs nothing. Filling is the one
- * write a reader makes; it is idempotent, and the cache answers rules and
- * primitives alike. Every support test goes through cone_geometry.h, on the
- * slice's own coordinates (a PSD slice on the matrix indices it touches); a row
- * whose cone entries all weigh zero in the interior vectors of their cones
- * (sp_geometry_probe, SpConeEntries) is refuted both ways without one, when a side
- * is first asked.
- *
- * Readers ask for slices only when they can decide (design §6.8): the extent
- * readers below test a row's slices only when its box part is finite on the side
- * they read, and the rules check what the box part alone settles before that. */
+ * The support cache answers rules and primitives alike. What it holds of a row is
+ * valid at the row's coefficient epoch, which every change of the row's
+ * coefficients, or of the cone membership of one of its columns, advances: a stale
+ * row is filled again when next read, and invalidation costs nothing. Filling is the
+ * one write a reader makes, and it is idempotent. Slices are tested only when the
+ * answer can decide: the extent readers below test them only when the box part of
+ * the row is finite on the side they read. */
 
 #ifndef SP_SUPPORT_H
 #define SP_SUPPORT_H
@@ -39,7 +30,7 @@
 /* The supports of a slice: SP_SUPPORT_BELOW, SP_SUPPORT_ABOVE and
  * SP_SUPPORT_INTERIOR (cone_geometry.h), and, once sp_support_slices was asked for
  * faces, SP_SUPPORT_FACE when the side it is supported on exposes a coordinate face
- * of its cone (design §7, restrict_cone). */
+ * of its cone (sp_geometry_face), to which restrict_cone may restrict it. */
 enum
 {
     SP_SUPPORT_FACE = 8
@@ -70,8 +61,8 @@ SpSupportStats sp_support_stats(const SpWorkspace *ws);
 
 /* ---- The cache ---------------------------------------------------------- */
 
-/* The cone entries of row i of A, or of row i of G when `affine`, as the
- * workspace maintains them (SpConeEntries). Zero without direct cones. */
+/* The cone entries of row i of A, or of row i of G when `affine`, as the workspace
+ * maintains them (SpConeEntries). Zero without direct cones. */
 static inline int32_t sp_support_entries(const SpWorkspace *ws, bool affine,
                                          int32_t i)
 {
@@ -93,10 +84,10 @@ unsigned sp_support_refuted(const SpWorkspace *ws, bool affine, int32_t i);
 int32_t sp_support_slices(const SpWorkspace *ws, bool affine, int32_t i, bool faces,
                           const SpSliceInfo **slices);
 
-/* Whether every slice of row i of A, or of G, is supported below (`toward`
- * SP_LOWER: its least activity on the cone is zero) or above (SP_UPPER), testing
- * them when stale; true without cone entries. The caller asks only when the answer
- * can decide (design §6.8). */
+/* Whether every slice of row i of A, or of G, is supported below (`toward` SP_LOWER:
+ * its least activity on the cone is zero) or above (SP_UPPER), testing them when
+ * stale; true without cone entries. The caller asks only when the answer can
+ * decide. */
 bool sp_support_supported(const SpWorkspace *ws, bool affine, int32_t i,
                           SpSide toward);
 
@@ -110,10 +101,10 @@ bool sp_support_covers(const SpWorkspace *ws, bool affine, int32_t i,
 
 /* Whether coordinate r of G has e_r in K_k*, k its affine cone (certified by
  * cone_geometry, in closed form: sp_geometry_unit_dual): the row g_r'x >= -h_r is
- * then valid on its own, the proof (k, e_r) of design §7 (SOC t, RSOC u and v, a
- * PSD diagonal, EXP y and z, POW x and y). False for a row of G that left its cone.
+ * then valid on its own, with (k, e_r) as its proof (SOC t, RSOC u and v, a PSD
+ * diagonal, EXP y and z, POW x and y). False for a row of G that left its cone.
  * Computed each time from its slot: a change of the cone reports the cone, not its
- * rows (design §6.5). */
+ * rows. */
 bool sp_support_unit(const SpWorkspace *ws, int32_t r);
 
 /* ---- Extents ------------------------------------------------------------ */
@@ -172,12 +163,6 @@ static inline double sp_extent_min_without(const SpWorkspace *ws, int32_t i,
                                            int32_t j, double a)
 {
     return sp_line_extent_min_without(ws, false, i, j, a);
-}
-
-static inline double sp_extent_max_without(const SpWorkspace *ws, int32_t i,
-                                           int32_t j, double a)
-{
-    return sp_line_extent_max_without(ws, false, i, j, a);
 }
 
 /* -h_r, the side of row r of G as the row g_r'x >= -h_r (0 - h_r: a zero offset

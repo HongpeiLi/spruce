@@ -3,15 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* PSD block splitting (design §8, EXHAUSTIVE). Per PSD cone, a union-find over its
- * matrix indices, an edge per off-diagonal coordinate that is not structurally zero
+/* PSD block splitting (EXHAUSTIVE). Per PSD cone, a union-find over its matrix
+ * indices, an edge per off-diagonal coordinate that is not structurally zero
  * (sp_psd_blocks: a coordinate of G without a row of G or with one identically zero,
  * or a column held at 0 by a row of one entry with sides exactly 0); two components
  * or more give split_cone. A column is tested only when it would join two
- * components, an affine cone walks its rows of G alone (design §6.7), and the search
- * stops once the indices are one component. It runs at EXHAUSTIVE rather than FINAL:
- * a block of order one becomes a box column or a row of A, which the LP rules take
- * on the next pass.
+ * components, an affine cone walks its rows of G alone, and the search stops once
+ * the indices are one component. It runs at EXHAUSTIVE rather than FINAL: a block of
+ * order one becomes a box column or a row of A, which the LP rules take on the next
+ * pass.
  *
  * Candidates: PSD cones whose coordinates changed, the cones of the columns of rows
  * of one entry whose sides or size changed, and the cones of rows of G whose entries

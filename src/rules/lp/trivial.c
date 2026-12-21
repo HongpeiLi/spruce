@@ -3,9 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The trivial rules (PSLP's trivial explorers): columns with coinciding bounds,
- * empty rows, empty columns, and singleton rows. They run to a fixed point before
- * every level. */
+/* The trivial rules: columns with coinciding bounds, empty rows, empty columns, and
+ * singleton rows. They run to a fixed point before every level. */
 
 #include "schedule/rule.h"
 
@@ -14,7 +13,7 @@
 /* A column whose bounds coincide up to rounding (sp_closed). Bounds that agree only
  * within tolerance leave the column as it is: fixing it at either end would cut the
  * problem by the gap, which a row of small coefficients turns into a large move of
- * its other columns (design §11). */
+ * its other columns. */
 
 static bool fixed_columns_enabled(const SpOptions *o)
 {
@@ -114,8 +113,8 @@ static void find_singleton_rows(const SpContext *ctx)
 }
 
 /* A coordinate that leaves a cone becomes a column a bound may take; its rows are
- * reported as changed in their coefficients (design §6.5). Without cones every
- * change of coefficients comes with one of size, so nothing else changes. */
+ * reported as changed in their coefficients. Without cones every change of
+ * coefficients comes with one of size, so nothing else changes. */
 const SpRule sp_rule_singleton_rows = {
     "singleton_rows", SP_TRIVIAL,
     SP_CHANGE(SP_ROW_SIZE) | SP_CHANGE(SP_ROW_SIDES) | SP_CHANGE(SP_ROW_COEFS),

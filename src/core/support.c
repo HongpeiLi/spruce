@@ -3,30 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The support cache (design §6.8): per row of A and of G, its slices with their
- * supports, valid at the row's coefficient epoch. The cone entries of a row, and
- * those that weigh nonzero in the probe, the workspace maintains (SpConeEntries).
+/* The support cache. A row's record holds the epoch it describes, the sides that the
+ * questions asked so far found refuted, and its slices grouped by cone, with the
+ * supports of those tested so far and the faces of the supported ones, classified. A
+ * reader that finds the epoch moved starts the row afresh. Slices are tested in
+ * order and only as far as the question needs: whether every slice is supported
+ * below, or above, is settled by the first that is not. Slices live in one pool: a
+ * regrouped row reuses its room when its slices fit and takes new room at the end
+ * otherwise; the pool is copied without its dead room when that exceeds the live
+ * room.
  *
- * A row's record holds the epoch it describes and what is known at that epoch: the
- * sides that the questions asked so far found refuted, and its slices, grouped by
- * cone, with the supports of those tested so far, and the faces of its supported
- * slices, classified. A reader that finds the epoch moved starts the row afresh. The
- * slices of a row are tested in order, and only as far as the question asked needs
- * (design §6.8, asked only when it can decide): whether every slice is supported
- * below, or above, is settled by the first that is not, and the slices after it wait
- * for a question that needs them. Slices live in one pool: a regrouped row reuses
- * its room when its slices fit and takes new room at the end otherwise; the pool is
- * copied without its dead room when that exceeds the live room.
- *
- * The first question about a row that has not been grouped screens it, in constant
- * time: when it has cone entries and none weighs nonzero in the interior vector of
- * its cone (sp_geometry_probe), each slice is nonzero, the matrices holding no
- * zeros, and sp_geometry_support finds it in neither K* nor -K* from the same
- * weights. The first slice a test would reach refutes both sides, which the
- * question records without grouping or testing. Other rows are grouped: one pass
- * over the row, through a map over the cones that is all -1 between groupings, and
- * one over its cone entries when they lie on several cones; each slice is tested on
- * its own slots with sp_geometry_support. Memory that cannot be had leaves a row
+ * The first question about an ungrouped row screens it in constant time: when it has
+ * cone entries and none weighs nonzero in the interior vector of its cone
+ * (sp_geometry_probe), every slice, nonzero, lies in neither K* nor -K*, and both
+ * sides are refuted without grouping or testing. Other rows are grouped in one pass
+ * through a map over the cones, all -1 between groupings, and each slice is tested
+ * on its own slots with sp_geometry_support. Memory that cannot be had leaves a row
  * unsupported on both sides, which only costs reductions. */
 
 #include "support.h"

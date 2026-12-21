@@ -5,21 +5,20 @@
 
 /* fix(j, v): x_j := v.
  *
- * Record: (j, v) (rows of column j, c_j) (i, a_ij)... (quadratic partners, Q_jj) (k,
- * Q_jk)... (t, R_tj)... (-1 - t, G_tj)... to the end: the rows of R and then the
- * coordinates of G whose rows hold x_j (input coordinates, design §6.1), numbered
- * from -1 down, so that a column outside G records no more than before. The column
- * and its objective terms are kept as they were at the time of fixing, so the
- * inverse can evaluate the stationarity of column j. They are copied, not shared
- * through a snapshot (tape.h): the column leaves the problem here, so no later
- * record could need it as it is.
+ * Record: (j, v) (rows of column j, c_j) (i, a_ij)... (quadratic partners, Q_jj)
+ * (k, Q_jk)... (t, R_tj)... (-1 - t, G_tj)... to the end: the rows of R and then
+ * the input coordinates of G whose rows hold x_j, numbered from -1 down, which
+ * tells them from the rows of R without a count, so that a column outside G records
+ * nothing for G. The column and its objective terms are kept as they were at the
+ * time of fixing, so the inverse can evaluate the stationarity of column j. They
+ * are copied, not shared through a snapshot (tape.h): the column leaves the problem
+ * here, so no later record could need it as it is.
  *
  * Forward, in one pass: a_ij v leaves the sides of each row i, v enters the costs of
- * the quadratic partners and c0, v r the offsets h_R and v g the offsets h of G
- * (design §7), and the column leaves the problem. Its bounds are not set to v
- * first: the removal takes out of the activities whatever the current bounds
- * contribute. A coordinate of a direct cone is never fixed: the reduced cone needs
- * it as a free column.
+ * the quadratic partners and c0, v r the offsets h_R and v g the offsets h of G,
+ * and the column leaves the problem. Its bounds are not set to v first: the removal
+ * takes out of the activities whatever the current bounds contribute. A coordinate
+ * of a direct cone is never fixed: the reduced cone needs it as a free column.
  *
  * Inverse. z_j from the stationarity of column j, with the gradient c_j + Q_jj v +
  * q'x + r'w, w = D(Rx + h_R) (recover.h), and the term g'ẑ of G; a Farkas
@@ -28,7 +27,7 @@
 #include "primitives.h"
 
 /* Bounds closed to a point up to rounding (sp_closed): bounds that agree only
- * within tolerance are not fixed, which would cut the problem (design §11). */
+ * within tolerance are not fixed, which would cut the problem. */
 static SpStatus check_bounds(const SpWorkspace *ws, int32_t j, double *value)
 {
     const double lo = ws->col_lo[j], hi = ws->col_hi[j];

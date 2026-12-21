@@ -23,8 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- Building ------------------------------------------------------------------
- */
+/* ---- Building ----------------------------------------------------------- */
 
 static SpStatus csr_begin(SpCsr *M, int32_t rows, int32_t cols)
 {
@@ -62,8 +61,8 @@ static void csr_put(SpCsr *M, int64_t *at, int32_t row, int32_t col, double val)
 
 /* pos[j]: the place of column j in F, or -1. Returns |F|. A column of G is one with
  * an entry in a stored row of G: the rows the model keeps hold every entry, whatever
- * coordinates they stand for (SpModel.g_coord), so the pattern is all that is read.
- */
+ * coordinates they stand for (SpModel.g_coord), so the pattern is all that is
+ * read. */
 static int32_t mark_free(const SpModel *m, int32_t *pos)
 {
     for (int32_t j = 0; j < m->n; ++j)
@@ -312,8 +311,7 @@ void sp_free_destroy(SpFreeSystem *s)
     memset(s, 0, sizeof(*s));
 }
 
-/* ---- Correcting ----------------------------------------------------------------
- */
+/* ---- Correcting --------------------------------------------------------- */
 
 static double max_abs(const double *v, int64_t n)
 {
@@ -474,10 +472,10 @@ static int32_t cgls(const SpFreeSystem *s, const SpNumerics *nm, const int32_t *
 }
 
 /* dz = -A_E'dy on the touched columns, and the largest move relative to its scale:
- * |dz_j| / max(1, |z_j|) for a column outside the direct cones, ||dz_K||_2 /
- * max(1, max |z_K|) for a cone (sums: |n_cones| work entries), and |dy_i| /
- * max(1, |y_i|) for an inequality row, whose y has a sign as a bounded column's z.
- */
+ * |dz_j| / max(1, |z_j|) for a column outside the direct cones,
+ * ||dz_K||_2 / max(1, max |z_K|) for a cone (sums: |n_cones| work entries), and
+ * |dy_i| / max(1, |y_i|) for an inequality row, whose y has a sign as a bounded
+ * column's z. */
 static double moves(const SpFreeSystem *s, const int32_t *use, int32_t ne,
                     const double *dy, const double *y, const double *z, double *dz,
                     double *sums)

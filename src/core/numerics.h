@@ -3,13 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Every tolerance decision of Spruce goes through this header. The values come
- * from the options (options.def, sp_options_numerics).
- *
- * The functions are inline and free of host-only constructs, so the device compiles
- * the same code and reaches the same decisions. Shared code is built with
- * floating-point contraction disabled (-ffp-contract=off on the host, --fmad=false
- * on the device). */
+/* Every tolerance decision of Spruce goes through this header; the values come from
+ * the options (options.def, sp_options_numerics). The functions are inline and free
+ * of host-only constructs: SP_HD marks them __host__ __device__ under a CUDA
+ * compiler, which reaches the same decisions when it, too, compiles without
+ * floating-point contraction (--fmad=false; the library builds with
+ * -ffp-contract=off). */
 
 #ifndef SP_NUMERICS_H
 #define SP_NUMERICS_H
@@ -54,7 +53,6 @@ typedef struct
      * most free_iterations */
     double free_residual;
     int64_t free_extra, free_iterations;
-    bool strict; /* tests: no tolerance-based model changes */
 } SpNumerics;
 
 /* The numerics of the interior-point preset (options.c), for code without options:
@@ -69,8 +67,8 @@ SP_HD static inline bool sp_finite(double x)
 }
 
 /* The one sanctioned exact comparison with zero: the sides, bounds and h_r that
- * faces and splits read. A value that rounding made zero was within
- * rounding of zero, which a face may take; a tolerance could not be taken. */
+ * faces and splits read. A value that rounding made zero was within rounding of
+ * zero, which a face may take; a tolerance could not be taken. */
 SP_HD static inline bool sp_exact_zero(double x)
 {
     return x == 0.0;
@@ -130,7 +128,7 @@ SP_HD static inline bool sp_eq(double a, double b, const SpNumerics *nm)
     return sp_le(a, b, nm) && sp_le(b, a, nm);
 }
 
-/* ---- Residues ------------------------------------------------------------ */
+/* ---- Residues ----------------------------------------------------------- */
 
 /* The rounding residue of a value computed from terms whose magnitudes sum to
  * `magnitude`: what sp_acc_value takes for zero. A restriction of the problem is
@@ -162,7 +160,6 @@ SP_HD static inline bool sp_improves_lower(double proposed, double current,
                                            const SpNumerics *nm)
 {
     if (!isfinite(current)) return isfinite(proposed) || proposed > current;
-    if (nm->strict) return proposed > current;
     const double gain = proposed - current;
     return gain > nm->gain_abs && gain > nm->gain_rel * sp_max(1.0, fabs(current));
 }
@@ -173,8 +170,8 @@ SP_HD static inline bool sp_improves_upper(double proposed, double current,
     return sp_improves_lower(-proposed, -current, nm);
 }
 
-/* a == ratio * b up to rounding: coefficients of rows or columns that are multiples.
- */
+/* a == ratio * b up to rounding: coefficients of rows or columns that are
+ * multiples. */
 SP_HD static inline bool sp_proportional(double a, double ratio, double b,
                                          const SpNumerics *nm)
 {
@@ -232,8 +229,9 @@ SP_HD static inline double sp_combine(double a, double s, double b,
 
 /* ---- Outward rounding --------------------------------------------------- */
 
-/* Interval endpoints are widened by a few units in the last place so that host and
- * device, which may round differently, accept the same intervals. */
+/* A computed bound moved outward by a few units in the last place and the least
+ * normal, so that it holds whatever the rounding of the operations that produced
+ * it. */
 #define SP_WIDEN (4.0 * DBL_EPSILON)
 
 SP_HD static inline double sp_down(double x)

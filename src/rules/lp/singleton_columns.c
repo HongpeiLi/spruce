@@ -3,34 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Singleton columns (PSLP's StonCols): substitutable columns with one entry.
+/* Singleton columns: substitutable columns with one entry, in an equality row.
  *
- * In an equality row the column is substituted through the row (sp_substitute): the
- * row keeps the column's finite bounds as sides, moves them to the other column of a
- * doubleton, or disappears when the column is free. A column of Q or R takes its
- * row into them (design §7); the fill limit is zero (design §8), so a column of Q
- * goes only where its row's columns already share most of their quadratic terms,
- * and the columns outside the quadratic terms, which always go, come first. When the
- * column is implied free from one side (the row and the bounds of its other columns
- * imply that bound), the activity of what is left of the row implies the side that
- * bound becomes, and the same plan relaxes it; a row whose two sides are implied is
- * dropped. This is PSLP's equality-to-inequality and deleted-row outcome. One column
- * per row: after the first substitution the row is gone or no longer an equality.
+ * The column is substituted through its row (sp_substitute): the row keeps the
+ * column's finite bounds as sides, moves them to the other column of a doubleton, or
+ * disappears when the column is free. A column of Q or R takes its row into them
+ * with a fill limit of zero, so a column of Q goes only where its row's columns
+ * already share most of their quadratic terms, and the columns outside the quadratic
+ * terms, which always go, come first. When the column is implied free from one side
+ * (the row and the bounds of its other columns imply that bound), the activity of
+ * what is left of the row implies the side that bound becomes, and the same plan
+ * relaxes it; a row whose two sides are implied is dropped. One column per row:
+ * after the first substitution the row is gone or no longer an equality.
  *
  * Left to elimination: a column outside Q, R and G with a finite bound whose pivot
- * is below nm.pivot of its row (sp_clipped_singleton). sp_substitute takes it, since
- * only the objective receives its row and what it takes keeps the objective's
- * scale, but what it leaves is a bound row of which x_j was a small part, and the
- * equality may serve better as the pivot row of one of the columns that hold the
- * row's weight; elimination proposes it as a bound row, which waits for the free
- * pivots (db-shear-wall lost 568 nonzeros, and QSHARE1B 4, when this rule took
- * them at once).
- *
- * Skipped: singleton columns in inequality rows. When such a column is implied free,
- * PSLP makes the row an equality at the side the column's cost pushes it to and then
- * substitutes; that keeps an optimum by a dual argument no primitive accepts yet.
- * The cases without such an argument (a column whose cost and locks let it move to a
- * bound or to infinity) belong to dual fixing.
+ * is below nm.pivot of its row (sp_clipped_singleton). It would leave a bound row of
+ * which x_j was a small part, while the equality may serve better as the pivot row
+ * of a column that holds the row's weight; elimination proposes it as a bound row
+ * after the free pivots. Singleton columns of inequality rows belong to
+ * singleton_inequalities and dual fixing.
  *
  * Candidates: columns whose size or quadratic terms changed (reported as a change of
  * locks), and rows whose sides or coefficients changed (a row becomes an equality,

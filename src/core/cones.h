@@ -3,29 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The cone tables of the workspace (design §6.7).
+/* The cone tables of the workspace.
  *
  * Direct and affine cones share one index space: the input's direct cones (its
- * orthants aside, which are bounds, design §5), then its affine cones, each in the
- * input's order; the blocks of a split cone are appended after the others, and a
- * restricted cone keeps its index. PSD slots are the row-major lower triangle, slot
- * i (i + 1) / 2 + j holding X_ij for i >= j.
+ * orthants aside, which are bounds), then its affine cones, each in the input's
+ * order; the blocks of a split cone are appended after the others, and a restricted
+ * cone keeps its index. PSD slots are the row-major lower triangle, slot
+ * i(i+1)/2 + j holding X_ij for i >= j.
  *
  * A direct cone lists its columns in slot order, and each column knows its cone and
- * slot. An affine cone is a section of the input cone it came from, its base, on
- * an index map: a PSD cone keeps `order` matrix indices of the base, increasing, its
+ * slot. An affine cone is a section of the input cone it came from, its base, on an
+ * index map: a PSD cone keeps `order` matrix indices of the base, increasing, its
  * slot (i, j) the base's (index[i], index[j]); another type keeps `dim` slots of the
- * base, increasing. A slot's coordinate, the input's row of G, is computed from the
- * map (sp_affine_coord). The cone lists its rows of G (design §6.1: the coordinates
- * that are not identically zero) in slot order, and each row of G knows its cone and
- * slot; every other coordinate is 0 and appears nowhere.
+ * base, increasing. A slot's coordinate is computed from the map (sp_affine_coord).
+ * The cone lists its rows of G, those of its coordinates that are not identically
+ * zero, in slot order, and each row of G knows its cone and slot.
  *
- * The columns and index maps of every cone live in one array, the rows of G in
- * another, cone by cone. A cone that shrinks keeps its place; an appended one takes
- * room at the end. A row of G that leaves its cone (sp_ws_move_affine) is marked
- * outside every cone and stays in the cone's list until the restriction of the cone
- * that follows. The tables change only through the membership functions of the
- * workspace (sp_ws_cone_restrict, sp_ws_cone_split). */
+ * The tables change only through the membership functions of the workspace
+ * (sp_ws_cone_restrict, sp_ws_cone_split). A cone that shrinks keeps its place in
+ * the arrays; an appended one takes room at the end. A row of G that leaves its cone
+ * is marked outside every cone and stays listed until the next restriction. */
 
 #ifndef SP_CONES_H
 #define SP_CONES_H

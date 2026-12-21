@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Recovery (design §10): the inverses on the tape, applied last record first. */
+/* Recovery: the inverses on the tape, applied last record first. */
 
 #ifndef SP_RECOVER_H
 #define SP_RECOVER_H
@@ -30,11 +30,11 @@ void sp_factor_point(const SpCsr *R, const double *D, const double *h,
 void sp_derive_z(const SpModel *model, SpruceRecovery kind, const double *x,
                  const double *y, const double *affine_z, double *z);
 
-/* The returned z (design §7, *Where the residual goes*): on entry the normals the
- * replay carries. Column j keeps its z_j when its stationarity residual r_j = (grad
- * f(x) + A'y + G'affine_z)_j + z_j is within `tolerance` at the scale of its terms,
- * max(1, sum of their magnitudes and |z_j|), and takes sp_derive_z's otherwise; a
- * Farkas certificate takes sp_derive_z's z. `work` holds 2 n doubles. */
+/* The returned z: on entry the normals the replay carries. Column j keeps its z_j
+ * when its stationarity residual r_j = (grad f(x) + A'y + G'affine_z)_j + z_j is
+ * within `tolerance` at the scale of its terms, max(1, sum of their magnitudes and
+ * |z_j|), and takes sp_derive_z's otherwise; a Farkas certificate takes
+ * sp_derive_z's z. `work` holds 2 n doubles. */
 void sp_return_z(const SpModel *model, SpruceRecovery kind, double tolerance,
                  const double *x, const double *y, const double *affine_z, double *z,
                  double *work);

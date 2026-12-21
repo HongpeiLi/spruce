@@ -8,99 +8,19 @@
  *     x_j = (b - sum_{k != j} a_k x_k) / a_j = e_0 + e'x.
  *
  * b is the right-hand side of an equality row. An inequality row qualifies when x_j
- * is a linear singleton column whose cost settles a side of the row (PSLP's free
- * column singletons and equality-to-inequality case): moving a_j x_j against the
- * sign of c_j / a_j lowers the cost, so if the row implies the bound of x_j that
- * way, or that bound is infinite, some optimum has the row at its side that way,
- * which becomes b. With c_j = 0 either way serves. The bounds of x_j that the row
- * implies are then left out of what remains of the row (below).
+ * is a linear singleton column whose cost settles a side of the row: moving a_j x_j
+ * against the sign of c_j / a_j lowers the cost, so if the row implies the bound of
+ * x_j that way, or that bound is infinite, some optimum has the row at its side that
+ * way, which becomes b. With c_j = 0 either way serves.
  *
  * Every other row i of column j becomes row_i - (a_ij / a_j) row, its sides shifted
- * by -(a_ij / a_j) b. The objective is rewritten with x_j = e_0 + e'x (design §7,
- * quadratic terms): with q column j of Q off the diagonal, q_jj its diagonal and r
- * column j of R, Q += e q' + q e' + q_jj e e', c += (c_j + q_jj e_0) e + e_0 q, c0
- * += c_j e_0 + q_jj e_0^2 / 2, R += r e' and h_R += e_0 r. With g column j of G,
- * the rows of G that hold x_j receive the row as rows of A do, G += g e' and h +=
- * e_0 g (design §7, G under fixing and substitution). What is left of the row, s =
- * sum_{k != j} a_k x_k = b - a_j x_j, carries the bounds of x_j:
- *
- *   SUB_DROPPED  x_j has no finite bound, or, for sp_eliminate, none that its
- *                rows do not imply: the row says nothing more and goes;
- *   SUB_MOVED    the row has one other column x_k (not a cone member): the bounds
- *                become bounds of x_k, intersected with its own, and the row goes;
- *   SUB_KEPT     otherwise the row stays without x_j, with the sides b - a_j u_j and
- *                b - a_j l_j (in the order the sign of a_j gives): a bound row.
- *                sp_eliminate leaves out the bounds that the rows of x_j imply.
- *
- * Fill. The change of nnz(A) + nnz(upper triangle of Q) + nnz(G) must not exceed
- * the limit of the call (design §8); R does not count. It is counted exactly, with
- * the lookups and the cancellations of the update itself, but only as far as the
- * decision needs: a singleton column, or a doubleton row, of a column outside Q
- * cannot grow A or G.
- *
- * Record, everything as it was before the change:
- *
- *   (j, a_j) (row, b) (mode, c_j)
- *   (lower moved, previous lower bound of x_k) (upper moved, previous upper bound)
- *   (C, q_jj)
- *   (P, 0) (T, 0)  only for a column of Q or R, which the mode flags (SUB_QUADRATIC)
- *   (U, 0)         only for a column of G, which the mode flags (SUB_AFFINE)
- *   (0, l_j) (0, u_j)  only for a clipped pivot, which the mode flags (SUB_CLIPPED)
- *   (k, a_k)...    the C other entries of the row; x_k is the first one
- *   (i, a_ij)...   the other rows of column j
- *   (l, q_l)...    the P entries of q
- *   (t, r_t)...    the T entries of r
- *   (r, g_r)...    the U entries of g, each at the input coordinate of its row of G
- *                  (design §6.1)
- *
- * A record of a column outside the quadratic terms and G has no q, r or g and ends
- * with the rows of column j, so that LP substitutions take no more room on the
- * tape.
- *
- * Clipped pivots. A singleton column outside Q, R and G (sp_unreceived_singleton)
- * is substituted below nm.pivot of its row when it is free, or when what the
- * objective, its row's one receiver, takes stays within growth times the
- * objective's scale (sp_unreceived_pivot). Recovery computes
- * x_j = (b - s) / a_j from what is left of the row, s; a reduced point that misses
- * a side of s by d puts x_j beyond its bound by d / |a_j|, which the pivot test
- * keeps within 1 / nm.pivot times the row's largest entry, and nothing else does.
- * So a record whose pivot is below nm.pivot of its row, and whose column has a
- * finite bound, keeps the bounds of x_j (SUB_CLIPPED), and recovery clips x_j into
- * them: the row, rather than the bound, then carries the miss, d in the row as it
- * was d in s. Both are exact where the reduced point is: s within its sides puts
- * x_j within its bounds. The multipliers are unchanged: x_j enters them only
- * through its gradient, c_j, and its complementarity, z_j (x_j - l_j) = -y' (b -
- * a_j l_j - s), is that of the side of s, with a clipped x_j on its bound.
- *
- * The two bound entries are (0, 0) unless the mode is SUB_MOVED; "moved" says that
- * the bound of x_k in the reduced problem came from x_j. The row, the column, q and
- * r are copied, not shared through snapshots (tape.h): all leave the problem or
- * change here, so no later record could share them.
- *
- * Inverse. x_j follows from the row. For the multipliers, let y' be the multiplier
- * of what became of the row in the reduced problem: the row's own multiplier
- * (SUB_KEPT), zero (SUB_DROPPED), or z_k / a_k (SUB_MOVED) when the normal z_k of
- * x_k lies on a bound that came from x_j, which leaves zero on x_k's own bounds. Let
- * g_j = c_j + q_jj x_j + q'x + r'w be the gradient of the objective in x_j, with w =
- * D(Rx + h_R), which the substitution leaves unchanged (recover.h). The reduced
- * objective is the original one along x_j = e_0 + e'x, so its gradient in x_k is
- * g_k + e_k g_j = g_k - (a_k / a_j) g_j; with a'_ik = a_ik - (a_ij / a_j) a_k, the
- * stationarity of every x_k, k != j, in the reduced problem is that of the original
- * problem for
- *
- *     y_row = y' - (g_j + sum_{i != row} a_ij y_i) / a_j,   z_j = -a_j y',
- *
- * and the stationarity of x_j holds by construction; with G, g_j'ẑ joins the sum
- * over the rows, the rows of G keeping their multipliers. z_j is a normal to the
- * bounds
- * of x_j at x_j because y' is one to the sides (or the bounds of x_k) that came from
- * them: y' > 0 puts s at b - a_j l_j when a_j > 0, that is x_j at l_j, where z_j <
- * 0. For an inequality row, the bound of x_j that b's way implies is left out, so
- * what remains of the row bounds s only on the side of b (s >= b - a_j u_j when b is
- * the lower side and a_j > 0), and y' and -c_j / a_j both have the sign of a
- * multiplier at b. A Farkas certificate maps the same way without the objective,
- * and its support value is unchanged; a ray takes x_j = -sum_{k != j} a_k x_k /
- * a_j. */
+ * by -(a_ij / a_j) b; the rows of G that hold x_j receive the row as rows of A do,
+ * G += g e' and h += e_0 g with g column j of G; the objective is rewritten along
+ * x_j (rewrite_objective). What is left of the row, s = sum_{k != j} a_k x_k
+ * = b - a_j x_j, carries the finite bounds of x_j (the modes below), but those the
+ * row implies for an inequality row, and those its rows imply for sp_eliminate. The
+ * change of nnz(A) + nnz(upper triangle of Q) + nnz(G), counted exactly
+ * (change_within), must stay within the fill limit; R does not count. */
 
 #include "substitute.h"
 
@@ -108,6 +28,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The modes, by what is left of the row, and the flags of the record:
+ *
+ *   SUB_DROPPED  x_j has no finite bound, or, for sp_eliminate, none that its
+ *                rows do not imply: the row says nothing more and goes;
+ *   SUB_MOVED    the row has one other column x_k (not a cone member): the bounds
+ *                become bounds of x_k, intersected with its own, and the row goes;
+ *   SUB_KEPT     otherwise the row stays without x_j, with the sides b - a_j u_j and
+ *                b - a_j l_j (in the order the sign of a_j gives): a bound row. */
 enum
 {
     SUB_DROPPED = 0,
@@ -131,7 +59,6 @@ typedef struct
     int32_t j, row, mode;
     double pivot, rhs, cost, qjj;
     bool lower_moved, upper_moved;
-    double previous_lower, previous_upper;
     bool clipped;
     double lower, upper; /* the bounds of x_j, for a clipped pivot */
     /* other entries of the row; other rows; q; r; g */
@@ -150,9 +77,7 @@ static SubRecord decode(const SpRecord *r)
     s.mode = r->idx[2] & SUB_MODE;
     s.cost = r->val[2];
     s.lower_moved = r->idx[3] != 0;
-    s.previous_lower = r->val[3];
     s.upper_moved = r->idx[4] != 0;
-    s.previous_upper = r->val[4];
     s.n_cols = r->idx[5];
     s.qjj = r->val[5];
     const bool quadratic = (r->idx[2] & SUB_QUADRATIC) != 0;
@@ -317,8 +242,7 @@ static int32_t mode_of(const SpWorkspace *ws, int32_t j, int32_t row,
  * cross within x_k's tolerance close x_k (the row relaxed by what it misses).
  * Further apart, they prove infeasibility when a_k x_k cannot meet [lo, hi] within
  * the row's tolerance; otherwise the excess is that tolerance divided by a small
- * a_k, which says nothing on x_k's scale, and the substitution is refused (design
- * §11). */
+ * a_k, which says nothing on x_k's scale, and the substitution is refused. */
 static SpStatus moved_bounds(const SpWorkspace *ws, int32_t k, double ak, double lo,
                              double hi, double *lower, double *upper)
 {
@@ -350,11 +274,11 @@ static SpStatus moved_bounds(const SpWorkspace *ws, int32_t k, double ak, double
 
 /* ---- Fill --------------------------------------------------------------- */
 
-/* What the precondition leaves for the commit to write (design §7): the plans of
- * the combinations of the row into the other rows of x_j (ws->rows_plan) and into
- * the rows of G (ws->affine_plan), and the count of the update of Q, with the rows
- * it adds entries to (ws->quad). Each is made on the workspace as the commit finds
- * it: nothing the precondition reads changes before the commit writes it. What the
+/* What the precondition leaves for the commit to write: the plans of the
+ * combinations of the row into the other rows of x_j (ws->rows_plan) and into the
+ * rows of G (ws->affine_plan), and the count of the update of Q, with the rows it
+ * adds entries to (ws->quad). Each is made on the workspace as the commit finds it:
+ * nothing the precondition reads changes before the commit writes it. What the
  * precondition did not make, the commit makes first. */
 typedef struct
 {
@@ -404,6 +328,22 @@ static bool change_within(SpWorkspace *ws, int32_t j, int32_t row, int32_t mode,
 
 /* ---- Record, then apply ------------------------------------------------- */
 
+/* The record, everything as it was before the change:
+ *
+ *   (j, a_j) (row, b) (mode, c_j)
+ *   (lower moved, previous lower bound of x_k) (upper moved, previous upper bound)
+ *   (C, q_jj)
+ *   (P, 0) (T, 0)  only for a column of Q or R, which the mode flags (SUB_QUADRATIC)
+ *   (U, 0)         only for a column of G, which the mode flags (SUB_AFFINE)
+ *   (0, l_j) (0, u_j)  only for a clipped pivot, which the mode flags (SUB_CLIPPED)
+ *   (k, a_k)...    the C other entries of the row; x_k is the first one
+ *   (i, a_ij)...   the other rows of column j
+ *   (l, q_l)...    the P entries of q, (t, r_t)... the T entries of r
+ *   (r, g_r)...    the U entries of g, each at the input coordinate of its row of G
+ *
+ * The bound entries are (0, 0) unless the mode is SUB_MOVED; "moved" says that the
+ * bound of x_k in the reduced problem came from x_j. Everything is copied, not
+ * shared through snapshots: it all leaves the problem or changes here. */
 static void record(SpWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
                    int32_t mode, double lower, double upper)
 {
@@ -483,9 +423,10 @@ static SpSubstitution recorded(const SubRecord *s)
     return u;
 }
 
-/* The objective along x_j = e_0 + e'x, from the record: c_k += (c_j + q_jj e_0) e_k
- * over the row, c_l += e_0 q_l over q, c0 += c_j e_0 + q_jj e_0^2 / 2; then Q, R
- * and h_R. */
+/* The objective along x_j = e_0 + e'x, from the record, with q column j of Q off
+ * the diagonal and r column j of R: c_k += (c_j + q_jj e_0) e_k over the row,
+ * c_l += e_0 q_l over q, c0 += c_j e_0 + q_jj e_0^2 / 2; then Q += e q' + q e' +
+ * q_jj e e', R += r e' and h_R += e_0 r. */
 static void rewrite_objective(SpWorkspace *ws, const SubRecord *s, bool counted)
 {
     const double e0 = s->rhs / s->pivot;
@@ -694,6 +635,24 @@ SpStatus sp_eliminate_settled(SpWorkspace *ws, int32_t j, int32_t row)
 
 /* ---- Inverse ------------------------------------------------------------ */
 
+/* x_j follows from the row. For the multipliers, let y' be the multiplier of what
+ * became of the row in the reduced problem: the row's own (SUB_KEPT), zero
+ * (SUB_DROPPED), or z_k / a_k (SUB_MOVED) when the normal z_k of x_k lies on a
+ * bound that came from x_j. With g_j = c_j + q_jj x_j + q'x + r'w the gradient of
+ * the objective in x_j (w = D(Rx + h_R), which the substitution leaves unchanged),
+ * the reduced gradient in x_k is g_k - (a_k / a_j) g_j, so the stationarity of every
+ * x_k, k != j, in the reduced problem is that of the original problem for
+ *
+ *     y_row = y' - (g_j + sum_{i != row} a_ij y_i) / a_j,   z_j = -a_j y',
+ *
+ * with the term of the rows of G of x_j in the sum, and that of x_j holds by
+ * construction. z_j is a normal to the bounds of x_j because y' is one to the sides
+ * (or the bounds of x_k) that came from them: y' > 0 puts s at b - a_j l_j when
+ * a_j > 0, that is x_j at l_j, where z_j < 0. For an inequality row, what remains
+ * bounds s only on the side of b, and y' and -c_j / a_j both have the sign of a
+ * multiplier at b. A Farkas certificate maps the same way without the objective; a
+ * ray takes x_j = -sum_{k != j} a_k x_k / a_j. */
+
 /* sum_{k != j} a_k x_k */
 static double rest_of_row(const SubRecord *s, const double *x)
 {
@@ -702,7 +661,14 @@ static double rest_of_row(const SubRecord *s, const double *x)
     return sum;
 }
 
-/* x_j within [lower, upper] when the record clips it. */
+/* x_j within [lower, upper] when the record clips it. A singleton column outside
+ * Q, R and G (sp_unreceived_singleton) may pivot below nm.pivot of its row, and a
+ * reduced point that misses a side of s by d then puts x_j beyond its bound by
+ * d / |a_j|, which no pivot test bounds. Such a record keeps the bounds of x_j
+ * (SUB_CLIPPED), and recovery clips x_j into them: the row, rather than the bound,
+ * then carries the miss, d in the row as it was d in s, and both are exact where the
+ * reduced point is. The multipliers are unchanged: x_j enters them only through its
+ * gradient, c_j, and its complementarity is that of the side of s. */
 static double clip(const SubRecord *s, double x, double lower, double upper)
 {
     return s->clipped ? sp_min(sp_max(x, lower), upper) : x;
@@ -724,8 +690,8 @@ static void undo_ray(const SpRecord *record, SpRecoverState *state)
              sp_finite(s.lower) ? 0.0 : -SP_INF, sp_finite(s.upper) ? 0.0 : SP_INF);
 }
 
-/* y' of the header: the multiplier of what became of the row. A normal of x_k on a
- * bound that came from x_j belongs to the row, as a_k y'. */
+/* y': the multiplier of what became of the row. A normal of x_k on a bound that came
+ * from x_j belongs to the row, as a_k y'. */
 static double reduced_multiplier(const SubRecord *s, SpRecoverState *state)
 {
     if (s->mode == SUB_KEPT) return state->y[s->row];

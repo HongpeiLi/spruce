@@ -85,7 +85,6 @@ SpNumerics sp_options_numerics(const SpOptions *o)
     nm.free_residual = o->free_stationarity_factor * DBL_EPSILON;
     nm.free_extra = (int64_t) o->free_stationarity_extra;
     nm.free_iterations = (int64_t) o->free_stationarity_iterations;
-    nm.strict = false;
     return nm;
 }
 

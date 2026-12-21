@@ -3,27 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Cone faces and sections (design §8, FAST). For each side s of a candidate row i
- * that is exactly 0, with no infinite contribution toward it but the cone entries
- * (sp_forcing_side, constant time): one pass over the row checks that every box
- * column takes a bound exactly 0 at the row's extreme toward s (sp_forcing_box),
- * stopping at the first that does not; then the slices of the row, that each is
- * supported toward s.
- * Each slice that exposes a coordinate face is an exposure of its cone; the
- * exposures of one cone in a run give one plan restrict_cone(k, EXPOSED) over their
- * rows, whose face is the intersection of theirs (σ the sum of their slices): the
- * diagonal rows X_ii <= 0 of a PSD cone collapse it at once, and the collapse
- * repairs exactly where faces taken one by one may not. When the rows do not prove
- * the intersection together (sp_exposed_face), each row is planned alone. Each plan
- * checks its rows again when it commits, so a later one sees what an earlier left.
- * A row of one entry with sides exactly [0, 0] on an SOC or RSOC tail coordinate or
- * POW z gives a SECTION, one plan per cone for the rows of a run.
+/* Cone faces and sections (FAST). A side s of a candidate row i that is exactly 0,
+ * with no infinite contribution toward it but the cone entries (sp_forcing_side,
+ * constant time), forces when every box column takes a bound exactly 0 at the row's
+ * extreme toward s (sp_forcing_box, stopping at the first that does not) and every
+ * slice of the row is supported toward s. A forcing row restricts every cone it
+ * exposes, across several cones too (Σ_k X^(k)_αα = 0 over several Gram matrices,
+ * u_1 + u_2 <= 0 over two RSOC axes).
  *
- * Any forcing row restricts every cone it exposes, v1's singleton faces included
- * (Σ_k X^(k)_αα = 0 over several Gram matrices, u_1 + u_2 <= 0 over two RSOC axes).
- * The work is constant per candidate unless a side can force; then a pass over the
- * box columns of the row that stops at the first not at 0, and its slices only when
- * every box column passes. With proper_faces 0 only collapses are taken.
+ * The exposures of one cone in a run give one plan restrict_cone(k, EXPOSED) over
+ * their rows, whose face is the intersection of theirs (σ the sum of their slices):
+ * the diagonal rows X_ii <= 0 of a PSD cone collapse it at once, and the collapse
+ * repairs exactly where faces taken one by one may not. When the rows do not prove
+ * the intersection together (sp_exposed_face), each row is planned alone; each plan
+ * checks its rows again when it commits. A row of one entry with sides exactly [0,
+ * 0] on an SOC or RSOC tail coordinate or POW z gives a SECTION, one plan per cone
+ * for the rows of a run. With proper_faces 0 only collapses are taken.
  *
  * Candidates: the rows whose sides, coefficients (cone membership included) or
  * activity (the bounds of their columns) changed. */
@@ -80,11 +75,11 @@ static State *state_of(const SpContext *ctx)
 /* ---- Supports: the adapter ---------------------------------------------- */
 
 /* Whether each slice of row i is supported toward `side`: below (σ in K*) for an
- * upper side, above for a lower one, by conic-support's cache at the row's epoch
- * (sp_support_supported, design §6.8), which tests the slices in order once per
- * epoch and stops at the first that is not; then the slices grouped by cone in
- * s->slices, which face_of classifies. Returns false when a slice is not supported
- * that way, or on a failed allocation (*failed). */
+ * upper side, above for a lower one, by the support cache at the row's epoch
+ * (sp_support_supported), which tests the slices in order once per epoch and stops
+ * at the first that is not; then the slices grouped by cone in s->slices, which
+ * face_of classifies. Returns false when a slice is not supported that way, or on a
+ * failed allocation (*failed). */
 static bool supported_toward(const SpWorkspace *ws, int32_t i, SpSide side, State *s,
                              bool *failed)
 {

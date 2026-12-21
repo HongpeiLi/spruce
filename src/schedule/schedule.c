@@ -258,7 +258,7 @@ static SpStatus run_trivial(SpRun *run)
 }
 
 /* Whether the nonzeros fell from `before` to `after` by round_progress of them or
- * more: progress (PSLP's rule). */
+ * more: progress. */
 static bool reduced_enough(const SpRun *run, int64_t before, int64_t after)
 {
     return (double) (before - after) >=

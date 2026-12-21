@@ -3,16 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Rules: detectors of reductions. A rule reads the workspace and
- * proposes plans; it never writes the workspace, only its own memo and state. The
- * schedule hands it the rows and columns, and the cones and rows of G, that changed
- * in the ways it watches since it last ran, each once, in the order of their first
- * change, and commits its plans afterwards. Its first run gets, of each sort whose
- * kinds of change it watches, every line that can act, in increasing order: every
- * live row; every live column but the empty coordinates of direct cones, which
- * only a conic rule acts on, through their cones (first_lines.h); the
- * rows of G through their cones — every live cone, for a rule that watches a kind
- * of cone or of row of G, or a conic rule that watches a kind of column. */
+/* Rules: detectors of reductions. A rule reads the workspace and proposes plans; it
+ * never writes the workspace, only its own memo and state. The schedule hands it the
+ * rows and columns, and the cones and rows of G, that changed in the ways it watches
+ * since it last ran, each once, in the order of their first change, and commits its
+ * plans afterwards. Its first run gets, of each sort whose kinds of change it
+ * watches, every line that can act, in increasing order: every live row; every live
+ * column but the empty coordinates of direct cones, which only a conic rule acts on,
+ * through their cones (first_lines.h); the rows of G through their cones — every
+ * live cone, for a rule that watches a kind of cone or of row of G, or a conic rule
+ * that watches a kind of column. */
 
 #ifndef SP_RULE_H
 #define SP_RULE_H
@@ -27,8 +27,7 @@ typedef enum
     SP_MEDIUM,
     SP_EXHAUSTIVE,
     SP_STALLED, /* when the others find nothing more, before FINAL */
-    SP_FINAL,   /* once, at the end */
-    SP_LEVELS
+    SP_FINAL    /* once, at the end */
 } SpLevel;
 
 /* A rule's own state, kept from run to run: scratch, so that a run costs what it
@@ -58,8 +57,8 @@ typedef struct
     /* For a rule with `alters` kinds: the candidates that changed in one of them,
      * and its memo, one byte per column that it keeps from run to run, zero until
      * the rule writes it: *memo is NULL until sp_rule_memo makes it. The memo holds
-     * facts about coefficients; the rule clears what the
-     * altered lines invalidate. */
+     * facts about coefficients; the rule clears what the altered lines
+     * invalidate. */
     const int32_t *altered_rows, *altered_cols;
     int64_t n_altered_rows, n_altered_cols;
     uint8_t **memo;
@@ -115,8 +114,8 @@ bool sp_rule_conic(const SpRule *r);
 
 /* The rule whose candidates, memo and state rule r shares, or r itself: the same
  * rule run at a second level, as elimination with fill is elimination at STALLED.
- * Both watch the same kinds, and a run of either takes the changes
- * since either last ran. */
+ * Both watch the same kinds, and a run of either takes the changes since either last
+ * ran. */
 const SpRule *sp_rule_shares(const SpRule *r);
 
 /* For rules on singleton columns: the candidate rows and the rows of the candidate
