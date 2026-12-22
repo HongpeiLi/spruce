@@ -18,6 +18,7 @@
 
 #include "conic_fixture.h"
 #include "primitives/coordinates.h"
+#include "verify/eigen.h"
 
 #include <math.h>
 
@@ -268,6 +269,18 @@ static int32_t diagonal(int32_t i)
 
 /* ---- Round trips -------------------------------------------------------- */
 
+/* The least eigenvalue of -z on the cone (the recovered multiplier S). */
+static double least_eigenvalue(const Fixture *f, int32_t n)
+{
+    double S[N_MAX * N_MAX], w[N_MAX], minus[C_MAX];
+    for (int32_t s = 0; s < n * (n + 1) / 2; ++s) minus[s] = -f->out.z[s];
+    from_svec(n, minus, S);
+    sp_verify_eigenvalues(n, S, w);
+    double least = w[0];
+    for (int32_t i = 1; i < n; ++i) least = fmin(least, w[i]);
+    return least;
+}
+
 /* max |Xu| / max |X| of the recovered cone part. */
 static double kernel_residual(const Fixture *f, int32_t n, const double *u)
 {
@@ -382,6 +395,9 @@ static int kernel_trip(Fixture *f, const KernelCase *c, SpruceRecovery kind,
             CHECK(o->certificate_value < -1e-3);
             break;
     }
+    /* S >= -tolerance I itself, where no coordinate face is composed */
+    if ((kind == SPRUCE_PRIMAL_DUAL || kind == SPRUCE_FARKAS) && c->zero < 0)
+        CHECK(least_eigenvalue(f, c->n) >= -K_TOL);
     /* the repair moved each proof row's multiplier, no further than planted */
     for (int32_t k = 0; kind != SPRUCE_PRIMAL && kind != SPRUCE_RAY && k < c->faces;
          ++k)

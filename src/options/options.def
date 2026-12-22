@@ -146,6 +146,8 @@ SP_OPTION(kernel_face_fill, 1, 1, 0, 1e6,
           "nonzeros of A and c a kernel face may add, net, per entry of the proof row it removes")
 SP_FIXED(kernel_sqrt2_ulps, 4,
          "units in the last place by which an off-diagonal entry of a kernel row may miss sqrt 2 d")
+SP_FIXED(kernel_repair_margin, 0.01,
+         "share of its eps a kernel face's repair keeps clear, for the rounding of its factorization")
 SP_FIXED(geometry_jacobi_sweeps, 64,
          "sweeps of the cyclic Jacobi method of repairs and directions; about ten converge")
 SP_FIXED(geometry_search_steps, 2200,

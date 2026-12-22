@@ -46,17 +46,19 @@
  * a face; the side and bounds of the proof are exactly 0, so λ changes neither
  * objective nor complementarity. Such a λ is finite only for eps > 0 in general, and
  * grows like 1 / eps. eps is the request's tolerance divided by j + 1, j the kernel
- * records before this one on the tape: spruce_evaluate divides the distance to K* by
- * 1 + the multipliers' norm, at least 1, so that a least eigenvalue of -tolerance is
- * within the tolerance at every scale; and a repair leaves its multiplier at -eps,
- * which the repairs of the records before it, replayed after it, must hold strictly
- * inside their own eps. Last, y_r of the row that moved c_pp gives it back, y_r -=
- * c_pp / a_r. The face is no coordinate face, so it has no normal of the public
- * form: the record repairs with face normals too, on the matrix indices that the
- * faces of those normals leave (SpRecoverState.zero_on_face), and the presolver does
- * not list it. */
+ * records before this one on the tape, less kernel_repair_margin of it, which the
+ * rounding of the factorization may take: spruce_evaluate divides the distance to K*
+ * by 1 + the multipliers' norm, at least 1, so that a least eigenvalue of -tolerance
+ * is within the tolerance at every scale; and a repair leaves its multiplier at
+ * -eps, which the repairs of the records before it, replayed after it, must hold
+ * strictly inside their own eps. Last, y_r of the row that moved c_pp gives it back,
+ * y_r -= c_pp / a_r. The face is no coordinate face, so it has no normal of the
+ * public form: the record repairs with face normals too, on the matrix indices that
+ * the faces of those normals leave (SpRecoverState.zero_on_face), and the presolver
+ * does not list it. */
 
 #include "coordinates.h"
+#include "options/options.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -617,7 +619,8 @@ static void repair(const SpRecord *record, const KernelRecord *d, SpRecoverState
     }
     for (int32_t q = 0; S && q < d->dim; ++q) S[q] = -s->z[d->coords[q]];
     const SpConeShape shape = {SPRUCE_PSD, d->dim, n, 0.0};
-    const double eps = s->tolerance / (d->sequence + 1.0);
+    const double eps =
+        (1.0 - sp_fixed.kernel_repair_margin) * s->tolerance / (d->sequence + 1.0);
     double lambda = 0.0;
     if (!rows || !u || !S || !work ||
         !sp_geometry_kernel_repair(&shape, m, rows, u, pivot, d->d, S, eps, &lambda,
