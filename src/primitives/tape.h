@@ -34,6 +34,7 @@ typedef enum
     SP_REC_RESTRICT_CONE,
     SP_REC_SPLIT_CONE,
     SP_REC_PROJECT,
+    SP_REC_RESTRICT_KERNEL,
     SP_RECORD_KINDS
 } SpRecordKind;
 

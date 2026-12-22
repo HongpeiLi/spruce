@@ -306,6 +306,13 @@ void sp_ws_open_rows(SpWorkspace *ws, int32_t source, int32_t eliminate)
     open_plan(ws, source, eliminate);
 }
 
+void sp_ws_open_vector(SpWorkspace *ws, int64_t len, const int32_t *cols,
+                       const double *vals, int32_t eliminate)
+{
+    const SpSource s = {cols, vals, len, -1, eliminate};
+    if (!ws->failed) sp_combination_begin(&ws->rows_plan, &s, ws->scatter);
+}
+
 /* target += scale * the source of the open plan, planned with the target's entries
  * found as `way` says (sp_combination_plan), then written, and forgotten. */
 static void combine_next(SpWorkspace *ws, int32_t target, double scale, int way)

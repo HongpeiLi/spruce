@@ -337,6 +337,18 @@ SpStatus sp_restrict_orthants(SpWorkspace *ws);
  * rejected unless there are two blocks or more. */
 SpStatus sp_split_cone(SpWorkspace *ws, int32_t k);
 
+/* Reduces PSD cone k, direct, of order n, to the face {X : Xu = 0} that side `side`
+ * of row `row` forces, a cone of order n - 1 (restrict_kernel.c): the row's slice on
+ * k is w uu' up to the rounding of sqrt 2 (sp_geometry_kernel), its other slices are
+ * supported toward the side or are such slices of their cones, and its box columns
+ * sit at bounds exactly 0 toward it. `pivot`, the column of a diagonal X_pp with p
+ * in supp u, names the matrix index whose row and column of X are substituted out
+ * through Xu = 0. Rejected, with nothing changed, unless those n columns have
+ * infinite bounds and no entry in Q, R or G, or when nnz(A) + nnz(c) would grow by
+ * more than `fill_limit`. */
+SpStatus sp_restrict_kernel(SpWorkspace *ws, int32_t k, int32_t row, SpSide side,
+                            int32_t pivot, int64_t fill_limit);
+
 /* ---- Proofs ------------------------------------------------------------- */
 
 /* Returns SP_INFEASIBLE when the extent of row i cannot meet its sides, or, for
@@ -377,6 +389,11 @@ typedef struct
     const double *w;
     double *affine_z;
     bool face_normals; /* normals valid only on a face are accepted */
+    /* With face_normals, per column, when not NULL: 1 for a coordinate that is zero
+     * on a face whose normal the replay returned so far, which a kernel face's
+     * repair leaves out with its matrix index (restrict_kernel.c), as
+     * spruce_evaluate_faces leaves it out. */
+    uint8_t *zero_on_face;
     bool failed;
 } SpRecoverState;
 

@@ -1105,6 +1105,143 @@ SP_HD bool sp_geometry_repair(const SpConeShape *cone, const SpFace *face,
     return false;
 }
 
+/* ---- Kernel faces ------------------------------------------------------- */
+
+SP_HD bool sp_geometry_kernel(const SpConeShape *cone, SpSlice s, double sign,
+                              int32_t *index, double *sign_of, int32_t *n_index,
+                              double *d, int32_t *map)
+{
+    *n_index = 0;
+    *d = 0.0;
+    if (cone->type != SPRUCE_PSD || cone->order < 2) return false;
+    /* the diagonal: one positive value, on distinct indices (distinct slots) */
+    int32_t m = 0;
+    int64_t pairs = 0;
+    double diagonal = 0.0;
+    for (int32_t e = 0; e < s.n; ++e)
+    {
+        const double v = sign * s.val[e];
+        if (!isfinite(v)) return false;
+        if (v == 0.0) continue;
+        int32_t i, j;
+        sp_geometry_psd_pair(slot_at(s, e), &i, &j);
+        if (i != j)
+        {
+            ++pairs;
+            continue;
+        }
+        if (!(v > 0.0) || (m > 0 && v != diagonal)) return false;
+        diagonal = v;
+        index[m++] = i;
+    }
+    if (m < 2 || pairs != (int64_t) m * (m - 1) / 2) return false;
+    sort_ints(index, m);
+    for (int32_t i = 0; i < cone->order; ++i) map[i] = -1;
+    for (int32_t a = 0; a < m; ++a)
+    {
+        map[index[a]] = a;
+        sign_of[a] = 0.0;
+    }
+    sign_of[0] = 1.0;
+    /* Every pair lies in S x S, and as many pairs as S has are distinct slots: each
+     * pair is there once. The first pass reads the signs off the pairs of the least
+     * index, j of the pair (i, j), i > j; the second checks every pair. */
+    const double target = SP_SVEC_SQRT2 * diagonal;
+    const double slack = sp_fixed.kernel_sqrt2_ulps * DBL_EPSILON * target;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int32_t e = 0; e < s.n; ++e)
+        {
+            const double v = sign * s.val[e];
+            if (v == 0.0) continue;
+            int32_t i, j;
+            sp_geometry_psd_pair(slot_at(s, e), &i, &j);
+            if (i == j) continue;
+            const int32_t a = map[i], b = map[j];
+            if (a < 0 || b < 0) return false;
+            if (pass == 0)
+            {
+                if (b == 0) sign_of[a] = v > 0.0 ? 1.0 : -1.0;
+                continue;
+            }
+            if (!(fabs(fabs(v) - target) <= slack) ||
+                (v > 0.0) != (sign_of[a] * sign_of[b] > 0.0))
+                return false;
+        }
+    *n_index = m;
+    *d = diagonal;
+    return true;
+}
+
+SP_HD int64_t sp_geometry_kernel_repair_work(int32_t m)
+{
+    const int64_t k = m > 1 ? m - 1 : 0;
+    return k * k + 2 * (int64_t) m + 1;
+}
+
+SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone, int32_t m,
+                                     const int32_t *rows, const double *u,
+                                     int32_t pivot, double d, const double *S,
+                                     double eps, double *lambda, double *work)
+{
+    *lambda = 0.0;
+    if (cone->type != SPRUCE_PSD || m < 1 || pivot < 0 || pivot >= m ||
+        u[pivot] == 0.0 || !(d > 0.0) || !(eps >= 0.0))
+        return false;
+    const int32_t k = m - 1, p = rows[pivot];
+    double *mat = work, *su = work + (int64_t) k * k, *g = su + m;
+    double usq = 0.0;
+    for (int32_t a = 0; a < m; ++a)
+    {
+        usq += u[a] * u[a];
+        for (int32_t b = 0; b <= a; ++b)
+            if (!isfinite(S[sp_geometry_psd_slot(rows[a], rows[b])])) return false;
+    }
+    /* Su on the rows, and u'Su */
+    double usu = 0.0;
+    for (int32_t a = 0; a < m; ++a)
+    {
+        double t = 0.0;
+        for (int32_t b = 0; b < m; ++b)
+            if (u[b] != 0.0) t += smat_entry(S, rows[a], rows[b]) * u[b];
+        su[a] = t;
+        usu += u[a] * t;
+    }
+    /* V'SV + eps V'V and g = V'Su on the rows but the pivot, with tau = u / u_p:
+     * (V'SV)_ab = S_ab - tau_b S_ap - tau_a S_pb + tau_a tau_b S_pp, V'V = I + tau
+     * tau' */
+    const double up = u[pivot], spp = S[sp_geometry_psd_slot(p, p)];
+    for (int32_t a = 0, x = 0; a < m; ++a)
+    {
+        if (a == pivot) continue;
+        const double ta = u[a] / up, sap = smat_entry(S, rows[a], p);
+        g[x] = su[a] - ta * su[pivot];
+        for (int32_t b = 0, y = 0; b <= a; ++b)
+        {
+            if (b == pivot) continue;
+            const double tb = u[b] / up;
+            const double v = smat_entry(S, rows[a], rows[b]) - tb * sap -
+                             ta * smat_entry(S, rows[b], p) + ta * tb * spp +
+                             eps * ((a == b ? 1.0 : 0.0) + ta * tb);
+            mat[(int64_t) x * k + y] = mat[(int64_t) y * k + x] = v;
+            ++y;
+        }
+        ++x;
+    }
+    if (!cholesky(k, mat)) return false;
+    /* g'(L L')^-1 g = |L^-1 g|^2 */
+    double q = 0.0;
+    for (int32_t a = 0; a < k; ++a)
+    {
+        double t = g[a];
+        for (int32_t b = 0; b < a; ++b) t -= mat[(int64_t) a * k + b] * g[b];
+        g[a] = t / mat[(int64_t) a * k + a];
+        q += g[a] * g[a];
+    }
+    const double need = q - usu - eps * usq;
+    *lambda = need > 0.0 ? need / (d * usq * usq) : 0.0;
+    return isfinite(*lambda);
+}
+
 /* ---- Envelope steps ----------------------------------------------------- */
 
 /* A certificate d being written. */

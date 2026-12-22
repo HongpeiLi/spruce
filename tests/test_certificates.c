@@ -45,28 +45,19 @@ static void model_direct(Conic *t, int32_t first, int32_t count,
 /* Every rule switch of src/options/options.def: all are switched off but those a
  * case names, so that the reduced problem is the one the case writes its certificate
  * for. */
-static const char *const rule_switches[] = {"rule_fixed_columns",
-                                            "rule_empty_rows",
-                                            "rule_empty_columns",
-                                            "rule_singleton_rows",
-                                            "rule_singleton_columns",
-                                            "rule_singleton_inequalities",
-                                            "rule_doubleton_equations",
-                                            "rule_dual_fixing",
-                                            "rule_propagation",
-                                            "rule_redundant_rows",
-                                            "rule_parallel_rows",
-                                            "rule_parallel_columns",
-                                            "rule_elimination",
-                                            "rule_block_elimination",
-                                            "rule_projection",
-                                            "rule_empty_cones",
-                                            "rule_zero_affine",
-                                            "rule_cone_faces",
-                                            "rule_psd_split",
-                                            "remove_dependent_rows",
-                                            "relax_bounds",
-                                            "expose_new_bounds"};
+static const char *const rule_switches[] = {
+    "rule_fixed_columns",       "rule_empty_rows",
+    "rule_empty_columns",       "rule_singleton_rows",
+    "rule_singleton_columns",   "rule_singleton_inequalities",
+    "rule_doubleton_equations", "rule_dual_fixing",
+    "rule_propagation",         "rule_redundant_rows",
+    "rule_parallel_rows",       "rule_parallel_columns",
+    "rule_elimination",         "rule_block_elimination",
+    "rule_projection",          "rule_empty_cones",
+    "rule_zero_affine",         "rule_cone_faces",
+    "rule_psd_split",           "rule_kernel_faces",
+    "remove_dependent_rows",    "relax_bounds",
+    "expose_new_bounds"};
 
 static SprucePresolver *presolve_with(const SpruceProblem *problem,
                                       const char *rule_a, const char *rule_b)

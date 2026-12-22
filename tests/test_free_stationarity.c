@@ -16,27 +16,18 @@
 
 #include <stdlib.h>
 
-static const char *const RULES[] = {"rule_fixed_columns",
-                                    "rule_empty_rows",
-                                    "rule_empty_columns",
-                                    "rule_singleton_rows",
-                                    "rule_singleton_columns",
-                                    "rule_singleton_inequalities",
-                                    "rule_doubleton_equations",
-                                    "rule_dual_fixing",
-                                    "rule_propagation",
-                                    "rule_redundant_rows",
-                                    "rule_parallel_rows",
-                                    "rule_parallel_columns",
-                                    "rule_elimination",
-                                    "rule_block_elimination",
-                                    "rule_projection",
-                                    "rule_empty_cones",
-                                    "rule_zero_affine",
-                                    "rule_cone_faces",
-                                    "rule_psd_split",
-                                    "remove_dependent_rows",
-                                    "relax_bounds"};
+static const char *const RULES[] = {
+    "rule_fixed_columns",       "rule_empty_rows",
+    "rule_empty_columns",       "rule_singleton_rows",
+    "rule_singleton_columns",   "rule_singleton_inequalities",
+    "rule_doubleton_equations", "rule_dual_fixing",
+    "rule_propagation",         "rule_redundant_rows",
+    "rule_parallel_rows",       "rule_parallel_columns",
+    "rule_elimination",         "rule_block_elimination",
+    "rule_projection",          "rule_empty_cones",
+    "rule_zero_affine",         "rule_cone_faces",
+    "rule_psd_split",           "rule_kernel_faces",
+    "remove_dependent_rows",    "relax_bounds"};
 
 /* A presolver of `problem` with every rule off, or all but fixed columns. */
 static SprucePresolver *bare(const SpruceProblem *problem, int fixed_columns)

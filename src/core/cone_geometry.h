@@ -62,6 +62,9 @@ typedef struct
 
 /* ---- PSD slots ---------------------------------------------------------- */
 
+/* The factor of an off-diagonal entry in the svec: slot (i, j) holds sqrt2 X_ij. */
+#define SP_SVEC_SQRT2 1.41421356237309504880
+
 /* The slot of X_ij in the svec, for either order of i and j. */
 SP_HD static inline int32_t sp_geometry_psd_slot(int32_t i, int32_t j)
 {
@@ -239,6 +242,40 @@ SP_HD bool sp_geometry_repair(const SpConeShape *cone, const SpFace *face,
                               SpGeometryWork work);
 
 SP_HD SpGeometrySize sp_geometry_repair_work(const SpConeShape *cone);
+
+/* ---- Kernel faces ------------------------------------------------------- */
+
+/* A PSD slice sign * s = w uu', w > 0, with |u_j| equal on S = supp u and |S| >= 2,
+ * exposes the face {X in K : Xu = 0}, which is not a coordinate face: X = V Y V'
+ * with V a basis of u^⊥, a PSD cone of order one less. Such a σ lies on the boundary
+ * of K*, where sp_geometry_dual certifies nothing that couples coordinates; it is
+ * recognized by its pattern instead. Its diagonal entries are one value d > 0 on S,
+ * and it has an entry for every pair of S and no other; the entry of the pair (a, b)
+ * is t_a t_b sqrt(2) d, its sign exactly that of a rank-one pattern and its
+ * magnitude within kernel_sqrt2_ulps units in the last place of sqrt(2) d (the
+ * rounding of sqrt 2), the one place where the slice is taken as the rank-one matrix
+ * it stands for. On success `index` receives S, increasing, t (in `sign_of`) the
+ * signs ±1 of u on it, t = +1 at the least index, *n_index |S| and *d the diagonal
+ * value. `map` is scratch of cone->order entries. */
+SP_HD bool sp_geometry_kernel(const SpConeShape *cone, SpSlice s, double sign,
+                              int32_t *index, double *sign_of, int32_t *n_index,
+                              double *d, int32_t *map);
+
+/* The repair of a kernel face: the least lambda >= 0 with S + lambda d uu' >= -eps I
+ * on the principal submatrix of S (dense over the cone) on the m matrix indices
+ * `rows`, increasing, where u (aligned with rows) is ±1 on the support and 0
+ * elsewhere and nonzero at rows[pivot]. In the basis [V, u], V the columns e_a -
+ * (u_a / u_p) e_p (a != p) that span u^⊥ in R^m, by the Schur complement:
+ *   lambda d |u|^4 = max(0, g'(V'SV + eps V'V)^-1 g - u'Su - eps |u|^2), g = V'Su,
+ * one dense Cholesky factorization of order m - 1. Returns false when V'SV + eps V'V
+ * is not positive definite, S is not finite, or lambda is not. `work` holds
+ * sp_geometry_kernel_repair_work(m) doubles. */
+SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone, int32_t m,
+                                     const int32_t *rows, const double *u,
+                                     int32_t pivot, double d, const double *S,
+                                     double eps, double *lambda, double *work);
+
+SP_HD int64_t sp_geometry_kernel_repair_work(int32_t m);
 
 /* ---- Envelope steps ----------------------------------------------------- */
 

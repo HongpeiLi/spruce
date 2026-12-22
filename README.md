@@ -37,13 +37,15 @@ second-order cone and semidefinite programs are special cases.
   variables through equality rows, with controlled fill, and of blocks of columns that
   reduce the problem only together; Fourier–Motzkin projection; removal of linearly
   dependent equality rows. For cones: restriction to the faces exposed by forcing rows,
-  sections, splitting of semidefinite cones into blocks, and reduction of affine cone rows
-  that vanish identically.
+  among them the faces Xu = 0 of semidefinite cones that rows ⟨uuᵀ, X⟩ = 0 expose, which
+  lower the order by one; sections, splitting of semidefinite cones into blocks, and
+  reduction of affine cone rows that vanish identically.
 - **Recovery.** Every reduction is recorded with its inverse. Spruce maps primal and
   primal–dual solutions of the reduced problem back to the original problem, together
   with Farkas certificates of infeasibility and recession directions that certify
   unboundedness. Where a cone was restricted to a proper face, recovery returns either
-  standard multipliers or normals to the face.
+  standard multipliers or normals to the face; on a face Xu = 0 it returns standard
+  multipliers, within the request's tolerance.
 - **Presets.** `SPRUCE_PRESET_IPM` and `SPRUCE_PRESET_FIRST_ORDER` tune the reductions to
   interior-point and first-order solvers.
 - **Threads.** Large problems are presolved on a pool of threads. The results are
@@ -172,6 +174,8 @@ Options are set by name with `spruce_options_set` on top of a preset.
 | `elimination_growth` | 64 | 64 | largest sum of the coefficients of a substitution, relative to its pivot |
 | `projection_rows` | 0 | 1 | rows a projection may add per row it removes |
 | `proper_faces` | 1 | 1 | restrict cones to proper faces |
+| `rule_kernel_faces` | 1 | 0 | reduce a PSD cone to the face Xu = 0 that a row ⟨uuᵀ, X⟩ ≤ 0 forces, one order less |
+| `kernel_face_fill` | 1 | 1 | nonzeros of A and c such a reduction may add, net, per entry of the row it removes |
 | `verbose` | 0 | 0 | 0 quiet, 1 summary, 2 every round |
 
 Each reduction can be switched off with its `rule_*` option, for example

@@ -181,6 +181,13 @@ void sp_plan_split_cone(SpPlans *plans, int32_t k)
     add(plans, (SpStep) {SP_STEP_SPLIT_CONE, k, 0, 0, 0.0, 0.0, 0});
 }
 
+void sp_plan_restrict_kernel(SpPlans *plans, int32_t k, int32_t row, SpSide side,
+                             int32_t pivot, int64_t fill_limit)
+{
+    add(plans, (SpStep) {SP_STEP_RESTRICT_KERNEL, k, row, pivot, (double) fill_limit,
+                         (double) side, 0});
+}
+
 void sp_plan_unbounded_cone(SpPlans *plans, int32_t k)
 {
     add(plans, (SpStep) {SP_STEP_UNBOUNDED_CONE, k, 0, 0, 0.0, 0.0, 0});
@@ -266,6 +273,9 @@ SpStatus sp_step_apply(SpWorkspace *ws, const SpPlans *plans, int64_t step)
             return sp_prove_infeasible_affine(ws, s->a);
         case SP_STEP_RELAX_BOUNDS:
             return sp_relax_bounds(ws, s->a, plans->payload_idx.data + s->data);
+        case SP_STEP_RESTRICT_KERNEL:
+            return sp_restrict_kernel(ws, s->a, s->b, (SpSide) s->y, s->c,
+                                      (int64_t) s->x);
     }
     return SP_REJECTED;
 }

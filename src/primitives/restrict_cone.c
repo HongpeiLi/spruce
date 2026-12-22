@@ -801,6 +801,7 @@ typedef struct
     bool affine;
     int32_t base_coord; /* affine: its base's first coordinate */
     const int32_t *map; /* columns of a direct cone, index map of an affine one */
+    const double *mark; /* per entry of map: 1 for zero on the face */
     const int32_t *moved_row, *removed_row;
     /* the forms but ORTHANT */
     int32_t n_proof, n_sigma, n_rows, zero;
@@ -825,6 +826,7 @@ static RestrictRecord decode(const SpRecord *r)
     int64_t at = RESTRICT_HEADER;
     if (d.affine) d.base_coord = (int32_t) r->val[at++];
     d.map = r->idx + at;
+    d.mark = r->val + at;
     at += d.affine && d.shape.type == SPRUCE_PSD ? d.shape.order : d.dim;
     d.moved = r->idx[at];
     d.first_row = r->idx[at + 1];
@@ -902,11 +904,18 @@ static void add_to_proof(const SpRecord *record, const RestrictRecord *d,
 }
 
 /* The repair: the least λ >= 0 with S + λσ in K*, S = -z_K or -ẑ_K at this stage; a
- * collapse always, a proper face unless face normals do. */
+ * collapse always, a proper face unless face normals do. A direct face whose normal
+ * is returned marks its zero columns, when the state tracks them, for the kernel
+ * faces of the cone before it (restrict_kernel.c). */
 static void repair(const SpRecord *record, const RestrictRecord *d,
                    SpRecoverState *s)
 {
-    if (d->face.kind != SP_FACE_COLLAPSE && s->face_normals) return;
+    if (d->face.kind != SP_FACE_COLLAPSE && s->face_normals)
+    {
+        for (int32_t t = 0; s->zero_on_face && !d->affine && t < d->dim; ++t)
+            if (d->mark[t] != 0.0) s->zero_on_face[d->map[t]] = 1;
+        return;
+    }
     if (d->affine && !s->affine_z)
     {
         s->failed = true;

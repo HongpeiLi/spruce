@@ -57,6 +57,11 @@ static inline bool sp_zero_singleton_row(const SpWorkspace *ws, int32_t i)
 /* A row of column j that holds it at zero (sp_zero_singleton_row); -1 when none. */
 int32_t sp_zero_singleton(const SpWorkspace *ws, int32_t j);
 
+/* The first live equality row of column j, in the column's order, that holds it
+ * alone with a finite side, other than row `except`: it fixes x_j, so that c_j x_j
+ * is a constant (restrict_kernel); -1 when none. */
+int32_t sp_fixing_singleton(const SpWorkspace *ws, int32_t j, int32_t except);
+
 /* Whether the zero section of slot s is a cone of one coordinate less (SECTION): an
  * SOC or RSOC tail coordinate, or POW z, which leaves x, y >= 0. */
 static inline bool sp_section_slot(const SpConeShape *cone, int32_t s)
