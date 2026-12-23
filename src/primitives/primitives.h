@@ -349,6 +349,18 @@ SpStatus sp_split_cone(SpWorkspace *ws, int32_t k);
 SpStatus sp_restrict_kernel(SpWorkspace *ws, int32_t k, int32_t row, SpSide side,
                             int32_t pivot, int64_t fill_limit);
 
+/* Merges indices of PSD cone k, direct, whose 2 x 2 principal minors rows hold at
+ * zero (restrict_kernel.c, the same record): pair e has rows[3e], rows[3e + 1] and
+ * rows[3e + 2], live equalities of one entry with finite sides that fix X_ij, X_ii
+ * = a > 0 and X_jj = b > 0 with X_ij^2 = ab up to the rounding of sqrt 2
+ * (sp_geometry_singular_minor). The pairs form a forest: the parent i of each is a
+ * root or the child of an earlier pair, its child j is new. Each child leaves, its
+ * row and column of X a multiple of its root's, sign(X_ij) sqrt(b / a) along each
+ * pair. Rejected, with nothing changed, unless every column of the rows and
+ * columns of the children has infinite bounds and no entry in Q, R or G. */
+SpStatus sp_merge_indices(SpWorkspace *ws, int32_t k, int32_t count,
+                          const int32_t *rows);
+
 /* ---- Proofs ------------------------------------------------------------- */
 
 /* Returns SP_INFEASIBLE when the extent of row i cannot meet its sides, or, for

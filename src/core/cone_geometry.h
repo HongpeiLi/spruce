@@ -261,21 +261,70 @@ SP_HD bool sp_geometry_kernel(const SpConeShape *cone, SpSlice s, double sign,
                               int32_t *index, double *sign_of, int32_t *n_index,
                               double *d, int32_t *map);
 
-/* The repair of a kernel face: the least lambda >= 0 with S + lambda d uu' >= -eps I
- * on the principal submatrix of S (dense over the cone) on the m matrix indices
- * `rows`, increasing, where u (aligned with rows) is ±1 on the support and 0
- * elsewhere and nonzero at rows[pivot]. In the basis [V, u], V the columns e_a -
- * (u_a / u_p) e_p (a != p) that span u^⊥ in R^m, by the Schur complement:
- *   lambda d |u|^4 = max(0, g'(V'SV + eps V'V)^-1 g - u'Su - eps |u|^2), g = V'Su,
- * one dense Cholesky factorization of order m - 1. Returns false when V'SV + eps V'V
- * is not positive definite, S is not finite, or lambda is not. `work` holds
- * sp_geometry_kernel_repair_work(m) doubles. */
-SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone, int32_t m,
-                                     const int32_t *rows, const double *u,
-                                     int32_t pivot, double d, const double *S,
-                                     double eps, double *lambda, double *work);
+/* Whether values X_ii = a > 0 and X_jj = b > 0 and the svec slot s of X_ij (sqrt 2
+ * X_ij), each the side over the coefficient of a row of one entry, hold their 2 x 2
+ * principal minor at zero: |s^2 / 2 - ab| <= 2 kernel_sqrt2_ulps DBL_EPSILON ab.
+ * The row of X_ij carries the rounding of sqrt 2 in its coefficient, which its
+ * square doubles, and the divisions and products of the test round a few times
+ * more; a minor ab - c^2 = delta ab apart lets the rows differ by about sqrt(2
+ * delta), so the test is exact to those roundings and no looser. Products below
+ * DBL_MIN are refused. */
+SP_HD bool sp_geometry_singular_minor(double a, double b, double s);
 
-SP_HD int64_t sp_geometry_kernel_repair_work(int32_t m);
+/* A face {X in K : Xk = 0 for k in N} of a PSD cone of order n, X = V Y V' (the
+ * faces of restrict_kernel). The matrix indices P leave; row p of X, p in P, is
+ * sum_j t_pj X_j. over kept indices j, so that Y is X on the kept indices and V is
+ * the identity on them and t_p' on row p. The kernel directions k_p = e_p -
+ * sum_j t_pj e_j, p in P, span N = null(V'). The face's proof terms give L =
+ * sum_e w_e u_e u_e', each u_e in N, together spanning it: LV = 0 and range L = N.
+ * A term may also move S along C_e = u_e e_i' + e_i u_e', i = couple[e], at any
+ * weight (its rows realize it at no cost, as they realize u_e u_e'): V'C_e V = 0,
+ * so that the reduced multiplier stays. Row p of t: entries start[q] .. start[q +
+ * 1] of `kept` and `t`, q the place of p in `leaving`, kept indices increasing; term
+ * e: entries term_start[e] .. term_start[e + 1] of term_index and term_u, indices
+ * increasing, weight w[e] > 0; couple NULL, or -1 for a term without C_e. */
+typedef struct
+{
+    int32_t order;
+    int32_t n_leaving;
+    const int32_t *leaving; /* P, increasing */
+    const int32_t *start;   /* [n_leaving + 1] */
+    const int32_t *kept;
+    const double *t;
+    int32_t n_terms;
+    const int32_t *term_start; /* [n_terms + 1] */
+    const int32_t *term_index;
+    const double *term_u;
+    const double *w;
+    const int32_t *couple; /* [n_terms], or NULL */
+} SpKernelFace;
+
+/* The repair of such a face: the least lambda >= 0 with S + Σ_e eta_e C_e + lambda
+ * L >= -eps I on the principal submatrix of S (dense over the cone) on the m matrix
+ * indices `rows`, increasing, which hold P; V, the k_p, u_e and C_e restricted to
+ * them. In the basis [V, K] of R^m, K the columns k_p, L is zero but on its block
+ * K'LK, and C_e on the blocks that couple V and K; with A = [V, K]'(S + eps I)[V,
+ * K], the Schur complement on A11 = V'(S + eps I)V turns the condition into
+ * lambda K'LK - N >= 0, N = A21 A11^-1 A12 - A22 (V'K = 0, so eps does not enter
+ * A12). One dense Cholesky factorization of A11, of order m - |P|. The weights eta
+ * (written to eta, n_terms entries, when couple is given) make the coupling A12
+ * least, in the norm of A11^-1 that a singular V'SV inflates, by one small
+ * Cholesky factorization of the normal equations: a coupling outside the range of
+ * V'SV would ask a lambda of the order of 1 / eps. Then, for one leaving index,
+ * lambda = max(0, N / K'LK), and otherwise the largest eigenvalue of R^-1 N R^-T, R
+ * R' = K'LK, by the cyclic Jacobi method. For P = {p}, L = d uu' and no C_e that
+ * is lambda d |u|^4 = max(0, g'(V'SV + eps V'V)^-1 g - u'Su - eps |u|^2), g = V'Su.
+ * Returns false when A11 or K'LK is not positive definite, a t entry is no kept
+ * index of the rows, an index of P is not in `rows`, S is not finite on the rows,
+ * or lambda is not finite. */
+SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone,
+                                     const SpKernelFace *face, int32_t m,
+                                     const int32_t *rows, const double *S,
+                                     double eps, double *lambda, double *eta,
+                                     SpGeometryWork work);
+
+SP_HD SpGeometrySize sp_geometry_kernel_repair_work(const SpKernelFace *face,
+                                                    int32_t m);
 
 /* ---- Envelope steps ----------------------------------------------------- */
 

@@ -57,6 +57,15 @@ static inline bool sp_zero_singleton_row(const SpWorkspace *ws, int32_t i)
 /* A row of column j that holds it at zero (sp_zero_singleton_row); -1 when none. */
 int32_t sp_zero_singleton(const SpWorkspace *ws, int32_t j);
 
+/* Whether column j may leave through an expression in other columns written into
+ * its rows and the cost alone (restrict_kernel): infinite bounds, no entry in Q, R
+ * or G. */
+static inline bool sp_may_leave(const SpWorkspace *ws, int32_t j)
+{
+    return !sp_finite(ws->col_lo[j]) && !sp_finite(ws->col_hi[j]) &&
+           !(ws->col_tag[j] & (SP_COL_IN_Q | SP_COL_IN_R | SP_COL_IN_G));
+}
+
 /* The first live equality row of column j, in the column's order, that holds it
  * alone with a finite side, other than row `except`: it fixes x_j, so that c_j x_j
  * is a constant (restrict_kernel); -1 when none. */

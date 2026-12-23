@@ -865,10 +865,19 @@ static int test_repair(void)
     double S[10];
     to_svec(n, M, S);
     const int32_t rows[4] = {0, 1, 2, 3};
-    double work[64], lambda;
+    /* P = {2}: row 2 of X is -Σ_{j != 2} (u_j / u_2) X_j.; one term 0.5 uu' */
+    const int32_t leaving[1] = {2}, start[2] = {0, 3}, kept[3] = {0, 1, 3};
+    const double t[3] = {-1, 1, -1}, w[1] = {0.5};
+    const int32_t term_start[2] = {0, 4}, term_index[4] = {0, 1, 2, 3};
+    const SpKernelFace face = {n, 1,          leaving,    start, kept, t,
+                               1, term_start, term_index, u,     w};
+    int32_t ints[64];
+    double doubles[64], lambda;
+    const SpGeometryWork work = {ints, doubles};
     const double eps = 1e-6;
-    CHECK(sp_geometry_kernel_repair_work(n) <= 64);
-    CHECK(sp_geometry_kernel_repair(&shape, n, rows, u, 2, 0.5, S, eps, &lambda,
+    const SpGeometrySize size = sp_geometry_kernel_repair_work(&face, n);
+    CHECK(size.ints <= 64 && size.doubles <= 64);
+    CHECK(sp_geometry_kernel_repair(&shape, &face, n, rows, S, eps, &lambda, NULL,
                                     work));
     CHECK(lambda > 0.0);
     /* the least eigenvalue of S + λ d uu' by bisection on Cholesky's success */
@@ -910,7 +919,7 @@ static int test_repair(void)
     /* a V'SV that is not positive definite past eps fails */
     for (int32_t i = 0; i < n; ++i) M[i * n + i] -= 3.0;
     to_svec(n, M, S);
-    CHECK(!sp_geometry_kernel_repair(&shape, n, rows, u, 2, 0.5, S, eps, &lambda,
+    CHECK(!sp_geometry_kernel_repair(&shape, &face, n, rows, S, eps, &lambda, NULL,
                                      work));
     return 0;
 }

@@ -138,6 +138,7 @@ SP_OPTION(rule_zero_affine, 1, 1, 0, 1, "restrict affine cones to the faces and 
 SP_OPTION(rule_cone_faces, 1, 1, 0, 1, "restrict cones to the faces that forcing rows expose, and to sections")
 SP_OPTION(rule_psd_split, 1, 1, 0, 1, "split PSD cones into the blocks their structurally zero coordinates leave")
 SP_OPTION(rule_kernel_faces, 1, 0, 0, 1, "restrict PSD cones to the faces Xu = 0 that forcing rows <w uu', X> <= 0 expose")
+SP_OPTION(rule_psd_merges, 1, 1, 0, 1, "merge indices of PSD cones whose 2 x 2 principal minors rows of one entry fix at zero")
 
 /* Cones */
 SP_OPTION(proper_faces, 1, 1, 0, 1,
@@ -145,7 +146,9 @@ SP_OPTION(proper_faces, 1, 1, 0, 1,
 SP_OPTION(kernel_face_fill, 1, 1, 0, 1e6,
           "nonzeros of A and c a kernel face may add, net, per entry of the proof row it removes")
 SP_FIXED(kernel_sqrt2_ulps, 4,
-         "units in the last place by which an off-diagonal entry of a kernel row may miss sqrt 2 d")
+         "units in the last place by which an off-diagonal entry of a kernel row may miss sqrt 2 d; "
+         "twice as many (in DBL_EPSILON, relative) by which X_ij^2 of a merge may miss X_ii X_jj, "
+         "its square doubling the rounding of the sqrt 2 its row carries")
 SP_FIXED(kernel_repair_margin, 0.01,
          "share of its eps a kernel face's repair keeps clear, for the rounding of its factorization")
 SP_FIXED(geometry_jacobi_sweeps, 64,

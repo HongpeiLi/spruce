@@ -38,14 +38,16 @@ second-order cone and semidefinite programs are special cases.
   reduce the problem only together; Fourier–Motzkin projection; removal of linearly
   dependent equality rows. For cones: restriction to the faces exposed by forcing rows,
   among them the faces Xu = 0 of semidefinite cones that rows ⟨uuᵀ, X⟩ = 0 expose, which
-  lower the order by one; sections, splitting of semidefinite cones into blocks, and
-  reduction of affine cone rows that vanish identically.
+  lower the order by one, and the merging of semidefinite indices i, j whose fixed
+  entries hold the 2×2 principal minor X_ii X_jj − X_ij² at zero; sections, splitting of
+  semidefinite cones into blocks, and reduction of affine cone rows that vanish
+  identically.
 - **Recovery.** Every reduction is recorded with its inverse. Spruce maps primal and
   primal–dual solutions of the reduced problem back to the original problem, together
   with Farkas certificates of infeasibility and recession directions that certify
   unboundedness. Where a cone was restricted to a proper face, recovery returns either
-  standard multipliers or normals to the face; on a face Xu = 0 it returns standard
-  multipliers, within the request's tolerance.
+  standard multipliers or normals to the face; on a face Xu = 0 and after merged indices
+  it returns standard multipliers, within the request's tolerance.
 - **Presets.** `SPRUCE_PRESET_IPM` and `SPRUCE_PRESET_FIRST_ORDER` tune the reductions to
   interior-point and first-order solvers.
 - **Threads.** Large problems are presolved on a pool of threads. The results are
@@ -176,6 +178,7 @@ Options are set by name with `spruce_options_set` on top of a preset.
 | `proper_faces` | 1 | 1 | restrict cones to proper faces |
 | `rule_kernel_faces` | 1 | 0 | reduce a PSD cone to the face Xu = 0 that a row ⟨uuᵀ, X⟩ ≤ 0 forces, one order less |
 | `kernel_face_fill` | 1 | 1 | nonzeros of A and c such a reduction may add, net, per entry of the row it removes |
+| `rule_psd_merges` | 1 | 1 | merge PSD indices i, j whose fixed X_ii, X_jj and X_ij have X_ij² = X_ii X_jj: row j of X is a multiple of row i |
 | `verbose` | 0 | 0 | 0 quiet, 1 summary, 2 every round |
 
 Each reduction can be switched off with its `rule_*` option, for example
