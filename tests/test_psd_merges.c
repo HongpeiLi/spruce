@@ -724,6 +724,14 @@ static void child_inequality(Fixture *f, const Layout *l)
     sp_ws_set_sides(f->ws, l->diag[1], -INFINITY, f->ws->row_hi[l->diag[1]]);
 }
 
+/* Diagonals far apart with their product kept (X_01 = 1.25 of the case): ab = c^2
+ * holds, but b / a overflows */
+static void ratio_overflows(Fixture *f, const Layout *l)
+{
+    sp_ws_set_sides(f->ws, l->diag[0], 1.5625e-160, 1.5625e-160);
+    sp_ws_set_sides(f->ws, l->diag[1], 1e160, 1e160);
+}
+
 static int test_refusals(void)
 {
     const MergeCase *c = &cases[0]; /* 1 into 0, order 3 */
@@ -733,6 +741,7 @@ static int test_refusals(void)
     CHECK(refused(c, 1, good, minor_above) == 0);
     CHECK(refused(c, 1, good, diagonal_zero) == 0);
     CHECK(refused(c, 1, good, child_inequality) == 0);
+    CHECK(refused(c, 1, good, ratio_overflows) == 0);
     /* a diagonal twice, a pair row as a diagonal, no pair, a row out of range */
     const int32_t twice_diagonal[3] = {l.pair[0], l.diag[1], l.diag[1]};
     CHECK(refused(c, 1, twice_diagonal, NULL) == 0);

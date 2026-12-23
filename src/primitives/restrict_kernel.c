@@ -205,7 +205,7 @@ static int64_t expression(const Face *f, int32_t a, int32_t b, int32_t *slot,
             {
                 slot[n] = sp_geometry_psd_slot(A.index[x], A.index[y]);
                 m[n] = A.t[x] * A.t[y];
-                scaled[n] = x != y;
+                scaled[n] = (uint8_t) (x != y);
                 n += m[n] != 0.0;
             }
         return n;
@@ -224,7 +224,7 @@ static int64_t expression(const Face *f, int32_t a, int32_t b, int32_t *slot,
             }
             slot[n] = sp_geometry_psd_slot(j, l);
             m[n] = v;
-            scaled[n] = j == l;
+            scaled[n] = (uint8_t) (j == l);
             n += m[n] != 0.0;
         }
     return n;
@@ -678,7 +678,7 @@ static SpStatus distinct_rows(Kernel *g, int32_t entries, const int32_t *row,
 
 /* Merges: per pair e, rows[3e] fixes X_ij, rows[3e + 1] the parent's X_ii and
  * rows[3e + 2] the child's X_jj; each parent a root or an earlier child, each child
- * new. */
+ * new. Refused also when a ratio to a root is not a finite nonzero double. */
 static SpStatus prepare_merges(SpWorkspace *ws, int32_t k, int32_t count,
                                const int32_t *rows, Kernel *g)
 {
@@ -729,14 +729,21 @@ static SpStatus prepare_merges(SpWorkspace *ws, int32_t k, int32_t count,
             root[i] = i;
             ratio[i] = 1.0;
         }
-        /* row j of X is sign(c) sqrt(b / a) times row i */
+        /* row j of X is sign(c) sqrt(b / a) times row i; a ratio, or a product of
+         * them along the tree, that overflows or underflows is refused */
         const double rho = s > 0.0 ? sqrt(b / a) : -sqrt(b / a);
         const double ri = ratio[i], rj = ri * rho;
+        const double w = 1.0 / (ri * ri + rj * rj);
+        if (!sp_finite(rj) || rj == 0.0 || !(w > 0.0) || !sp_finite(w) ||
+            !sp_finite(w * rj * rj))
+        {
+            status = SP_REJECTED;
+            break;
+        }
         state[j] = 2;
         root[j] = root[i];
         ratio[j] = rj;
         /* u_e = r_j e_i - r_i e_j and w_e = 1 / |u_e|^2, through the three rows */
-        const double w = 1.0 / (ri * ri + rj * rj);
         g->term_start[e] = 2 * e;
         g->couple[e] = i;
         g->term_index[2 * e] = i < j ? i : j;

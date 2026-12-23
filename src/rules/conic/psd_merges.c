@@ -88,6 +88,10 @@ static bool pair_of(const SpWorkspace *ws, int32_t r, Pair *pair)
     if (ri < 0 || rj < 0 || !fixed_value(ws, ri, &a) || !fixed_value(ws, rj, &b) ||
         !sp_geometry_singular_minor(a, b, s))
         return false;
+    /* a ratio sqrt(b / a) that overflows or underflows (merge_indices refuses it) */
+    const double ratio = sqrt(b / a);
+    if (!sp_finite(ratio) || ratio == 0.0 || !sp_finite(1.0 / (1.0 + ratio * ratio)))
+        return false;
     *pair = (Pair) {k, i, j, r, ri, rj};
     return true;
 }
@@ -180,7 +184,7 @@ static bool plan_cone(const SpContext *ctx, const Pair *pairs, int32_t count)
     for (int32_t v = nodes; v > 0; --v) g.first[v] = g.first[v - 1];
     g.first[0] = 0;
     for (int32_t v = 0; v < nodes; ++v)
-        g.leaves[v] = index_may_leave(ws, k, g.index[v]);
+        g.leaves[v] = (uint8_t) index_may_leave(ws, k, g.index[v]);
     int32_t emitted = 0;
     for (int32_t s = 0; s < nodes; ++s)
     {

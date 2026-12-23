@@ -314,9 +314,10 @@ typedef struct
  * lambda = max(0, N / K'LK), and otherwise the largest eigenvalue of R^-1 N R^-T, R
  * R' = K'LK, by the cyclic Jacobi method. For P = {p}, L = d uu' and no C_e that
  * is lambda d |u|^4 = max(0, g'(V'SV + eps V'V)^-1 g - u'Su - eps |u|^2), g = V'Su.
- * Returns false when A11 or K'LK is not positive definite, a t entry is no kept
- * index of the rows, an index of P is not in `rows`, S is not finite on the rows,
- * or lambda is not finite. */
+ * Returns false when A11 or K'LK is not positive definite, a t entry is a leaving
+ * index, an index of P is not in `rows`, S is not finite on the rows, or lambda is
+ * not finite; t entries and u_e entries at kept indices off the rows are left out.
+ */
 SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone,
                                      const SpKernelFace *face, int32_t m,
                                      const int32_t *rows, const double *S,
