@@ -66,9 +66,12 @@ static inline bool sp_may_leave(const SpWorkspace *ws, int32_t j)
            !(ws->col_tag[j] & (SP_COL_IN_Q | SP_COL_IN_R | SP_COL_IN_G));
 }
 
-/* The first live equality row of column j, in the column's order, that holds it
- * alone with a finite side, other than row `except`: it fixes x_j, so that c_j x_j
- * is a constant (restrict_kernel); -1 when none. */
+/* Whether row i is a live equality of one entry with a finite side: it fixes its
+ * column at *value, the side over the entry. */
+bool sp_fixing_row(const SpWorkspace *ws, int32_t i, double *value);
+
+/* The first such row of column j, in the column's order, other than row `except`: it
+ * makes c_j x_j a constant (restrict_kernel); -1 when none. */
 int32_t sp_fixing_singleton(const SpWorkspace *ws, int32_t j, int32_t except);
 
 /* Whether the zero section of slot s is a cone of one coordinate less (SECTION): an

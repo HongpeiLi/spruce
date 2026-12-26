@@ -19,11 +19,11 @@
  * dual cone within the tolerance and the least eigenvalue of S. Then the geometry's
  * minor test, consistency test and repair, the refusals (of the forest's pairs and
  * of the terms off it, and of rows that are not the input's when only those may
- * merge), the rule's plans (terms, inconsistent cycles, the cap on terms) and the
- * rule through the presolver: both presets, the switch, a chain, inconsistent signs
- * (infeasible), minors off by more than the rounding, an index that may not leave,
- * a chain of two merges (the second refused with input rows alone), and recovery
- * through parallel rows with and without the terms. */
+ * merge), the rule's plans (terms, inconsistent cycles) and the rule through the
+ * presolver: both presets, the switch, a chain, inconsistent signs (infeasible),
+ * minors off by more than the rounding, an index that may not leave, a chain of two
+ * merges (the second refused with input rows alone), and recovery through parallel
+ * rows. */
 
 #include "conic_fixture.h"
 #include "primitives/coordinates.h"
@@ -961,7 +961,7 @@ static int test_quadratic_and_affine(void)
             }
             else if (which == 2)
             {
-                f.t.p.R = (SpruceSparse) {1, n, 1, r_start, r_col, r_val};
+                f.t.p.R = (SpruceSparse){1, n, 1, r_start, r_col, r_val};
                 f.t.p.D = weight;
             }
             else
@@ -1219,9 +1219,9 @@ static void cancer(Cancer *g, int variant)
         g->c[s] = (i == j ? -1.0 : R2) * (0.1 * (i + 1) + 0.05 * (j + 2) * (i - j));
         g->index[s] = s;
     }
-    g->cone = (SpruceCone) {SPRUCE_PSD, 21, 6, 0.0, g->index};
+    g->cone = (SpruceCone){SPRUCE_PSD, 21, 6, 0.0, g->index};
     g->p.n = 21;
-    g->p.A = (SpruceSparse) {r, 21, e, g->start, g->col, g->val};
+    g->p.A = (SpruceSparse){r, 21, e, g->start, g->col, g->val};
     g->p.row_lower = g->lo;
     g->p.row_upper = g->hi;
     g->p.col_lower = g->cl;
@@ -1234,7 +1234,7 @@ static void cancer(Cancer *g, int variant)
         for (int32_t s = 0; s <= 21; ++s) g->q_start[s] = s > diagonal(1) ? 1 : 0;
         g->q_col[0] = diagonal(1);
         g->q_val[0] = 1.0;
-        g->p.Q = (SpruceSparse) {21, 21, 1, g->q_start, g->q_col, g->q_val};
+        g->p.Q = (SpruceSparse){21, 21, 1, g->q_start, g->q_col, g->q_val};
     }
 }
 
@@ -1322,8 +1322,8 @@ extern const SpRule sp_rule_psd_merges;
 
 /* The rule's one plan on the model above (every row a candidate), applied: its
  * tree's pairs, its terms off the trees, and the terms of its record. */
-static int plan_of(int variant, SprucePreset preset, double cap, int32_t *tree,
-                   int32_t *extra, int32_t *terms)
+static int plan_of(int variant, SprucePreset preset, int32_t *tree, int32_t *extra,
+                   int32_t *terms)
 {
     Cancer g;
     cancer(&g, variant);
@@ -1336,7 +1336,6 @@ static int plan_of(int variant, SprucePreset preset, double cap, int32_t *tree,
     CHECK(sp_ws_create(&ws, &model, &nm, &tape) == SP_OK);
     SpOptions options;
     sp_options_preset(&options, preset);
-    if (cap >= 0.0) options.psd_merge_terms = cap;
     int32_t rows[16];
     int64_t n_rows = 0;
     for (int32_t i = 0; i < ws->m; ++i) rows[n_rows++] = i;
@@ -1357,31 +1356,23 @@ static int plan_of(int variant, SprucePreset preset, double cap, int32_t *tree,
 }
 
 /* The terms off the trees: the consistent pair of a group, none of an inconsistent
- * cycle, and the cap: whole groups while they fit, the trees' pairs always. */
+ * cycle. */
 static int test_plans(void)
 {
     const struct
     {
         int variant;
         SprucePreset preset;
-        double cap;
         int32_t tree, extra;
     } runs[] = {
-        {0, SPRUCE_PRESET_IPM, -1.0, 3, 1},
-        {0, SPRUCE_PRESET_FIRST_ORDER, -1.0, 3, 1},
-        {0, SPRUCE_PRESET_IPM, 0.0, 3, 0},
-        {2, SPRUCE_PRESET_IPM, -1.0, 3, 0},
-        {6, SPRUCE_PRESET_IPM, -1.0, 4, 2},
-        {6, SPRUCE_PRESET_IPM, 1.0, 4, 1},
-        {6, SPRUCE_PRESET_IPM, 1.5, 4, 1},
-        {6, SPRUCE_PRESET_IPM, 2.0, 4, 2},
-        {6, SPRUCE_PRESET_FIRST_ORDER, 0.0, 4, 0},
+        {0, SPRUCE_PRESET_IPM, 3, 1},         {0, SPRUCE_PRESET_FIRST_ORDER, 3, 1},
+        {2, SPRUCE_PRESET_IPM, 3, 0},         {6, SPRUCE_PRESET_IPM, 4, 2},
+        {6, SPRUCE_PRESET_FIRST_ORDER, 4, 2},
     };
     for (size_t q = 0; q < sizeof(runs) / sizeof(runs[0]); ++q)
     {
         int32_t tree = -1, extra = -1, terms = -1;
-        CHECK(plan_of(runs[q].variant, runs[q].preset, runs[q].cap, &tree, &extra,
-                      &terms) == 0);
+        CHECK(plan_of(runs[q].variant, runs[q].preset, &tree, &extra, &terms) == 0);
         if (tree != runs[q].tree || extra != runs[q].extra || terms != tree + extra)
         {
             fprintf(stderr, "  run %d: tree %d extra %d terms %d\n", (int) q,
@@ -1435,9 +1426,9 @@ static void chain(Chain *g)
         g->c[s] = (i == j ? 1.0 + 0.25 * i : R2 * (0.5 - 0.125 * (i + j)));
         g->index[s] = s;
     }
-    g->cone = (SpruceCone) {SPRUCE_PSD, 6, 3, 0.0, g->index};
+    g->cone = (SpruceCone){SPRUCE_PSD, 6, 3, 0.0, g->index};
     g->p.n = 6;
-    g->p.A = (SpruceSparse) {5, 6, e, g->start, g->col, g->val};
+    g->p.A = (SpruceSparse){5, 6, e, g->start, g->col, g->val};
     g->p.row_lower = g->lo;
     g->p.row_upper = g->hi;
     g->p.col_lower = g->cl;
@@ -1534,16 +1525,13 @@ static int test_chain(void)
 /* Through the presolver and parallel rows: the reduced problem of the model above
  * (variant 0, and variant 6 with both groups' terms), a point of it lifted (PRIMAL)
  * and a dual feasible point recovered (PRIMAL_DUAL: y_k = 4 on the reduced rows),
- * in both presets, with the terms off the trees and without (psd_merge_terms 0);
- * the rows hold, the merged rows of X are multiples, and S >= -tolerance after the
- * repair. */
-static int through_presolve(int variant, SprucePreset preset, double cap)
+ * in both presets; the rows hold, the merged rows of X are multiples, and S >=
+ * -tolerance after the repair. */
+static int through_presolve(int variant, SprucePreset preset)
 {
     Cancer g;
     cancer(&g, variant);
     SpruceOptions *o = spruce_options_create(preset);
-    if (cap >= 0.0)
-        CHECK(spruce_options_set(o, "psd_merge_terms", cap) == SPRUCE_OK);
     SprucePresolver *p = NULL;
     CHECK(spruce_create(&g.p, o, &p) == SPRUCE_OK);
     spruce_options_free(o);
@@ -1620,13 +1608,9 @@ static int through_presolve(int variant, SprucePreset preset, double cap)
 
 static int test_through_presolve(void)
 {
-    const double caps[2] = {-1.0, 0.0};
-    for (int k = 0; k < 2; ++k)
-    {
-        CHECK(through_presolve(0, SPRUCE_PRESET_IPM, caps[k]) == 0);
-        CHECK(through_presolve(0, SPRUCE_PRESET_FIRST_ORDER, caps[k]) == 0);
-        CHECK(through_presolve(6, SPRUCE_PRESET_IPM, caps[k]) == 0);
-    }
+    CHECK(through_presolve(0, SPRUCE_PRESET_IPM) == 0);
+    CHECK(through_presolve(0, SPRUCE_PRESET_FIRST_ORDER) == 0);
+    CHECK(through_presolve(6, SPRUCE_PRESET_IPM) == 0);
     return 0;
 }
 

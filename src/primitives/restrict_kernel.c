@@ -76,17 +76,12 @@
  * that λ changes neither objective nor complementarity. Such a λ is finite only for
  * eps > 0 in general, and grows like 1 / eps. The three rows of a merged pair of the
  * forest hold one more direction that costs nothing and leaves V'SV: C_e = u_e e_i'
- * + e_i u_e', i the parent, which moves multiplier among those rows. A reduced
- * multiplier that parallel rows leave on the root's row alone couples S between
- * range V and N outside the range of V'SV, and asks a λ of the order of 1 / eps; so
- * the repair first takes eta_e C_e, eta least squares on that coupling, and then λ
- * (the rows of one entry that hold C_e's slots, found through their snapshots,
- * realize it; a kernel face has none, nor do the pairs off the forest). C_e moves
- * the coupling only along the root's column of V, one direction per group: where
- * V'SV has one zero eigenvalue, as at a reduced multiplier on the boundary of the
- * dual cone with a simple zero, that removes it and λ does not depend on eps; where
- * it has several, as at an optimum whose X has rank above one, a part stays, and λ
- * and the recovered multipliers grow like 1 / eps. eps is the request's tolerance
+ * + e_i u_e', i the parent, which moves multiplier among those rows. Parallel rows
+ * leave a group's multiplier on its root's row alone, which couples S between range
+ * V and N; so the repair first takes the eta_e C_e that make this coupling least,
+ * and then λ (cone_geometry.h says when that keeps λ from growing). The rows of one
+ * entry that hold C_e's slots, found through their snapshots, realize it; a kernel
+ * face has none, nor do the pairs off the forest. eps is the request's tolerance
  * divided by j + 1, j the kernel records before this one on the tape, less
  * kernel_repair_margin of it, which the rounding of the factorization may take:
  * spruce_evaluate divides the distance to K* by 1 + the multipliers' norm, at least
@@ -469,7 +464,7 @@ static int64_t fill(SpWorkspace *ws, const Kernel *g, uint8_t *mark)
     }
     for (int64_t x = 0; x < rows.count; ++x) ws->scatter[rows.data[x]] = -1;
     /* the cost: a moved diagonal costs nothing */
-    walk = (Walk) {0, 0, 0};
+    walk = (Walk){0, 0, 0};
     while (change != INT64_MAX && walk_next(&f, &walk, &a, &b))
     {
         const int32_t L = column_of(g, a, b);
@@ -636,19 +631,16 @@ static SpStatus prepare_kernel(SpWorkspace *ws, int32_t k, int32_t row, SpSide s
 
 /* ---- Merges ------------------------------------------------------------- */
 
-/* Whether row r is a live equality of one entry with a finite side on a column of
- * cone k: its slot, the value it fixes (side / a) and a. */
-static bool fixing_row(const SpWorkspace *ws, int32_t r, int32_t k, int32_t *slot,
+/* Whether row r fixes a column of cone k (sp_fixing_row): its slot, the value and
+ * the row's entry a. */
+static bool fixed_slot(const SpWorkspace *ws, int32_t r, int32_t k, int32_t *slot,
                        double *value, double *a)
 {
-    if (r < 0 || r >= ws->m || !sp_ws_row_live(ws, r) || sp_ws_row_len(ws, r) != 1 ||
-        ws->row_lo[r] != ws->row_hi[r] || !sp_finite(ws->row_lo[r]))
-        return false;
+    if (r < 0 || r >= ws->m || !sp_fixing_row(ws, r, value)) return false;
     const int32_t j = sp_matrix_cols(&ws->A, r)[0];
-    *a = sp_matrix_vals(&ws->A, r)[0];
-    if (sp_cone_of_col(&ws->cones, j) != k || *a == 0.0) return false;
+    if (sp_cone_of_col(&ws->cones, j) != k) return false;
     *slot = ws->cones.col_slot[j];
-    *value = ws->row_lo[r] / *a;
+    *a = sp_matrix_vals(&ws->A, r)[0];
     return true;
 }
 
@@ -699,9 +691,9 @@ static bool pair_rows(const SpWorkspace *ws, int32_t k, const int32_t *r,
                       bool input_rows, int32_t ij[2], double v[3], double c[3])
 {
     int32_t sij = 0, sii = 0, sjj = 0, other = 0;
-    if (!fixing_row(ws, r[0], k, &sij, &v[0], &c[0]) ||
-        !fixing_row(ws, r[1], k, &sii, &v[1], &c[1]) ||
-        !fixing_row(ws, r[2], k, &sjj, &v[2], &c[2]) ||
+    if (!fixed_slot(ws, r[0], k, &sij, &v[0], &c[0]) ||
+        !fixed_slot(ws, r[1], k, &sii, &v[1], &c[1]) ||
+        !fixed_slot(ws, r[2], k, &sjj, &v[2], &c[2]) ||
         !sp_geometry_psd_diagonal(sii) || !sp_geometry_psd_diagonal(sjj))
         return false;
     for (int x = 0; input_rows && x < 3; ++x)
@@ -996,7 +988,7 @@ static SpStatus apply(SpWorkspace *ws, const Kernel *g)
         sp_ws_set_bound(ws, column_of(g, keep[0], keep[0]), SP_LOWER, 0.0);
     }
     free(keep);
-    walk = (Walk) {0, 0, 0};
+    walk = (Walk){0, 0, 0};
     while (!ws->failed && walk_next(&f, &walk, &a, &b))
         sp_ws_remove_col(ws, column_of(g, a, b), SP_COL_SUBSTITUTED);
     return ws->failed ? SP_NO_MEMORY : SP_OK;
@@ -1189,74 +1181,52 @@ static int32_t single_at(const Single *singles, int32_t count, int32_t j)
     return lo < count && singles[lo].col == j ? singles[lo].at : -1;
 }
 
-/* The slots of the coupling C_e = u_e e_i' + e_i u_e' of term e, i = couple[e]: slot
- * (i, j) for j in supp u_e, value sqrt2 u_j off the diagonal and 2 u_i on it. Calls
- * `visit` on each; false when one returns false. */
-typedef bool (*SlotVisit)(void *context, int32_t slot, double value);
-
-static bool coupling_slots(const KernelRecord *d, int32_t e, SlotVisit visit,
-                           void *context)
+/* The coupling C_e = u_e e_i' + e_i u_e' of term e, a merged pair's, i = couple[e]:
+ * its slots (i, j) for the two j in supp u_e, and its values there, sqrt2 u_j off
+ * the diagonal and 2 u_i on it. */
+static void coupling_slots(const KernelRecord *d, int32_t e, int32_t slot[2],
+                           double value[2])
 {
     const SpKernelFace *f = &d->face;
-    const int32_t i = f->couple[e];
-    for (int32_t x = f->term_start[e]; x < f->term_start[e + 1]; ++x)
+    const int32_t i = f->couple[e], at = f->term_start[e];
+    for (int x = 0; x < 2; ++x)
     {
-        const int32_t j = f->term_index[x];
-        const double v = j == i ? 2.0 * f->term_u[x] : SP_SVEC_SQRT2 * f->term_u[x];
-        if (v != 0.0 && !visit(context, sp_geometry_psd_slot(i, j), v)) return false;
+        const int32_t j = f->term_index[at + x];
+        slot[x] = sp_geometry_psd_slot(i, j);
+        value[x] = (j == i ? 2.0 : SP_SVEC_SQRT2) * f->term_u[at + x];
     }
-    return true;
 }
 
-typedef struct
+/* Adds dy to the multiplier of proof row x, whose columns absorb it through its
+ * snapshot, as restrict_cone's repair does. */
+static void move_multiplier(const SpRecord *record, const KernelRecord *d, int32_t x,
+                            double dy, SpRecoverState *s)
 {
-    const KernelRecord *d;
-    const SpRecord *record;
-    const Single *singles;
-    int32_t count;
-    SpRecoverState *s;
-    double eta;
-} Coupling;
-
-/* Whether a proof row of one entry holds the slot: C_e is realized only so. */
-static bool held(void *context, int32_t slot, double value)
-{
-    const Coupling *c = (const Coupling *) context;
-    (void) value;
-    return single_at(c->singles, c->count, c->d->coords[slot]) >= 0;
+    s->y[d->real_row[x]] += dy;
+    const SpLine row = sp_record_line(record, d->real_snapshot[x]);
+    for (int64_t q = 0; q < row.len; ++q) s->z[row.idx[q]] -= dy * row.val[q];
 }
 
-/* eta times the slot's value of C_e through the row that holds it alone. */
-static bool realize(void *context, int32_t slot, double value)
-{
-    const Coupling *c = (const Coupling *) context;
-    const int32_t x = single_at(c->singles, c->count, c->d->coords[slot]);
-    const SpLine row = sp_record_line(c->record, c->d->real_snapshot[x]);
-    const double dy = c->eta * value / row.val[0];
-    c->s->y[c->d->real_row[x]] += dy;
-    c->s->z[row.idx[0]] -= dy * row.val[0];
-    return true;
-}
-
-/* Adds λ times each proof row's factor to its multiplier, its columns absorbing it
- * through its snapshot, as restrict_cone's repair does; then eta_e C_e of each
- * coupling, through the rows that hold its slots alone. */
+/* Adds λL through the proof rows, λ times each one's factor, and eta_e C_e of each
+ * coupling through the rows that hold its slots alone. */
 static void add_to_proof(const SpRecord *record, const KernelRecord *d,
                          SpRecoverState *s, double lambda, const int32_t *couple,
                          const double *eta, const Single *singles, int32_t count)
 {
     for (int32_t x = 0; lambda > 0.0 && x < d->n_real; ++x)
-    {
-        const double dy = lambda * d->real_factor[x];
-        s->y[d->real_row[x]] += dy;
-        const SpLine row = sp_record_line(record, d->real_snapshot[x]);
-        for (int64_t q = 0; q < row.len; ++q) s->z[row.idx[q]] -= dy * row.val[q];
-    }
+        move_multiplier(record, d, x, lambda * d->real_factor[x], s);
     for (int32_t e = 0; couple && e < d->face.n_terms; ++e)
     {
         if (couple[e] < 0 || eta[e] == 0.0) continue;
-        Coupling c = {d, record, singles, count, s, eta[e]};
-        coupling_slots(d, e, realize, &c);
+        int32_t slot[2];
+        double value[2];
+        coupling_slots(d, e, slot, value);
+        for (int y = 0; y < 2; ++y)
+        {
+            const int32_t x = single_at(singles, count, d->coords[slot[y]]);
+            const double a = sp_record_line(record, d->real_snapshot[x]).val[0];
+            move_multiplier(record, d, x, eta[e] * value[y] / a, s);
+        }
     }
 }
 
@@ -1270,16 +1240,22 @@ static bool realizable(const SpRecord *record, const KernelRecord *d,
     for (int32_t x = 0; x < d->n_real; ++x)
     {
         const SpLine row = sp_record_line(record, d->real_snapshot[x]);
-        if (row.len == 1) singles[(*count)++] = (Single) {row.idx[0], x};
+        if (row.len == 1) singles[(*count)++] = (Single){row.idx[0], x};
     }
     qsort(singles, (size_t) *count, sizeof(Single), compare_singles);
     bool any = false;
     for (int32_t e = 0; e < d->face.n_terms; ++e)
     {
         couple[e] = d->face.couple[e];
-        Coupling c = {d, record, singles, *count, NULL, 0.0};
-        if (couple[e] >= 0 && !coupling_slots(d, e, held, &c)) couple[e] = -1;
-        any |= couple[e] >= 0;
+        if (couple[e] < 0) continue;
+        int32_t slot[2];
+        double value[2];
+        coupling_slots(d, e, slot, value);
+        if (single_at(singles, *count, d->coords[slot[0]]) < 0 ||
+            single_at(singles, *count, d->coords[slot[1]]) < 0)
+            couple[e] = -1;
+        else
+            any = true;
     }
     return any;
 }
