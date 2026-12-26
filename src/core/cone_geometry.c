@@ -704,6 +704,37 @@ SP_HD SpGeometrySize sp_geometry_repair_work(const SpConeShape *cone)
     return size;
 }
 
+/* x <- L^-1 x for the lower triangular factor L of order n (row-major) and the n
+ * entries of x that are `stride` apart. */
+SP_HD static void forward_solve(int32_t n, const double *l, double *x,
+                                int64_t stride)
+{
+    for (int32_t i = 0; i < n; ++i)
+    {
+        double t = x[i * stride];
+        for (int32_t k = 0; k < i; ++k) t -= l[(int64_t) i * n + k] * x[k * stride];
+        x[i * stride] = t / l[(int64_t) i * n + i];
+    }
+}
+
+/* The least lambda >= 0 with lambda B - M PSD, for dense symmetric M and B of order
+ * n and B positive definite: the largest eigenvalue of L^-1 M L^-T, L L' = B, or 0.
+ * Overwrites both. False when B is not positive definite or lambda not finite. */
+SP_HD static bool least_multiple(int32_t n, double *M, double *B, double *lambda)
+{
+    if (!cholesky(n, B)) return false;
+    for (int32_t c = 0; c < n; ++c) forward_solve(n, B, M + c, n);
+    for (int32_t r = 0; r < n; ++r) forward_solve(n, B, M + (int64_t) r * n, 1);
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t q = 0; q < p; ++q)
+            M[(int64_t) p * n + q] = M[(int64_t) q * n + p] =
+                0.5 * (M[(int64_t) p * n + q] + M[(int64_t) q * n + p]);
+    jacobi(n, M, NULL);
+    *lambda = 0.0;
+    for (int32_t p = 0; p < n; ++p) *lambda = fmax(*lambda, M[(int64_t) p * n + p]);
+    return isfinite(*lambda);
+}
+
 /* The least lambda with [S_II + lambda D, S_IJ; S_JI, S_JJ] PSD, D = smat of
  * sign * s on I (index NULL: I is every index, a collapse). With S_JJ = V diag(e)
  * V', it exists when e >= 0 and the columns of S_JI lie in the range of S_JJ; then
@@ -780,33 +811,7 @@ SP_HD static bool psd_lambda(const SpConeShape *cone, const int32_t *index,
         low[(int64_t) at[i] * nI + at[j]] = low[(int64_t) at[j] * nI + at[i]] =
             i == j ? v : v * SP_GEOM_SQRT1_2;
     }
-    if (!cholesky(nI, low)) return false;
-    /* mat <- L^-1 mat, column by column, then row by row times L^-T. */
-    for (int32_t c = 0; c < nI; ++c)
-        for (int32_t i = 0; i < nI; ++i)
-        {
-            double t = mat[(int64_t) i * nI + c];
-            for (int32_t k = 0; k < i; ++k)
-                t -= low[(int64_t) i * nI + k] * mat[(int64_t) k * nI + c];
-            mat[(int64_t) i * nI + c] = t / low[(int64_t) i * nI + i];
-        }
-    for (int32_t r = 0; r < nI; ++r)
-        for (int32_t i = 0; i < nI; ++i)
-        {
-            double t = mat[(int64_t) r * nI + i];
-            for (int32_t k = 0; k < i; ++k)
-                t -= low[(int64_t) i * nI + k] * mat[(int64_t) r * nI + k];
-            mat[(int64_t) r * nI + i] = t / low[(int64_t) i * nI + i];
-        }
-    for (int32_t p = 0; p < nI; ++p)
-        for (int32_t q = 0; q < p; ++q)
-            mat[(int64_t) p * nI + q] = mat[(int64_t) q * nI + p] =
-                0.5 * (mat[(int64_t) p * nI + q] + mat[(int64_t) q * nI + p]);
-    jacobi(nI, mat, NULL);
-    double top = 0.0;
-    for (int32_t p = 0; p < nI; ++p) top = fmax(top, mat[(int64_t) p * nI + p]);
-    *lambda = top;
-    return isfinite(top);
+    return least_multiple(nI, mat, low, lambda);
 }
 
 /* S + lambda sign s, dense, into b. */
@@ -1200,141 +1205,441 @@ SP_HD bool sp_geometry_merge_consistent(double ri, double rj, double a, double b
     return fabs(q - rho) <= path * sp_fixed.kernel_sqrt2_ulps * DBL_EPSILON * rho;
 }
 
+/* ---- The repair of a kernel face ---------------------------------------- */
+
+/* A repair in steps, in the basis [V, K] of the rows (cone_geometry.h), and its
+ * scratch, carved from the caller's work by lay_out. */
+typedef struct
+{
+    const SpKernelFace *f;
+    const int32_t *rows;
+    int32_t m;  /* rows */
+    int32_t np; /* leaving indices, the columns of K */
+    int32_t k;  /* kept rows, the columns of V */
+    int32_t nc; /* terms with a coupling */
+    /* per matrix index: its place among the kept rows, -2 - q for the leaving index
+     * of place q, -1 off the rows; and per kept row its matrix index */
+    int32_t *role, *kept;
+    /* V by kept row: the places of the leaving indices whose row of t reaches it,
+     * and t there */
+    int32_t *cstart, *child;
+    double *ct;
+    /* the k_q by place: their matrix indices, increasing, and values */
+    int32_t *kstart, *kidx;
+    double *kval;
+    double *a11;  /* V'(S + eps I)V, then its Cholesky factor L11 (k x k) */
+    double *sk;   /* S K at the kept rows, then at the leaving ones (m x np) */
+    double *z;    /* L11^-1 V'SK (k x np) */
+    double *need; /* N (np x np) */
+    double *kl;   /* K'LK (np x np) */
+    /* a term: the places it touches, their marks, and K'u_e there */
+    int32_t *touched, *mark;
+    double *dot;
+    /* per term with a coupling: the term, K'u_e (np), L11^-1 V'e_i (k), K'e_i (np)
+     */
+    int32_t *term;
+    double *b, *g, *c;
+    double *H, *h; /* the normal equations of the weights (nc x nc, nc) */
+    double *da;    /* what the couplings add to K'SK (np x np) */
+} KernelRepair;
+
+SP_HD static int32_t coupled_terms(const SpKernelFace *f)
+{
+    int32_t nc = 0;
+    for (int32_t e = 0; f->couple && e < f->n_terms; ++e) nc += f->couple[e] >= 0;
+    return nc;
+}
+
+/* The scratch lay_out carves, in its order. */
 SP_HD SpGeometrySize sp_geometry_kernel_repair_work(const SpKernelFace *face,
                                                     int32_t m)
 {
     const int64_t np = face->n_leaving, nt = face->start[np];
-    const int64_t k = m > np ? m - np : 0;
-    SpGeometrySize size;
-    /* the roles (order), the kept rows (k), the children of V by kept row (k + 1 and
-     * nt), the supports of the k_p (np + 1 and nt + np), the places a term touches
-     * and their marks (np each) */
-    size.ints = (int64_t) face->order + 2 * k + 2 + 2 * nt + 4 * np;
-    /* the children's t (nt), the values of the k_p (nt + np), A11 (k k), S K (m np),
-     * A11^-1/2 A12 (k np), N and K'LK (np np each), a term's products (np) */
-    size.doubles = 2 * nt + 2 * np + k * k + (int64_t) m * np + k * np + 2 * np * np;
-    /* with couplings, per term that has one (nc of them): its term (an int), L11^-1
-     * V'e_i (k), K'u_e and K'e_i (np each), the normal equations (nc^2 and nc), and
-     * the change of A22 (np np) */
-    if (face->couple)
-    {
-        int64_t nc = 0;
-        for (int32_t e = 0; e < face->n_terms; ++e) nc += face->couple[e] >= 0;
-        size.ints += nc;
-        size.doubles += nc * (k + 2 * np + nc + 1) + np * np;
-    }
+    const int64_t k = m > np ? m - np : 0, nc = coupled_terms(face);
+    const SpGeometrySize size = {
+        face->order + k + (k + 1) + nt + (np + 1) + (nt + np) + 2 * np + nc,
+        nt + (nt + np) + k * k + m * np + k * np + 2 * np * np + np +
+            (nc > 0 ? nc * (2 * np + k + nc + 1) + np * np : 0)};
     return size;
 }
 
-/* The weights eta of the couplings C_e (sp_geometry_kernel_repair), over the nc
- * terms that have one, term[c] of the c-th: with z = L11^-1 A12 (k x np), C_e adds
- * eta_e g_e b_e' to z, g_e = L11^-1 V'e_i, b_e = K'u_e, and eta_e (b_e c_e' + c_e
- * b_e') to A22, c_e = K'e_i. eta minimizes the trace of N, ||z + Σ eta_e g_e
- * b_e'||^2 - tr A22: H eta = (b_e'c_e) - h, H = (g'g) ∘ (b'b), h_e = g_e'z b_e, H
- * positive definite but for terms whose index is off the rows, which keep 0; the
- * other terms keep 0 too. z is updated and the change of A22 written to `da`;
- * false when H is singular. */
-SP_HD static bool couplings(const SpKernelFace *f, int32_t k, int32_t np,
-                            const int32_t *role, const int32_t *cstart,
-                            const int32_t *child, const double *ct,
-                            const double *a11, double *z, int32_t nc,
-                            const int32_t *term, const double *bm, double *g,
-                            double *cm, double *H, double *h, double *da,
-                            double *eta)
+SP_HD static void lay_out(KernelRepair *r, SpGeometryWork w)
 {
-    for (int32_t e = 0; e < f->n_terms; ++e) eta[e] = 0.0;
-    for (int32_t c = 0; c < nc; ++c)
+    const int64_t np = r->np, nt = r->f->start[np], k = r->k, nc = r->nc;
+    r->role = w.ints;
+    r->kept = r->role + r->f->order;
+    r->cstart = r->kept + k;
+    r->child = r->cstart + k + 1;
+    r->kstart = r->child + nt;
+    r->kidx = r->kstart + np + 1;
+    r->touched = r->kidx + nt + np;
+    r->mark = r->touched + np;
+    r->term = r->mark + np;
+    r->ct = w.doubles;
+    r->kval = r->ct + nt;
+    r->a11 = r->kval + nt + np;
+    r->sk = r->a11 + k * k;
+    r->z = r->sk + r->m * np;
+    r->need = r->z + k * np;
+    r->kl = r->need + np * np;
+    r->dot = r->kl + np * np;
+    r->b = r->g = r->c = r->H = r->h = r->da = NULL;
+    if (nc == 0) return;
+    r->b = r->dot + np;
+    r->g = r->b + nc * np;
+    r->c = r->g + nc * k;
+    r->H = r->c + nc * np;
+    r->h = r->H + nc * nc;
+    r->da = r->h + nc;
+}
+
+/* The roles and the kept rows; false unless the leaving indices and the rows are
+ * increasing and P lies in the rows. */
+SP_HD static bool find_roles(KernelRepair *r)
+{
+    const int32_t n = r->f->order;
+    for (int32_t i = 0; i < n; ++i) r->role[i] = -1;
+    for (int32_t q = 0; q < r->np; ++q)
     {
-        double *ge = g + (int64_t) c * k, *ce = cm + (int64_t) c * np;
-        for (int32_t x = 0; x < k; ++x) ge[x] = 0.0;
-        for (int32_t q = 0; q < np; ++q) ce[q] = 0.0;
-        const int32_t i = f->couple[term[c]];
-        const int32_t r = i >= 0 && i < f->order ? role[i] : -1;
-        if (r == -1) continue;
-        if (r >= 0)
+        const int32_t p = r->f->leaving[q];
+        if (p < 0 || p >= n || (q > 0 && p <= r->f->leaving[q - 1])) return false;
+        r->role[p] = -2 - q;
+    }
+    int32_t kc = 0;
+    for (int32_t x = 0; x < r->m; ++x)
+    {
+        const int32_t i = r->rows[x];
+        if (i < 0 || i >= n || (x > 0 && i <= r->rows[x - 1])) return false;
+        if (r->role[i] <= -2) continue;
+        if (kc == r->k) return false; /* an index of P is not among the rows */
+        r->role[i] = kc;
+        r->kept[kc++] = i;
+    }
+    return kc == r->k;
+}
+
+/* V by kept row; false when a row of t reaches a leaving index or is not
+ * increasing. */
+SP_HD static bool find_children(KernelRepair *r)
+{
+    const SpKernelFace *f = r->f;
+    for (int32_t x = 0; x <= r->k; ++x) r->cstart[x] = 0;
+    for (int32_t q = 0; q < r->np; ++q)
+        for (int32_t e = f->start[q]; e < f->start[q + 1]; ++e)
         {
-            /* a kept index: V'e_i = e_i; k_q holds -t_qi at it */
-            ge[r] = 1.0;
-            for (int32_t d = cstart[r]; d < cstart[r + 1]; ++d)
-                ce[child[d]] = -ct[d];
+            const int32_t j = f->kept[e];
+            if (j < 0 || j >= f->order || r->role[j] <= -2 ||
+                (e > f->start[q] && j <= f->kept[e - 1]))
+                return false;
+            if (r->role[j] >= 0) ++r->cstart[r->role[j] + 1];
         }
+    for (int32_t x = 0; x < r->k; ++x) r->cstart[x + 1] += r->cstart[x];
+    for (int32_t q = 0; q < r->np; ++q)
+        for (int32_t e = f->start[q]; e < f->start[q + 1]; ++e)
+        {
+            const int32_t x = r->role[f->kept[e]];
+            if (x < 0) continue;
+            const int32_t at = r->cstart[x]++;
+            r->child[at] = q;
+            r->ct[at] = f->t[e];
+        }
+    for (int32_t x = r->k; x > 0; --x) r->cstart[x] = r->cstart[x - 1];
+    r->cstart[0] = 0;
+    return true;
+}
+
+/* k_q = e_p - sum_j t_pj e_j on the rows. */
+SP_HD static void find_directions(KernelRepair *r)
+{
+    const SpKernelFace *f = r->f;
+    int32_t at = 0;
+    for (int32_t q = 0; q < r->np; ++q)
+    {
+        const int32_t p = f->leaving[q];
+        bool placed = false;
+        r->kstart[q] = at;
+        for (int32_t e = f->start[q]; e < f->start[q + 1]; ++e)
+        {
+            const int32_t j = f->kept[e];
+            if (r->role[j] < 0) continue;
+            if (!placed && p < j)
+            {
+                r->kidx[at] = p;
+                r->kval[at++] = 1.0;
+                placed = true;
+            }
+            r->kidx[at] = j;
+            r->kval[at++] = -f->t[e];
+        }
+        if (!placed)
+        {
+            r->kidx[at] = p;
+            r->kval[at++] = 1.0;
+        }
+    }
+    r->kstart[r->np] = at;
+}
+
+/* sum_e x_e y_e over the entries [a, a_end) of (ix, x) and [b, b_end) of (iy, y) at
+ * the same index, both increasing; from `sum`. */
+SP_HD static double sparse_dot(double sum, const int32_t *ix, const double *x,
+                               int32_t a, int32_t a_end, const int32_t *iy,
+                               const double *y, int32_t b, int32_t b_end)
+{
+    while (a < a_end && b < b_end)
+    {
+        if (ix[a] < iy[b])
+            ++a;
+        else if (ix[a] > iy[b])
+            ++b;
         else
-        {
-            /* a leaving one: V'e_p = t_p; k_q holds 1 at p for q = p alone */
-            const int32_t q = -2 - r;
-            for (int32_t x = f->start[q]; x < f->start[q + 1]; ++x)
-                if (role[f->kept[x]] >= 0) ge[role[f->kept[x]]] += f->t[x];
-            ce[q] = 1.0;
-        }
-        for (int32_t x = 0; x < k; ++x)
-        {
-            double t = ge[x];
-            for (int32_t y = 0; y < x; ++y) t -= a11[(int64_t) x * k + y] * ge[y];
-            ge[x] = t / a11[(int64_t) x * k + x];
-        }
+            sum += x[a++] * y[b++];
     }
-    for (int32_t c = 0; c < nc; ++c)
+    return sum;
+}
+
+/* A11 = V'SV + eps V'V, column x of V e_a and its children t_pa e_p, and its
+ * Cholesky factor; false when it is not positive definite. */
+SP_HD static bool factor_kept_block(KernelRepair *r, const double *S, double eps)
+{
+    const int32_t *cs = r->cstart, *child = r->child, *leaving = r->f->leaving;
+    const double *ct = r->ct;
+    for (int32_t x = 0; x < r->k; ++x)
+        for (int32_t y = 0; y <= x; ++y)
+        {
+            const int32_t a = r->kept[x], b = r->kept[y];
+            double v = smat_entry(S, a, b);
+            for (int32_t c = cs[y]; c < cs[y + 1]; ++c)
+                v += ct[c] * smat_entry(S, a, leaving[child[c]]);
+            for (int32_t c = cs[x]; c < cs[x + 1]; ++c)
+            {
+                const int32_t p = leaving[child[c]];
+                v += ct[c] * smat_entry(S, p, b);
+                for (int32_t d = cs[y]; d < cs[y + 1]; ++d)
+                    v += (ct[c] * ct[d]) * smat_entry(S, p, leaving[child[d]]);
+            }
+            v += eps * sparse_dot(a == b ? 1.0 : 0.0, child, ct, cs[x], cs[x + 1],
+                                  child, ct, cs[y], cs[y + 1]);
+            r->a11[(int64_t) x * r->k + y] = r->a11[(int64_t) y * r->k + x] = v;
+        }
+    return cholesky(r->k, r->a11);
+}
+
+/* The row of S K that holds matrix index i. */
+SP_HD static double *sk_row(const KernelRepair *r, int32_t i)
+{
+    const int32_t role = r->role[i];
+    return r->sk + (int64_t) (role >= 0 ? role : r->k + (-2 - role)) * r->np;
+}
+
+/* S K on the rows and z = L11^-1 V'SK. */
+SP_HD static void couple_blocks(KernelRepair *r, const double *S)
+{
+    const int32_t np = r->np, k = r->k;
+    for (int32_t x = 0; x < r->m; ++x)
     {
-        const double *ge = g + (int64_t) c * k, *be = bm + (int64_t) c * np;
-        const double *ce = cm + (int64_t) c * np;
-        double he = 0.0, bc = 0.0;
+        const int32_t i = r->rows[x];
+        double *row = sk_row(r, i);
         for (int32_t q = 0; q < np; ++q)
         {
-            bc += be[q] * ce[q];
-            if (be[q] == 0.0) continue;
-            double gz = 0.0;
-            for (int32_t x = 0; x < k; ++x) gz += ge[x] * z[(int64_t) x * np + q];
-            he += gz * be[q];
-        }
-        h[c] = bc - he;
-        for (int32_t d = 0; d <= c; ++d)
-        {
-            const double *gd = g + (int64_t) d * k, *bd = bm + (int64_t) d * np;
-            double gg = 0.0, bb = 0.0;
-            for (int32_t x = 0; x < k; ++x) gg += ge[x] * gd[x];
-            for (int32_t q = 0; q < np; ++q) bb += be[q] * bd[q];
-            H[(int64_t) c * nc + d] = H[(int64_t) d * nc + c] = gg * bb;
+            double t = 0.0;
+            for (int32_t e = r->kstart[q]; e < r->kstart[q + 1]; ++e)
+                t += smat_entry(S, i, r->kidx[e]) * r->kval[e];
+            row[q] = t;
         }
     }
-    for (int32_t c = 0; c < nc; ++c)
-        if (!(H[(int64_t) c * nc + c] > 0.0))
-        {
-            for (int32_t d = 0; d < nc; ++d)
-                H[(int64_t) c * nc + d] = H[(int64_t) d * nc + c] = 0.0;
-            H[(int64_t) c * nc + c] = 1.0;
-            h[c] = 0.0;
-        }
-    if (!cholesky(nc, H)) return false;
-    for (int32_t c = 0; c < nc; ++c)
-    {
-        double t = h[c];
-        for (int32_t d = 0; d < c; ++d) t -= H[(int64_t) c * nc + d] * h[d];
-        h[c] = t / H[(int64_t) c * nc + c];
-    }
-    for (int32_t c = nc - 1; c >= 0; --c)
-    {
-        double t = h[c];
-        for (int32_t d = c + 1; d < nc; ++d)
-            t -= H[(int64_t) d * nc + c] * eta[term[d]];
-        eta[term[c]] = t / H[(int64_t) c * nc + c];
-    }
-    for (int64_t x = 0; x < (int64_t) np * np; ++x) da[x] = 0.0;
-    for (int32_t c = 0; c < nc; ++c)
-    {
-        const double eta_e = eta[term[c]];
-        if (eta_e == 0.0) continue;
-        const double *ge = g + (int64_t) c * k, *be = bm + (int64_t) c * np;
-        const double *ce = cm + (int64_t) c * np;
+    for (int32_t x = 0; x < k; ++x)
         for (int32_t q = 0; q < np; ++q)
         {
-            if (be[q] != 0.0)
-                for (int32_t x = 0; x < k; ++x)
-                    z[(int64_t) x * np + q] += eta_e * ge[x] * be[q];
-            for (int32_t r = 0; r < np; ++r)
-                da[(int64_t) q * np + r] += eta_e * (be[q] * ce[r] + ce[q] * be[r]);
+            double v = r->sk[(int64_t) x * np + q];
+            for (int32_t c = r->cstart[x]; c < r->cstart[x + 1]; ++c)
+                v += r->ct[c] * r->sk[(int64_t) (k + r->child[c]) * np + q];
+            r->z[(int64_t) x * np + q] = v;
         }
+    for (int32_t q = 0; q < np; ++q) forward_solve(k, r->a11, r->z + q, np);
+}
+
+/* K'u_e at the places of K that u_e meets, a leaving index p at its own (1) and a
+ * kept one at its children (-t_pj); returns their number, or -1 for an index out of
+ * range. */
+SP_HD static int32_t project_term(KernelRepair *r, int32_t e)
+{
+    const SpKernelFace *f = r->f;
+    int32_t count = 0;
+    for (int32_t x = f->term_start[e]; x < f->term_start[e + 1]; ++x)
+    {
+        const int32_t i = f->term_index[x];
+        if (i < 0 || i >= f->order) return -1;
+        const int32_t role = r->role[i];
+        if (role == -1) continue;
+        const int32_t first = role >= 0 ? r->cstart[role] : 0;
+        const int32_t last = role >= 0 ? r->cstart[role + 1] : 1;
+        for (int32_t c = first; c < last; ++c)
+        {
+            const int32_t q = role >= 0 ? r->child[c] : -2 - role;
+            const double v = (role >= 0 ? -r->ct[c] : 1.0) * f->term_u[x];
+            if (r->mark[q] == e)
+                r->dot[q] += v;
+            else
+            {
+                r->mark[q] = e;
+                r->touched[count++] = q;
+                r->dot[q] = v;
+            }
+        }
+    }
+    return count;
+}
+
+/* K'LK = sum_e w_e (K'u_e)(K'u_e)', and K'u_e of each term with a coupling; false
+ * for a term's index out of range. */
+SP_HD static bool sum_terms(KernelRepair *r)
+{
+    const SpKernelFace *f = r->f;
+    const int32_t np = r->np;
+    int32_t next = 0;
+    for (int64_t x = 0; x < (int64_t) np * np; ++x) r->kl[x] = 0.0;
+    for (int32_t q = 0; q < np; ++q) r->mark[q] = -1;
+    for (int32_t e = 0; e < f->n_terms; ++e)
+    {
+        const int32_t count = project_term(r, e);
+        if (count < 0) return false;
+        for (int32_t a = 0; a < count; ++a)
+            for (int32_t b = 0; b < count; ++b)
+                r->kl[(int64_t) r->touched[a] * np + r->touched[b]] +=
+                    (f->w[e] * r->dot[r->touched[a]]) * r->dot[r->touched[b]];
+        if (r->nc == 0 || f->couple[e] < 0) continue;
+        r->term[next] = e;
+        double *be = r->b + (int64_t) next++ * np;
+        for (int32_t q = 0; q < np; ++q) be[q] = 0.0;
+        for (int32_t a = 0; a < count; ++a)
+            be[r->touched[a]] = r->dot[r->touched[a]];
     }
     return true;
+}
+
+/* g_e = L11^-1 V'e_i and c_e = K'e_i of the coupling of place x, i its index; zero
+ * for an index off the rows. */
+SP_HD static void project_coupling(KernelRepair *r, int32_t x)
+{
+    const SpKernelFace *f = r->f;
+    double *g = r->g + (int64_t) x * r->k, *c = r->c + (int64_t) x * r->np;
+    for (int32_t y = 0; y < r->k; ++y) g[y] = 0.0;
+    for (int32_t q = 0; q < r->np; ++q) c[q] = 0.0;
+    const int32_t i = f->couple[r->term[x]];
+    const int32_t role = i < f->order ? r->role[i] : -1;
+    if (role == -1) return;
+    if (role >= 0)
+    {
+        /* a kept index: V'e_i = e_i; k_q holds -t_qi at it */
+        g[role] = 1.0;
+        for (int32_t d = r->cstart[role]; d < r->cstart[role + 1]; ++d)
+            c[r->child[d]] = -r->ct[d];
+    }
+    else
+    {
+        /* a leaving one: V'e_p = t_p; k_q holds 1 at p for q = p alone */
+        const int32_t q = -2 - role;
+        for (int32_t e = f->start[q]; e < f->start[q + 1]; ++e)
+            if (r->role[f->kept[e]] >= 0) g[r->role[f->kept[e]]] += f->t[e];
+        c[q] = 1.0;
+    }
+    forward_solve(r->k, r->a11, g, 1);
+}
+
+/* The weights eta of the couplings C_e: C_e adds eta_e g_e b_e' to z and eta_e (b_e
+ * c_e' + c_e b_e') to K'SK, b_e = K'u_e. They minimize the trace of N, ||z + Σ eta_e
+ * g_e b_e'||^2 - tr K'SK: H eta = (b_e'c_e) - h, H = (g'g) ∘ (b'b), h_e = g_e'z b_e,
+ * H positive definite but for terms whose index is off the rows, which keep 0, as
+ * the terms without a coupling do; false when H is singular. */
+SP_HD static bool weigh_couplings(KernelRepair *r, double *eta)
+{
+    const int32_t np = r->np, k = r->k, nc = r->nc;
+    double *H = r->H, *h = r->h;
+    for (int32_t e = 0; e < r->f->n_terms; ++e) eta[e] = 0.0;
+    for (int32_t x = 0; x < nc; ++x)
+    {
+        const double *gx = r->g + (int64_t) x * k, *bx = r->b + (int64_t) x * np;
+        const double *cx = r->c + (int64_t) x * np;
+        double hx = 0.0, bc = 0.0;
+        for (int32_t q = 0; q < np; ++q)
+        {
+            bc += bx[q] * cx[q];
+            if (bx[q] == 0.0) continue;
+            double gz = 0.0;
+            for (int32_t y = 0; y < k; ++y) gz += gx[y] * r->z[(int64_t) y * np + q];
+            hx += gz * bx[q];
+        }
+        h[x] = bc - hx;
+        for (int32_t d = 0; d <= x; ++d)
+        {
+            const double *gd = r->g + (int64_t) d * k, *bd = r->b + (int64_t) d * np;
+            double gg = 0.0, bb = 0.0;
+            for (int32_t y = 0; y < k; ++y) gg += gx[y] * gd[y];
+            for (int32_t q = 0; q < np; ++q) bb += bx[q] * bd[q];
+            H[(int64_t) x * nc + d] = H[(int64_t) d * nc + x] = gg * bb;
+        }
+    }
+    for (int32_t x = 0; x < nc; ++x)
+        if (!(H[(int64_t) x * nc + x] > 0.0))
+        {
+            for (int32_t d = 0; d < nc; ++d)
+                H[(int64_t) x * nc + d] = H[(int64_t) d * nc + x] = 0.0;
+            H[(int64_t) x * nc + x] = 1.0;
+            h[x] = 0.0;
+        }
+    if (!cholesky(nc, H)) return false;
+    forward_solve(nc, H, h, 1);
+    for (int32_t x = nc - 1; x >= 0; --x)
+    {
+        double t = h[x];
+        for (int32_t d = x + 1; d < nc; ++d)
+            t -= H[(int64_t) d * nc + x] * eta[r->term[d]];
+        eta[r->term[x]] = t / H[(int64_t) x * nc + x];
+    }
+    return true;
+}
+
+/* What the weighted couplings add to z, and to K'SK into da. */
+SP_HD static void apply_couplings(KernelRepair *r, const double *eta)
+{
+    const int32_t np = r->np, k = r->k;
+    for (int64_t x = 0; x < (int64_t) np * np; ++x) r->da[x] = 0.0;
+    for (int32_t x = 0; x < r->nc; ++x)
+    {
+        const double weight = eta[r->term[x]];
+        if (weight == 0.0) continue;
+        const double *g = r->g + (int64_t) x * k, *b = r->b + (int64_t) x * np;
+        const double *c = r->c + (int64_t) x * np;
+        for (int32_t q = 0; q < np; ++q)
+        {
+            if (b[q] != 0.0)
+                for (int32_t y = 0; y < k; ++y)
+                    r->z[(int64_t) y * np + q] += weight * g[y] * b[q];
+            for (int32_t p = 0; p < np; ++p)
+                r->da[(int64_t) q * np + p] += weight * (b[q] * c[p] + c[q] * b[p]);
+        }
+    }
+}
+
+/* N = z'z - K'(S + Σ eta_e C_e)K - eps K'K */
+SP_HD static void find_need(KernelRepair *r, double eps)
+{
+    const int32_t np = r->np, *ks = r->kstart;
+    for (int32_t q = 0; q < np; ++q)
+        for (int32_t p = 0; p <= q; ++p)
+        {
+            double zz = 0.0, ksk = 0.0;
+            for (int32_t x = 0; x < r->k; ++x)
+                zz += r->z[(int64_t) x * np + q] * r->z[(int64_t) x * np + p];
+            for (int32_t e = ks[q]; e < ks[q + 1]; ++e)
+                ksk += r->kval[e] * sk_row(r, r->kidx[e])[p];
+            const double kk = sparse_dot(0.0, r->kidx, r->kval, ks[q], ks[q + 1],
+                                         r->kidx, r->kval, ks[p], ks[p + 1]);
+            if (r->nc > 0) ksk += r->da[(int64_t) q * np + p];
+            r->need[(int64_t) q * np + p] = r->need[(int64_t) p * np + q] =
+                zz - ksk - eps * kk;
+        }
 }
 
 SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone, const SpKernelFace *f,
@@ -1343,275 +1648,39 @@ SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone, const SpKernelFace
                                      SpGeometryWork w)
 {
     *lambda = 0.0;
-    const int32_t n = cone->order, np = f->n_leaving;
-    if (cone->type != SPRUCE_PSD || f->order != n || np < 1 || m < np || m > n ||
-        !(eps >= 0.0))
+    const int32_t np = f->n_leaving;
+    if (cone->type != SPRUCE_PSD || f->order != cone->order || np < 1 || m < np ||
+        m > cone->order || !(eps >= 0.0))
         return false;
-    const int32_t k = m - np, nt = f->start[np];
-    /* per matrix index: its place among the kept rows, -2 - q for the leaving index
-     * of place q, -1 off the rows */
-    int32_t *role = w.ints, *kept = role + n;
-    int32_t *cstart = kept + k,
-            *child = cstart + k + 1; /* V's children by kept row */
-    int32_t *kstart = child + nt, *kidx = kstart + np + 1; /* the supports of k_p */
-    int32_t *touched = kidx + nt + np, *mark = touched + np;
-    double *ct = w.doubles, *kval = ct + nt, *a11 = kval + nt + np;
-    double *sk = a11 + (int64_t) k * k; /* S k_q at the kept rows, then at P */
-    double *z = sk + (int64_t) m * np, *nm = z + (int64_t) k * np;
-    double *kl = nm + (int64_t) np * np, *dot = kl + (int64_t) np * np;
-    /* the terms with a coupling, nc of them, and their scratch after the rest
-     * (sp_geometry_kernel_repair_work) */
-    int32_t nc = 0;
-    for (int32_t e = 0; f->couple && eta && e < f->n_terms; ++e)
-        nc += f->couple[e] >= 0;
-    const bool coupled = nc > 0;
-    int32_t *term = mark + np;
-    double *bm = NULL, *g = NULL, *cm = NULL, *H = NULL, *h = NULL, *da = NULL;
-    if (coupled)
-    {
-        bm = dot + np;
-        g = bm + (int64_t) nc * np;
-        cm = g + (int64_t) nc * k;
-        H = cm + (int64_t) nc * np;
-        h = H + (int64_t) nc * nc;
-        da = h + nc;
-    }
-    for (int32_t i = 0; i < n; ++i) role[i] = -1;
-    for (int32_t q = 0; q < np; ++q)
-    {
-        const int32_t p = f->leaving[q];
-        if (p < 0 || p >= n || (q > 0 && p <= f->leaving[q - 1])) return false;
-        role[p] = -2 - q;
-        mark[q] = -1;
-    }
-    int32_t kc = 0;
-    for (int32_t x = 0; x < m; ++x)
-    {
-        const int32_t i = rows[x];
-        if (i < 0 || i >= n || (x > 0 && i <= rows[x - 1])) return false;
-        if (role[i] <= -2) continue;
-        if (kc == k) return false; /* an index of P is not among the rows */
-        role[i] = kc;
-        kept[kc++] = i;
-    }
-    if (kc != k) return false;
+    KernelRepair r = {.f = f,
+                      .rows = rows,
+                      .m = m,
+                      .np = np,
+                      .k = m - np,
+                      .nc = eta ? coupled_terms(f) : 0};
+    lay_out(&r, w);
+    if (!find_roles(&r)) return false;
     for (int32_t x = 0; x < m; ++x)
         for (int32_t y = 0; y <= x; ++y)
             if (!isfinite(S[sp_geometry_psd_slot(rows[x], rows[y])])) return false;
     for (int32_t e = 0; e < f->n_terms; ++e)
         if (!(f->w[e] > 0.0)) return false;
-    /* V's children: kept row x holds t_px of each p whose row of t reaches it */
-    for (int32_t x = 0; x <= k; ++x) cstart[x] = 0;
-    for (int32_t q = 0; q < np; ++q)
-        for (int32_t e = f->start[q]; e < f->start[q + 1]; ++e)
-        {
-            const int32_t j = f->kept[e];
-            if (j < 0 || j >= n || role[j] <= -2 ||
-                (e > f->start[q] && j <= f->kept[e - 1]))
-                return false;
-            if (role[j] >= 0) ++cstart[role[j] + 1];
-        }
-    for (int32_t x = 0; x < k; ++x) cstart[x + 1] += cstart[x];
-    for (int32_t q = 0; q < np; ++q)
-        for (int32_t e = f->start[q]; e < f->start[q + 1]; ++e)
-        {
-            const int32_t x = role[f->kept[e]];
-            if (x < 0) continue;
-            const int32_t at = cstart[x]++;
-            child[at] = q;
-            ct[at] = f->t[e];
-        }
-    for (int32_t x = k; x > 0; --x) cstart[x] = cstart[x - 1];
-    cstart[0] = 0;
-    /* k_q = e_p - sum_j t_pj e_j on the rows, by index */
-    int32_t at = 0;
-    for (int32_t q = 0; q < np; ++q)
+    if (!find_children(&r)) return false;
+    find_directions(&r);
+    if (!factor_kept_block(&r, S, eps)) return false;
+    couple_blocks(&r, S);
+    if (!sum_terms(&r)) return false;
+    if (r.nc > 0)
     {
-        const int32_t p = f->leaving[q];
-        bool placed = false;
-        kstart[q] = at;
-        for (int32_t e = f->start[q]; e < f->start[q + 1]; ++e)
-        {
-            const int32_t j = f->kept[e];
-            if (role[j] < 0) continue;
-            if (!placed && p < j)
-            {
-                kidx[at] = p;
-                kval[at++] = 1.0;
-                placed = true;
-            }
-            kidx[at] = j;
-            kval[at++] = -f->t[e];
-        }
-        if (!placed)
-        {
-            kidx[at] = p;
-            kval[at++] = 1.0;
-        }
+        for (int32_t x = 0; x < r.nc; ++x) project_coupling(&r, x);
+        if (!weigh_couplings(&r, eta)) return false;
+        apply_couplings(&r, eta);
     }
-    kstart[np] = at;
-    /* A11 = V'SV + eps V'V: column x of V is e_a and its children t_pa e_p */
-    for (int32_t x = 0; x < k; ++x)
-        for (int32_t y = 0; y <= x; ++y)
-        {
-            const int32_t a = kept[x], b = kept[y];
-            double v = smat_entry(S, a, b);
-            for (int32_t c = cstart[y]; c < cstart[y + 1]; ++c)
-                v += ct[c] * smat_entry(S, a, f->leaving[child[c]]);
-            for (int32_t c = cstart[x]; c < cstart[x + 1]; ++c)
-            {
-                const int32_t p = f->leaving[child[c]];
-                v += ct[c] * smat_entry(S, p, b);
-                for (int32_t d = cstart[y]; d < cstart[y + 1]; ++d)
-                    v += (ct[c] * ct[d]) * smat_entry(S, p, f->leaving[child[d]]);
-            }
-            double vv = a == b ? 1.0 : 0.0;
-            for (int32_t c = cstart[x], d = cstart[y];
-                 c < cstart[x + 1] && d < cstart[y + 1];)
-            {
-                if (child[c] < child[d])
-                    ++c;
-                else if (child[c] > child[d])
-                    ++d;
-                else
-                    vv += ct[c++] * ct[d++];
-            }
-            v += eps * vv;
-            a11[(int64_t) x * k + y] = a11[(int64_t) y * k + x] = v;
-        }
-    if (!cholesky(k, a11)) return false;
-    /* S k_q on the rows; then A12 = V'S K, into z */
-    for (int32_t x = 0; x < m; ++x)
-    {
-        const int32_t i = rows[x];
-        const int64_t row = role[i] >= 0 ? role[i] : k + (-2 - role[i]);
-        for (int32_t q = 0; q < np; ++q)
-        {
-            double t = 0.0;
-            for (int32_t e = kstart[q]; e < kstart[q + 1]; ++e)
-                t += smat_entry(S, i, kidx[e]) * kval[e];
-            sk[row * np + q] = t;
-        }
-    }
-    for (int32_t x = 0; x < k; ++x)
-        for (int32_t q = 0; q < np; ++q)
-        {
-            double v = sk[(int64_t) x * np + q];
-            for (int32_t c = cstart[x]; c < cstart[x + 1]; ++c)
-                v += ct[c] * sk[(int64_t) (k + child[c]) * np + q];
-            z[(int64_t) x * np + q] = v;
-        }
-    /* z = L11^-1 A12, L11 L11' = A11 */
-    for (int32_t q = 0; q < np; ++q)
-        for (int32_t x = 0; x < k; ++x)
-        {
-            double t = z[(int64_t) x * np + q];
-            for (int32_t y = 0; y < x; ++y)
-                t -= a11[(int64_t) x * k + y] * z[(int64_t) y * np + q];
-            z[(int64_t) x * np + q] = t / a11[(int64_t) x * k + x];
-        }
-    /* K'LK = sum_e w_e (K'u_e)(K'u_e)': u_e meets k_q at p (1) and at the kept
-     * indices t_p reaches (-t_pj); K'u_e of a coupled term, the c-th, into bm */
-    for (int64_t e = 0; e < (int64_t) np * np; ++e) kl[e] = 0.0;
-    for (int32_t e = 0, next = 0; e < f->n_terms; ++e)
-    {
-        int32_t count = 0;
-        for (int32_t x = f->term_start[e]; x < f->term_start[e + 1]; ++x)
-        {
-            const int32_t i = f->term_index[x];
-            if (i < 0 || i >= n) return false;
-            const int32_t r = role[i];
-            if (r == -1) continue;
-            const int32_t first = r >= 0 ? cstart[r] : 0;
-            const int32_t last = r >= 0 ? cstart[r + 1] : 1;
-            for (int32_t c = first; c < last; ++c)
-            {
-                const int32_t q = r >= 0 ? child[c] : -2 - r;
-                const double v = (r >= 0 ? -ct[c] : 1.0) * f->term_u[x];
-                if (mark[q] == e)
-                    dot[q] += v;
-                else
-                {
-                    mark[q] = e;
-                    touched[count++] = q;
-                    dot[q] = v;
-                }
-            }
-        }
-        for (int32_t a = 0; a < count; ++a)
-            for (int32_t b = 0; b < count; ++b)
-                kl[(int64_t) touched[a] * np + touched[b]] +=
-                    (f->w[e] * dot[touched[a]]) * dot[touched[b]];
-        if (!coupled || f->couple[e] < 0) continue;
-        term[next] = e;
-        double *be = bm + (int64_t) next++ * np;
-        for (int32_t q = 0; q < np; ++q) be[q] = 0.0;
-        for (int32_t a = 0; a < count; ++a) be[touched[a]] = dot[touched[a]];
-    }
-    if (coupled && !couplings(f, k, np, role, cstart, child, ct, a11, z, nc, term,
-                              bm, g, cm, H, h, da, eta))
-        return false;
-    /* N = z'z - K'(S + Σ eta_e C_e)K - eps K'K */
-    for (int32_t q = 0; q < np; ++q)
-        for (int32_t r = 0; r <= q; ++r)
-        {
-            double zz = 0.0, ksk = 0.0, kk = 0.0;
-            for (int32_t x = 0; x < k; ++x)
-                zz += z[(int64_t) x * np + q] * z[(int64_t) x * np + r];
-            for (int32_t e = kstart[q]; e < kstart[q + 1]; ++e)
-            {
-                const int32_t i = kidx[e];
-                const int64_t row = role[i] >= 0 ? role[i] : k + (-2 - role[i]);
-                ksk += kval[e] * sk[row * np + r];
-            }
-            for (int32_t c = kstart[q], d = kstart[r];
-                 c < kstart[q + 1] && d < kstart[r + 1];)
-            {
-                if (kidx[c] < kidx[d])
-                    ++c;
-                else if (kidx[c] > kidx[d])
-                    ++d;
-                else
-                    kk += kval[c++] * kval[d++];
-            }
-            if (coupled) ksk += da[(int64_t) q * np + r];
-            nm[(int64_t) q * np + r] = nm[(int64_t) r * np + q] =
-                zz - ksk - eps * kk;
-        }
-    if (np == 1)
-    {
-        const double need = nm[0];
-        if (!(kl[0] > 0.0)) return false;
-        *lambda = need > 0.0 ? need / kl[0] : 0.0;
-        return isfinite(*lambda);
-    }
-    /* the largest eigenvalue of R^-1 N R^-T, R R' = K'LK */
-    if (!cholesky(np, kl)) return false;
-    for (int32_t c = 0; c < np; ++c)
-        for (int32_t i = 0; i < np; ++i)
-        {
-            double t = nm[(int64_t) i * np + c];
-            for (int32_t x = 0; x < i; ++x)
-                t -= kl[(int64_t) i * np + x] * nm[(int64_t) x * np + c];
-            nm[(int64_t) i * np + c] = t / kl[(int64_t) i * np + i];
-        }
-    for (int32_t r = 0; r < np; ++r)
-        for (int32_t i = 0; i < np; ++i)
-        {
-            double t = nm[(int64_t) r * np + i];
-            for (int32_t x = 0; x < i; ++x)
-                t -= kl[(int64_t) i * np + x] * nm[(int64_t) r * np + x];
-            nm[(int64_t) r * np + i] = t / kl[(int64_t) i * np + i];
-        }
-    for (int32_t p = 0; p < np; ++p)
-        for (int32_t q = 0; q < p; ++q)
-            nm[(int64_t) p * np + q] = nm[(int64_t) q * np + p] =
-                0.5 * (nm[(int64_t) p * np + q] + nm[(int64_t) q * np + p]);
-    jacobi(np, nm, NULL);
-    double top = 0.0;
-    for (int32_t p = 0; p < np; ++p) top = fmax(top, nm[(int64_t) p * np + p]);
-    *lambda = top;
-    return isfinite(top);
+    find_need(&r, eps);
+    if (np > 1) return least_multiple(np, r.need, r.kl, lambda);
+    if (!(r.kl[0] > 0.0)) return false;
+    *lambda = r.need[0] > 0.0 ? r.need[0] / r.kl[0] : 0.0;
+    return isfinite(*lambda);
 }
 
 /* ---- Envelope steps ----------------------------------------------------- */
