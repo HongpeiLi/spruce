@@ -1181,6 +1181,25 @@ SP_HD bool sp_geometry_singular_minor(double a, double b, double s)
     return fabs(c2 - ab) <= 2.0 * sp_fixed.kernel_sqrt2_ulps * DBL_EPSILON * ab;
 }
 
+SP_HD double sp_geometry_merge_ratio(double a, double b, double s)
+{
+    return s > 0.0 ? sqrt(b / a) : -sqrt(b / a);
+}
+
+SP_HD bool sp_geometry_merge_consistent(double ri, double rj, double a, double b,
+                                        double s, int32_t path)
+{
+    if (!isfinite(ri) || !isfinite(rj) || ri == 0.0 || rj == 0.0 || path < 1 ||
+        (s > 0.0) != ((ri > 0.0) == (rj > 0.0)))
+        return false;
+    const double q = fabs(rj / ri), rho = sqrt(b / a);
+    const double w = 1.0 / (ri * ri + rj * rj);
+    if (!isfinite(q) || !isfinite(rho) || !(rho > 0.0) || !(w > 0.0) ||
+        !isfinite(w) || !isfinite(w * ri * ri) || !isfinite(w * rj * rj))
+        return false;
+    return fabs(q - rho) <= path * sp_fixed.kernel_sqrt2_ulps * DBL_EPSILON * rho;
+}
+
 SP_HD SpGeometrySize sp_geometry_kernel_repair_work(const SpKernelFace *face,
                                                     int32_t m)
 {
@@ -1194,45 +1213,50 @@ SP_HD SpGeometrySize sp_geometry_kernel_repair_work(const SpKernelFace *face,
     /* the children's t (nt), the values of the k_p (nt + np), A11 (k k), S K (m np),
      * A11^-1/2 A12 (k np), N and K'LK (np np each), a term's products (np) */
     size.doubles = 2 * nt + 2 * np + k * k + (int64_t) m * np + k * np + 2 * np * np;
-    /* with couplings: per term L11^-1 V'e_i (k), K'u_e and K'e_i (np each), the
-     * normal equations (terms^2 and terms), and the change of A22 (np np) */
+    /* with couplings, per term that has one (nc of them): its term (an int), L11^-1
+     * V'e_i (k), K'u_e and K'e_i (np each), the normal equations (nc^2 and nc), and
+     * the change of A22 (np np) */
     if (face->couple)
     {
-        const int64_t terms = face->n_terms;
-        size.doubles += terms * (k + 2 * np + terms + 1) + np * np;
+        int64_t nc = 0;
+        for (int32_t e = 0; e < face->n_terms; ++e) nc += face->couple[e] >= 0;
+        size.ints += nc;
+        size.doubles += nc * (k + 2 * np + nc + 1) + np * np;
     }
     return size;
 }
 
-/* The weights eta of the couplings C_e (sp_geometry_kernel_repair): with z = L11^-1
- * A12 (k x np), C_e adds eta_e g_e b_e' to z, g_e = L11^-1 V'e_i, b_e = K'u_e, and
- * eta_e (b_e c_e' + c_e b_e') to A22, c_e = K'e_i. eta minimizes the trace of N, ||z
- * + Σ eta_e g_e b_e'||^2 - tr A22: H eta = (b_e'c_e) - h, H = (g'g) ∘ (b'b), h_e =
- * g_e'z b_e, H positive definite but for terms without a coupling, which keep 0.
- * z is updated and the change of A22 written to `da`; false when H is singular. */
+/* The weights eta of the couplings C_e (sp_geometry_kernel_repair), over the nc
+ * terms that have one, term[c] of the c-th: with z = L11^-1 A12 (k x np), C_e adds
+ * eta_e g_e b_e' to z, g_e = L11^-1 V'e_i, b_e = K'u_e, and eta_e (b_e c_e' + c_e
+ * b_e') to A22, c_e = K'e_i. eta minimizes the trace of N, ||z + Σ eta_e g_e
+ * b_e'||^2 - tr A22: H eta = (b_e'c_e) - h, H = (g'g) ∘ (b'b), h_e = g_e'z b_e, H
+ * positive definite but for terms whose index is off the rows, which keep 0; the
+ * other terms keep 0 too. z is updated and the change of A22 written to `da`;
+ * false when H is singular. */
 SP_HD static bool couplings(const SpKernelFace *f, int32_t k, int32_t np,
                             const int32_t *role, const int32_t *cstart,
                             const int32_t *child, const double *ct,
-                            const double *a11, double *z, const double *bm,
-                            double *g, double *cm, double *H, double *h, double *da,
+                            const double *a11, double *z, int32_t nc,
+                            const int32_t *term, const double *bm, double *g,
+                            double *cm, double *H, double *h, double *da,
                             double *eta)
 {
-    const int32_t terms = f->n_terms;
-    for (int32_t e = 0; e < terms; ++e)
+    for (int32_t e = 0; e < f->n_terms; ++e) eta[e] = 0.0;
+    for (int32_t c = 0; c < nc; ++c)
     {
-        double *ge = g + (int64_t) e * k, *ce = cm + (int64_t) e * np;
+        double *ge = g + (int64_t) c * k, *ce = cm + (int64_t) c * np;
         for (int32_t x = 0; x < k; ++x) ge[x] = 0.0;
         for (int32_t q = 0; q < np; ++q) ce[q] = 0.0;
-        eta[e] = 0.0;
-        const int32_t i = f->couple[e];
+        const int32_t i = f->couple[term[c]];
         const int32_t r = i >= 0 && i < f->order ? role[i] : -1;
         if (r == -1) continue;
         if (r >= 0)
         {
             /* a kept index: V'e_i = e_i; k_q holds -t_qi at it */
             ge[r] = 1.0;
-            for (int32_t c = cstart[r]; c < cstart[r + 1]; ++c)
-                ce[child[c]] = -ct[c];
+            for (int32_t d = cstart[r]; d < cstart[r + 1]; ++d)
+                ce[child[d]] = -ct[d];
         }
         else
         {
@@ -1249,10 +1273,10 @@ SP_HD static bool couplings(const SpKernelFace *f, int32_t k, int32_t np,
             ge[x] = t / a11[(int64_t) x * k + x];
         }
     }
-    for (int32_t e = 0; e < terms; ++e)
+    for (int32_t c = 0; c < nc; ++c)
     {
-        const double *ge = g + (int64_t) e * k, *be = bm + (int64_t) e * np;
-        const double *ce = cm + (int64_t) e * np;
+        const double *ge = g + (int64_t) c * k, *be = bm + (int64_t) c * np;
+        const double *ce = cm + (int64_t) c * np;
         double he = 0.0, bc = 0.0;
         for (int32_t q = 0; q < np; ++q)
         {
@@ -1262,51 +1286,52 @@ SP_HD static bool couplings(const SpKernelFace *f, int32_t k, int32_t np,
             for (int32_t x = 0; x < k; ++x) gz += ge[x] * z[(int64_t) x * np + q];
             he += gz * be[q];
         }
-        h[e] = bc - he;
-        for (int32_t d = 0; d <= e; ++d)
+        h[c] = bc - he;
+        for (int32_t d = 0; d <= c; ++d)
         {
             const double *gd = g + (int64_t) d * k, *bd = bm + (int64_t) d * np;
             double gg = 0.0, bb = 0.0;
             for (int32_t x = 0; x < k; ++x) gg += ge[x] * gd[x];
             for (int32_t q = 0; q < np; ++q) bb += be[q] * bd[q];
-            H[(int64_t) e * terms + d] = H[(int64_t) d * terms + e] = gg * bb;
+            H[(int64_t) c * nc + d] = H[(int64_t) d * nc + c] = gg * bb;
         }
     }
-    for (int32_t e = 0; e < terms; ++e)
-        if (!(H[(int64_t) e * terms + e] > 0.0))
+    for (int32_t c = 0; c < nc; ++c)
+        if (!(H[(int64_t) c * nc + c] > 0.0))
         {
-            for (int32_t d = 0; d < terms; ++d)
-                H[(int64_t) e * terms + d] = H[(int64_t) d * terms + e] = 0.0;
-            H[(int64_t) e * terms + e] = 1.0;
-            h[e] = 0.0;
+            for (int32_t d = 0; d < nc; ++d)
+                H[(int64_t) c * nc + d] = H[(int64_t) d * nc + c] = 0.0;
+            H[(int64_t) c * nc + c] = 1.0;
+            h[c] = 0.0;
         }
-    if (!cholesky(terms, H)) return false;
-    for (int32_t e = 0; e < terms; ++e)
+    if (!cholesky(nc, H)) return false;
+    for (int32_t c = 0; c < nc; ++c)
     {
-        double t = h[e];
-        for (int32_t d = 0; d < e; ++d) t -= H[(int64_t) e * terms + d] * h[d];
-        h[e] = t / H[(int64_t) e * terms + e];
+        double t = h[c];
+        for (int32_t d = 0; d < c; ++d) t -= H[(int64_t) c * nc + d] * h[d];
+        h[c] = t / H[(int64_t) c * nc + c];
     }
-    for (int32_t e = terms - 1; e >= 0; --e)
+    for (int32_t c = nc - 1; c >= 0; --c)
     {
-        double t = h[e];
-        for (int32_t d = e + 1; d < terms; ++d)
-            t -= H[(int64_t) d * terms + e] * eta[d];
-        eta[e] = t / H[(int64_t) e * terms + e];
+        double t = h[c];
+        for (int32_t d = c + 1; d < nc; ++d)
+            t -= H[(int64_t) d * nc + c] * eta[term[d]];
+        eta[term[c]] = t / H[(int64_t) c * nc + c];
     }
     for (int64_t x = 0; x < (int64_t) np * np; ++x) da[x] = 0.0;
-    for (int32_t e = 0; e < terms; ++e)
+    for (int32_t c = 0; c < nc; ++c)
     {
-        if (eta[e] == 0.0) continue;
-        const double *ge = g + (int64_t) e * k, *be = bm + (int64_t) e * np;
-        const double *ce = cm + (int64_t) e * np;
+        const double eta_e = eta[term[c]];
+        if (eta_e == 0.0) continue;
+        const double *ge = g + (int64_t) c * k, *be = bm + (int64_t) c * np;
+        const double *ce = cm + (int64_t) c * np;
         for (int32_t q = 0; q < np; ++q)
         {
             if (be[q] != 0.0)
                 for (int32_t x = 0; x < k; ++x)
-                    z[(int64_t) x * np + q] += eta[e] * ge[x] * be[q];
+                    z[(int64_t) x * np + q] += eta_e * ge[x] * be[q];
             for (int32_t r = 0; r < np; ++r)
-                da[(int64_t) q * np + r] += eta[e] * (be[q] * ce[r] + ce[q] * be[r]);
+                da[(int64_t) q * np + r] += eta_e * (be[q] * ce[r] + ce[q] * be[r]);
         }
     }
     return true;
@@ -1334,20 +1359,22 @@ SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone, const SpKernelFace
     double *sk = a11 + (int64_t) k * k; /* S k_q at the kept rows, then at P */
     double *z = sk + (int64_t) m * np, *nm = z + (int64_t) k * np;
     double *kl = nm + (int64_t) np * np, *dot = kl + (int64_t) np * np;
-    const int32_t terms = f->n_terms;
-    bool coupled = false;
-    for (int32_t e = 0; f->couple && eta && e < terms; ++e)
-        coupled |= f->couple[e] >= 0;
-    /* the couplings' scratch, after the rest (sp_geometry_kernel_repair_work) */
+    /* the terms with a coupling, nc of them, and their scratch after the rest
+     * (sp_geometry_kernel_repair_work) */
+    int32_t nc = 0;
+    for (int32_t e = 0; f->couple && eta && e < f->n_terms; ++e)
+        nc += f->couple[e] >= 0;
+    const bool coupled = nc > 0;
+    int32_t *term = mark + np;
     double *bm = NULL, *g = NULL, *cm = NULL, *H = NULL, *h = NULL, *da = NULL;
     if (coupled)
     {
         bm = dot + np;
-        g = bm + (int64_t) terms * np;
-        cm = g + (int64_t) terms * k;
-        H = cm + (int64_t) terms * np;
-        h = H + (int64_t) terms * terms;
-        da = h + terms;
+        g = bm + (int64_t) nc * np;
+        cm = g + (int64_t) nc * k;
+        H = cm + (int64_t) nc * np;
+        h = H + (int64_t) nc * nc;
+        da = h + nc;
     }
     for (int32_t i = 0; i < n; ++i) role[i] = -1;
     for (int32_t q = 0; q < np; ++q)
@@ -1484,9 +1511,9 @@ SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone, const SpKernelFace
             z[(int64_t) x * np + q] = t / a11[(int64_t) x * k + x];
         }
     /* K'LK = sum_e w_e (K'u_e)(K'u_e)': u_e meets k_q at p (1) and at the kept
-     * indices t_p reaches (-t_pj) */
+     * indices t_p reaches (-t_pj); K'u_e of a coupled term, the c-th, into bm */
     for (int64_t e = 0; e < (int64_t) np * np; ++e) kl[e] = 0.0;
-    for (int32_t e = 0; e < f->n_terms; ++e)
+    for (int32_t e = 0, next = 0; e < f->n_terms; ++e)
     {
         int32_t count = 0;
         for (int32_t x = f->term_start[e]; x < f->term_start[e + 1]; ++x)
@@ -1515,13 +1542,14 @@ SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone, const SpKernelFace
             for (int32_t b = 0; b < count; ++b)
                 kl[(int64_t) touched[a] * np + touched[b]] +=
                     (f->w[e] * dot[touched[a]]) * dot[touched[b]];
-        if (!coupled) continue;
-        double *be = bm + (int64_t) e * np;
+        if (!coupled || f->couple[e] < 0) continue;
+        term[next] = e;
+        double *be = bm + (int64_t) next++ * np;
         for (int32_t q = 0; q < np; ++q) be[q] = 0.0;
         for (int32_t a = 0; a < count; ++a) be[touched[a]] = dot[touched[a]];
     }
-    if (coupled && !couplings(f, k, np, role, cstart, child, ct, a11, z, bm, g, cm,
-                              H, h, da, eta))
+    if (coupled && !couplings(f, k, np, role, cstart, child, ct, a11, z, nc, term,
+                              bm, g, cm, H, h, da, eta))
         return false;
     /* N = z'z - K'(S + Σ eta_e C_e)K - eps K'K */
     for (int32_t q = 0; q < np; ++q)

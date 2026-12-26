@@ -20,19 +20,29 @@
  * its slice on k, which the face makes zero (V'σV = 0), and goes when nothing else
  * is left of it. Its proof term is σ itself, through the row.
  *
- * Merges (sp_merge_indices(k, count, rows)). Live equality rows of one entry fix
- * X_ii = a > 0, X_jj = b > 0 and X_ij = c with c^2 = ab up to the rounding of the
- * sqrt 2 that the row of X_ij carries (sp_geometry_singular_minor): u = b e_i - c
- * e_j has u'Xu = b (ab - c^2) = 0, so Xu = 0, and row j of X is sign(c) sqrt(b / a)
- * times row i. The pairs come as a forest, the parent i of each a root or the child
- * of an earlier pair, its child j new; P is the children, and the row of t of a
- * child is its ratio r to its root, the product of the ratios on its path. A ratio
- * takes its magnitude from the diagonals, which carry no sqrt 2, and its sign from
- * c. The three rows of each pair stay: the expressions make them parallel rows of
- * the root's, which parallel_rows removes (or which prove infeasibility, where
- * other pairs contradict the forest). Each pair's proof term is u_e u_e' / |u_e|^2,
- * u_e = r_j e_i - r_i e_j, in N exactly, which its three rows realize: the
- * combination's right-hand side is a multiple of ab - c^2, zero to that rounding.
+ * Merges (sp_merge_indices(k, tree, extra, rows, input_rows)). Live equality rows
+ * of one entry fix X_ii = a > 0, X_jj = b > 0 and X_ij = c with c^2 = ab up to the
+ * rounding of the sqrt 2 that the row of X_ij carries (sp_geometry_singular_minor):
+ * u = b e_i - c e_j has u'Xu = b (ab - c^2) = 0, so Xu = 0, and row j of X is
+ * sign(c) sqrt(b / a) times row i (sp_geometry_merge_ratio). The first `tree` pairs
+ * come as a forest, the parent i of each a root or the child of an earlier pair,
+ * its child j new; P is the children, and the row of t of a child is its ratio r to
+ * its root, the product of the ratios on its path. A ratio takes its magnitude from
+ * the diagonals, which carry no sqrt 2, and its sign from c. The three rows of each
+ * pair stay: the expressions make them parallel rows of the root's, which
+ * parallel_rows removes (or which prove infeasibility, where other pairs contradict
+ * the forest). Each pair's proof term is u_e u_e' / |u_e|^2, u_e = r_j e_i - r_i
+ * e_j, in N exactly, which its three rows realize: the combination's right-hand
+ * side is a multiple of ab - c^2, zero to that rounding. The `extra` pairs after the
+ * forest's change nothing but the record: each lies in one tree and agrees with its
+ * ratios (sp_geometry_merge_consistent: the sign of r_i r_j, the magnitude to the
+ * roundings of the path), so that its rows realize its term as a tree pair's do,
+ * and L holds every pair a group has, not its tree's edges alone: for m indices
+ * fixed pairwise with ratios 1, L on the group's part of N is m / 2 times the
+ * identity, where a star's has eigenvalues from 1 / 2 to m / 2, and the repair's λ
+ * is up to m times smaller. With input_rows every row must be a row of the input,
+ * unchanged (sp_ws_input_row): then no merge rests on a row that another reduction
+ * wrote, whose recovery may repair in turn.
  *
  * Forward. In svec, each slot of a row or column of P is linear in the kept slots:
  * X_ab = t_a'Y t_b (t_a = e_a for a kept), so that slot (a, b) = f_ab Σ_{j, l} t_aj
@@ -64,14 +74,19 @@
  * columns absorbing it through their snapshots, as restrict_cone repairs a face;
  * the sides of the proofs combine to 0 (to the rounding of sqrt 2 for merges), so
  * that λ changes neither objective nor complementarity. Such a λ is finite only for
- * eps > 0 in general, and grows like 1 / eps. The three rows of a merged pair hold
- * one more direction that costs nothing and leaves V'SV: C_e = u_e e_i' + e_i u_e',
- * i the parent, which moves multiplier among those rows. A reduced multiplier that
- * parallel rows leave on the root's row alone couples S between range V and N
- * outside the range of V'SV, and asks a λ of the order of 1 / eps; so the repair
- * first takes eta_e C_e, eta least squares on that coupling, and then λ (the rows
- * of one entry that hold C_e's slots, found through their snapshots, realize it;
- * a kernel face has none). eps is the request's tolerance
+ * eps > 0 in general, and grows like 1 / eps. The three rows of a merged pair of the
+ * forest hold one more direction that costs nothing and leaves V'SV: C_e = u_e e_i'
+ * + e_i u_e', i the parent, which moves multiplier among those rows. A reduced
+ * multiplier that parallel rows leave on the root's row alone couples S between
+ * range V and N outside the range of V'SV, and asks a λ of the order of 1 / eps; so
+ * the repair first takes eta_e C_e, eta least squares on that coupling, and then λ
+ * (the rows of one entry that hold C_e's slots, found through their snapshots,
+ * realize it; a kernel face has none, nor do the pairs off the forest). C_e moves
+ * the coupling only along the root's column of V, one direction per group: where
+ * V'SV has one zero eigenvalue, as at a reduced multiplier on the boundary of the
+ * dual cone with a simple zero, that removes it and λ does not depend on eps; where
+ * it has several, as at an optimum whose X has rank above one, a part stays, and λ
+ * and the recovered multipliers grow like 1 / eps. eps is the request's tolerance
  * divided by j + 1, j the kernel records before this one on the tape, less
  * kernel_repair_margin of it, which the rounding of the factorization may take:
  * spruce_evaluate divides the distance to K* by 1 + the multipliers' norm, at least
@@ -676,21 +691,70 @@ static SpStatus distinct_rows(Kernel *g, int32_t entries, const int32_t *row,
     return SP_OK;
 }
 
+/* The values a pair's rows fix, read and tested as merges need them: rows r[0], r[1]
+ * and r[2] fix X_ij = s / sqrt 2 (s the svec slot), X_ii = a and X_jj = b on
+ * diagonals, i != j, a, b > 0 and the minor singular; their coefficients into c,
+ * i and j into ij. With `input_rows` each row must be the input's, unchanged. */
+static bool pair_rows(const SpWorkspace *ws, int32_t k, const int32_t *r,
+                      bool input_rows, int32_t ij[2], double v[3], double c[3])
+{
+    int32_t sij = 0, sii = 0, sjj = 0, other = 0;
+    if (!fixing_row(ws, r[0], k, &sij, &v[0], &c[0]) ||
+        !fixing_row(ws, r[1], k, &sii, &v[1], &c[1]) ||
+        !fixing_row(ws, r[2], k, &sjj, &v[2], &c[2]) ||
+        !sp_geometry_psd_diagonal(sii) || !sp_geometry_psd_diagonal(sjj))
+        return false;
+    for (int x = 0; input_rows && x < 3; ++x)
+        if (!sp_ws_input_row(ws, r[x])) return false;
+    sp_geometry_psd_pair(sii, &ij[0], &other);
+    sp_geometry_psd_pair(sjj, &ij[1], &other);
+    return ij[0] != ij[1] && sij == sp_geometry_psd_slot(ij[0], ij[1]) &&
+           v[1] > 0.0 && v[2] > 0.0 && sp_geometry_singular_minor(v[1], v[2], v[0]);
+}
+
+/* Term e of a pair (i, j) whose ratios to their root are ri and rj: u_e = rj e_i -
+ * ri e_j and w_e = 1 / |u_e|^2, realized by its three rows r (coefficients c) with
+ * the factors of w_e u_e u_e'; `couple` its coupling's index, -1 none. */
+static void pair_term(Kernel *g, int32_t e, int32_t i, int32_t j, double ri,
+                      double rj, int32_t couple, const int32_t *r, const double *c,
+                      int32_t *real, double *factor)
+{
+    const double w = 1.0 / (ri * ri + rj * rj);
+    g->term_start[e] = 2 * e;
+    g->couple[e] = couple;
+    g->term_index[2 * e] = i < j ? i : j;
+    g->term_index[2 * e + 1] = i < j ? j : i;
+    g->term_u[2 * e] = i < j ? rj : -ri;
+    g->term_u[2 * e + 1] = i < j ? -ri : rj;
+    g->w[e] = w;
+    real[3 * e] = r[0];
+    factor[3 * e] = -SP_SVEC_SQRT2 * w * ri * rj / c[0];
+    real[3 * e + 1] = r[1];
+    factor[3 * e + 1] = w * rj * rj / c[1];
+    real[3 * e + 2] = r[2];
+    factor[3 * e + 2] = w * ri * ri / c[2];
+}
+
 /* Merges: per pair e, rows[3e] fixes X_ij, rows[3e + 1] the parent's X_ii and
- * rows[3e + 2] the child's X_jj; each parent a root or an earlier child, each child
- * new. Refused also when a ratio to a root is not a finite nonzero double. */
-static SpStatus prepare_merges(SpWorkspace *ws, int32_t k, int32_t count,
-                               const int32_t *rows, Kernel *g)
+ * rows[3e + 2] the child's X_jj; each of the first `tree` pairs has a parent that is
+ * a root or an earlier child, and a new child; each of the `extra` pairs after them
+ * lies in one tree and agrees with its ratios. Refused also when a ratio to a root
+ * is not a finite nonzero double. */
+static SpStatus prepare_merges(SpWorkspace *ws, int32_t k, int32_t tree,
+                               int32_t extra, const int32_t *rows, bool input_rows,
+                               Kernel *g)
 {
     memset(g, 0, sizeof(*g));
     g->row = -1;
-    if (count < 1) return SP_REJECTED;
-    SpStatus status = open_face(ws, k, count, count, g);
+    if (tree < 1 || extra < 0 || extra > INT32_MAX / 3 - tree) return SP_REJECTED;
+    SpStatus status = open_face(ws, k, tree, tree, g);
     if (status != SP_OK) return status;
-    const int32_t n = g->n, entries = 3 * count;
-    /* per matrix index: 0 unseen, 1 root, 2 child; its root and its ratio to it */
+    const int32_t n = g->n, count = tree + extra, entries = 3 * count;
+    /* per matrix index: 0 unseen, 1 root, 2 child; its root, its ratio to it, and
+     * the pairs on its path from it */
     uint8_t *state = calloc((size_t) n, 1);
     int32_t *root = malloc((size_t) n * sizeof(int32_t));
+    int32_t *depth = malloc((size_t) n * sizeof(int32_t));
     double *ratio = malloc((size_t) n * sizeof(double));
     int32_t *real = malloc((size_t) entries * sizeof(int32_t));
     double *factor = malloc((size_t) entries * sizeof(double));
@@ -699,40 +763,31 @@ static SpStatus prepare_merges(SpWorkspace *ws, int32_t k, int32_t count,
     g->term_index = malloc(2 * (size_t) count * sizeof(int32_t));
     g->term_u = malloc(2 * (size_t) count * sizeof(double));
     g->w = malloc(((size_t) count + 1) * sizeof(double));
-    if (!state || !root || !ratio || !real || !factor || !g->term_start ||
+    if (!state || !root || !depth || !ratio || !real || !factor || !g->term_start ||
         !g->couple || !g->term_index || !g->term_u || !g->w)
         status = SP_NO_MEMORY;
-    for (int32_t e = 0; status == SP_OK && e < count; ++e)
+    for (int32_t e = 0; status == SP_OK && e < tree; ++e)
     {
         const int32_t *r = rows + 3 * (int64_t) e;
-        int32_t sij = 0, sii = 0, sjj = 0, i = 0, j = 0, other = 0;
-        double s = 0.0, a = 0.0, b = 0.0, aij = 0.0, aii = 0.0, ajj = 0.0;
-        if (!fixing_row(ws, r[0], k, &sij, &s, &aij) ||
-            !fixing_row(ws, r[1], k, &sii, &a, &aii) ||
-            !fixing_row(ws, r[2], k, &sjj, &b, &ajj) ||
-            !sp_geometry_psd_diagonal(sii) || !sp_geometry_psd_diagonal(sjj))
+        int32_t ij[2];
+        double v[3], c[3];
+        if (!pair_rows(ws, k, r, input_rows, ij, v, c) || state[ij[1]] != 0)
         {
             status = SP_REJECTED;
             break;
         }
-        sp_geometry_psd_pair(sii, &i, &other);
-        sp_geometry_psd_pair(sjj, &j, &other);
-        if (i == j || sij != sp_geometry_psd_slot(i, j) || !(a > 0.0) ||
-            !(b > 0.0) || !sp_geometry_singular_minor(a, b, s) || state[j] != 0)
-        {
-            status = SP_REJECTED;
-            break;
-        }
+        const int32_t i = ij[0], j = ij[1];
         if (state[i] == 0)
         {
             state[i] = 1;
             root[i] = i;
+            depth[i] = 0;
             ratio[i] = 1.0;
         }
         /* row j of X is sign(c) sqrt(b / a) times row i; a ratio, or a product of
          * them along the tree, that overflows or underflows is refused */
-        const double rho = s > 0.0 ? sqrt(b / a) : -sqrt(b / a);
-        const double ri = ratio[i], rj = ri * rho;
+        const double ri = ratio[i],
+                     rj = ri * sp_geometry_merge_ratio(v[1], v[2], v[0]);
         const double w = 1.0 / (ri * ri + rj * rj);
         if (!sp_finite(rj) || rj == 0.0 || !(w > 0.0) || !sp_finite(w) ||
             !sp_finite(w * rj * rj))
@@ -742,21 +797,30 @@ static SpStatus prepare_merges(SpWorkspace *ws, int32_t k, int32_t count,
         }
         state[j] = 2;
         root[j] = root[i];
+        depth[j] = depth[i] + 1;
         ratio[j] = rj;
-        /* u_e = r_j e_i - r_i e_j and w_e = 1 / |u_e|^2, through the three rows */
-        g->term_start[e] = 2 * e;
-        g->couple[e] = i;
-        g->term_index[2 * e] = i < j ? i : j;
-        g->term_index[2 * e + 1] = i < j ? j : i;
-        g->term_u[2 * e] = i < j ? rj : -ri;
-        g->term_u[2 * e + 1] = i < j ? -ri : rj;
-        g->w[e] = w;
-        real[3 * e] = r[0];
-        factor[3 * e] = -SP_SVEC_SQRT2 * w * ri * rj / aij;
-        real[3 * e + 1] = r[1];
-        factor[3 * e + 1] = w * rj * rj / aii;
-        real[3 * e + 2] = r[2];
-        factor[3 * e + 2] = w * ri * ri / ajj;
+        pair_term(g, e, i, j, ri, rj, i, r, c, real, factor);
+    }
+    /* the pairs off the forest: proof terms alone, without a coupling */
+    for (int32_t e = tree; status == SP_OK && e < count; ++e)
+    {
+        const int32_t *r = rows + 3 * (int64_t) e;
+        int32_t ij[2];
+        double v[3], c[3];
+        if (!pair_rows(ws, k, r, input_rows, ij, v, c))
+        {
+            status = SP_REJECTED;
+            break;
+        }
+        const int32_t i = ij[0], j = ij[1];
+        if (state[i] == 0 || state[j] == 0 || root[i] != root[j] ||
+            !sp_geometry_merge_consistent(ratio[i], ratio[j], v[1], v[2], v[0],
+                                          depth[i] + depth[j]))
+        {
+            status = SP_REJECTED;
+            break;
+        }
+        pair_term(g, e, i, j, ratio[i], ratio[j], -1, r, c, real, factor);
     }
     if (status == SP_OK)
     {
@@ -778,6 +842,7 @@ static SpStatus prepare_merges(SpWorkspace *ws, int32_t k, int32_t count,
     }
     free(state);
     free(root);
+    free(depth);
     free(ratio);
     free(real);
     free(factor);
@@ -958,12 +1023,12 @@ SpStatus sp_restrict_kernel(SpWorkspace *ws, int32_t k, int32_t row, SpSide side
     return status;
 }
 
-SpStatus sp_merge_indices(SpWorkspace *ws, int32_t k, int32_t count,
-                          const int32_t *rows)
+SpStatus sp_merge_indices(SpWorkspace *ws, int32_t k, int32_t tree, int32_t extra,
+                          const int32_t *rows, bool input_rows)
 {
     if (ws->tape->failed) return SP_NO_MEMORY;
     Kernel g;
-    SpStatus status = prepare_merges(ws, k, count, rows, &g);
+    SpStatus status = prepare_merges(ws, k, tree, extra, rows, input_rows, &g);
     if (status == SP_OK) status = commit(ws, &g);
     release(&g);
     return status;

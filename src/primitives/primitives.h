@@ -353,13 +353,17 @@ SpStatus sp_restrict_kernel(SpWorkspace *ws, int32_t k, int32_t row, SpSide side
  * zero (restrict_kernel.c, the same record): pair e has rows[3e], rows[3e + 1] and
  * rows[3e + 2], live equalities of one entry with finite sides that fix X_ij, X_ii
  * = a > 0 and X_jj = b > 0 with X_ij^2 = ab up to the rounding of sqrt 2
- * (sp_geometry_singular_minor). The pairs form a forest: the parent i of each is a
- * root or the child of an earlier pair, its child j is new. Each child leaves, its
- * row and column of X a multiple of its root's, sign(X_ij) sqrt(b / a) along each
- * pair. Rejected, with nothing changed, unless every column of the rows and
- * columns of the children has infinite bounds and no entry in Q, R or G. */
-SpStatus sp_merge_indices(SpWorkspace *ws, int32_t k, int32_t count,
-                          const int32_t *rows);
+ * (sp_geometry_singular_minor). The first `tree` pairs form a forest: the parent i
+ * of each is a root or the child of an earlier pair, its child j is new. Each child
+ * leaves, its row and column of X a multiple of its root's, sign(X_ij) sqrt(b / a)
+ * along each pair. The `extra` pairs after them change nothing; they only add their
+ * proof terms to the record's repair: i and j of each lie in one tree, and the pair
+ * agrees with the tree's ratios (sp_geometry_merge_consistent). With `input_rows`,
+ * every row is a row of the input, unchanged (sp_ws_input_row). Rejected, with
+ * nothing changed, when a pair fails its test, or unless every column of the rows
+ * and columns of the children has infinite bounds and no entry in Q, R or G. */
+SpStatus sp_merge_indices(SpWorkspace *ws, int32_t k, int32_t tree, int32_t extra,
+                          const int32_t *rows, bool input_rows);
 
 /* ---- Proofs ------------------------------------------------------------- */
 

@@ -188,10 +188,11 @@ void sp_plan_restrict_kernel(SpPlans *plans, int32_t k, int32_t row, SpSide side
                          (double) side, 0});
 }
 
-void sp_plan_merge_indices(SpPlans *plans, int32_t k, int32_t count,
-                           const int32_t *rows)
+void sp_plan_merge_indices(SpPlans *plans, int32_t k, int32_t tree, int32_t extra,
+                           const int32_t *rows, bool input_rows)
 {
-    const int64_t data = plans->payload_idx.count, end = data + 3 * (int64_t) count;
+    const int64_t data = plans->payload_idx.count;
+    const int64_t end = data + 3 * ((int64_t) tree + extra);
     if (sp_int_reserve(&plans->payload_idx, end) != SP_OK ||
         sp_dbl_reserve(&plans->payload_val, end) != SP_OK)
     {
@@ -204,7 +205,8 @@ void sp_plan_merge_indices(SpPlans *plans, int32_t k, int32_t count,
         plans->payload_val.data[k3] = 0.0;
     }
     plans->payload_idx.count = plans->payload_val.count = end;
-    add(plans, (SpStep) {SP_STEP_MERGE_INDICES, k, 0, count, 0.0, 0.0, data});
+    add(plans, (SpStep) {SP_STEP_MERGE_INDICES, k, extra, tree,
+                         input_rows ? 1.0 : 0.0, 0.0, data});
 }
 
 void sp_plan_unbounded_cone(SpPlans *plans, int32_t k)
@@ -296,8 +298,8 @@ SpStatus sp_step_apply(SpWorkspace *ws, const SpPlans *plans, int64_t step)
             return sp_restrict_kernel(ws, s->a, s->b, (SpSide) s->y, s->c,
                                       (int64_t) s->x);
         case SP_STEP_MERGE_INDICES:
-            return sp_merge_indices(ws, s->a, s->c,
-                                    plans->payload_idx.data + s->data);
+            return sp_merge_indices(ws, s->a, s->c, s->b,
+                                    plans->payload_idx.data + s->data, s->x != 0.0);
     }
     return SP_REJECTED;
 }

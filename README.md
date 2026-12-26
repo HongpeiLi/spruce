@@ -158,6 +158,17 @@ x = (1, 0, 0), y = (-1, 0)
 Duals follow the convention ∇f(x) + Aᵀy + z + Gᵀz_G = 0, with y a normal to the row
 interval at Ax and z a normal to the bounds at x; the header states it in full.
 
+The request's `tolerance` is absolute. Where a cone was reduced to a face Xu = 0 or
+indices were merged, recovery repairs the multipliers so that the least eigenvalue of
+each semidefinite multiplier is at least −tolerance; it cannot repair reduced
+multipliers that lie farther than that outside their cones. A first-order solver's
+reduced point is dual feasible only to its own accuracy, so set the tolerance by the
+problem's scale: at least the distance of the reduced multipliers to their cones
+(−λ_min of each semidefinite one), with room above it, and in proportion to the size
+of the multipliers. Below that the repair fails with `SPRUCE_NUMERICAL`. Where a
+reduced multiplier has several eigenvalues at zero, as at an optimum of higher rank,
+the repaired multipliers grow like 1/tolerance.
+
 ## Options
 
 Options are set by name with `spruce_options_set` on top of a preset.
@@ -179,6 +190,8 @@ Options are set by name with `spruce_options_set` on top of a preset.
 | `rule_kernel_faces` | 1 | 0 | reduce a PSD cone to the face Xu = 0 that a row ⟨uuᵀ, X⟩ ≤ 0 forces, one order less |
 | `kernel_face_fill` | 1 | 1 | nonzeros of A and c such a reduction may add, net, per entry of the row it removes |
 | `rule_psd_merges` | 1 | 1 | merge PSD indices i, j whose fixed X_ii, X_jj and X_ij have X_ij² = X_ii X_jj: row j of X is a multiple of row i |
+| `psd_merge_input_rows` | 0 | 1 | merge only pairs whose three rows are rows of the input, unchanged, so that no merge rests on another reduction's repair |
+| `psd_merge_terms` | ∞ | ∞ | most pairs off a merge's spanning trees that its recovery also uses; a group whose pairs do not fit uses its tree's alone |
 | `verbose` | 0 | 0 | 0 quiet, 1 summary, 2 every round |
 
 Each reduction can be switched off with its `rule_*` option, for example

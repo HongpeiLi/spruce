@@ -187,6 +187,13 @@ static inline bool sp_ws_row_live(const SpWorkspace *ws, int32_t i)
     return sp_row_active(ws->row_tag[i]);
 }
 
+/* Whether row i is a row of the input whose entries and sides no primitive has
+ * changed (tags.h): what it says, the input says. */
+static inline bool sp_ws_input_row(const SpWorkspace *ws, int32_t i)
+{
+    return !(ws->row_tag[i] & (SP_ROW_GENERATED | SP_ROW_REWRITTEN));
+}
+
 static inline bool sp_ws_col_live(const SpWorkspace *ws, int32_t j)
 {
     return sp_col_active(ws->col_tag[j]);

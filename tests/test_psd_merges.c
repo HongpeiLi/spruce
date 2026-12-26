@@ -11,17 +11,23 @@
  * carry 4 u_e u_e' of each pair; the reduced point moves them onto the root's row,
  * which the reduced problem cannot tell apart, so that the replay must repair.
  * Cases: a = b, a != b with either sign, a group of three (one pair off the tree),
- * two groups, a chain without the pair of its ends; a merge and a kernel face, and a
- * merge and a coordinate face, either way round, with and without face normals;
- * each in PRIMAL, PRIMAL_DUAL, FARKAS and RAY, measured on the input with
- * spruce_evaluate: the rows, Xk = 0 for the kernel directions, the dual cone within
- * the tolerance and the least eigenvalue of S. Then the geometry's minor test and
- * repair, the refusals, and the rule through the presolver: both presets, the
- * switch, a chain, inconsistent signs (infeasible), minors off by more than the
- * rounding, an index that may not leave, and recovery through parallel rows. */
+ * two groups, a chain without the pair of its ends; groups whose pairs off the tree
+ * are proof terms too (of three, of four, a chain with its ends' pair); a merge and
+ * a kernel face, and a merge and a coordinate face, either way round, with and
+ * without face normals; each in PRIMAL, PRIMAL_DUAL, FARKAS and RAY, measured on
+ * the input with spruce_evaluate: the rows, Xk = 0 for the kernel directions, the
+ * dual cone within the tolerance and the least eigenvalue of S. Then the geometry's
+ * minor test, consistency test and repair, the refusals (of the forest's pairs and
+ * of the terms off it, and of rows that are not the input's when only those may
+ * merge), the rule's plans (terms, inconsistent cycles, the cap on terms) and the
+ * rule through the presolver: both presets, the switch, a chain, inconsistent signs
+ * (infeasible), minors off by more than the rounding, an index that may not leave,
+ * a chain of two merges (the second refused with input rows alone), and recovery
+ * through parallel rows with and without the terms. */
 
 #include "conic_fixture.h"
 #include "primitives/coordinates.h"
+#include "schedule/rule.h"
 #include "verify/eigen.h"
 
 #include <math.h>
@@ -56,6 +62,7 @@ typedef struct
     double u[N_MAX];        /* its u, |u_j| = 1 on its support, kept indices */
     int32_t zero;           /* an index a row X_zz <= 0 holds at zero, -1 none */
     int32_t single;         /* a kept index in no group and off u: the ray's */
+    int32_t extra;          /* pairs after the tree's the merge takes as terms */
 } MergeCase;
 
 static const MergeCase cases[] = {
@@ -144,6 +151,45 @@ static const MergeCase cases[] = {
      {0},
      2,
      4},
+    {"group of three, every pair",
+     4,
+     {0, 1, 1, 1},
+     {1, 1, -1, 2},
+     3,
+     2,
+     {{1, 2}, {1, 3}, {2, 3}},
+     {1, 1, 1},
+     -1,
+     {0},
+     -1,
+     0,
+     1},
+    {"group of four, every pair",
+     5,
+     {0, 0, 0, 0, 4},
+     {1, -1, 2, 0.5, 1},
+     6,
+     3,
+     {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}},
+     {1, 0.5, 2, 1, 1, 0.25},
+     -1,
+     {0},
+     -1,
+     4,
+     3},
+    {"chain with its ends' pair",
+     4,
+     {0, 0, 0, 3},
+     {1, -1, -2, 1},
+     3,
+     2,
+     {{0, 1}, {1, 2}, {0, 2}},
+     {1, 1, 0.5},
+     -1,
+     {0},
+     -1,
+     3,
+     1},
 };
 
 #define N_CASES ((int32_t) (sizeof(cases) / sizeof(cases[0])))
@@ -299,8 +345,9 @@ static void merge_model(Conic *t, const MergeCase *c, SpruceRecovery kind, Point
         A[r * cols + slot_of(i, j)] = R2 * c->v[e];
         rl[r] = ru[r] = 2.0 * c->v[e] * X[i * n + j];
     }
-    /* each tree pair's rows carry 4 u_e u_e', u_e = r_j e_i - r_i e_j */
-    for (int32_t e = 0; kind != SPRUCE_RAY && e < c->tree; ++e)
+    /* the rows of each pair of the merge, its tree's and its terms', carry 4 u_e
+     * u_e', u_e = r_j e_i - r_i e_j */
+    for (int32_t e = 0; kind != SPRUCE_RAY && e < c->tree + c->extra; ++e)
     {
         const int32_t i = c->pair[e][0], j = c->pair[e][1];
         const double ri = c->ratio[i], rj = c->ratio[j];
@@ -451,16 +498,18 @@ static bool single_entry(const Reduced *r, int32_t k, int32_t *col, double *a)
 static void to_roots(const MergeCase *c, const Layout *l, const Reduced *r,
                      Point *in)
 {
-    for (int32_t e = 0; e < c->tree; ++e)
+    for (int32_t e = 0; e < c->tree + c->extra; ++e)
     {
         const int32_t child = c->pair[e][1], root = c->root[child];
         const int32_t kr = reduced_row(r, l->diag[root]);
-        const int32_t moved[2] = {l->diag[child], l->pair[e]};
+        /* a child's diagonal once, through its tree pair; every pair's own row */
+        const int32_t moved[2] = {e < c->tree ? l->diag[child] : -1, l->pair[e]};
         int32_t col_r = -1, col_q = -1;
         double a_r = 0.0, a_q = 0.0;
         if (!single_entry(r, kr, &col_r, &a_r)) continue;
         for (int32_t x = 0; x < 2; ++x)
         {
+            if (moved[x] < 0) continue;
             const int32_t kq = reduced_row(r, moved[x]);
             if (!single_entry(r, kq, &col_q, &a_q) || col_q != col_r) continue;
             in->y[kr] += in->y[kq] * (a_q / a_r);
@@ -536,7 +585,7 @@ static int merge_trip(Fixture *f, const MergeCase *c, SpruceRecovery kind,
         /* S >= -tolerance I itself, where no coordinate face is composed; the
          * repair moved the pair rows, whose multipliers the reduced point zeroed */
         if (c->zero < 0) CHECK(least_eigenvalue(f, c->n) >= -M_TOL);
-        for (int32_t e = 0; e < c->tree; ++e)
+        for (int32_t e = 0; e < c->tree + c->extra; ++e)
         {
             const double y = f->out.y[l.pair[e]];
             CHECK(y != 0.0 && fabs(y) < 1e6);
@@ -557,11 +606,11 @@ static int32_t cone_of(const Fixture *f, int32_t j)
     return sp_cone_of_col(&f->ws->cones, j);
 }
 
-/* The merge's rows: per tree pair, the rows of X_ij and of the parent's and the
- * child's diagonals. */
+/* The merge's rows: per pair, the tree's and then its terms', the rows of X_ij and
+ * of the parent's and the child's diagonals. */
 static void merge_rows(const MergeCase *c, const Layout *l, int32_t *rows)
 {
-    for (int32_t e = 0; e < c->tree; ++e)
+    for (int32_t e = 0; e < c->tree + c->extra; ++e)
     {
         rows[3 * e] = l->pair[e];
         rows[3 * e + 1] = l->diag[c->pair[e][0]];
@@ -588,7 +637,7 @@ static SpStatus apply_step(Fixture *f, const MergeCase *c, SpruceRecovery kind,
     int32_t rows[3 * PAIRS];
     merge_rows(c, &l, rows);
     return sp_merge_indices(f->ws, cone_of(f, diagonal(c->pair[0][0])), c->tree,
-                            rows);
+                            c->extra, rows, false);
 }
 
 static int compose(const MergeCase *c, SpruceRecovery kind, const Step *steps,
@@ -691,7 +740,7 @@ static int refused(const MergeCase *c, int32_t count, const int32_t *rows,
     const Layout l = layout(c, SPRUCE_PRIMAL_DUAL);
     if (alter) alter(&f, &l);
     const int64_t nnz = f.ws->A.nnz, records = f.tape.count;
-    CHECK(sp_merge_indices(f.ws, 0, count, rows) == SP_REJECTED);
+    CHECK(sp_merge_indices(f.ws, 0, count, 0, rows, false) == SP_REJECTED);
     CHECK(f.ws->A.nnz == nnz && f.tape.count == records);
     CHECK(f.ws->cones.cone[0].order == c->n);
     fixture_close(&f);
@@ -765,9 +814,124 @@ static int test_refusals(void)
     Point planted;
     merge_model(&f.t, c, SPRUCE_PRIMAL_DUAL, &planted);
     CHECK(fixture_open(&f) == 0);
-    CHECK(sp_merge_indices(f.ws, 0, 1, good) == SP_OK);
+    CHECK(sp_merge_indices(f.ws, 0, 1, 0, good, false) == SP_OK);
     CHECK(sp_ws_check(f.ws));
     fixture_close(&f);
+    return 0;
+}
+
+/* A row X_ij = v (svec coefficient sqrt 2 off the diagonal, 1 on it), appended: a
+ * generated row, which no input holds. */
+static int32_t add_fixing(Fixture *f, int32_t i, int32_t j, double v)
+{
+    const int32_t col = slot_of(i, j);
+    const double a = i == j ? 1.0 : R2, side = i == j ? v : 2.0 * v;
+    return sp_ws_add_row(f->ws, side, side, 1, &col, &a);
+}
+
+/* The merge of a case with `extra` term rows given after its tree's must reject with
+ * nothing changed; `alter` may change the model and the term rows first. */
+static int terms_refused(const MergeCase *c, int32_t extra, int32_t *rows,
+                         void (*alter)(Fixture *f, const Layout *l, int32_t *rows),
+                         bool input_rows)
+{
+    Fixture f;
+    Point planted;
+    merge_model(&f.t, c, SPRUCE_PRIMAL_DUAL, &planted);
+    CHECK(fixture_open(&f) == 0);
+    const Layout l = layout(c, SPRUCE_PRIMAL_DUAL);
+    if (alter) alter(&f, &l, rows);
+    const int64_t nnz = f.ws->A.nnz, records = f.tape.count;
+    CHECK(sp_merge_indices(f.ws, 0, c->tree, extra, rows, input_rows) ==
+          SP_REJECTED);
+    CHECK(f.ws->A.nnz == nnz && f.tape.count == records);
+    CHECK(f.ws->cones.cone[0].order == c->n);
+    fixture_close(&f);
+    return 0;
+}
+
+/* group of three, every pair: the term (2, 3) with its sign flipped */
+static void term_sign(Fixture *f, const Layout *l, int32_t *rows)
+{
+    (void) rows;
+    const double v = -f->ws->row_lo[l->pair[2]];
+    sp_ws_set_sides(f->ws, l->pair[2], v, v);
+}
+
+/* two groups ({0, 2} and {1, 3, 4}): a singular pair (2, 3) across them, with
+ * rows of its own */
+static void term_across(Fixture *f, const Layout *l, int32_t *rows)
+{
+    (void) l;
+    rows[9] = add_fixing(f, 2, 3, -2.0);
+    rows[10] = add_fixing(f, 2, 2, 4.0);
+    rows[11] = add_fixing(f, 3, 3, 1.0);
+}
+
+/* a = b (1 into 0): a singular pair (0, 2), X_22 = X_02 = X_00, of an index
+ * outside the forest */
+static void term_outside(Fixture *f, const Layout *l, int32_t *rows)
+{
+    const double a = f->ws->row_lo[l->diag[0]];
+    rows[3] = add_fixing(f, 0, 2, a);
+    rows[4] = l->diag[0];
+    rows[5] = add_fixing(f, 2, 2, a);
+}
+
+/* group of three, every pair: the term's X_ij row is the link row, of many entries
+ */
+static void term_wide(Fixture *f, const Layout *l, int32_t *rows)
+{
+    (void) f;
+    rows[6] = l->last;
+}
+
+/* the first pair's row written over with its own value moved and back: no longer
+ * the input's */
+static void rewritten(Fixture *f, const Layout *l, int32_t *rows)
+{
+    (void) rows;
+    const double v = f->ws->row_lo[l->pair[0]];
+    sp_ws_set_sides(f->ws, l->pair[0], 2.0 * v, 2.0 * v);
+    sp_ws_set_sides(f->ws, l->pair[0], v, v);
+}
+
+static int test_term_refusals(void)
+{
+    const MergeCase *g = &cases[8]; /* group of three, every pair */
+    const Layout lg = layout(g, SPRUCE_PRIMAL_DUAL);
+    int32_t rows[3 * PAIRS];
+    merge_rows(g, &lg, rows);
+    CHECK(terms_refused(g, 1, rows, term_sign, false) == 0);
+    merge_rows(g, &lg, rows);
+    CHECK(terms_refused(g, 1, rows, term_wide, false) == 0);
+    CHECK(terms_refused(g, -1, rows, NULL, false) == 0);
+    const MergeCase *two = &cases[4];
+    const Layout lt = layout(two, SPRUCE_PRIMAL_DUAL);
+    merge_rows(two, &lt, rows);
+    CHECK(terms_refused(two, 1, rows, term_across, false) == 0);
+    const MergeCase *ab = &cases[0];
+    const Layout la = layout(ab, SPRUCE_PRIMAL_DUAL);
+    merge_rows(ab, &la, rows);
+    CHECK(terms_refused(ab, 1, rows, term_outside, false) == 0);
+    /* rows of the input alone: a row written over refuses; untouched, the merge and
+     * its term go, and without the requirement the written row goes too */
+    merge_rows(g, &lg, rows);
+    CHECK(terms_refused(g, 1, rows, rewritten, true) == 0);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        Fixture f;
+        Point planted;
+        merge_model(&f.t, g, SPRUCE_PRIMAL_DUAL, &planted);
+        CHECK(fixture_open(&f) == 0);
+        if (pass == 1) rewritten(&f, &lg, rows);
+        CHECK(sp_ws_input_row(f.ws, lg.pair[0]) == (pass == 0));
+        CHECK(sp_merge_indices(f.ws, 0, g->tree, 1, rows, pass == 0) == SP_OK);
+        CHECK(sp_ws_check(f.ws));
+        const SpRecord record = sp_tape_record(&f.tape, 0);
+        CHECK(record.idx[5] == 3); /* terms: the tree's two and (2, 3) */
+        fixture_close(&f);
+    }
     return 0;
 }
 
@@ -813,7 +977,7 @@ static int test_quadratic_and_affine(void)
             int32_t rows[3];
             merge_rows(m, &l, rows);
             const int64_t records = f.tape.count;
-            const SpStatus status = sp_merge_indices(f.ws, 0, 1, rows);
+            const SpStatus status = sp_merge_indices(f.ws, 0, 1, 0, rows, false);
             CHECK(status == (flip ? SP_OK : SP_REJECTED));
             CHECK(flip ||
                   (f.tape.count == records && f.ws->cones.cone[0].order == 3));
@@ -844,7 +1008,7 @@ static int test_affine_cone(void)
     f.t.p.h = f.t.h, f.t.p.affine = f.t.affine;
     CHECK(fixture_open(&f) == 0);
     const int32_t rows[3] = {0, 0, 0};
-    CHECK(sp_merge_indices(f.ws, 0, 1, rows) == SP_REJECTED);
+    CHECK(sp_merge_indices(f.ws, 0, 1, 0, rows, false) == SP_REJECTED);
     fixture_close(&f);
     return 0;
 }
@@ -869,6 +1033,29 @@ static int test_minor(void)
     CHECK(!sp_geometry_singular_minor(-1.0, -1.0, R2));
     CHECK(!sp_geometry_singular_minor(1e-200, 1e-200, 1e-200 * R2));
     CHECK(!sp_geometry_singular_minor(1.0, 1.0, INFINITY));
+    return 0;
+}
+
+/* The ratio of a pair and the test of a pair off the tree against the tree's
+ * ratios: sign, magnitude within the path's allowance, finite weights. */
+static int test_consistent(void)
+{
+    CHECK(sp_geometry_merge_ratio(1.0, 4.0, -R2) == -2.0);
+    CHECK(sp_geometry_merge_ratio(4.0, 1.0, R2) == 0.5);
+    /* r_i = -1, r_j = 2 under one root: X_jj / X_ii = 4, X_ij < 0 */
+    CHECK(sp_geometry_merge_consistent(-1.0, 2.0, 1.0, 4.0, -2.0 * R2, 2));
+    CHECK(!sp_geometry_merge_consistent(-1.0, 2.0, 1.0, 4.0, 2.0 * R2, 2));
+    CHECK(!sp_geometry_merge_consistent(-1.0, 2.0, 1.0, 4.0 * (1.0 + 1e-12),
+                                        -2.0 * R2, 2));
+    CHECK(!sp_geometry_merge_consistent(-1.0, 2.0, 1.0, 4.0, -2.0 * R2, 0));
+    /* within kernel_sqrt2_ulps ulps per pair of the path, and not beyond */
+    double r = 2.0;
+    for (int k = 0; k < 7; ++k) r = nextafter(r, 3.0);
+    CHECK(sp_geometry_merge_consistent(1.0, r, 1.0, 4.0, 2.0 * R2, 2));
+    CHECK(!sp_geometry_merge_consistent(1.0, r, 1.0, 4.0, 2.0 * R2, 1));
+    CHECK(!sp_geometry_merge_consistent(1.0, INFINITY, 1.0, 4.0, R2, 2));
+    CHECK(!sp_geometry_merge_consistent(0.0, 1.0, 1.0, 4.0, R2, 2));
+    CHECK(!sp_geometry_merge_consistent(1e200, 1e200, 1.0, 1.0, R2, 2));
     return 0;
 }
 
@@ -983,12 +1170,13 @@ static int test_coupling(void)
  * {0, 1, 2} with every pair and {3, 4} with sign -1 (index 5 alone), unless
  * `variant` says: 1 drops the pair (0, 2) (a chain), 2 makes X_02 = -1
  * (inconsistent signs), 3 puts X_34 off by 1e-9 below, 4 by 1e-9 above, 5 adds
- * X_11^2 to the objective (index 1 may not leave). */
+ * X_11^2 to the objective (index 1 may not leave), 6 makes {3, 4, 5} a group with
+ * every pair too (X_35 = -1, X_45 = 1). */
 typedef struct
 {
-    int64_t start[12];
-    int32_t col[12];
-    double val[12], lo[11], hi[11], cl[21], cu[21], c[21];
+    int64_t start[16];
+    int32_t col[16];
+    double val[16], lo[15], hi[15], cl[21], cu[21], c[21];
     int64_t q_start[22];
     int32_t q_col[1], index[21];
     double q_val[1];
@@ -999,7 +1187,7 @@ typedef struct
 static void cancer(Cancer *g, int variant)
 {
     memset(g, 0, sizeof(*g));
-    const int32_t pairs[4][2] = {{1, 0}, {2, 0}, {2, 1}, {4, 3}};
+    const int32_t pairs[6][2] = {{1, 0}, {2, 0}, {2, 1}, {4, 3}, {5, 3}, {5, 4}};
     int64_t e = 0;
     int32_t r = 0;
     for (int32_t i = 0; i < 6; ++i, ++r)
@@ -1009,10 +1197,10 @@ static void cancer(Cancer *g, int variant)
         g->val[e++] = 1.0;
         g->lo[r] = g->hi[r] = 1.0;
     }
-    for (int32_t q = 0; q < 4; ++q)
+    for (int32_t q = 0; q < (variant == 6 ? 6 : 4); ++q)
     {
         if (variant == 1 && q == 1) continue;
-        double side = q == 3 ? -2.0 : 2.0;
+        double side = q == 3 || q == 4 ? -2.0 : 2.0;
         if (variant == 2 && q == 1) side = -2.0;
         if (variant == 3 && q == 3) side *= 1.0 - 1e-9;
         if (variant == 4 && q == 3) side *= 1.0 + 1e-9;
@@ -1130,20 +1318,245 @@ static int test_rule(void)
     return 0;
 }
 
-/* Through the presolver and parallel rows: the reduced problem of the model above
- * (variant 0), a point of it lifted (PRIMAL) and a dual feasible point recovered
- * (PRIMAL_DUAL: y_k = 4 on the reduced rows); the rows hold, the merged rows of X
- * are multiples, and S >= -tolerance after the repair. */
-static int test_through_presolve(void)
+extern const SpRule sp_rule_psd_merges;
+
+/* The rule's one plan on the model above (every row a candidate), applied: its
+ * tree's pairs, its terms off the trees, and the terms of its record. */
+static int plan_of(int variant, SprucePreset preset, double cap, int32_t *tree,
+                   int32_t *extra, int32_t *terms)
 {
     Cancer g;
-    cancer(&g, 0);
-    SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
+    cancer(&g, variant);
+    SpModel model;
+    SpTape tape;
+    SpWorkspace *ws = NULL;
+    const SpNumerics nm = sp_numerics_default();
+    memset(&tape, 0, sizeof(tape));
+    CHECK(sp_model_copy(&model, &g.p) == SP_OK);
+    CHECK(sp_ws_create(&ws, &model, &nm, &tape) == SP_OK);
+    SpOptions options;
+    sp_options_preset(&options, preset);
+    if (cap >= 0.0) options.psd_merge_terms = cap;
+    int32_t rows[16];
+    int64_t n_rows = 0;
+    for (int32_t i = 0; i < ws->m; ++i) rows[n_rows++] = i;
+    SpPlans plans = {0};
+    const SpContext ctx = {ws, &options, rows, NULL, n_rows, 0, &plans};
+    sp_rule_psd_merges.find(&ctx);
+    CHECK(!plans.failed && plans.n_plans == 1 && plans.n_steps == 1);
+    *tree = plans.steps[0].c;
+    *extra = plans.steps[0].b;
+    CHECK(sp_step_apply(ws, &plans, 0) == SP_OK);
+    CHECK(sp_ws_check(ws) && tape.count == 1);
+    *terms = sp_tape_record(&tape, 0).idx[5];
+    sp_plans_free(&plans);
+    sp_ws_destroy(ws);
+    sp_tape_free(&tape);
+    sp_model_free(&model);
+    return 0;
+}
+
+/* The terms off the trees: the consistent pair of a group, none of an inconsistent
+ * cycle, and the cap: whole groups while they fit, the trees' pairs always. */
+static int test_plans(void)
+{
+    const struct
+    {
+        int variant;
+        SprucePreset preset;
+        double cap;
+        int32_t tree, extra;
+    } runs[] = {
+        {0, SPRUCE_PRESET_IPM, -1.0, 3, 1},
+        {0, SPRUCE_PRESET_FIRST_ORDER, -1.0, 3, 1},
+        {0, SPRUCE_PRESET_IPM, 0.0, 3, 0},
+        {2, SPRUCE_PRESET_IPM, -1.0, 3, 0},
+        {6, SPRUCE_PRESET_IPM, -1.0, 4, 2},
+        {6, SPRUCE_PRESET_IPM, 1.0, 4, 1},
+        {6, SPRUCE_PRESET_IPM, 1.5, 4, 1},
+        {6, SPRUCE_PRESET_IPM, 2.0, 4, 2},
+        {6, SPRUCE_PRESET_FIRST_ORDER, 0.0, 4, 0},
+    };
+    for (size_t q = 0; q < sizeof(runs) / sizeof(runs[0]); ++q)
+    {
+        int32_t tree = -1, extra = -1, terms = -1;
+        CHECK(plan_of(runs[q].variant, runs[q].preset, runs[q].cap, &tree, &extra,
+                      &terms) == 0);
+        if (tree != runs[q].tree || extra != runs[q].extra || terms != tree + extra)
+        {
+            fprintf(stderr, "  run %d: tree %d extra %d terms %d\n", (int) q,
+                    (int) tree, (int) extra, (int) terms);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Order 3, X_ii = 1, X_01 = 1 and X_02 + X_12 = 2, a cost on every slot: after 1
+ * merges into 0 the second row reads 2 X_02 = 2, and (0, 2) merges in turn: a chain
+ * of two merges, the second on a row the first wrote. With input rows alone (the
+ * first-order preset) it stops after the first. */
+typedef struct
+{
+    int64_t start[6];
+    int32_t col[6], index[6];
+    double val[6], lo[5], hi[5], cl[6], cu[6], c[6];
+    SpruceCone cone;
+    SpruceProblem p;
+} Chain;
+
+static void chain(Chain *g)
+{
+    memset(g, 0, sizeof(*g));
+    int64_t e = 0;
+    for (int32_t i = 0; i < 3; ++i)
+    {
+        g->start[i] = e;
+        g->col[e] = slot_of(i, i);
+        g->val[e++] = 1.0;
+        g->lo[i] = g->hi[i] = 1.0;
+    }
+    g->start[3] = e;
+    g->col[e] = slot_of(0, 1);
+    g->val[e++] = R2;
+    g->lo[3] = g->hi[3] = 2.0;
+    g->start[4] = e;
+    g->col[e] = slot_of(0, 2);
+    g->val[e++] = R2;
+    g->col[e] = slot_of(1, 2);
+    g->val[e++] = R2;
+    g->lo[4] = g->hi[4] = 4.0;
+    g->start[5] = e;
+    for (int32_t s = 0; s < 6; ++s)
+    {
+        int32_t i, j;
+        sp_geometry_psd_pair(s, &i, &j);
+        g->cl[s] = -INFINITY, g->cu[s] = INFINITY;
+        g->c[s] = (i == j ? 1.0 + 0.25 * i : R2 * (0.5 - 0.125 * (i + j)));
+        g->index[s] = s;
+    }
+    g->cone = (SpruceCone) {SPRUCE_PSD, 6, 3, 0.0, g->index};
+    g->p.n = 6;
+    g->p.A = (SpruceSparse) {5, 6, e, g->start, g->col, g->val};
+    g->p.row_lower = g->lo;
+    g->p.row_upper = g->hi;
+    g->p.col_lower = g->cl;
+    g->p.col_upper = g->cu;
+    g->p.c = g->c;
+    g->p.n_cones = 1;
+    g->p.cones = &g->cone;
+}
+
+/* Both presets and the option either way: the merges, the order left; for two
+ * merges, the reduced point X_00 = 1 lifted (PRIMAL) and a dual point recovered
+ * (PRIMAL_DUAL, y of the reduced row taking the column's cost): rows exact, X = 11',
+ * S >= -tolerance. */
+static int test_chain(void)
+{
+    const struct
+    {
+        SprucePreset preset;
+        double input_rows;
+        double steps;
+        int32_t order;
+    } runs[] = {
+        {SPRUCE_PRESET_IPM, -1.0, 2.0, 0},
+        {SPRUCE_PRESET_FIRST_ORDER, -1.0, 1.0, 2},
+        {SPRUCE_PRESET_IPM, 1.0, 1.0, 2},
+        {SPRUCE_PRESET_FIRST_ORDER, 0.0, 2.0, 0},
+    };
+    for (size_t q = 0; q < sizeof(runs) / sizeof(runs[0]); ++q)
+    {
+        Chain g;
+        chain(&g);
+        SpruceOptions *o = spruce_options_create(runs[q].preset);
+        if (runs[q].input_rows >= 0.0)
+            CHECK(spruce_options_set(o, "psd_merge_input_rows",
+                                     runs[q].input_rows) == SPRUCE_OK);
+        SprucePresolver *p = NULL;
+        CHECK(spruce_create(&g.p, o, &p) == SPRUCE_OK);
+        spruce_options_free(o);
+        CHECK(spruce_presolve(p) == SPRUCE_OK);
+        const SpruceProblem *r = spruce_reduced(p);
+        double steps = -1.0;
+        CHECK(spruce_stat(p, "psd_merges.steps", &steps) == SPRUCE_OK);
+        int32_t order = 0;
+        for (int32_t k = 0; k < r->n_cones; ++k)
+            if (r->cones[k].type == SPRUCE_PSD) order = r->cones[k].order;
+        if (steps != runs[q].steps || order != runs[q].order)
+        {
+            fprintf(stderr, "  run %d: steps %g order %d\n", (int) q, steps,
+                    (int) order);
+            return 1;
+        }
+        if (order == 0)
+        {
+            /* X_00 alone, x >= 0 and fixed at 1 by one row, or fixed outright */
+            if (r->n != 0 || r->A.rows != 0)
+                fprintf(stderr, "  reduced: %d columns, %d rows\n", (int) r->n,
+                        (int) r->A.rows);
+            CHECK(r->n == 0 && r->A.rows == 0);
+            double x[1] = {0.0}, y[1] = {0.0}, z[1] = {0.0};
+            const SprucePointView in = {x, y, z, NULL};
+            double X[6], Y[5], Z[6];
+            SprucePoint out = {X, Y, Z, NULL};
+            for (int kind = 0; kind < 2; ++kind)
+            {
+                SpruceRequest request;
+                memset(&request, 0, sizeof(request));
+                request.kind = kind == 0 ? SPRUCE_PRIMAL : SPRUCE_PRIMAL_DUAL;
+                request.tolerance = M_TOL;
+                CHECK(spruce_recover(p, &request, &in, &out) == SPRUCE_OK);
+                for (int32_t s = 0; s < 6; ++s)
+                {
+                    int32_t i, j;
+                    sp_geometry_psd_pair(s, &i, &j);
+                    CHECK(fabs(X[s] - (i == j ? 1.0 : R2)) <= 1e-15);
+                }
+                SpruceResiduals res;
+                const SprucePointView view = {X, Y, Z, NULL};
+                CHECK(spruce_evaluate(&g.p, request.kind, &view, &res) == SPRUCE_OK);
+                CHECK(res.primal_residual <= 1e-14);
+                if (kind == 0) continue;
+                CHECK(res.dual_residual <= 1e-12 && res.dual_cone_residual <= M_TOL);
+                double minus[6], M[9], w[3];
+                for (int32_t s = 0; s < 6; ++s) minus[s] = -Z[s];
+                from_svec(3, minus, M);
+                sp_verify_eigenvalues(3, M, w);
+                CHECK(fmin(w[0], fmin(w[1], w[2])) >= -M_TOL);
+            }
+        }
+        spruce_free(p);
+    }
+    return 0;
+}
+
+/* Through the presolver and parallel rows: the reduced problem of the model above
+ * (variant 0, and variant 6 with both groups' terms), a point of it lifted (PRIMAL)
+ * and a dual feasible point recovered (PRIMAL_DUAL: y_k = 4 on the reduced rows),
+ * in both presets, with the terms off the trees and without (psd_merge_terms 0);
+ * the rows hold, the merged rows of X are multiples, and S >= -tolerance after the
+ * repair. */
+static int through_presolve(int variant, SprucePreset preset, double cap)
+{
+    Cancer g;
+    cancer(&g, variant);
+    SpruceOptions *o = spruce_options_create(preset);
+    if (cap >= 0.0)
+        CHECK(spruce_options_set(o, "psd_merge_terms", cap) == SPRUCE_OK);
     SprucePresolver *p = NULL;
     CHECK(spruce_create(&g.p, o, &p) == SPRUCE_OK);
     spruce_options_free(o);
     CHECK(spruce_presolve(p) == SPRUCE_OK);
     const SpruceProblem *r = spruce_reduced(p);
+    if (variant == 6)
+    {
+        /* {0, 1, 2} and {3, 4, 5}: an order of two */
+        CHECK(r->n == 3 && r->A.rows == 2 && r->n_cones == 1 &&
+              r->cones[0].order == 2);
+        spruce_free(p);
+        return 0;
+    }
     CHECK(r->n == 6 && r->A.rows == 3 && r->n_cones == 1 && r->cones[0].order == 3);
     /* the reduced X: 1 on the diagonal, 1/2 off it */
     double x[6], y[3], z[6];
@@ -1205,18 +1618,34 @@ static int test_through_presolve(void)
     return 0;
 }
 
+static int test_through_presolve(void)
+{
+    const double caps[2] = {-1.0, 0.0};
+    for (int k = 0; k < 2; ++k)
+    {
+        CHECK(through_presolve(0, SPRUCE_PRESET_IPM, caps[k]) == 0);
+        CHECK(through_presolve(0, SPRUCE_PRESET_FIRST_ORDER, caps[k]) == 0);
+        CHECK(through_presolve(6, SPRUCE_PRESET_IPM, caps[k]) == 0);
+    }
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
     RUN(test_minor, failures);
+    RUN(test_consistent, failures);
     RUN(test_repair, failures);
     RUN(test_coupling, failures);
     RUN(test_forward, failures);
     RUN(test_cases, failures);
     RUN(test_refusals, failures);
+    RUN(test_term_refusals, failures);
     RUN(test_quadratic_and_affine, failures);
     RUN(test_affine_cone, failures);
     RUN(test_rule, failures);
+    RUN(test_plans, failures);
+    RUN(test_chain, failures);
     RUN(test_through_presolve, failures);
     return failures != 0;
 }

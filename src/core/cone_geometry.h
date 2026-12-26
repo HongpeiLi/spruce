@@ -271,6 +271,24 @@ SP_HD bool sp_geometry_kernel(const SpConeShape *cone, SpSlice s, double sign,
  * DBL_MIN are refused. */
 SP_HD bool sp_geometry_singular_minor(double a, double b, double s);
 
+/* The ratio of a merged pair (restrict_kernel's merges): with X_ii = a, X_jj = b and
+ * the svec slot s of X_ij as above, row j of X is sign(s) sqrt(b / a) times row i.
+ * Its magnitude comes from the diagonals, which carry no sqrt 2; a child's ratio to
+ * its root is its parent's times this one, in that order, wherever it is computed,
+ * so that a rule and the primitive find the same doubles. */
+SP_HD double sp_geometry_merge_ratio(double a, double b, double s);
+
+/* Whether a pair (i, j) off a merge's forest, whose minor is singular
+ * (sp_geometry_singular_minor of a, b, s), agrees with the ratios ri and rj of i and
+ * j to their common root, so that its rows realize the proof term of u = rj e_i - ri
+ * e_j as a pair of the tree does: its sign is that of ri rj, and |rj / ri| is
+ * sqrt(b / a) within kernel_sqrt2_ulps units in the last place per pair on the paths
+ * from the root to i and j, `path` of them, as each of the ratios multiplied along
+ * them rounds a few times; and the weight 1 / (ri^2 + rj^2) is finite and positive,
+ * with its products by ri^2 and rj^2. */
+SP_HD bool sp_geometry_merge_consistent(double ri, double rj, double a, double b,
+                                        double s, int32_t path);
+
 /* A face {X in K : Xk = 0 for k in N} of a PSD cone of order n, X = V Y V' (the
  * faces of restrict_kernel). The matrix indices P leave; row p of X, p in P, is
  * sum_j t_pj X_j. over kept indices j, so that Y is X on the kept indices and V is
@@ -306,11 +324,17 @@ typedef struct
  * K'LK, and C_e on the blocks that couple V and K; with A = [V, K]'(S + eps I)[V,
  * K], the Schur complement on A11 = V'(S + eps I)V turns the condition into
  * lambda K'LK - N >= 0, N = A21 A11^-1 A12 - A22 (V'K = 0, so eps does not enter
- * A12). One dense Cholesky factorization of A11, of order m - |P|. The weights eta
- * (written to eta, n_terms entries, when couple is given) make the coupling A12
- * least, in the norm of A11^-1 that a singular V'SV inflates, by one small
- * Cholesky factorization of the normal equations: a coupling outside the range of
- * V'SV would ask a lambda of the order of 1 / eps. Then, for one leaving index,
+ * A12). One dense Cholesky factorization of A11, of order m - |P|. K'LK is summed
+ * term by term, each at the square of the support of K'u_e: the leaving indices
+ * of u_e and the children of its kept ones. The weights eta (written to eta,
+ * n_terms entries, when couple is given; 0 for a term without C_e) make the
+ * coupling A12 least, in the norm of A11^-1 that a singular V'SV inflates, by one
+ * Cholesky factorization of the normal equations of the terms with C_e alone: a
+ * coupling outside the range of V'SV asks a lambda of the order of 1 / eps. C_e
+ * moves A12 only along V'e_i (for merges, the root's column of V: one direction
+ * per group), so that this removes it where V'SV has one zero eigenvalue; where
+ * it has several, as at an optimum whose X has rank above one, a part of it no C_e
+ * reaches is left, and lambda grows like 1 / eps. Then, for one leaving index,
  * lambda = max(0, N / K'LK), and otherwise the largest eigenvalue of R^-1 N R^-T, R
  * R' = K'LK, by the cyclic Jacobi method. For P = {p}, L = d uu' and no C_e that
  * is lambda d |u|^4 = max(0, g'(V'SV + eps V'V)^-1 g - u'Su - eps |u|^2), g = V'Su.

@@ -105,10 +105,11 @@ void sp_plan_split_cone(SpPlans *plans, int32_t k);
  * fill limit. */
 void sp_plan_restrict_kernel(SpPlans *plans, int32_t k, int32_t row, SpSide side,
                              int32_t pivot, int64_t fill_limit);
-/* sp_merge_indices: cone k and the three rows of each of `count` pairs, copied into
- * the payload. */
-void sp_plan_merge_indices(SpPlans *plans, int32_t k, int32_t count,
-                           const int32_t *rows);
+/* sp_merge_indices: cone k and the three rows of each of `tree` pairs of its forest
+ * and `extra` pairs of proof terms after them, copied into the payload; whether its
+ * rows must be the input's. */
+void sp_plan_merge_indices(SpPlans *plans, int32_t k, int32_t tree, int32_t extra,
+                           const int32_t *rows, bool input_rows);
 void sp_plan_unbounded_cone(SpPlans *plans, int32_t k);
 void sp_plan_infeasible_affine(SpPlans *plans, int32_t r);
 

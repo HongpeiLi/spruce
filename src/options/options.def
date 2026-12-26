@@ -145,6 +145,12 @@ SP_OPTION(proper_faces, 1, 1, 0, 1,
           "restrict cones to proper faces; 0 keeps only restrictions with exact standard multipliers")
 SP_OPTION(kernel_face_fill, 1, 1, 0, 1e6,
           "nonzeros of A and c a kernel face may add, net, per entry of the proof row it removes")
+SP_OPTION(psd_merge_input_rows, 0, 1, 0, 1,
+          "merge only pairs whose three rows are rows of the input, unchanged: no merge rests on "
+          "a reduction whose multipliers a repair recovers")
+SP_OPTION(psd_merge_terms, INFINITY, INFINITY, 0, INFINITY,
+          "most proof terms a merge record takes from the pairs off its forest; a group whose "
+          "pairs do not fit keeps its tree's alone")
 SP_FIXED(kernel_sqrt2_ulps, 4,
          "units in the last place by which an off-diagonal entry of a kernel row may miss sqrt 2 d; "
          "twice as many (in DBL_EPSILON, relative) by which X_ij^2 of a merge may miss X_ii X_jj, "
