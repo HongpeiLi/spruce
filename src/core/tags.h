@@ -19,7 +19,8 @@ enum
     SP_ROW_UPPER_INF = 1u << 1, /* upper side is +inf */
     SP_ROW_EQ = 1u << 2,        /* lower side == upper side */
     SP_ROW_GENERATED = 1u << 3, /* appended by a primitive, not an input row */
-    SP_ROW_INACTIVE = 1u << 4
+    SP_ROW_INACTIVE = 1u << 4,
+    SP_ROW_REWRITTEN = 1u << 5 /* its entries or sides changed since the input */
 };
 
 typedef uint16_t SpColTag;

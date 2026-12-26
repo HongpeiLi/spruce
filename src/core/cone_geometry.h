@@ -62,6 +62,9 @@ typedef struct
 
 /* ---- PSD slots ---------------------------------------------------------- */
 
+/* The factor of an off-diagonal entry in the svec: slot (i, j) holds sqrt2 X_ij. */
+#define SP_SVEC_SQRT2 1.41421356237309504880
+
 /* The slot of X_ij in the svec, for either order of i and j. */
 SP_HD static inline int32_t sp_geometry_psd_slot(int32_t i, int32_t j)
 {
@@ -239,6 +242,114 @@ SP_HD bool sp_geometry_repair(const SpConeShape *cone, const SpFace *face,
                               SpGeometryWork work);
 
 SP_HD SpGeometrySize sp_geometry_repair_work(const SpConeShape *cone);
+
+/* ---- Kernel faces ------------------------------------------------------- */
+
+/* A PSD slice sign * s = w uu', w > 0, with |u_j| equal on S = supp u and |S| >= 2,
+ * exposes the face {X in K : Xu = 0}, which is not a coordinate face: X = V Y V'
+ * with V a basis of u^⊥, a PSD cone of order one less. Such a σ lies on the boundary
+ * of K*, where sp_geometry_dual certifies nothing that couples coordinates; it is
+ * recognized by its pattern instead. Its diagonal entries are one value d > 0 on S,
+ * and it has an entry for every pair of S and no other; the entry of the pair (a, b)
+ * is t_a t_b sqrt(2) d, its sign exactly that of a rank-one pattern and its
+ * magnitude within kernel_sqrt2_ulps units in the last place of sqrt(2) d (the
+ * rounding of sqrt 2), the one place where the slice is taken as the rank-one matrix
+ * it stands for. On success `index` receives S, increasing, t (in `sign_of`) the
+ * signs ±1 of u on it, t = +1 at the least index, *n_index |S| and *d the diagonal
+ * value. `map` is scratch of cone->order entries. */
+SP_HD bool sp_geometry_kernel(const SpConeShape *cone, SpSlice s, double sign,
+                              int32_t *index, double *sign_of, int32_t *n_index,
+                              double *d, int32_t *map);
+
+/* Whether values X_ii = a > 0 and X_jj = b > 0 and the svec slot s of X_ij (sqrt 2
+ * X_ij), each the side over the coefficient of a row of one entry, hold their 2 x 2
+ * principal minor at zero: |s^2 / 2 - ab| <= 2 kernel_sqrt2_ulps DBL_EPSILON ab.
+ * The row of X_ij carries the rounding of sqrt 2 in its coefficient, which its
+ * square doubles, and the divisions and products of the test round a few times
+ * more; a minor ab - c^2 = delta ab apart lets the rows differ by about sqrt(2
+ * delta), so the test is exact to those roundings and no looser. Products below
+ * DBL_MIN are refused. */
+SP_HD bool sp_geometry_singular_minor(double a, double b, double s);
+
+/* The ratio of a merged pair (restrict_kernel's merges): with X_ii = a, X_jj = b and
+ * the svec slot s of X_ij as above, row j of X is sign(s) sqrt(b / a) times row i.
+ * Its magnitude comes from the diagonals, which carry no sqrt 2; a child's ratio to
+ * its root is its parent's times this one, in that order, wherever it is computed,
+ * so that a rule and the primitive find the same doubles. */
+SP_HD double sp_geometry_merge_ratio(double a, double b, double s);
+
+/* Whether a pair (i, j) off a merge's forest, whose minor is singular
+ * (sp_geometry_singular_minor of a, b, s), agrees with the ratios ri and rj of i and
+ * j to their common root, so that its rows realize the proof term of u = rj e_i - ri
+ * e_j as a pair of the tree does: its sign is that of ri rj, and |rj / ri| is
+ * sqrt(b / a) within kernel_sqrt2_ulps units in the last place per pair on the paths
+ * from the root to i and j, `path` of them, as each of the ratios multiplied along
+ * them rounds a few times; and the weight 1 / (ri^2 + rj^2) is finite and positive,
+ * with its products by ri^2 and rj^2. */
+SP_HD bool sp_geometry_merge_consistent(double ri, double rj, double a, double b,
+                                        double s, int32_t path);
+
+/* A face {X in K : Xk = 0 for k in N} of a PSD cone of order n, X = V Y V' (the
+ * faces of restrict_kernel). The matrix indices P leave; row p of X, p in P, is
+ * sum_j t_pj X_j. over kept indices j, so that Y is X on the kept indices and V is
+ * the identity on them and t_p' on row p. The kernel directions k_p = e_p -
+ * sum_j t_pj e_j, p in P, span N = null(V'). The face's proof terms give L =
+ * sum_e w_e u_e u_e', each u_e in N, together spanning it: LV = 0 and range L = N.
+ * A term may also move S along C_e = u_e e_i' + e_i u_e', i = couple[e], at any
+ * weight (its rows realize it at no cost, as they realize u_e u_e'): V'C_e V = 0,
+ * so that the reduced multiplier stays. Row p of t: entries start[q] .. start[q +
+ * 1] of `kept` and `t`, q the place of p in `leaving`, kept indices increasing; term
+ * e: entries term_start[e] .. term_start[e + 1] of term_index and term_u, indices
+ * increasing, weight w[e] > 0; couple NULL, or -1 for a term without C_e. */
+typedef struct
+{
+    int32_t order;
+    int32_t n_leaving;
+    const int32_t *leaving; /* P, increasing */
+    const int32_t *start;   /* [n_leaving + 1] */
+    const int32_t *kept;
+    const double *t;
+    int32_t n_terms;
+    const int32_t *term_start; /* [n_terms + 1] */
+    const int32_t *term_index;
+    const double *term_u;
+    const double *w;
+    const int32_t *couple; /* [n_terms], or NULL */
+} SpKernelFace;
+
+/* The repair of such a face: the least lambda >= 0 with S + Σ_e eta_e C_e + lambda
+ * L >= -eps I on the principal submatrix of S (dense over the cone) on the m matrix
+ * indices `rows`, increasing, which hold P; V, the k_p, u_e and C_e restricted to
+ * them. In the basis [V, K] of R^m, K the columns k_p, L is zero but on its block
+ * K'LK, and C_e on the blocks that couple V and K; with A = [V, K]'(S + eps I)[V,
+ * K], the Schur complement on A11 = V'(S + eps I)V turns the condition into
+ * lambda K'LK - N >= 0, N = A21 A11^-1 A12 - A22 (V'K = 0, so eps does not enter
+ * A12). One dense Cholesky factorization of A11, of order m - |P|. K'LK is summed
+ * term by term, each at the square of the support of K'u_e: the leaving indices
+ * of u_e and the children of its kept ones. The weights eta (written to eta,
+ * n_terms entries, when couple is given; 0 for a term without C_e) make the
+ * coupling A12 least, in the norm of A11^-1 that a singular V'SV inflates, by one
+ * Cholesky factorization of the normal equations of the terms with C_e alone: a
+ * coupling outside the range of V'SV asks a lambda of the order of 1 / eps. C_e
+ * moves A12 only along V'e_i (for merges, the root's column of V: one direction
+ * per group), so that this removes it where V'SV has one zero eigenvalue; where
+ * it has several, as at an optimum whose X has rank above one, a part of it no C_e
+ * reaches is left, and lambda grows like 1 / eps. Then, for one leaving index,
+ * lambda = max(0, N / K'LK), and otherwise the largest eigenvalue of R^-1 N R^-T, R
+ * R' = K'LK, by the cyclic Jacobi method. For P = {p}, L = d uu' and no C_e that
+ * is lambda d |u|^4 = max(0, g'(V'SV + eps V'V)^-1 g - u'Su - eps |u|^2), g = V'Su.
+ * Returns false when A11 or K'LK is not positive definite, a t entry is a leaving
+ * index, an index of P is not in `rows`, S is not finite on the rows, or lambda is
+ * not finite; t entries and u_e entries at kept indices off the rows are left out.
+ */
+SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone,
+                                     const SpKernelFace *face, int32_t m,
+                                     const int32_t *rows, const double *S,
+                                     double eps, double *lambda, double *eta,
+                                     SpGeometryWork work);
+
+SP_HD SpGeometrySize sp_geometry_kernel_repair_work(const SpKernelFace *face,
+                                                    int32_t m);
 
 /* ---- Envelope steps ----------------------------------------------------- */
 

@@ -148,8 +148,10 @@ void sp_ws_set_bound(SpWorkspace *ws, int32_t j, SpSide side, double value)
 void sp_ws_set_sides(SpWorkspace *ws, int32_t i, double lo, double hi)
 {
     const SpRowTag tag = ws->row_tag[i];
+    const bool moved = lo != ws->row_lo[i] || hi != ws->row_hi[i];
     const SpRowTag new_tag =
-        (SpRowTag) ((tag & ~SP_SIDE_TAGS) | sp_row_tags(lo, hi));
+        (SpRowTag) ((tag & ~SP_SIDE_TAGS) | sp_row_tags(lo, hi) |
+                    (moved ? SP_ROW_REWRITTEN : 0));
     ws->row_lo[i] = lo;
     ws->row_hi[i] = hi;
     ws->row_tag[i] = new_tag;
@@ -231,6 +233,7 @@ void sp_ws_set_coef(SpWorkspace *ws, int32_t i, int32_t j, double value)
     }
     entry_changed(ws, i, j, old, value);
     activity_changed(ws, i, 1);
+    sp_row_rewritten(ws, i);
     sp_coefs_changed(ws, i);
     if ((old == 0.0) != (value == 0.0))
         sp_changes_emit(&ws->changes, SP_ROW_SIZE, i);
@@ -296,6 +299,7 @@ void sp_ws_write_combination(SpWorkspace *ws, int64_t k)
     const SpEdit *edit = plan->edits + row.first;
     for (int64_t e = 0; e < row.count; ++e)
         entry_changed(ws, row.row, edit[e].col, edit[e].old, edit[e].value);
+    if (row.count > 0) sp_row_rewritten(ws, row.row);
     sp_coefs_changed(ws, row.row);
     sp_changes_emit(&ws->changes, SP_ROW_SIZE, row.row);
     activity_changed(ws, row.row, row.count);
@@ -304,6 +308,13 @@ void sp_ws_write_combination(SpWorkspace *ws, int64_t k)
 void sp_ws_open_rows(SpWorkspace *ws, int32_t source, int32_t eliminate)
 {
     open_plan(ws, source, eliminate);
+}
+
+void sp_ws_open_vector(SpWorkspace *ws, int64_t len, const int32_t *cols,
+                       const double *vals, int32_t eliminate)
+{
+    const SpSource s = {cols, vals, len, -1, eliminate};
+    if (!ws->failed) sp_combination_begin(&ws->rows_plan, &s, ws->scatter);
 }
 
 /* target += scale * the source of the open plan, planned with the target's entries
@@ -409,6 +420,7 @@ void sp_ws_remove_col(SpWorkspace *ws, int32_t j, SpColTag why)
         sp_matrix_remove_twin(&ws->AT, &ws->A, q);
         activity_changed(ws, i, 1);
         sp_changes_emit(&ws->changes, SP_ROW_SIZE, i);
+        sp_row_rewritten(ws, i);
         sp_coefs_changed(ws, i);
     }
     remove_from_q(ws, j);

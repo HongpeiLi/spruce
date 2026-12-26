@@ -16,6 +16,26 @@ int32_t sp_zero_singleton(const SpWorkspace *ws, int32_t j)
     return -1;
 }
 
+bool sp_fixing_row(const SpWorkspace *ws, int32_t i, double *value)
+{
+    if (!sp_ws_row_live(ws, i) || sp_ws_row_len(ws, i) != 1 ||
+        ws->row_lo[i] != ws->row_hi[i] || !sp_finite(ws->row_lo[i]))
+        return false;
+    const double a = sp_matrix_vals(&ws->A, i)[0];
+    if (a == 0.0) return false;
+    *value = ws->row_lo[i] / a;
+    return true;
+}
+
+int32_t sp_fixing_singleton(const SpWorkspace *ws, int32_t j, int32_t except)
+{
+    const int32_t *rows = sp_matrix_cols(&ws->AT, j);
+    double value;
+    for (int64_t p = 0; p < sp_ws_col_len(ws, j); ++p)
+        if (rows[p] != except && sp_fixing_row(ws, rows[p], &value)) return rows[p];
+    return -1;
+}
+
 int32_t sp_settle_roles(const SpConeShape *cone, uint8_t *role, int32_t *order)
 {
     int32_t kept = 0;

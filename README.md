@@ -37,13 +37,17 @@ second-order cone and semidefinite programs are special cases.
   variables through equality rows, with controlled fill, and of blocks of columns that
   reduce the problem only together; Fourier–Motzkin projection; removal of linearly
   dependent equality rows. For cones: restriction to the faces exposed by forcing rows,
-  sections, splitting of semidefinite cones into blocks, and reduction of affine cone rows
-  that vanish identically.
+  among them the faces Xu = 0 of semidefinite cones that rows ⟨uuᵀ, X⟩ = 0 expose, which
+  lower the order by one, and the merging of semidefinite indices i, j whose fixed
+  entries hold the 2×2 principal minor X_ii X_jj − X_ij² at zero; sections, splitting of
+  semidefinite cones into blocks, and reduction of affine cone rows that vanish
+  identically.
 - **Recovery.** Every reduction is recorded with its inverse. Spruce maps primal and
   primal–dual solutions of the reduced problem back to the original problem, together
   with Farkas certificates of infeasibility and recession directions that certify
   unboundedness. Where a cone was restricted to a proper face, recovery returns either
-  standard multipliers or normals to the face.
+  standard multipliers or normals to the face; on a face Xu = 0 and after merged indices
+  it returns standard multipliers, within the request's tolerance.
 - **Presets.** `SPRUCE_PRESET_IPM` and `SPRUCE_PRESET_FIRST_ORDER` tune the reductions to
   interior-point and first-order solvers.
 - **Threads.** Large problems are presolved on a pool of threads. The results are
@@ -154,6 +158,17 @@ x = (1, 0, 0), y = (-1, 0)
 Duals follow the convention ∇f(x) + Aᵀy + z + Gᵀz_G = 0, with y a normal to the row
 interval at Ax and z a normal to the bounds at x; the header states it in full.
 
+The request's `tolerance` is absolute. Where a cone was reduced to a face Xu = 0 or
+indices were merged, recovery repairs the multipliers so that the least eigenvalue of
+each semidefinite multiplier is at least −tolerance; it cannot repair reduced
+multipliers that lie farther than that outside their cones. A first-order solver's
+reduced point is dual feasible only to its own accuracy, so set the tolerance by the
+problem's scale: at least the distance of the reduced multipliers to their cones
+(−λ_min of each semidefinite one), with room above it, and in proportion to the size
+of the multipliers. Below that the repair fails with `SPRUCE_NUMERICAL`. Where a
+reduced multiplier has several eigenvalues at zero, as at an optimum of higher rank,
+the repaired multipliers grow like 1/tolerance.
+
 ## Options
 
 Options are set by name with `spruce_options_set` on top of a preset.
@@ -172,6 +187,10 @@ Options are set by name with `spruce_options_set` on top of a preset.
 | `elimination_growth` | 64 | 64 | largest sum of the coefficients of a substitution, relative to its pivot |
 | `projection_rows` | 0 | 1 | rows a projection may add per row it removes |
 | `proper_faces` | 1 | 1 | restrict cones to proper faces |
+| `rule_kernel_faces` | 1 | 0 | reduce a PSD cone to the face Xu = 0 that a row ⟨uuᵀ, X⟩ ≤ 0 forces, one order less |
+| `kernel_face_fill` | 1 | 1 | nonzeros of A and c such a reduction may add, net, per entry of the row it removes |
+| `rule_psd_merges` | 1 | 1 | merge PSD indices i, j whose fixed X_ii, X_jj and X_ij have X_ij² = X_ii X_jj: row j of X is a multiple of row i |
+| `psd_merge_input_rows` | 0 | 1 | merge only pairs whose three rows are rows of the input, unchanged, so that no merge rests on another reduction's repair |
 | `verbose` | 0 | 0 | 0 quiet, 1 summary, 2 every round |
 
 Each reduction can be switched off with its `rule_*` option, for example

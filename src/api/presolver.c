@@ -526,6 +526,7 @@ static SpruceStatus recover(const SprucePresolver *p, const SpruceRequest *reque
     const bool returned = request->kind == SPRUCE_PRIMAL_DUAL;
     double *work =
         returned ? malloc((size_t) (n > 0 ? 2 * n : 1) * sizeof(double)) : NULL;
+    uint8_t *zero_on_face = NULL;
     SpruceStatus status = SPRUCE_NO_MEMORY;
     if (!x || !y || !z || (multipliers && g > 0 && !affine_z) || (factor && !w) ||
         (returned && !work))
@@ -548,13 +549,23 @@ static SpruceStatus recover(const SprucePresolver *p, const SpruceRequest *reque
         y[p->row_of[r]] = reduced_y[r];
     for (int32_t r = 0; affine_z && r < p->g_reduced; ++r)
         affine_z[p->affine_of[r]] = in->affine_z[r];
+    /* the columns zero on the faces whose normals are returned, for the repairs of
+     * kernel faces (restrict_kernel.c) */
+    if (multipliers && request->face_normals &&
+        p->records[SP_REC_RESTRICT_KERNEL] > 0 &&
+        !(zero_on_face = calloc((size_t) (n > 0 ? n : 1), 1)))
+    {
+        status = SPRUCE_NO_MEMORY;
+        goto done;
+    }
     SpRecoverState state = {.kind = request->kind,
                             .tolerance = request->tolerance,
                             .x = x,
                             .y = y,
                             .z = z,
                             .w = w,
-                            .affine_z = affine_z};
+                            .affine_z = affine_z,
+                            .zero_on_face = zero_on_face};
     const SpStatus replayed = sp_replay(&p->tape, &state, request->face_normals);
     /* An inverse that could not meet the request at its tolerance (a repair that
      * finds no multiplier) fails the recovery; a record that does not support it
@@ -579,6 +590,7 @@ done:
     free(affine_z);
     free(w);
     free(work);
+    free(zero_on_face);
     free(in_y);
     free(in_z);
     sp_free_destroy(&built);

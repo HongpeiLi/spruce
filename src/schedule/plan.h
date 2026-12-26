@@ -32,7 +32,9 @@ typedef enum
     SP_STEP_SPLIT_CONE,
     SP_STEP_UNBOUNDED_CONE,
     SP_STEP_INFEASIBLE_AFFINE,
-    SP_STEP_RELAX_BOUNDS
+    SP_STEP_RELAX_BOUNDS,
+    SP_STEP_RESTRICT_KERNEL,
+    SP_STEP_MERGE_INDICES
 } SpStepKind;
 
 /* The arguments of one primitive call; see the sp_plan_* helpers for their meaning.
@@ -99,6 +101,15 @@ void sp_plan_project(SpPlans *plans, int32_t j, int64_t max_fill, int32_t max_ro
  * payload. */
 void sp_plan_restrict_cone(SpPlans *plans, int32_t k, const SpConeProof *proof);
 void sp_plan_split_cone(SpPlans *plans, int32_t k);
+/* sp_restrict_kernel: cone k, the proof row and its side, the pivot column, and the
+ * fill limit. */
+void sp_plan_restrict_kernel(SpPlans *plans, int32_t k, int32_t row, SpSide side,
+                             int32_t pivot, int64_t fill_limit);
+/* sp_merge_indices: cone k and the three rows of each of `tree` pairs of its forest
+ * and `extra` pairs of proof terms after them, copied into the payload; whether its
+ * rows must be the input's. */
+void sp_plan_merge_indices(SpPlans *plans, int32_t k, int32_t tree, int32_t extra,
+                           const int32_t *rows, bool input_rows);
 void sp_plan_unbounded_cone(SpPlans *plans, int32_t k);
 void sp_plan_infeasible_affine(SpPlans *plans, int32_t r);
 

@@ -51,6 +51,7 @@ set(SPRUCE_SOURCES
   src/primitives/project.c
   src/primitives/registry.c
   src/primitives/restrict_cone.c
+  src/primitives/restrict_kernel.c
   src/primitives/side.c
   src/primitives/snapshot.c
   src/primitives/split_cone.c
@@ -61,6 +62,8 @@ set(SPRUCE_SOURCES
   src/recover/recover.c
   src/rules/conic/empty_cones.c
   src/rules/conic/faces.c
+  src/rules/conic/kernel_faces.c
+  src/rules/conic/psd_merges.c
   src/rules/conic/psd_split.c
   src/rules/conic/zero_affine.c
   src/rules/lp/doubleton_equations.c
@@ -151,6 +154,7 @@ if(SPRUCE_BUILD_TESTING)
                evaluate parallel merge substitute elimination propagation dependent
                quadratic project eliminate eliminate_block conic_workspace
                affine_substitute cone_geometry certificates restrict_cone split_cone
+               restrict_kernel psd_merges
                support free_stationarity substitute_write pool pool_matrix
                pool_rules)
     add_executable(spruce_test_${name} tests/test_${name}.c)

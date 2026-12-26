@@ -88,6 +88,14 @@ static inline void sp_activity_add(SpActivity *act, SpContribution part,
         act->max += sign * part.max;
 }
 
+/* Marks row i of A as no longer the input's: an entry or a side of it changed. A
+ * change of its cone's slots alone (sp_coefs_changed of a cone change) leaves it
+ * the input's. */
+static inline void sp_row_rewritten(SpWorkspace *ws, int32_t i)
+{
+    ws->row_tag[i] |= SP_ROW_REWRITTEN;
+}
+
 /* Reports that the coefficients of row i of A, or of row r of G, changed, and
  * advances its epoch. */
 static inline void sp_coefs_changed(SpWorkspace *ws, int32_t i)

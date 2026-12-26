@@ -57,6 +57,23 @@ static inline bool sp_zero_singleton_row(const SpWorkspace *ws, int32_t i)
 /* A row of column j that holds it at zero (sp_zero_singleton_row); -1 when none. */
 int32_t sp_zero_singleton(const SpWorkspace *ws, int32_t j);
 
+/* Whether column j may leave through an expression in other columns written into
+ * its rows and the cost alone (restrict_kernel): infinite bounds, no entry in Q, R
+ * or G. */
+static inline bool sp_may_leave(const SpWorkspace *ws, int32_t j)
+{
+    return !sp_finite(ws->col_lo[j]) && !sp_finite(ws->col_hi[j]) &&
+           !(ws->col_tag[j] & (SP_COL_IN_Q | SP_COL_IN_R | SP_COL_IN_G));
+}
+
+/* Whether row i is a live equality of one entry with a finite side: it fixes its
+ * column at *value, the side over the entry. */
+bool sp_fixing_row(const SpWorkspace *ws, int32_t i, double *value);
+
+/* The first such row of column j, in the column's order, other than row `except`: it
+ * makes c_j x_j a constant (restrict_kernel); -1 when none. */
+int32_t sp_fixing_singleton(const SpWorkspace *ws, int32_t j, int32_t except);
+
 /* Whether the zero section of slot s is a cone of one coordinate less (SECTION): an
  * SOC or RSOC tail coordinate, or POW z, which leaves x, y >= 0. */
 static inline bool sp_section_slot(const SpConeShape *cone, int32_t s)

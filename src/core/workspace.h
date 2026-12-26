@@ -187,6 +187,13 @@ static inline bool sp_ws_row_live(const SpWorkspace *ws, int32_t i)
     return sp_row_active(ws->row_tag[i]);
 }
 
+/* Whether row i is a row of the input whose entries and sides no primitive has
+ * changed (tags.h): what it says, the input says. */
+static inline bool sp_ws_input_row(const SpWorkspace *ws, int32_t i)
+{
+    return !(ws->row_tag[i] & (SP_ROW_GENERATED | SP_ROW_REWRITTEN));
+}
+
 static inline bool sp_ws_col_live(const SpWorkspace *ws, int32_t j)
 {
     return sp_col_active(ws->col_tag[j]);
@@ -327,6 +334,14 @@ void sp_ws_write_combination(SpWorkspace *ws, int64_t k);
  * and changes of sides may come between. */
 void sp_ws_open_rows(SpWorkspace *ws, int32_t source, int32_t eliminate);
 void sp_ws_combine_next(SpWorkspace *ws, int32_t target, double scale);
+
+/* sp_ws_open_rows with a source that is no row: the `len` entries (cols, vals),
+ * distinct live columns other than `eliminate`, nonzero values; the arrays stay
+ * the caller's and unchanged until the last sp_ws_combine_next. A substitution
+ * x_j = e'x without a row of its own (restrict_kernel) writes target += a_ij e with
+ * x_j = `eliminate` leaving it. */
+void sp_ws_open_vector(SpWorkspace *ws, int64_t len, const int32_t *cols,
+                       const double *vals, int32_t eliminate);
 
 /* A substitution x_j = e_0 + e'x in the quadratic terms and in G: e_0 = rhs / pivot
  * and e_k = -a_k / pivot over the `ne` entries (col_e, a) of its row; q the `nq`
