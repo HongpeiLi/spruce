@@ -1451,9 +1451,9 @@ static int test_chain(void)
         double steps;
         int32_t order;
     } runs[] = {
-        {SPRUCE_PRESET_IPM, -1.0, 2.0, 0},
+        {SPRUCE_PRESET_IPM, -1.0, 1.0, 2},
         {SPRUCE_PRESET_FIRST_ORDER, -1.0, 1.0, 2},
-        {SPRUCE_PRESET_IPM, 1.0, 1.0, 2},
+        {SPRUCE_PRESET_IPM, 0.0, 2.0, 0},
         {SPRUCE_PRESET_FIRST_ORDER, 0.0, 2.0, 0},
     };
     for (size_t q = 0; q < sizeof(runs) / sizeof(runs[0]); ++q)

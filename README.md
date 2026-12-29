@@ -190,7 +190,7 @@ Options are set by name with `spruce_options_set` on top of a preset.
 | `rule_kernel_faces` | 1 | 0 | reduce a PSD cone to the face Xu = 0 that a row ⟨uuᵀ, X⟩ ≤ 0 forces, one order less |
 | `kernel_face_fill` | 1 | 1 | nonzeros of A and c such a reduction may add, net, per entry of the row it removes |
 | `rule_psd_merges` | 1 | 1 | merge PSD indices i, j whose fixed X_ii, X_jj and X_ij have X_ij² = X_ii X_jj: row j of X is a multiple of row i |
-| `psd_merge_input_rows` | 0 | 1 | merge only pairs whose three rows are rows of the input, unchanged, so that no merge rests on another reduction's repair |
+| `psd_merge_input_rows` | 1 | 1 | merge only pairs whose three rows are rows of the input, unchanged, so that no merge rests on another reduction's repair |
 | `verbose` | 0 | 0 | 0 quiet, 1 summary, 2 every round |
 
 Each reduction can be switched off with its `rule_*` option, for example

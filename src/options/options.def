@@ -145,7 +145,7 @@ SP_OPTION(proper_faces, 1, 1, 0, 1,
           "restrict cones to proper faces; 0 keeps only restrictions with exact standard multipliers")
 SP_OPTION(kernel_face_fill, 1, 1, 0, 1e6,
           "nonzeros of A and c a kernel face may add, net, per entry of the proof row it removes")
-SP_OPTION(psd_merge_input_rows, 0, 1, 0, 1,
+SP_OPTION(psd_merge_input_rows, 1, 1, 0, 1,
           "merge only pairs whose three rows are rows of the input, unchanged: no merge rests on "
           "a reduction whose multipliers a repair recovers")
 SP_FIXED(kernel_sqrt2_ulps, 4,
