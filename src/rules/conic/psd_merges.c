@@ -92,7 +92,7 @@ static bool pair_of(const SpWorkspace *ws, int32_t r, bool input_rows, Pair *pai
     const double ratio = sqrt(b / a);
     if (!sp_finite(ratio) || ratio == 0.0 || !sp_finite(1.0 / (1.0 + ratio * ratio)))
         return false;
-    *pair = (Pair){k, i, j, r, ri, rj};
+    *pair = (Pair) {k, i, j, r, ri, rj};
     return true;
 }
 

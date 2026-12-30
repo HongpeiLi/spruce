@@ -961,7 +961,7 @@ static int test_quadratic_and_affine(void)
             }
             else if (which == 2)
             {
-                f.t.p.R = (SpruceSparse){1, n, 1, r_start, r_col, r_val};
+                f.t.p.R = (SpruceSparse) {1, n, 1, r_start, r_col, r_val};
                 f.t.p.D = weight;
             }
             else
@@ -1219,9 +1219,9 @@ static void cancer(Cancer *g, int variant)
         g->c[s] = (i == j ? -1.0 : R2) * (0.1 * (i + 1) + 0.05 * (j + 2) * (i - j));
         g->index[s] = s;
     }
-    g->cone = (SpruceCone){SPRUCE_PSD, 21, 6, 0.0, g->index};
+    g->cone = (SpruceCone) {SPRUCE_PSD, 21, 6, 0.0, g->index};
     g->p.n = 21;
-    g->p.A = (SpruceSparse){r, 21, e, g->start, g->col, g->val};
+    g->p.A = (SpruceSparse) {r, 21, e, g->start, g->col, g->val};
     g->p.row_lower = g->lo;
     g->p.row_upper = g->hi;
     g->p.col_lower = g->cl;
@@ -1234,7 +1234,7 @@ static void cancer(Cancer *g, int variant)
         for (int32_t s = 0; s <= 21; ++s) g->q_start[s] = s > diagonal(1) ? 1 : 0;
         g->q_col[0] = diagonal(1);
         g->q_val[0] = 1.0;
-        g->p.Q = (SpruceSparse){21, 21, 1, g->q_start, g->q_col, g->q_val};
+        g->p.Q = (SpruceSparse) {21, 21, 1, g->q_start, g->q_col, g->q_val};
     }
 }
 
@@ -1426,9 +1426,9 @@ static void chain(Chain *g)
         g->c[s] = (i == j ? 1.0 + 0.25 * i : R2 * (0.5 - 0.125 * (i + j)));
         g->index[s] = s;
     }
-    g->cone = (SpruceCone){SPRUCE_PSD, 6, 3, 0.0, g->index};
+    g->cone = (SpruceCone) {SPRUCE_PSD, 6, 3, 0.0, g->index};
     g->p.n = 6;
-    g->p.A = (SpruceSparse){5, 6, e, g->start, g->col, g->val};
+    g->p.A = (SpruceSparse) {5, 6, e, g->start, g->col, g->val};
     g->p.row_lower = g->lo;
     g->p.row_upper = g->hi;
     g->p.col_lower = g->cl;

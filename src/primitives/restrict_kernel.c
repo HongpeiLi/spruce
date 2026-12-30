@@ -464,7 +464,7 @@ static int64_t fill(SpWorkspace *ws, const Kernel *g, uint8_t *mark)
     }
     for (int64_t x = 0; x < rows.count; ++x) ws->scatter[rows.data[x]] = -1;
     /* the cost: a moved diagonal costs nothing */
-    walk = (Walk){0, 0, 0};
+    walk = (Walk) {0, 0, 0};
     while (change != INT64_MAX && walk_next(&f, &walk, &a, &b))
     {
         const int32_t L = column_of(g, a, b);
@@ -988,7 +988,7 @@ static SpStatus apply(SpWorkspace *ws, const Kernel *g)
         sp_ws_set_bound(ws, column_of(g, keep[0], keep[0]), SP_LOWER, 0.0);
     }
     free(keep);
-    walk = (Walk){0, 0, 0};
+    walk = (Walk) {0, 0, 0};
     while (!ws->failed && walk_next(&f, &walk, &a, &b))
         sp_ws_remove_col(ws, column_of(g, a, b), SP_COL_SUBSTITUTED);
     return ws->failed ? SP_NO_MEMORY : SP_OK;
@@ -1240,7 +1240,7 @@ static bool realizable(const SpRecord *record, const KernelRecord *d,
     for (int32_t x = 0; x < d->n_real; ++x)
     {
         const SpLine row = sp_record_line(record, d->real_snapshot[x]);
-        if (row.len == 1) singles[(*count)++] = (Single){row.idx[0], x};
+        if (row.len == 1) singles[(*count)++] = (Single) {row.idx[0], x};
     }
     qsort(singles, (size_t) *count, sizeof(Single), compare_singles);
     bool any = false;
