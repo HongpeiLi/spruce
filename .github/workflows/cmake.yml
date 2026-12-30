@@ -5,7 +5,7 @@ name: CMake
 
 on:
   push:
-    branches: [main, development, v2]
+    branches: [main]
   pull_request:
 
 jobs:
