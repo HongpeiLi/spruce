@@ -5,8 +5,7 @@
 
 /* The cone geometry against src/verify/cones.c, which shares no code with it: every
  * accepted slice lies in K* by its distances, faces follow SpFaceKind, repaired
- * multipliers lie in K*, envelope bounds hold on points of the cone sampled from the
- * box, and directions lie in K. */
+ * multipliers lie in K*, and directions lie in K. */
 
 #include "core/cone_geometry.h"
 #include "test.h"
@@ -19,7 +18,6 @@
 #include <string.h>
 
 #define SQRT2 1.41421356237309504880
-#define SLACK 1e-9
 
 enum
 {
@@ -649,7 +647,6 @@ static int faces(void)
     CHECK(f.kind == SP_FACE_PSD && f.n_index == 2 && index[0] == 1 && index[1] == 3);
     /* slots: 00 10 11 20 21 22 30 31 32 33 */
     CHECK(roles(&p4, &f, index, "KZZKZKZZZZ") == 0);
-    CHECK(sp_geometry_reduced_order(&p4, &f) == 2);
     /* one index left: an orthant coordinate */
     double s3[6] = {0};
     s3[sp_geometry_psd_slot(0, 0)] = 1.0;
@@ -658,14 +655,12 @@ static int faces(void)
     f = face_of(&p3, s3, index);
     CHECK(f.kind == SP_FACE_PSD && f.n_index == 2 &&
           roles(&p3, &f, index, "ZZ+ZZZ") == 0);
-    CHECK(sp_geometry_reduced_order(&p3, &f) == 0);
     /* a single diagonal (affine STRUCTURAL e_r) */
     double e22[6] = {0};
     e22[sp_geometry_psd_slot(2, 2)] = 1.0;
     f = face_of(&p3, e22, index);
     CHECK(f.kind == SP_FACE_PSD && f.n_index == 1 && index[0] == 2);
-    CHECK(roles(&p3, &f, index, "KKKZZZ") == 0 &&
-          sp_geometry_reduced_order(&p3, &f) == 2);
+    CHECK(roles(&p3, &f, index, "KKKZZZ") == 0);
     /* definite on every index: collapse; a zero diagonal with its row: none */
     const double full[] = {2, 0.1, 3, 0, 0.2, 1};
     CHECK(face_of(&p3, full, index).kind == SP_FACE_COLLAPSE);
@@ -1020,233 +1015,6 @@ static int repair_exp_pow(void)
     return 0;
 }
 
-/* ---- Envelopes ---------------------------------------------------------- */
-
-/* A step's certificate is certified by both codes, its bound is near `expect`
- * (unless NaN) and holds on every sampled point of K in the box. */
-static int check_step(const SpConeShape *c, const double *lo, const double *hi,
-                      int32_t slot, bool upper, double expect, double tolerance)
-{
-    int32_t ds[MAXD], dn;
-    double dv[MAXD], bound, v[MAXD], x[MAXD];
-    const bool ok =
-        sp_geometry_envelope(c, lo, hi, slot, upper, SLACK, ds, dv, &dn, &bound);
-    CHECK(ok);
-    const SpSlice d = sparse(dn, ds, dv);
-    CHECK(dual(c, d, 1.0) != SP_DUAL_UNCERTIFIED);
-    densify(c, d, 1.0, v);
-    CHECK(distance(c, v, true) <= 1e-15 * norm(v, c->dim));
-    double size = fabs(expect);
-    for (int32_t k = 0; k < c->dim; ++k)
-    {
-        if (isfinite(lo[k])) size = fmax(size, fabs(lo[k]));
-        if (isfinite(hi[k])) size = fmax(size, fabs(hi[k]));
-    }
-    if (!isnan(expect)) CHECK(fabs(bound - expect) <= tolerance * size);
-    double span[MAXD], base[MAXD];
-    for (int32_t k = 0; k < c->dim; ++k)
-    {
-        base[k] = isfinite(lo[k]) ? lo[k] : hi[k] - 10.0 * (fabs(hi[k]) + 1.0);
-        span[k] =
-            (isfinite(hi[k]) ? hi[k] : lo[k] + 10.0 * (fabs(lo[k]) + 1.0)) - base[k];
-    }
-    for (int sample = 0; sample < 400; ++sample)
-    {
-        for (int32_t k = 0; k < c->dim; ++k) x[k] = base[k] + span[k] * uniform();
-        if (distance(c, x, false) > 0.0) continue;
-        CHECK(upper ? x[slot] <= bound : x[slot] >= bound);
-    }
-    return 0;
-}
-
-/* p times `scale`, and a box around it, each side out by up to `r` of |p_k| +
- * 0.1 scale. */
-static void box(int32_t n, double *p, double r, double scale, double *lo, double *hi)
-{
-    for (int32_t k = 0; k < n; ++k)
-    {
-        p[k] *= scale;
-        const double w = r * (fabs(p[k]) + 0.1 * scale);
-        lo[k] = p[k] - w * uniform();
-        hi[k] = p[k] + w * uniform();
-    }
-}
-
-static double nearest(double lo, double hi)
-{
-    return lo > 0.0 ? lo : hi < 0.0 ? hi : 0.0;
-}
-
-/* Envelopes are positively homogeneous: boxes at these scales give scaled bounds. */
-static double box_scale(int trial)
-{
-    return trial % 3 == 0 ? 1.0 : trial % 3 == 1 ? 1e100 : 1e-100;
-}
-
-static int envelope_soc(void)
-{
-    for (int trial = 0; trial < 600; ++trial)
-    {
-        const SpConeShape c = cone_of(SPRUCE_SOC, 2 + trial % 5);
-        const int32_t n = c.dim;
-        double p[MAXD], lo[MAXD], hi[MAXD];
-        for (int32_t k = 1; k < n; ++k) p[k] = gauss();
-        p[0] = norm(p + 1, n - 1) * between(1.05, 2.0) + 0.05;
-        box(n, p, between(0.05, 0.6), box_scale(trial), lo, hi);
-        double mm = 0.0;
-        for (int32_t k = 1; k < n; ++k)
-            mm += nearest(lo[k], hi[k]) * nearest(lo[k], hi[k]);
-        CHECK(check_step(&c, lo, hi, 0, false, sqrt(mm), 1e-8) == 0);
-        for (int32_t i = 1; i < n; ++i)
-        {
-            const double m = nearest(lo[i], hi[i]);
-            const double b2 = hi[0] * hi[0] - (mm - m * m);
-            const double expect = b2 > 1e-6 * hi[0] * hi[0] ? sqrt(b2) : NAN;
-            CHECK(check_step(&c, lo, hi, i, true, expect, 1e-6) == 0);
-            CHECK(check_step(&c, lo, hi, i, false, isnan(expect) ? NAN : -expect,
-                             1e-6) == 0);
-        }
-    }
-    /* B = 0: the tail fills T exactly; the bound stays valid */
-    const SpConeShape c = cone_of(SPRUCE_SOC, 3);
-    const double lo[] = {0, 3, 4}, hi[] = {5, 3.5, 4.5};
-    CHECK(check_step(&c, lo, hi, 1, true, NAN, 0.0) == 0);
-    /* an infinite T gives no bound on x */
-    const double open[] = {0, SP_INF, 1};
-    int32_t ds[4], dn;
-    double dv[4], bound;
-    CHECK(!sp_geometry_envelope(&c, lo, open, 1, true, SLACK, ds, dv, &dn, &bound));
-    return 0;
-}
-
-static int envelope_rsoc(void)
-{
-    for (int trial = 0; trial < 600; ++trial)
-    {
-        const SpConeShape c = cone_of(SPRUCE_RSOC, 3 + trial % 4);
-        const int32_t n = c.dim;
-        double p[MAXD], lo[MAXD], hi[MAXD];
-        double q = 0.0;
-        for (int32_t k = 2; k < n; ++k) q += (p[k] = gauss()) * p[k];
-        p[0] = exp(between(-1.0, 1.0));
-        p[1] = (q + 0.1) * between(1.05, 2.0) / (2.0 * p[0]);
-        box(n, p, between(0.05, 0.5), box_scale(trial), lo, hi);
-        double mm = 0.0;
-        for (int32_t k = 2; k < n; ++k)
-            mm += nearest(lo[k], hi[k]) * nearest(lo[k], hi[k]);
-        CHECK(check_step(&c, lo, hi, 0, false, mm / (2.0 * hi[1]), 1e-8) == 0);
-        CHECK(check_step(&c, lo, hi, 1, false, mm / (2.0 * hi[0]), 1e-8) == 0);
-        for (int32_t i = 2; i < n; ++i)
-        {
-            const double m = nearest(lo[i], hi[i]);
-            const double b2 = 2.0 * hi[0] * hi[1] - (mm - m * m);
-            const double expect = b2 > 1e-6 * hi[0] * hi[1] ? sqrt(b2) : NAN;
-            CHECK(check_step(&c, lo, hi, i, true, expect, 1e-6) == 0);
-            CHECK(check_step(&c, lo, hi, i, false, isnan(expect) ? NAN : -expect,
-                             1e-6) == 0);
-        }
-    }
-    return 0;
-}
-
-static int envelope_psd(void)
-{
-    for (int trial = 0; trial < 300; ++trial)
-    {
-        const SpConeShape c = psd_of(2 + trial % 3);
-        const int32_t m = c.order;
-        double lambda[MAXN], X[MAXN * MAXN], p[MAXD], lo[MAXD], hi[MAXD];
-        for (int32_t k = 0; k < m; ++k) lambda[k] = between(0.2, 2.0);
-        random_psd(m, lambda, X);
-        for (int32_t i = 0; i < m; ++i)
-            for (int32_t j = 0; j <= i; ++j)
-                p[sp_geometry_psd_slot(i, j)] =
-                    X[i * m + j] * (i == j ? 1.0 : SQRT2);
-        box(c.dim, p, between(0.02, 0.3), box_scale(trial), lo, hi);
-        for (int32_t i = 0; i < m; ++i)
-        {
-            double best = 0.0;
-            for (int32_t j = 0; j < m; ++j)
-            {
-                if (j == i) continue;
-                const int32_t s = sp_geometry_psd_slot(i, j);
-                const double t = nearest(lo[s], hi[s]);
-                best = fmax(best, t * t / (2.0 * hi[sp_geometry_psd_slot(j, j)]));
-            }
-            CHECK(check_step(&c, lo, hi, sp_geometry_psd_slot(i, i), false, best,
-                             1e-8) == 0);
-            for (int32_t j = 0; j < i; ++j)
-            {
-                const double b = SQRT2 * sqrt(hi[sp_geometry_psd_slot(i, i)] *
-                                              hi[sp_geometry_psd_slot(j, j)]);
-                const int32_t s = sp_geometry_psd_slot(i, j);
-                CHECK(check_step(&c, lo, hi, s, true, b, 1e-8) == 0);
-                CHECK(check_step(&c, lo, hi, s, false, -b, 1e-8) == 0);
-            }
-        }
-    }
-    return 0;
-}
-
-static int envelope_exp(void)
-{
-    const SpConeShape c = cone_of(SPRUCE_EXP, 3);
-    for (int trial = 0; trial < 1500; ++trial)
-    {
-        double p[3], lo[3], hi[3];
-        p[1] = between(0.3, 3.0);
-        p[0] = between(-3.0, 3.0);
-        p[2] = p[1] * exp(p[0] / p[1]) * between(1.05, 3.0);
-        box(3, p, between(0.05, 0.8), box_scale(trial), lo, hi);
-        /* the extremes by a fine grid over y in the box */
-        double zmin = INFINITY, xmax = -INFINITY;
-        const double y0 = fmax(lo[1], 1e-12 * hi[1]);
-        for (int k = 0; k <= 20000; ++k)
-        {
-            const double y = y0 + (hi[1] - y0) * k / 20000.0;
-            zmin = fmin(zmin, y * exp(lo[0] / y));
-            xmax = fmax(xmax, y * log(hi[2] / y));
-        }
-        CHECK(check_step(&c, lo, hi, 2, false,
-                         lo[1] > 0.0 || lo[0] > 0.0 ? zmin : NAN, 1e-6) == 0);
-        CHECK(check_step(&c, lo, hi, 0, true, xmax, 1e-6) == 0);
-        CHECK(check_step(&c, lo, hi, 1, false, 0.0, 0.0) == 0);
-    }
-    /* boundary rays: y in [0, 0] gives z >= 0 only; an infinite z_hi no bound on x
-     */
-    const double lo[] = {-1, 0, 0}, hi[] = {0, 0, 2}, open[] = {0, 1, SP_INF};
-    CHECK(check_step(&c, lo, hi, 2, false, 0.0, 0.0) == 0);
-    int32_t ds[3], dn;
-    double dv[3], bound;
-    CHECK(!sp_geometry_envelope(&c, lo, open, 0, true, SLACK, ds, dv, &dn, &bound));
-    CHECK(!sp_geometry_envelope(&c, lo, hi, 0, true, SLACK, ds, dv, &dn, &bound));
-    return 0;
-}
-
-static int envelope_pow(void)
-{
-    for (int trial = 0; trial < 1500; ++trial)
-    {
-        const SpConeShape c = pow_of(between(0.05, 0.95));
-        const double a = c.alpha;
-        double p[3], lo[3], hi[3];
-        p[0] = between(0.3, 3.0);
-        p[1] = between(0.3, 3.0);
-        p[2] = (trial % 2 ? 1.0 : -1.0) * pow(p[0], a) * pow(p[1], 1.0 - a) *
-               between(0.2, 0.9);
-        box(3, p, between(0.05, 0.6), box_scale(trial), lo, hi);
-        const double b = pow(hi[0], a) * pow(hi[1], 1.0 - a);
-        CHECK(check_step(&c, lo, hi, 2, true, b, 1e-6) == 0);
-        CHECK(check_step(&c, lo, hi, 2, false, -b, 1e-6) == 0);
-        const double mz = fabs(nearest(lo[2], hi[2]));
-        const double lx = pow(mz * pow(hi[1], a - 1.0), 1.0 / a);
-        const double ly = pow(mz * pow(hi[0], -a), 1.0 / (1.0 - a));
-        CHECK(check_step(&c, lo, hi, 0, false, lx, 1e-6) == 0);
-        CHECK(check_step(&c, lo, hi, 1, false, ly, 1e-6) == 0);
-    }
-    return 0;
-}
-
 /* ---- Directions
  * -------------------------------------------------------------------- */
 
@@ -1337,11 +1105,6 @@ int main(void)
     RUN(repair_rsoc, failures);
     RUN(repair_psd, failures);
     RUN(repair_exp_pow, failures);
-    RUN(envelope_soc, failures);
-    RUN(envelope_rsoc, failures);
-    RUN(envelope_psd, failures);
-    RUN(envelope_exp, failures);
-    RUN(envelope_pow, failures);
     RUN(directions, failures);
     return failures != 0;
 }

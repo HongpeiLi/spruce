@@ -4,7 +4,7 @@
  */
 
 /* The geometry of the cones, without a workspace: membership in K*, supports, faces,
- * repairs, envelopes and directions.
+ * repairs and directions.
  *
  * Every function is pure (and SP_HD, numerics.h): it reads its arguments, writes its
  * outputs and the scratch the caller passes, allocates nothing and keeps no state,
@@ -222,10 +222,6 @@ typedef enum
 SP_HD SpRole sp_geometry_role(const SpConeShape *cone, const SpFace *face,
                               const int32_t *index, int32_t slot);
 
-/* The order of the PSD cone left by a face (0 when none is left); every other
- * face leaves no cone. */
-SP_HD int32_t sp_geometry_reduced_order(const SpConeShape *cone, const SpFace *face);
-
 /* ---- Repair ------------------------------------------------------------- */
 
 /* The least lambda >= 0 with S + lambda σ in K*, σ = sign * s the slice that exposes
@@ -350,21 +346,6 @@ SP_HD bool sp_geometry_kernel_repair(const SpConeShape *cone,
 
 SP_HD SpGeometrySize sp_geometry_kernel_repair_work(const SpKernelFace *face,
                                                     int32_t m);
-
-/* ---- Envelope steps ----------------------------------------------------- */
-
-/* One step of the cone envelopes: a bound on coordinate `slot` (an upper one when
- * `upper` is set) over the intervals [lo, hi] of the cone's coordinates (dense over
- * the cone, infinite ends allowed), with its certificate: d in K*, certified, with
- * d'x >= 0 on K, whose terms over the other coordinates' intervals give the bound.
- * The tangent is inflated by `slack`, a small share such as 1e-9, so that d is
- * certified, which loosens the bound by about that share. d is written sparse to
- * d_slot, d_val (capacity dim for SOC and RSOC, 3 otherwise). The bound is rounded
- * outward. Returns false when the cone gives no finite bound there. */
-SP_HD bool sp_geometry_envelope(const SpConeShape *cone, const double *lo,
-                                const double *hi, int32_t slot, bool upper,
-                                double slack, int32_t *d_slot, double *d_val,
-                                int32_t *d_n, double *bound);
 
 /* ---- Directions --------------------------------------------------------- */
 
