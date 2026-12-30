@@ -121,6 +121,15 @@ static SpStatus add_affine(SpFaceBuilder *builder, const SpRecord *record,
     return status;
 }
 
+/* Column x of a direct cone, zero on a face. */
+static SpStatus add_column(SpFaceBuilder *builder, int32_t x, const SpFaceMap *map)
+{
+    const int32_t cone = map->col_cone[x], slot = map->col_slot[x];
+    if (cone < 0 || slot < 0) return SP_INVALID;
+    if (builder->zero) builder->zero[x] = 1;
+    return add_key(builder, false, cone, slot);
+}
+
 SpStatus sp_faces_add(SpFaceBuilder *builder, const SpRecord *record,
                       const SpFaceMap *map)
 {
@@ -142,11 +151,24 @@ SpStatus sp_faces_add(SpFaceBuilder *builder, const SpRecord *record,
         if (record->val[FACE_HEADER + s] == 0.0) continue; /* not zero on the face */
         const int32_t x = record->idx[FACE_HEADER + s];
         if (x < 0 || x >= map->cols) return SP_INVALID;
-        const int32_t cone = map->col_cone[x], slot = map->col_slot[x];
-        if (cone < 0 || slot < 0) return SP_INVALID;
-        const SpStatus status = add_key(builder, false, cone, slot);
+        const SpStatus status = add_column(builder, x, map);
         if (status != SP_OK) return status;
     }
+    return SP_OK;
+}
+
+/* The columns that joined one that is zero on a face are zero with it. */
+static SpStatus add_joined(SpFaceBuilder *builder, const SpRecord *fold,
+                           const SpFaceMap *map)
+{
+    const int32_t *cols;
+    int64_t at = 0;
+    for (int32_t size; (size = sp_fold_class(fold, &at, &cols));)
+        for (int32_t t = 1; builder->zero[cols[0]] && t < size; ++t)
+        {
+            const SpStatus status = add_column(builder, cols[t], map);
+            if (status != SP_OK) return status;
+        }
     return SP_OK;
 }
 
@@ -199,15 +221,26 @@ SpStatus sp_faces_finish(SpFaceBuilder *builder, SpFaceList *list)
     return SP_OK;
 }
 
+/* From the last record to the first, so that a fold finds the faces found after
+ * it. */
 SpStatus sp_faces_collect(const SpTape *tape, const SpFaceMap *map, SpFaceList *list)
 {
     SpFaceBuilder builder = {0};
-    for (int64_t r = 0; r < tape->count; ++r)
+    for (int64_t r = 0; r < tape->count && !builder.zero; ++r)
+        if (tape->kind[r] == SP_REC_FOLD &&
+            !(builder.zero = calloc((size_t) map->cols + 1, 1)))
+        {
+            memset(list, 0, sizeof(*list));
+            return SP_NO_MEMORY;
+        }
+    for (int64_t r = tape->count - 1; r >= 0; --r)
     {
-        if (tape->kind[r] != SP_REC_RESTRICT_CONE) continue;
         const SpRecord record = sp_tape_record(tape, r);
-        if (!sp_record_is_face(&record)) continue;
-        const SpStatus status = sp_faces_add(&builder, &record, map);
+        SpStatus status = SP_OK;
+        if (record.kind == SP_REC_FOLD)
+            status = add_joined(&builder, &record, map);
+        else if (sp_record_is_face(&record))
+            status = sp_faces_add(&builder, &record, map);
         if (status != SP_OK)
         {
             sp_faces_builder_free(&builder);
@@ -221,6 +254,7 @@ SpStatus sp_faces_collect(const SpTape *tape, const SpFaceMap *map, SpFaceList *
 void sp_faces_builder_free(SpFaceBuilder *builder)
 {
     free(builder->keys);
+    free(builder->zero);
     memset(builder, 0, sizeof(*builder));
 }
 

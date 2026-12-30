@@ -34,7 +34,8 @@ typedef enum
     SP_STEP_INFEASIBLE_AFFINE,
     SP_STEP_RELAX_BOUNDS,
     SP_STEP_RESTRICT_KERNEL,
-    SP_STEP_MERGE_INDICES
+    SP_STEP_MERGE_INDICES,
+    SP_STEP_FOLD
 } SpStepKind;
 
 /* The arguments of one primitive call; see the sp_plan_* helpers for their meaning.
@@ -110,6 +111,9 @@ void sp_plan_restrict_kernel(SpPlans *plans, int32_t k, int32_t row, SpSide side
  * rows must be the input's. */
 void sp_plan_merge_indices(SpPlans *plans, int32_t k, int32_t tree, int32_t extra,
                            const int32_t *rows, bool input_rows);
+/* sp_fold: the classes of rows, of columns and of cones, copied into the payload. */
+void sp_plan_fold(SpPlans *plans, const SpClasses *rows, const SpClasses *cols,
+                  const SpClasses *cones);
 void sp_plan_unbounded_cone(SpPlans *plans, int32_t k);
 void sp_plan_infeasible_affine(SpPlans *plans, int32_t r);
 

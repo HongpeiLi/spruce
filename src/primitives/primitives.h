@@ -15,6 +15,7 @@
 #ifndef SP_PRIMITIVES_H
 #define SP_PRIMITIVES_H
 
+#include "core/equitable.h"
 #include "core/support.h"
 #include "core/workspace.h"
 #include "snapshot.h"
@@ -365,6 +366,17 @@ SpStatus sp_restrict_kernel(SpWorkspace *ws, int32_t k, int32_t row, SpSide side
 SpStatus sp_merge_indices(SpWorkspace *ws, int32_t k, int32_t tree, int32_t extra,
                           const int32_t *rows, bool input_rows);
 
+/* Folds the problem along an equitable partition of its live lines (fold.c): the
+ * first line of each class stands for the others, which go, and every line in none
+ * for itself. `cols` are classes of columns outside direct cones; those of a class
+ * of `cones`, direct and alike, join slot by slot. The partition is checked on the
+ * stored data: the own data of the lines of a class are equal, their sums in every
+ * class of the lines they cross equal up to rounding (sp_coincide), and every column
+ * of Q that joins another is dominated by its diagonal entry (sp_quad_dominant).
+ * Rejected otherwise, with nothing changed. */
+SpStatus sp_fold(SpWorkspace *ws, const SpClasses *rows, const SpClasses *cols,
+                 const SpClasses *cones);
+
 /* ---- Proofs ------------------------------------------------------------- */
 
 /* Returns SP_INFEASIBLE when the extent of row i cannot meet its sides, or, for
@@ -464,5 +476,10 @@ unsigned sp_record_capabilities(const SpRecord *record);
 
 /* Those of a record of restrict_cone, by its form and face. */
 unsigned sp_restrict_cone_capabilities(const SpRecord *record);
+
+/* The classes of columns of a record of fold, one per call, *at = 0 at the first:
+ * the number of columns of the next, listed from *cols on with the one that stands
+ * for them first; 0 after the last. */
+int32_t sp_fold_class(const SpRecord *record, int64_t *at, const int32_t **cols);
 
 #endif

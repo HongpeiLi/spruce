@@ -415,17 +415,6 @@ static bool fit(Scan *s, const SpWorkspace *ws)
     return true;
 }
 
-/* nnz(A) + nnz(Q) + nnz(G) of the input, with both triangles of Q, as the
- * workspace keeps them. */
-static double input_size(const SpModel *in)
-{
-    int64_t q = 2 * in->Q.nnz;
-    for (int32_t r = 0; r < in->Q.rows; ++r)
-        for (int64_t k = in->Q.row_start[r]; k < in->Q.row_start[r + 1]; ++k)
-            q -= in->Q.col[k] == r;
-    return (double) (in->A.nnz + q + in->G.nnz);
-}
-
 static bool enabled_with_fill(const SpOptions *o);
 extern const SpRule sp_rule_elimination_with_fill;
 
@@ -465,7 +454,7 @@ static Scan *open_scan(const SpContext *ctx, bool with_fill)
     s->dry = (int64_t) o->elimination_dry;
     s->fill_tiny = sp_max(ctx->ws->nm.tiny, o->elimination_fill_tiny);
     s->room = with_fill
-                  ? (1.0 + o->elimination_fill_budget) * input_size(ctx->ws->input) -
+                  ? (1.0 + o->elimination_fill_budget) * ctx->ws->input_size -
                         (double) (ctx->ws->A.nnz + ctx->ws->Q.nnz + ctx->ws->G.nnz)
                   : 0.0;
     s->allow = false;

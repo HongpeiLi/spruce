@@ -568,13 +568,17 @@ static int relax_extents(void)
 }
 
 /* implied_model end to end: s is substituted through r0, whose bound row
- * -X00 - Y00 <= 0 the extent then proves redundant. */
+ * -X00 - Y00 <= 0 the extent then proves redundant. Folding, off, would take the two
+ * cones for one. */
 static int end_to_end(void)
 {
     Conic t;
     implied_model(&t);
     SprucePresolver *p = NULL;
-    CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK);
+    SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
+    CHECK(spruce_options_set(o, "rule_folding", 0) == SPRUCE_OK);
+    CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK);
+    spruce_options_free(o);
     CHECK(spruce_presolve(p) == SPRUCE_OK);
     const SpruceProblem *r = spruce_reduced(p);
     CHECK(r && r->A.rows == 1 && r->n == 6 && r->A.nnz == 2);

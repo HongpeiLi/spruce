@@ -188,7 +188,8 @@ extern "C"
     /* Where the reduced problem comes from: columns[k] is the input column of
      * reduced column k, rows[r] the input row of reduced row r or -1 for a row the
      * presolve generated, among them the rows of G that became rows of A (affine
-     * coordinates of orthants, and those faces and splits leave). Valid until the
+     * coordinates of orthants, and those faces and splits leave). Of the columns or
+     * rows that folding joined into one, it is the one that stayed. Valid until the
      * next spruce_presolve or spruce_free, also after spruce_release_reduced. */
     SPRUCE_API SpruceStatus spruce_reduced_indices(const SprucePresolver *presolver,
                                                    const int32_t **columns,
@@ -421,7 +422,7 @@ extern "C"
      *   "<rule>.rejected" (steps its primitives refused), "<rule>.nonzeros"
      *   (nonzeros of A and G its commits removed, net), "<rule>.seconds"
      * Per primitive, by its name ("fix", "bound", "side", "drop_row", "substitute",
-     * "merge", "fix_at_infinity", "project", "restrict_cone", ...):
+     * "merge", "fold", "fix_at_infinity", "project", "restrict_cone", ...):
      *   "<primitive>.records" (its records on the tape) */
     SPRUCE_API SpruceStatus spruce_stat(const SprucePresolver *presolver,
                                         const char *key, double *value);

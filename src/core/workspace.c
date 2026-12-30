@@ -291,6 +291,7 @@ SpStatus sp_ws_create_on(SpWorkspace **out, const SpModel *model,
                state_vector(pool, model->G.rows, sizeof(SpConeEntries), true))))
         status = SP_NO_MEMORY;
     if (status != SP_OK) return status;
+    ws->input_size = (double) (ws->A.nnz + ws->Q.nnz + ws->G.nnz);
     if (pool)
     {
         tag_columns_on(ws, model);

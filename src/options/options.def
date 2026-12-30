@@ -70,6 +70,18 @@ SP_OPTION(projection_pairs_factor, 2, 2, 0, 1e6,
 SP_OPTION(projection_pairs_extra, 8, 8, 0, 1e6,
           "room for the rows that the projections before it in the run give its column")
 
+/* Folding */
+SP_OPTION(folding_gain, 0.01, 0.01, 0, 1,
+          "least share of the rows and columns, or of the nonzeros, that a fold must take")
+SP_OPTION(folding_change, 0.1, 0.1, 0, 1,
+          "share of the rows and columns that other rules must have changed for folding to look again")
+SP_FIXED(folding_growth, 0.125,
+         "share of the lines a round of folding's names must give a name more for another round, "
+         "unless it doubled the names; and share left without one that ends them")
+SP_FIXED(folding_push_cost, 4,
+         "cost of an entry that a renamed line pushes, in units of one of a line summed anew")
+SP_FIXED(folding_short_sort, 64, "lines below which folding sorts them by insertion")
+
 /* Dependent rows */
 SP_OPTION(dependent_tolerance, 1e-9, 1e-9, 0, 1,
           "a row is dependent when a combination of others misses it by this, relative to its largest term")
@@ -118,6 +130,7 @@ SP_FIXED(parallel_grain, 32768,
          "least work of a part of a parallel loop; the tests set their own")
 
 /* Rules: 1 runs the rule, 0 skips it. */
+SP_OPTION(rule_folding, 1, 1, 0, 1, "fold classes of rows and columns that nothing in the problem tells apart")
 SP_OPTION(rule_fixed_columns, 1, 1, 0, 1, "fix columns whose bounds coincide")
 SP_OPTION(rule_empty_rows, 1, 1, 0, 1, "drop rows without entries")
 SP_OPTION(rule_empty_columns, 1, 1, 0, 1, "fix columns without entries")

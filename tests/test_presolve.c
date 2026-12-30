@@ -85,8 +85,9 @@ static int reduced_core(void)
 
 /* The core of this problem is infeasible; the presolve keeps it, and a Farkas
  * certificate of the reduced problem maps back:  x0 + x1 >= 3,  x0 + x1 <= 1,  x2
- * = 4. The two rows are parallel, and so are the columns of x0 and x1; the parallel
- * rules, which would prove the infeasibility, are off. */
+ * = 4. The two rows are parallel, and so are the columns of x0 and x1, which nothing
+ * tells apart; the parallel rules and folding, which would prove the infeasibility,
+ * are off. */
 static int farkas(void)
 {
     TestProblem t;
@@ -99,6 +100,7 @@ static int farkas(void)
     SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
     CHECK(o && spruce_options_set(o, "rule_parallel_rows", 0.0) == SPRUCE_OK);
     CHECK(spruce_options_set(o, "rule_parallel_columns", 0.0) == SPRUCE_OK);
+    CHECK(spruce_options_set(o, "rule_folding", 0.0) == SPRUCE_OK);
     CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK);
     spruce_options_free(o);
     CHECK(spruce_presolve(p) == SPRUCE_OK);

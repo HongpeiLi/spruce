@@ -93,7 +93,7 @@ static SpruceOptions *trivial_options(void)
         "rule_propagation",       "rule_redundant_rows",
         "rule_parallel_rows",     "rule_parallel_columns",
         "relax_bounds",           "remove_dependent_rows",
-        "rule_projection"};
+        "rule_projection",        "rule_folding"};
     SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
         if (spruce_options_set(o, others[k], 0.0) != SPRUCE_OK)

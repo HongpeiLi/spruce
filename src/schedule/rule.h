@@ -23,10 +23,12 @@
 typedef enum
 {
     SP_TRIVIAL = 0, /* run to a fixed point before every level */
+    SP_OPENING,     /* once, before the others */
     SP_FAST,
     SP_MEDIUM,
     SP_EXHAUSTIVE,
-    SP_STALLED, /* when the others find nothing more, before FINAL */
+    SP_STALLED, /* when the others find nothing more */
+    SP_CLOSING, /* when none of these do, before FINAL */
     SP_FINAL    /* once, at the end */
 } SpLevel;
 
@@ -113,10 +115,15 @@ const SpRule *const *sp_rules(int32_t *count);
 bool sp_rule_conic(const SpRule *r);
 
 /* The rule whose candidates, memo and state rule r shares, or r itself: the same
- * rule run at a second level, as elimination with fill is elimination at STALLED.
- * Both watch the same kinds, and a run of either takes the changes since either last
- * ran. */
+ * rule run at a second level, as elimination with fill is elimination at STALLED,
+ * and folding runs at OPENING and at CLOSING. Both watch the same kinds, and a run
+ * of either takes the changes since either last ran. */
 const SpRule *sp_rule_shares(const SpRule *r);
+
+/* Whether what rule r commits leaves nothing that it would find: the lines that its
+ * own commits change are then not handed to it. A fold leaves one line of each
+ * class, and none like another. */
+bool sp_rule_complete(const SpRule *r);
 
 /* For rules on singleton columns: the candidate rows and the rows of the candidate
  * columns that have one entry, each once, in increasing order. The caller frees

@@ -82,6 +82,12 @@ typedef struct SpWorkspace
      * objective receives writes within growth times it (sp_unreceived_pivot); fixed,
      * so that the bound does not compound as the costs change. */
     double cost_scale;
+    /* nnz(A) + nnz(Q) + nnz(G) of the input, with both triangles of Q: what growth
+     * is measured against (elimination_fill_budget). A fold, which leaves another
+     * problem of the same solutions, takes both scales with it: the costs of the
+     * lines that joined add up, and the size falls by the share of the entries that
+     * went. */
+    double input_size;
 
     SpMatrix A, AT;
     SpMatrix
@@ -515,5 +521,16 @@ int32_t sp_ws_add_row(SpWorkspace *ws, double lo, double hi, int64_t len,
 
 /* Recomputes the activity of a row exactly. */
 void sp_ws_refresh_activity(SpWorkspace *ws, int32_t i);
+
+/* ---- Lines that join (fold_lines.c) ---- */
+
+/* Column j joins column col_to[j], and row i leaves for row row_to[i], which says
+ * the same; a line that stays is its own. A keeps the rows that stay, each holding,
+ * in place of its entries in the columns that join one, their sum in that column,
+ * left out when it cancels; the columns that joined another have no entry then, and
+ * are the caller's to remove, with their terms in Q, R and G and their costs. A and
+ * A' are laid out anew, at the cost of the entries that stay and of the lines, in
+ * place of the entries that go. */
+void sp_ws_fold(SpWorkspace *ws, const int32_t *col_to, const int32_t *row_to);
 
 #endif

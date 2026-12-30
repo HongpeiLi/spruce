@@ -1347,6 +1347,7 @@ static int fill_through_schedule(void)
                                       "rule_parallel_columns",
                                       "rule_block_elimination",
                                       "rule_projection",
+                                      "rule_folding",
                                       "relax_bounds",
                                       "remove_dependent_rows"};
     TestProblem t;

@@ -209,6 +209,51 @@ void sp_plan_merge_indices(SpPlans *plans, int32_t k, int32_t tree, int32_t extr
                          input_rows ? 1.0 : 0.0, 0.0, data});
 }
 
+/* The payload holds the three in turn, each its starts, then its members. */
+void sp_plan_fold(SpPlans *plans, const SpClasses *rows, const SpClasses *cols,
+                  const SpClasses *cones)
+{
+    const SpClasses *classes[3] = {rows, cols, cones};
+    const int64_t data = plans->payload_idx.count;
+    int64_t end = data;
+    for (int k = 0; k < 3; ++k)
+        end +=
+            classes[k]->count + 1 + (int64_t) classes[k]->start[classes[k]->count];
+    if (sp_int_reserve(&plans->payload_idx, end) != SP_OK ||
+        sp_dbl_reserve(&plans->payload_val, end) != SP_OK)
+    {
+        plans->failed = true;
+        return;
+    }
+    int32_t *to = plans->payload_idx.data + data;
+    for (int k = 0; k < 3; ++k)
+    {
+        const size_t starts = (size_t) classes[k]->count + 1;
+        const size_t members = (size_t) classes[k]->start[classes[k]->count];
+        memcpy(to, classes[k]->start, starts * sizeof(int32_t));
+        memcpy(to + starts, classes[k]->member, members * sizeof(int32_t));
+        to += starts + members;
+    }
+    for (int64_t k = data; k < end; ++k) plans->payload_val.data[k] = 0.0;
+    plans->payload_idx.count = plans->payload_val.count = end;
+    add(plans, (SpStep) {SP_STEP_FOLD, rows->count, cols->count, cones->count, 0.0,
+                         0.0, data});
+}
+
+/* The classes sp_plan_fold put in the payload, and their primitive. */
+static SpStatus fold(SpWorkspace *ws, const SpPlans *plans, const SpStep *s)
+{
+    const int32_t counts[3] = {s->a, s->b, s->c};
+    const int32_t *from = plans->payload_idx.data + s->data;
+    SpClasses classes[3];
+    for (int k = 0; k < 3; ++k)
+    {
+        classes[k] = (SpClasses) {counts[k], from, from + counts[k] + 1};
+        from += counts[k] + 1 + from[counts[k]];
+    }
+    return sp_fold(ws, &classes[0], &classes[1], &classes[2]);
+}
+
 void sp_plan_unbounded_cone(SpPlans *plans, int32_t k)
 {
     add(plans, (SpStep) {SP_STEP_UNBOUNDED_CONE, k, 0, 0, 0.0, 0.0, 0});
@@ -300,6 +345,8 @@ SpStatus sp_step_apply(SpWorkspace *ws, const SpPlans *plans, int64_t step)
         case SP_STEP_MERGE_INDICES:
             return sp_merge_indices(ws, s->a, s->c, s->b,
                                     plans->payload_idx.data + s->data, s->x != 0.0);
+        case SP_STEP_FOLD:
+            return fold(ws, plans, s);
     }
     return SP_REJECTED;
 }

@@ -17,7 +17,11 @@
  * sp_record_capabilities). A column names its input cone and slot whatever
  * restrictions and splits came before, since a column of a direct cone belongs to
  * one input cone at one slot; an affine cone names its input cone itself, its
- * base. */
+ * base.
+ *
+ * A face of a cone for which others stood aside (fold) is a face of each: an average
+ * of points of a cone lies on a face only when every one of them does. Its zero
+ * columns therefore stand for those that joined them before. */
 
 #ifndef SP_RECOVER_FACES_H
 #define SP_RECOVER_FACES_H
@@ -62,6 +66,7 @@ typedef struct
 {
     int64_t *keys;
     int64_t count, capacity;
+    uint8_t *zero; /* per column: added; NULL unless a fold asks */
 } SpFaceBuilder;
 
 /* Whether a record is a proper face: restrict_cone with SP_CAN_FACE_DUAL. */

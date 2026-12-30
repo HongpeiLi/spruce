@@ -31,6 +31,10 @@ set(SPRUCE_SOURCES
   src/core/changes.c
   src/core/cone_geometry.c
   src/core/cones.c
+  src/core/equitable.c
+  src/core/equitable_classes.c
+  src/core/equitable_sums.c
+  src/core/fold_lines.c
   src/core/maintain.c
   src/core/matrix.c
   src/core/matrix_pool.c
@@ -47,6 +51,7 @@ set(SPRUCE_SOURCES
   src/primitives/eliminate_block.c
   src/primitives/fix.c
   src/primitives/fix_at_infinity.c
+  src/primitives/fold.c
   src/primitives/merge.c
   src/primitives/project.c
   src/primitives/registry.c
@@ -68,6 +73,7 @@ set(SPRUCE_SOURCES
   src/rules/conic/zero_affine.c
   src/rules/lp/doubleton_equations.c
   src/rules/lp/dual_fixing.c
+  src/rules/lp/folding.c
   src/rules/lp/parallel_columns.c
   src/rules/lp/parallel_rows.c
   src/rules/lp/propagation.c
@@ -156,7 +162,7 @@ if(SPRUCE_BUILD_TESTING)
                affine_substitute cone_geometry certificates restrict_cone split_cone
                restrict_kernel psd_merges
                support free_stationarity substitute_write pool pool_matrix
-               pool_rules)
+               pool_rules folding)
     add_executable(spruce_test_${name} tests/test_${name}.c)
     target_link_libraries(spruce_test_${name} PRIVATE spruce_internal)
     if(NOT MSVC)

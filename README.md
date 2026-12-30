@@ -36,12 +36,13 @@ second-order cone and semidefinite programs are special cases.
   fixing; bound propagation; redundant rows; parallel rows and columns; elimination of
   variables through equality rows, with controlled fill, and of blocks of columns that
   reduce the problem only together; Fourier–Motzkin projection; removal of linearly
-  dependent equality rows. For cones: restriction to the faces exposed by forcing rows,
-  among them the faces Xu = 0 of semidefinite cones that rows ⟨uuᵀ, X⟩ = 0 expose, which
-  lower the order by one, and the merging of semidefinite indices i, j whose fixed
-  entries hold the 2×2 principal minor X_ii X_jj − X_ij² at zero; sections, splitting of
-  semidefinite cones into blocks, and reduction of affine cone rows that vanish
-  identically.
+  dependent equality rows; folding of the rows, the columns and the cones that nothing
+  in the problem tells apart, which shrinks symmetric problems by orders of magnitude.
+  For cones: restriction to the faces exposed by forcing rows, among them the faces Xu =
+  0 of semidefinite cones that rows ⟨uuᵀ, X⟩ = 0 expose, which lower the order by one,
+  and the merging of semidefinite indices i, j whose fixed entries hold the 2×2
+  principal minor X_ii X_jj − X_ij² at zero; sections, splitting of semidefinite cones
+  into blocks, and reduction of affine cone rows that vanish identically.
 - **Recovery.** Every reduction is recorded with its inverse. Spruce maps primal and
   primal–dual solutions of the reduced problem back to the original problem, together
   with Farkas certificates of infeasibility and recession directions that certify
@@ -169,6 +170,12 @@ of the multipliers. Below that the repair fails with `SPRUCE_NUMERICAL`. Where a
 reduced multiplier has several eigenvalues at zero, as at an optimum of higher rank,
 the repaired multipliers grow like 1/tolerance.
 
+Folding gives the columns that it joins one value and shares their multipliers out
+evenly: it finds the symmetric solution among the optimal ones, which is in general not
+a vertex. A caller that needs a basic solution sets `rule_folding` to 0. Folding assumes
+no convexity: a column of Q joins others only where its diagonal entry dominates its
+row.
+
 ## Options
 
 Options are set by name with `spruce_options_set` on top of a preset.
@@ -191,6 +198,7 @@ Options are set by name with `spruce_options_set` on top of a preset.
 | `kernel_face_fill` | 1 | 1 | nonzeros of A and c such a reduction may add, net, per entry of the row it removes |
 | `rule_psd_merges` | 1 | 1 | merge PSD indices i, j whose fixed X_ii, X_jj and X_ij have X_ij² = X_ii X_jj: row j of X is a multiple of row i |
 | `psd_merge_input_rows` | 1 | 1 | merge only pairs whose three rows are rows of the input, unchanged, so that no merge rests on another reduction's repair |
+| `rule_folding` | 1 | 1 | fold rows, columns and cones that nothing in the problem tells apart, before the other reductions and after them |
 | `verbose` | 0 | 0 | 0 quiet, 1 summary, 2 every round |
 
 Each reduction can be switched off with its `rule_*` option, for example

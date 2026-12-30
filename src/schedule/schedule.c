@@ -226,6 +226,9 @@ static SpStatus run_rule(SpRun *run, int32_t r, int64_t *committed)
     status = memory_status(run);
     const int64_t before = run->ws->A.nnz + run->ws->G.nnz;
     if (status == SP_OK) status = commit(run, stats, committed);
+    if (status == SP_OK && sp_rule_complete(rule))
+        take(run, run->subscriber[o], sp_rule_watches(rule), &run->rows, &run->cols,
+             &run->cones, &run->affine);
     stats->nonzeros += before - (run->ws->A.nnz + run->ws->G.nnz);
     stats->seconds += sp_seconds() - started;
     return status;
@@ -288,19 +291,20 @@ static bool progressed(const SpRun *run, int64_t nnz, int32_t cols, int64_t coor
            cone_coordinates(run) < coords;
 }
 
-/* The level loop. FAST, whose rules work on what changed, runs to a fixed point,
- * and again after every MEDIUM, to take up what MEDIUM leaves. A cycle, a MEDIUM
- * round and the FAST rounds after it, that removes round_progress of the nonzeros
- * earns another MEDIUM; otherwise EXHAUSTIVE runs. What EXHAUSTIVE commits counts
- * toward the cycle: FAST takes it up, and MEDIUM runs again only when the cycle
- * reaches round_progress, or once EXHAUSTIVE finds nothing more, if it committed
- * anything since MEDIUM last ran. A chain of eliminations that each enable the
- * next therefore costs no MEDIUM per link. When EXHAUSTIVE finds nothing more and
- * MEDIUM has seen everything, STALLED runs: what it commits starts the loop again
- * at FAST, as EXHAUSTIVE's does; otherwise FINAL ends it. */
+/* OPENING, once, then the level loop. FAST, whose rules work on what changed, runs
+ * to a fixed point, and again after every MEDIUM, to take up what MEDIUM leaves. A
+ * cycle, a MEDIUM round and the FAST rounds after it, that removes round_progress of
+ * the nonzeros earns another MEDIUM; otherwise EXHAUSTIVE runs. What EXHAUSTIVE
+ * commits counts toward the cycle: FAST takes it up, and MEDIUM runs again only when
+ * the cycle reaches round_progress, or once EXHAUSTIVE finds nothing more, if it
+ * committed anything since MEDIUM last ran. A chain of eliminations that each enable
+ * the next therefore costs no MEDIUM per link. When EXHAUSTIVE finds nothing more
+ * and MEDIUM has seen everything, STALLED runs, and when it finds nothing either,
+ * CLOSING: what they commit starts the loop again at FAST, as EXHAUSTIVE's does;
+ * otherwise FINAL ends it. */
 static SpStatus run_levels(SpRun *run)
 {
-    SpLevel level = SP_FAST;
+    SpLevel level = SP_OPENING;
     int64_t cycle_start = -1; /* nonzeros when the current cycle's MEDIUM began */
     int64_t cycle_coords = 0; /* and cone coordinates */
     bool unseen = false; /* EXHAUSTIVE or STALLED committed since MEDIUM last ran */
@@ -315,20 +319,20 @@ static SpStatus run_levels(SpRun *run)
         if (status == SP_OK) status = run_level(run, level, &committed);
         if (status != SP_OK) return status;
         ++run->stats->rounds;
-        if (level == SP_MEDIUM)
+        if (level == SP_OPENING || level == SP_MEDIUM)
         {
             level = SP_FAST;
             unseen = false;
         }
-        else if (level == SP_EXHAUSTIVE || level == SP_STALLED)
+        else if (level >= SP_EXHAUSTIVE)
         {
             /* While STALLED commits, a stalled EXHAUSTIVE hands over to it: MEDIUM
              * sees the chain's changes once it ends, at round_progress or when
              * STALLED stalls */
             if (level == SP_STALLED) linked = committed > 0;
-            const SpLevel stalled = level == SP_EXHAUSTIVE ? SP_STALLED : SP_FINAL;
+            const SpLevel next = (SpLevel) (level + 1);
             const bool medium = unseen && !(level == SP_EXHAUSTIVE && linked);
-            level = committed > 0 ? SP_FAST : medium ? SP_MEDIUM : stalled;
+            level = committed > 0 ? SP_FAST : medium ? SP_MEDIUM : next;
             unseen = committed > 0 || (unseen && !medium);
             if (level == SP_MEDIUM)
             {
