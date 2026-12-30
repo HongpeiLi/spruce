@@ -316,12 +316,12 @@ static int32_t *kept_slots(SpruceConeType type, int32_t count, const int32_t *ke
         type == SPRUCE_PSD ? (int32_t) ((int64_t) count * (count + 1) / 2) : count;
     int32_t *slots = malloc((size_t) (*dim > 0 ? *dim : 1) * sizeof(int32_t));
     if (!slots) return NULL;
-    if (type != SPRUCE_PSD)
-        memcpy(slots, keep, (size_t) count * sizeof(int32_t));
-    else
+    if (type == SPRUCE_PSD)
         for (int32_t a = 0, s = 0; a < count; ++a)
             for (int32_t b = 0; b <= a; ++b)
                 slots[s++] = sp_geometry_psd_slot(keep[a], keep[b]);
+    else if (count > 0)
+        memcpy(slots, keep, (size_t) count * sizeof(int32_t));
     return slots;
 }
 

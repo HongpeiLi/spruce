@@ -899,8 +899,9 @@ static void queue_copy(void *context, int32_t part, int32_t worker)
     (void) worker;
     const QueueRun *run = context;
     const SpIntVec *rows = &run->p->waves->parts[part].queued;
-    memcpy(run->p->queued->data + run->p->waves->at[part], rows->data,
-           (size_t) rows->count * sizeof(int32_t));
+    if (rows->count > 0)
+        memcpy(run->p->queued->data + run->p->waves->at[part], rows->data,
+               (size_t) rows->count * sizeof(int32_t));
 }
 
 /* Queues the promising rows among `count` candidate rows of A, distinct, as the

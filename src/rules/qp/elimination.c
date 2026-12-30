@@ -1197,19 +1197,23 @@ static void screen_part(void *context, int64_t begin, int64_t end, int32_t part,
 }
 
 /* A part's lists to their places, after the lists of the parts before it, and the
- * first place of each of its columns' pairs with fill. */
+ * first place of each of its columns' pairs with fill. A list that stayed empty may
+ * have no storage. */
 static void join_part(void *context, int32_t part, int32_t worker)
 {
     (void) worker;
     const ScreenRun *run = context;
     Scan *s = run->s;
     const Part *p = &s->parts[part];
-    memcpy(s->pairs + run->pairs[part], p->pairs,
-           (size_t) p->n_pairs * sizeof(Pair));
-    memcpy(s->waiting + run->waiting[part], p->waiting,
-           (size_t) p->n_waiting * sizeof(Waiting));
-    memcpy(s->fills + run->fills[part], p->fills,
-           (size_t) p->n_fills * sizeof(Filling));
+    if (p->n_pairs > 0)
+        memcpy(s->pairs + run->pairs[part], p->pairs,
+               (size_t) p->n_pairs * sizeof(Pair));
+    if (p->n_waiting > 0)
+        memcpy(s->waiting + run->waiting[part], p->waiting,
+               (size_t) p->n_waiting * sizeof(Waiting));
+    if (p->n_fills > 0)
+        memcpy(s->fills + run->fills[part], p->fills,
+               (size_t) p->n_fills * sizeof(Filling));
     for (int64_t k = 0; k < p->n_fills; ++k)
         if (k == 0 || p->fills[k - 1].pair.col != p->fills[k].pair.col)
             s->fill_at[p->fills[k].pair.col] = (int32_t) (run->fills[part] + k);
