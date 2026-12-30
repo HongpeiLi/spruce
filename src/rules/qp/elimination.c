@@ -476,9 +476,12 @@ static Scan *open_scan(const SpContext *ctx, bool with_fill)
     return s;
 }
 
-/* Sets the flag of row i or column j, listing the line when its flag was clear. */
+/* Sets the flag of row i or column j, listing the line when its flag was clear: a
+ * line is in the list exactly while it has a flag, so the list never outgrows the
+ * lines. */
 static void set_row(Scan *s, int32_t i, unsigned flag)
 {
+    assert(s->row_flag[i] || s->n_flagged_rows < s->row_capacity);
     if (!s->row_flag[i]) s->flagged_rows[s->n_flagged_rows++] = i;
     s->row_flag[i] = (uint8_t) flag;
 }
@@ -1381,11 +1384,18 @@ static bool screen_candidates(Scan *s, const SpContext *ctx, bool every)
     return ok && sort_pairs(s);
 }
 
-/* Lets every row be tried again in this run, by pairs not yet listed. */
+/* Lets every row be tried again in this run, by pairs not yet listed. A row left
+ * without a flag leaves the list, which set_row puts it in again. */
 static void reset_tries(Scan *s)
 {
+    int64_t kept = 0;
     for (int64_t k = 0; k < s->n_flagged_rows; ++k)
-        s->row_flag[s->flagged_rows[k]] &= (uint8_t) ~(3 * TRY | 3 * WANTED);
+    {
+        const int32_t i = s->flagged_rows[k];
+        s->row_flag[i] &= (uint8_t) ~(3 * TRY | 3 * WANTED);
+        if (s->row_flag[i]) s->flagged_rows[kept++] = i;
+    }
+    s->n_flagged_rows = kept;
 }
 
 /* The bound rows, once no implied-free pivot is left and work is: the waiting pairs

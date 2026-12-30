@@ -421,6 +421,76 @@ static int repeats(void)
     return 0;
 }
 
+/* Equality rows of free and of boxed columns, six of each, spread so that every
+ * elimination adds entries: no free pivot passes, and bound rows get their turn in
+ * the same run. */
+#define REFUSED_ROWS 48
+
+static void make_refused(Problem *t)
+{
+    memset(t, 0, sizeof(*t));
+    uint64_t state = 0xbb67ae8584caa73bull;
+    for (int32_t i = 0; i < REFUSED_ROWS; ++i)
+    {
+        t->start[i + 1] = t->start[i];
+        for (int32_t k = 0; k < 12; ++k)
+        {
+            /* distinct columns: steps of 1, 5, 11, 18, 24 and 37 modulo 48 */
+            static const int32_t step[6] = {1, 5, 11, 18, 24, 37};
+            const int32_t at = (i + step[k % 6]) % REFUSED_ROWS;
+            t->col[t->start[i + 1]] = k < 6 ? at : REFUSED_ROWS + at;
+            t->val[t->start[i + 1]++] = below(&state, 2) ? 1.0 : -1.0;
+        }
+    }
+    for (int32_t j = 0; j < 2 * REFUSED_ROWS; ++j)
+    {
+        t->col_lo[j] = j < REFUSED_ROWS ? -INFINITY : 0.0;
+        t->col_hi[j] = j < REFUSED_ROWS ? INFINITY : 1.0;
+        t->c[j] = nonzero(&state);
+    }
+    SpruceProblem *p = &t->p;
+    p->n = 2 * REFUSED_ROWS;
+    p->A = (SpruceSparse) {REFUSED_ROWS, p->n,   t->start[REFUSED_ROWS],
+                           t->start,     t->col, t->val};
+    p->row_lower = t->row_lo;
+    p->row_upper = t->row_hi;
+    p->col_lower = t->col_lo;
+    p->col_upper = t->col_hi;
+    p->c = t->c;
+}
+
+/* A run whose free pivots are all refused lets every row be tried again by the bound
+ * rows (reset_tries): a parallel screen flags a row only for its pairs, so that the
+ * row's flag is clear in between, and the row is listed again; the list holds each
+ * row once all the same, within its room (a build with an address sanitizer sees a
+ * list that does not). */
+static int refused(void)
+{
+    static Problem t;
+    make_refused(&t);
+    for (int preset = 0; preset < 2; ++preset)
+    {
+        SpPlans first = {0}, second = {0};
+        CHECK(rule_plans(&t, (SprucePreset) preset, &sp_rule_elimination, NULL,
+                         &first, &second) == 0);
+        for (int config = 0; config < CONFIGS; ++config)
+        {
+            SpPool *pool;
+            CHECK(open_config(&pool, config) == SP_OK);
+            SpPlans on_first = {0}, on_second = {0};
+            CHECK(rule_plans(&t, (SprucePreset) preset, &sp_rule_elimination, pool,
+                             &on_first, &on_second) == 0);
+            CHECK(same_plans(&first, &on_first) && same_plans(&second, &on_second));
+            sp_plans_free(&on_first);
+            sp_plans_free(&on_second);
+            sp_pool_destroy(pool);
+        }
+        sp_plans_free(&first);
+        sp_plans_free(&second);
+    }
+    return 0;
+}
+
 /* ---- Presolves ---------------------------------------------------------- */
 
 static bool same_tape(const SpTape *a, const SpTape *b)
@@ -531,6 +601,7 @@ int main(void)
     int failures = 0;
     RUN(plans, failures);
     RUN(repeats, failures);
+    RUN(refused, failures);
     RUN(presolves, failures);
     return failures ? 1 : 0;
 }
