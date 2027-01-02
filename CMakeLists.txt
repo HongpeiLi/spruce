@@ -28,6 +28,8 @@ add_compile_options($<$<C_COMPILER_ID:MSVC>:/utf-8>)
 set(SPRUCE_SOURCES
   src/api/presolver.c
   src/api/stage.c
+  src/batch/batch.c
+  src/batch/rounds.c
   src/core/affine.c
   src/core/changes.c
   src/core/cone_geometry.c
@@ -45,6 +47,7 @@ set(SPRUCE_SOURCES
   src/core/stack.c
   src/core/support.c
   src/core/workspace.c
+  src/engine/engine_host.c
   src/options/options.c
   src/primitives/bound.c
   src/primitives/coordinates.c
@@ -163,7 +166,7 @@ if(SPRUCE_BUILD_TESTING)
                affine_substitute cone_geometry certificates restrict_cone split_cone
                restrict_kernel psd_merges
                support free_stationarity substitute_write pool pool_matrix
-               pool_rules folding stages verdicts)
+               pool_rules folding stages verdicts batch)
     add_executable(spruce_test_${name} tests/test_${name}.c)
     target_link_libraries(spruce_test_${name} PRIVATE spruce_internal)
     if(NOT MSVC)

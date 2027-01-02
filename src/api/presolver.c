@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The public presolver: the input model, the stage that reduced it (stage.h) and the
- * reduced problem. The workspace lives only during spruce_presolve; recovery needs
- * what the stage kept and the input model alone. */
+/* The public presolver: the input model, the stages that reduced it (stage.h) and
+ * the reduced problem. The workspace lives only during spruce_presolve; recovery
+ * needs what the stages kept and the input model alone. */
 
+#include "batch/batch.h"
 #include "core/clock.h"
 #include "core/model.h"
 #include "core/stack.h"
@@ -33,6 +34,12 @@ typedef struct
     double psd_order, psd_max_order;
 } SpSizes;
 
+enum
+{
+    STAGES_MOST = 2 /* the batch stage (batch.h), if it takes the problem, and the
+                       workspace's */
+};
+
 struct SprucePresolver
 {
     SpOptions options;
@@ -42,8 +49,10 @@ struct SprucePresolver
     int32_t threads;
     SpModel original;
     int32_t *direct_of; /* direct cone of the model -> of the input */
-    SpStage stage;
-    SpScheduleStats stats;
+    SpStage stage[STAGES_MOST];
+    int32_t stages;        /* that ran, and left what the next one took */
+    SpScheduleStats stats; /* of all stages */
+    SpBatchStats batch;
     bool presolved, has_reduced;
     SpModel reduced;
     SpruceProblem reduced_view;
@@ -51,6 +60,8 @@ struct SprucePresolver
     int64_t nnz_reduced;
     SpSizes reduced_sizes;
     int32_t *row_origin; /* reduced row -> input row, or -1 */
+    int32_t *col_origin; /* reduced column -> input column; NULL after one stage,
+                            which holds it */
     /* What the correction of free stationarity reads of the reduced problem. A
      * request builds it from the reduced problem; spruce_release_reduced builds it
      * here before it frees its source (free_kept), so that a presolve whose caller
@@ -58,6 +69,19 @@ struct SprucePresolver
     SpFreeSystem free_system;
     bool free_kept;
 };
+
+/* The stage that left the reduced problem; before a presolve, one that is zero. */
+static const SpStage *last_stage(const SprucePresolver *p)
+{
+    return &p->stage[p->stages > 0 ? p->stages - 1 : 0];
+}
+
+static int64_t records_of(const SprucePresolver *p)
+{
+    int64_t records = 0;
+    for (int32_t s = 0; s < p->stages; ++s) records += p->stage[s].tape.count;
+    return records;
+}
 
 static SpruceStatus public_status(SpStatus status)
 {
@@ -162,10 +186,13 @@ static void release_reduced(void *context)
 static void clear_results(SprucePresolver *p)
 {
     drop_reduced(p);
-    sp_stage_free(&p->stage);
+    for (int s = 0; s < STAGES_MOST; ++s) sp_stage_free(&p->stage[s]);
+    p->stages = 0;
     sp_schedule_stats_free(&p->stats);
+    memset(&p->batch, 0, sizeof(p->batch));
     free(p->row_origin);
-    p->row_origin = NULL;
+    free(p->col_origin);
+    p->row_origin = p->col_origin = NULL;
     sp_free_destroy(&p->free_system);
     p->free_kept = false;
     p->presolved = false;
@@ -204,38 +231,55 @@ static SpSizes sizes_of(const SpModel *m)
     return s;
 }
 
-/* The input row of each reduced row, -1 for a generated one: in parts on a pool. */
-static void origin_part(void *context, int64_t begin, int64_t end, int32_t part,
-                        int32_t worker)
+/* The input row of each reduced row, -1 for a generated one, and the input column of
+ * each reduced column, through the stages: in parts on a pool. */
+static void row_part(void *context, int64_t begin, int64_t end, int32_t part,
+                     int32_t worker)
 {
     (void) part;
     (void) worker;
     SprucePresolver *p = context;
     for (int64_t r = begin; r < end; ++r)
-        p->row_origin[r] = sp_stages_row(&p->stage, 1, (int32_t) r);
+        p->row_origin[r] = sp_stages_row(p->stage, p->stages, (int32_t) r);
 }
 
-static void origins(SprucePresolver *p, SpPool *pool)
+static void col_part(void *context, int64_t begin, int64_t end, int32_t part,
+                     int32_t worker)
 {
-    SpRanges ranges;
-    sp_pool_ranges(pool, &ranges, p->reduced.m, NULL, NULL, 0);
-    sp_pool_for(pool, &ranges, origin_part, p);
+    (void) part;
+    (void) worker;
+    SprucePresolver *p = context;
+    for (int64_t k = begin; k < end; ++k)
+        p->col_origin[k] = sp_stages_col(p->stage, p->stages, (int32_t) k);
 }
 
-/* The reduced problem that the stage left, as the caller sees it. */
+static SpStatus origins(SprucePresolver *p, SpPool *pool)
+{
+    const int32_t n = p->reduced.n, m = p->reduced.m;
+    p->row_origin = malloc((size_t) (m > 0 ? m : 1) * sizeof(int32_t));
+    if (!p->row_origin) return SP_NO_MEMORY;
+    SpRanges ranges;
+    sp_pool_ranges(pool, &ranges, m, NULL, NULL, 0);
+    sp_pool_for(pool, &ranges, row_part, p);
+    if (p->stages < 2) return SP_OK;
+    p->col_origin = malloc((size_t) (n > 0 ? n : 1) * sizeof(int32_t));
+    if (!p->col_origin) return SP_NO_MEMORY;
+    sp_pool_ranges(pool, &ranges, n, NULL, NULL, 0);
+    sp_pool_for(pool, &ranges, col_part, p);
+    return SP_OK;
+}
+
+/* The reduced problem that the last stage left, as the caller sees it. */
 static SpStatus keep_reduced(SprucePresolver *p, SpPool *pool)
 {
     const int32_t cones = p->reduced.n_cones + p->reduced.n_affine;
     p->reduced_cones = malloc((size_t) (cones > 0 ? cones : 1) * sizeof(SpruceCone));
-    p->row_origin =
-        malloc((size_t) (p->reduced.m > 0 ? p->reduced.m : 1) * sizeof(int32_t));
-    if (!p->reduced_cones || !p->row_origin)
+    if (!p->reduced_cones || origins(p, pool) != SP_OK)
     {
         drop_reduced(p);
         return SP_NO_MEMORY;
     }
     sp_model_view(&p->reduced, &p->reduced_view, p->reduced_cones);
-    origins(p, pool);
     p->nnz_reduced = p->reduced.A.nnz;
     p->reduced_sizes = sizes_of(&p->reduced);
     p->has_reduced = true;
@@ -250,11 +294,18 @@ static void report(const SprucePresolver *p, SpStatus status)
         printf(
             "Spruce: %d rows, %d columns, %lld nonzeros -> %d, %d, %lld in %.3f s "
             "(%lld rounds, %lld records)\n",
-            in->m, in->n, (long long) in->A.nnz, p->stage.m_left, p->stage.n_left,
-            (long long) p->nnz_reduced, p->stats.seconds,
-            (long long) p->stats.rounds, (long long) p->stage.tape.count);
+            in->m, in->n, (long long) in->A.nnz, last_stage(p)->m_left,
+            last_stage(p)->n_left, (long long) p->nnz_reduced, p->stats.seconds,
+            (long long) p->stats.rounds, (long long) records_of(p));
     else
         printf("Spruce: %s\n", spruce_status_string(public_status(status)));
+    if (p->options.verbose >= 2 && p->batch.rounds > 0)
+        printf(
+            "  batch stage: %lld rows, %lld columns, %lld nonzeros left in %.3f s "
+            "(%lld rounds)\n",
+            (long long) p->batch.rows, (long long) p->batch.cols,
+            (long long) p->batch.entries, p->batch.seconds,
+            (long long) p->batch.rounds);
     for (int32_t r = 0; p->options.verbose >= 2 && r < p->stats.n_rules; ++r)
     {
         const SpRuleStats *rule = &p->stats.rules[r];
@@ -267,6 +318,39 @@ static void report(const SprucePresolver *p, SpStatus status)
     }
 }
 
+/* The stages, each on what the one before it left. The workspace stage reduces any
+ * problem by itself: it takes the input when the batch stage takes none, finds
+ * nothing, or has no memory. What the batch stage leaves is needed only until the
+ * workspace stage has run. */
+static SpStatus run_stages(SprucePresolver *p, SpPool *pool)
+{
+    SpOptions options = p->options;
+    const SpModel *input = &p->original;
+    SpModel between = {0};
+    SpStatus status = SP_REJECTED;
+    if (sp_batch_takes(input, &options))
+    {
+        status =
+            sp_batch_run(&p->stage[0], input, &options, pool, &p->batch, &between);
+        options.time_limit = sp_max(options.time_limit - p->batch.seconds, 0.0);
+    }
+    if (status == SP_OK)
+    {
+        input = &between;
+        p->stages = 1;
+    }
+    if (status == SP_OK || status == SP_REJECTED || status == SP_NO_MEMORY)
+    {
+        status =
+            sp_stage_run(&p->stage[p->stages], input, p->direct_of, &options,
+                         sp_batch_settled(&p->batch), pool, &p->stats, &p->reduced);
+        ++p->stages;
+    }
+    sp_batch_count(&p->batch, &p->stats);
+    sp_model_free(&between);
+    return status;
+}
+
 static SpruceStatus presolve(SprucePresolver *p)
 {
     if (!p) return SPRUCE_INVALID;
@@ -274,9 +358,7 @@ static SpruceStatus presolve(SprucePresolver *p)
     const SpNumerics nm = sp_options_numerics(&p->options);
     SpStatus status = check_intervals(&p->original, &nm);
     SpPool *pool = status == SP_OK ? open_pool(p->threads) : NULL;
-    if (status == SP_OK)
-        status = sp_stage_run(&p->stage, &p->original, p->direct_of, &p->options, 0,
-                              pool, &p->stats, &p->reduced);
+    if (status == SP_OK) status = run_stages(p, pool);
     if (status == SP_OK) status = keep_reduced(p, pool);
     sp_pool_destroy(pool);
     p->presolved = status == SP_OK;
@@ -293,7 +375,7 @@ SpruceStatus spruce_reduced_indices(const SprucePresolver *p,
                                     const int32_t **columns, const int32_t **rows)
 {
     if (!p || !p->presolved || !columns || !rows) return SPRUCE_INVALID;
-    *columns = p->stage.col_of;
+    *columns = p->col_origin ? p->col_origin : last_stage(p)->col_of;
     *rows = p->row_origin;
     return SPRUCE_OK;
 }
@@ -302,7 +384,7 @@ SpruceStatus spruce_reduced_affine_indices(const SprucePresolver *p,
                                            const int32_t **affine_rows)
 {
     if (!p || !p->presolved || !affine_rows) return SPRUCE_INVALID;
-    *affine_rows = p->stage.affine_of;
+    *affine_rows = last_stage(p)->affine_of;
     return SPRUCE_OK;
 }
 
@@ -310,8 +392,8 @@ SpruceStatus spruce_faces(const SprucePresolver *p, int32_t *count,
                           const SpruceFace **faces)
 {
     if (!p || !p->presolved || !count || !faces) return SPRUCE_INVALID;
-    *count = p->stage.faces.count;
-    *faces = p->stage.faces.faces;
+    *count = last_stage(p)->faces.count;
+    *faces = last_stage(p)->faces.faces;
     return SPRUCE_OK;
 }
 
@@ -338,7 +420,7 @@ static bool request_valid(const SprucePresolver *p, const SpruceRequest *request
         !(request->tolerance >= 0.0) || !isfinite(request->tolerance))
         return false;
     /* affine_z: in the reduced problem's coordinates of G, out in the input's */
-    const SpStage *s = &p->stage;
+    const SpStage *s = last_stage(p);
     const bool affine = (in->affine_z || s->g_left == 0) &&
                         (out->affine_z || p->original.g_coords == 0);
     switch (request->kind)
@@ -363,7 +445,7 @@ static SpruceStatus corrected_point(const SprucePresolver *p,
                                     const SprucePointView *in, double **y,
                                     double **z)
 {
-    const int32_t n = p->stage.n_left, m = p->stage.m_left;
+    const int32_t n = last_stage(p)->n_left, m = last_stage(p)->m_left;
     *y = malloc((size_t) (m > 0 ? m : 1) * sizeof(double));
     *z = malloc((size_t) (n > 0 ? n : 1) * sizeof(double));
     if (!*y || !*z) return SPRUCE_NO_MEMORY;
@@ -371,7 +453,7 @@ static SpruceStatus corrected_point(const SprucePresolver *p,
     if (n > 0) memcpy(*z, in->z, (size_t) n * sizeof(double));
     const SpNumerics nm = sp_options_numerics(&p->options);
     const SpStatus status =
-        sp_free_correct(system, &nm, &p->stage.factor, p->original.D, in->x,
+        sp_free_correct(system, &nm, &last_stage(p)->factor, p->original.D, in->x,
                         request->tolerance, *y, *z, request->free_report);
     return status == SP_OK ? SPRUCE_OK : SPRUCE_NO_MEMORY;
 }
@@ -419,7 +501,7 @@ static SpruceStatus recover(const SprucePresolver *p, const SpruceRequest *reque
             request->free_report->seconds += build_seconds;
     }
     if (status == SPRUCE_OK)
-        status = sp_stages_recover(&p->stage, 1, request, &reduced, &point);
+        status = sp_stages_recover(p->stage, p->stages, request, &reduced, &point);
     if (status == SPRUCE_OK && multipliers)
     {
         sp_return_z(&p->original, request->kind, request->tolerance, point.x,
@@ -483,7 +565,9 @@ static bool primitive_stat(const SprucePresolver *p, const char *key, double *va
             strlen(name) != (size_t) (dot - key) ||
             strncmp(name, key, (size_t) (dot - key)) != 0)
             continue;
-        *value = (double) p->stage.records[kind];
+        *value = 0.0;
+        for (int32_t s = 0; s < p->stages; ++s)
+            *value += (double) p->stage[s].records[kind];
         return true;
     }
     return false;
@@ -604,13 +688,13 @@ SpruceStatus spruce_stat(const SprucePresolver *p, const char *key, double *valu
         {"rows", p->original.m},
         {"columns", p->original.n},
         {"nonzeros", (double) p->original.A.nnz},
-        {"reduced_rows", p->stage.m_left},
-        {"reduced_columns", p->stage.n_left},
+        {"reduced_rows", last_stage(p)->m_left},
+        {"reduced_columns", last_stage(p)->n_left},
         {"reduced_nonzeros", (double) p->nnz_reduced},
         {"seconds", p->stats.seconds},
         {"rounds", (double) p->stats.rounds},
-        {"records", (double) p->stage.tape.count},
-        {"faces", (double) p->stage.faces.count},
+        {"records", (double) records_of(p)},
+        {"faces", (double) last_stage(p)->faces.count},
         {"support_tests", (double) p->stats.support.tests},
     };
     for (size_t k = 0; k < sizeof(plain) / sizeof(plain[0]); ++k)

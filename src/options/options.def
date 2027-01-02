@@ -109,6 +109,12 @@ SP_OPTION(activity_check, 1e-9, 1e-9, 0, INFINITY,
           "debug builds' check: drift of an activity from its recomputation, relative to 1 + its size")
 SP_OPTION(round_progress, 0.05, 0.05, 0, 1,
           "share of nnz(A) + nnz(G) a round must remove to count as progress")
+SP_OPTION(batch_min_nonzeros, 1e7, 1e7, 0, INFINITY,
+          "nnz(A) from which on a linear program first goes through the batch stage, "
+          "rounds of passes over all of its rows and all of its columns")
+SP_OPTION(batch_idle_rounds, 2, 2, 1, 1000,
+          "rounds in a row with fewer steps than round_progress of the lines, and less than that "
+          "share of nnz(A) gone, that end the batch stage")
 
 /* Recovery: the correction of free stationarity (SpruceRequest.free_stationarity) */
 SP_OPTION(free_stationarity_factor, 64, 64, 0, 1e6,

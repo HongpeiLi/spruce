@@ -69,6 +69,10 @@ SpStatus sp_model_copy(SpModel *model, const SpruceProblem *problem);
 SpStatus sp_model_copy_on(SpModel *model, const SpruceProblem *problem,
                           SpPool *pool);
 
+/* An empty linear program with room for n columns, m rows and nnz entries of A, in
+ * the form of a copy, its arrays the caller's to fill. */
+SpStatus sp_model_linear(SpModel *model, int32_t n, int32_t m, int64_t nnz);
+
 void sp_model_free(SpModel *model);
 
 /* A public view of the model's arrays, valid while the model lives: a model that

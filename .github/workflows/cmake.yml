@@ -15,6 +15,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check license headers and attribution
         run: python3 tests/check_license_headers.py
+      - name: Check the limits of the batch stage
+        run: python3 tests/check_batch.py
 
   build-and-test:
     strategy:

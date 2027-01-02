@@ -396,6 +396,12 @@ SpStatus sp_matrix_to_csr_keyed(const SpMatrix *A, const SpMatrix *T,
                                 int32_t count, int32_t rows, const int32_t *col_map,
                                 int32_t cols, SpCsr *out, SpPool *pool);
 
+/* The transpose of a CSR matrix in the caller's arrays: start [cols + 1], and the
+ * rows and values of the entries of each column, in the order of the rows. In parts
+ * on a pool (NULL: on the caller), as sp_matrix_build places the twins. */
+SpStatus sp_csr_transpose(const SpCsr *csr, int64_t *start, int32_t *row,
+                          double *val, SpPool *pool);
+
 void sp_csr_destroy(SpCsr *csr);
 
 /* ---- Checking ----------------------------------------------------------- */

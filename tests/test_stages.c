@@ -14,6 +14,7 @@
 #include "api/stage.h"
 #include "certificates.h"
 #include "conic_problem.h"
+#include "planted_lp.h"
 #include "recover/recover.h"
 #include "test.h"
 #include "tiny_lp.h"
@@ -133,85 +134,6 @@ static uint64_t bit(const char *name)
 
 /* ---- Random linear programs --------------------------------------------- */
 
-static uint64_t next_random(uint64_t *s)
-{
-    *s ^= *s << 13, *s ^= *s >> 7, *s ^= *s << 17;
-    return *s * 0x2545F4914F6CDD1DULL;
-}
-
-static int32_t below(uint64_t *s, int32_t n)
-{
-    return (int32_t) ((next_random(s) >> 33) % (uint64_t) n);
-}
-
-/* A value v in an interval of a random kind, and a multiplier that fits: an
- * equation (only for rows), an active side, or sides away from v. */
-static double plant_side(uint64_t *s, double v, bool row, double *lo, double *hi)
-{
-    const double push = below(s, 3) == 0 ? 0.0 : 0.5 * (1 + below(s, 5));
-    *lo = -INFINITY, *hi = INFINITY;
-    switch (below(s, row ? 6 : 5))
-    {
-        case 0: /* free, or nearly */
-            if (row) *lo = v - 1 - below(s, 3);
-            return 0.0;
-        case 1:
-            *hi = v;
-            if (below(s, 2)) *lo = v - 1 - below(s, 4);
-            return push;
-        case 2:
-            *lo = v;
-            if (below(s, 2)) *hi = v + 1 + below(s, 4);
-            return -push;
-        case 3:
-        case 4:
-            *lo = v - below(s, 3) - 1, *hi = v + below(s, 3) + 1;
-            return 0.0;
-        default:
-            *lo = *hi = v;
-            return below(s, 2) ? push : -push;
-    }
-}
-
-enum
-{
-    COLS = 9,
-    ROWS = 8
-};
-
-/* Short rows of small whole numbers, a point x and multipliers that make it
- * optimal: c = -(A'y + z). */
-static void planted_lp(TestProblem *t, uint64_t *s, double *optimum)
-{
-    double A[ROWS * COLS] = {0}, x[COLS], c[COLS];
-    double rl[ROWS], ru[ROWS], cl[COLS], cu[COLS];
-    for (int32_t j = 0; j < COLS; ++j)
-    {
-        x[j] = below(s, 7) - 3;
-        c[j] = -plant_side(s, x[j], false, &cl[j], &cu[j]);
-    }
-    for (int32_t i = 0; i < ROWS; ++i)
-    {
-        static const double values[] = {1, 1, 1, -1, -1, 2, -2, 3};
-        for (int32_t k = 1 + below(s, 4); k > 0; --k)
-            A[i * COLS + below(s, COLS)] = values[below(s, 8)];
-        double v = 0.0;
-        for (int32_t j = 0; j < COLS; ++j) v += A[i * COLS + j] * x[j];
-        const double y = plant_side(s, v, true, &rl[i], &ru[i]);
-        for (int32_t j = 0; j < COLS; ++j) c[j] -= y * A[i * COLS + j];
-    }
-    *optimum = 0.0;
-    for (int32_t j = 0; j < COLS; ++j) *optimum += c[j] * x[j];
-    test_problem(t, ROWS, COLS, A, rl, ru, cl, cu, c);
-}
-
-static double objective(const SpruceProblem *p, const double *x)
-{
-    double value = p->c0;
-    for (int32_t j = 0; j < p->n; ++j) value += p->c[j] * x[j];
-    return value;
-}
-
 /* The solution (x, y, z) of the reduced problem goes back to one of the input, with
  * its multipliers and without. */
 static int lp_round_trip(const TestProblem *t, const Chain *c, const double *x,
@@ -247,9 +169,9 @@ static int random_programs(void)
         planted_lp(&t, &s, &optimum);
         const SpOptions options[STAGES] = {
             options_with(k % 2 ? SPRUCE_PRESET_IPM : SPRUCE_PRESET_FIRST_ORDER,
-                         next_random(&s)),
+                         planted_random(&s)),
             options_with(k % 3 ? SPRUCE_PRESET_IPM : SPRUCE_PRESET_FIRST_ORDER,
-                         next_random(&s) | next_random(&s))};
+                         planted_random(&s) | planted_random(&s))};
         Chain c;
         const SpStatus status = open_chain(&c, &t.p, options);
         int failed = status != SP_OK;
@@ -430,7 +352,8 @@ static int chain_of_one(void)
         for (int32_t i = 0; i < left.m; ++i) y[i] = 1.5 - i;
         const SpruceRequest request = {SPRUCE_PRIMAL_DUAL, false, 1e-9};
         const SprucePointView in = {x, y, z, NULL};
-        double ox[COLS], oy[ROWS], oz[COLS], work[2 * COLS];
+        double ox[PLANTED_COLS], oy[PLANTED_ROWS], oz[PLANTED_COLS],
+            work[2 * PLANTED_COLS];
         SprucePoint out = {ox, oy, oz, NULL};
         SpPoint point;
         CHECK(spruce_recover(p, &request, &in, &out) == SPRUCE_OK);

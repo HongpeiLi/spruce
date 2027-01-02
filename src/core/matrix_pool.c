@@ -207,6 +207,83 @@ SpStatus sp_matrix_build_on(SpMatrix *A, SpMatrix *T, const SpCsr *csr, SpPool *
     return status;
 }
 
+/* ---- The transpose on a pool ---- */
+
+typedef struct
+{
+    Build places; /* its counts, of the rows of csr */
+    /* per part of the columns: its entries, then where its first goes */
+    int64_t entries[SP_POOL_MOST_PARTS];
+    int64_t *start; /* [cols + 1], the places' length */
+    int32_t *row;
+    double *val;
+} Transpose;
+
+static void transpose_scan(void *context, int64_t begin, int64_t end, int32_t part,
+                           int32_t worker)
+{
+    Transpose *t = context;
+    build_scan(&t->places, begin, end, part, worker);
+    int64_t entries = 0;
+    for (int64_t c = begin; c < end; ++c) entries += t->start[c + 1];
+    t->entries[part] = entries;
+}
+
+static void transpose_start(void *context, int64_t begin, int64_t end, int32_t part,
+                            int32_t worker)
+{
+    (void) worker;
+    Transpose *t = context;
+    int64_t at = t->entries[part];
+    for (int64_t c = begin; c < end; ++c)
+    {
+        at += t->start[c + 1];
+        t->start[c + 1] = at;
+    }
+}
+
+static void transpose_place(void *context, int64_t begin, int64_t end, int32_t part,
+                            int32_t worker)
+{
+    (void) worker;
+    const Transpose *t = context;
+    const SpCsr *csr = t->places.csr;
+    int32_t *next = t->places.next + (int64_t) part * csr->cols;
+    for (int64_t i = begin; i < end; ++i)
+        for (int64_t k = csr->row_start[i]; k < csr->row_start[i + 1]; ++k)
+        {
+            const int32_t c = csr->col[k];
+            const int64_t q = t->start[c] + next[c]++;
+            t->row[q] = (int32_t) i;
+            t->val[q] = csr->val[k];
+        }
+}
+
+/* The counts of sp_matrix_build_on, and the entries placed by them; without a pool
+ * there is one part. */
+SpStatus sp_csr_transpose(const SpCsr *csr, int64_t *start, int32_t *row,
+                          double *val, SpPool *pool)
+{
+    SpRanges rows, lines;
+    sp_pool_ranges(pool, &rows, csr->rows, sp_pool_starts, csr->row_start,
+                   count_parts(pool, csr->nnz + csr->rows, csr->cols));
+    sp_pool_ranges(pool, &lines, csr->cols, NULL, NULL, 0);
+    int32_t *next = allocate((int64_t) rows.parts * csr->cols, sizeof(int32_t));
+    if (!next) return SP_NO_MEMORY;
+    Transpose t = {.places = {NULL, NULL, csr, rows.parts, next, start},
+                   .start = start,
+                   .row = row,
+                   .val = val};
+    start[0] = 0;
+    sp_pool_for(pool, &rows, build_count, &t.places);
+    sp_pool_for(pool, &lines, transpose_scan, &t);
+    sp_pool_offsets(t.entries, lines.parts);
+    sp_pool_for(pool, &lines, transpose_start, &t);
+    sp_pool_for(pool, &rows, transpose_place, &t);
+    free(next);
+    return SP_OK;
+}
+
 /* ---- The full pattern of Q on a pool ---- */
 
 typedef struct

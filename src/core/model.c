@@ -308,6 +308,35 @@ SpStatus sp_model_copy_on(SpModel *model, const SpruceProblem *p, SpPool *pool)
     return status;
 }
 
+static void *room(int64_t count, size_t size)
+{
+    return malloc((size_t) (count > 0 ? count : 1) * size);
+}
+
+SpStatus sp_model_linear(SpModel *model, int32_t n, int32_t m, int64_t nnz)
+{
+    memset(model, 0, sizeof(*model));
+    model->n = n;
+    model->m = m;
+    model->A = (SpCsr) {m,
+                        n,
+                        nnz,
+                        room((int64_t) m + 1, sizeof(int64_t)),
+                        room(nnz, sizeof(int32_t)),
+                        room(nnz, sizeof(double))};
+    model->Q.cols = model->R.cols = model->G.cols = n;
+    model->row_lo = room(m, sizeof(double));
+    model->row_hi = room(m, sizeof(double));
+    model->col_lo = room(n, sizeof(double));
+    model->col_hi = room(n, sizeof(double));
+    model->c = room(n, sizeof(double));
+    if (model->A.row_start && model->A.col && model->A.val && model->row_lo &&
+        model->row_hi && model->col_lo && model->col_hi && model->c)
+        return SP_OK;
+    sp_model_free(model);
+    return SP_NO_MEMORY;
+}
+
 void sp_model_free(SpModel *model)
 {
     sp_csr_destroy(&model->A);

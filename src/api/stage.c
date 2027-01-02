@@ -115,6 +115,15 @@ SpStatus sp_stage_run(SpStage *stage, const SpModel *input, const int32_t *direc
     return status;
 }
 
+SpStatus sp_stage_maps(SpStage *stage, int32_t n, int32_t m)
+{
+    stage->n_left = n;
+    stage->m_left = m;
+    stage->col_of = malloc((size_t) (n > 0 ? n : 1) * sizeof(int32_t));
+    stage->row_of = malloc((size_t) (m > 0 ? m : 1) * sizeof(int32_t));
+    return stage->col_of && stage->row_of ? SP_OK : SP_NO_MEMORY;
+}
+
 void sp_stage_free(SpStage *stage)
 {
     sp_tape_free(&stage->tape);

@@ -50,6 +50,9 @@ SpStatus sp_stage_run(SpStage *stage, const SpModel *input, const int32_t *direc
                       const SpOptions *options, uint64_t settled, SpPool *pool,
                       SpScheduleStats *stats, SpModel *left);
 
+/* Room for the maps of a stage that leaves n columns and m rows, and no cones. */
+SpStatus sp_stage_maps(SpStage *stage, int32_t n, int32_t m);
+
 void sp_stage_free(SpStage *stage);
 
 /* The number, in the input of stages[0], of column k or row k of what the last of

@@ -172,6 +172,20 @@ SP_HD static inline SpBoundVerdict sp_judge_bound(SpInterval x, SpSide side,
     return exposes || !improves ? SP_BOUND_IDLE : SP_BOUND_TIGHTER;
 }
 
+/* What a bound of x on `side`, *value, becomes when it lies past the other bound:
+ * that bound, if the two agree within the column's tolerance, the row that implies
+ * it relaxed by what it misses. False further past, where a row that can be met says
+ * nothing on the column's scale (sp_judge_bound). */
+SP_HD static inline bool sp_bound_or_other(SpInterval x, SpSide side, double *value,
+                                           const SpNumerics *nm)
+{
+    const double other = side == SP_UPPER ? x.lo : x.hi;
+    if (side == SP_UPPER ? *value >= other : *value <= other) return true;
+    if (!sp_eq(*value, other, nm)) return false;
+    *value = other;
+    return true;
+}
+
 /* ---- Columns of one row ------------------------------------------------- */
 
 /* What the equation a x + s = b leaves for s over the x of an interval: that of

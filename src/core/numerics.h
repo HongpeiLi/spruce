@@ -206,6 +206,15 @@ SP_HD static inline void sp_acc_add(SpAcc *acc, double term)
     acc->magnitude += fabs(term);
 }
 
+/* Adds the sum of the terms in `other`, which come after those in acc. */
+SP_HD static inline void sp_acc_join(SpAcc *acc, const SpAcc *other)
+{
+    const double magnitude = acc->magnitude + other->magnitude;
+    sp_acc_add(acc, other->sum);
+    acc->compensation += other->compensation;
+    acc->magnitude = magnitude;
+}
+
 /* acc += a * x */
 SP_HD static inline void sp_acc_axpy(SpAcc *acc, double a, double x)
 {
