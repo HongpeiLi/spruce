@@ -5,13 +5,8 @@
 
 /* Redundant rows and sides: a row whose activity over the bounds lies within its
  * sides is dropped, a single side the activity implies is relaxed to infinity, and a
- * row whose activity cannot meet a side proves the problem infeasible. Work is
- * constant per candidate row: the activities are maintained.
- *
- * An equality row is only dropped as a whole. Relaxing one of its sides would turn
- * it into an inequality, which most solvers give a slack; and when the activity
- * implies one side, the row forces its columns to their bounds, which propagation
- * proposes.
+ * row whose activity cannot meet a side proves the problem infeasible
+ * (sp_judge_row). Work is constant per candidate row: the activities are maintained.
  *
  * A row with cone entries is judged on its extent (support.h), whose slices the rule
  * asks for only when they can decide: for a side whose box part, the activity
@@ -56,7 +51,6 @@ static double extent_if_deciding(const SpWorkspace *ws, int32_t i, SpSide toward
 static void find(const SpContext *ctx)
 {
     const SpWorkspace *ws = ctx->ws;
-    const SpNumerics *nm = &ws->nm;
     for (int64_t k = 0; k < ctx->n_rows; ++k)
     {
         const int32_t i = ctx->rows[k];
@@ -76,21 +70,24 @@ static void find(const SpContext *ctx)
             min = extent_if_deciding(ws, i, SP_LOWER, entries);
             max = extent_if_deciding(ws, i, SP_UPPER, entries);
         }
-        if (sp_gt(min, hi, nm) || sp_lt(max, lo, nm))
+        const bool equation = (ws->row_tag[i] & SP_ROW_EQ) != 0;
+        switch (sp_judge_row(min, max, lo, hi, equation, &ws->nm))
         {
-            sp_plan_infeasible_row(ctx->plans, i);
-            return; /* its commit ends the presolve */
+            case SP_ROW_NEEDED:
+                break;
+            case SP_ROW_REDUNDANT:
+                sp_plan_drop_row(ctx->plans, i, SP_DROP_REDUNDANT, NULL);
+                break;
+            case SP_ROW_LOWER_IMPLIED:
+                sp_plan_side(ctx->plans, i, SP_LOWER, -SP_INF, -1, 0.0);
+                break;
+            case SP_ROW_UPPER_IMPLIED:
+                sp_plan_side(ctx->plans, i, SP_UPPER, SP_INF, -1, 0.0);
+                break;
+            case SP_ROW_IMPOSSIBLE:
+                sp_plan_infeasible_row(ctx->plans, i);
+                return; /* its commit ends the presolve */
         }
-        const bool lower = !sp_finite(lo) || sp_ge(min, lo, nm);
-        const bool upper = !sp_finite(hi) || sp_le(max, hi, nm);
-        if (lower && upper)
-            sp_plan_drop_row(ctx->plans, i, SP_DROP_REDUNDANT, NULL);
-        else if (ws->row_tag[i] & SP_ROW_EQ)
-            continue;
-        else if (lower && sp_finite(lo))
-            sp_plan_side(ctx->plans, i, SP_LOWER, -SP_INF, -1, 0.0);
-        else if (upper && sp_finite(hi))
-            sp_plan_side(ctx->plans, i, SP_UPPER, SP_INF, -1, 0.0);
     }
 }
 

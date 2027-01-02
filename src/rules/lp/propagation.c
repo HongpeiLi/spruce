@@ -16,7 +16,7 @@
  * the committer has applied when it verifies it. A row joins at most
  * propagation_visits waves per call; slowly converging cycles continue at the next
  * call until the minimum gain of sp_improves_lower and sp_improves_upper ends them.
- * Bounds are exact up to rounding, never up to tolerance (consider). With
+ * Bounds are exact up to rounding, never up to tolerance (sp_judge_bound). With
  * expose_new_bounds = 0, a bound that is infinite, or too large to enter activities,
  * stays so unless the new value fixes the column.
  *
@@ -303,48 +303,20 @@ static void propose(Propagation *p, int32_t j, SpSide side, double value,
     p->found[p->n_found++] = (Proposal) {j, row, side, value};
 }
 
-/* A bound of x_j, now in [lo, hi], that row `row` implies, `value`, computed as
- * used + (side - activity) / a from terms whose magnitudes sum to `terms`:
- * proposed if it is worth a plan. Restrictions are exact: the bound
- * closes x_j at its other bound only when the two coincide up to the residue of the
- * computation, of magnitude |used| + terms / |a| on x_j's scale, never because they
- * agree within tolerance; a row that knows x_j only to more than its tolerance (a
- * coefficient small against the rest of the row) bounds nothing. What is worth a
- * plan is decided first: a value within the residue of the other bound is within
- * x_j's tolerance of it, so a bound that neither gains enough nor comes that close
- * is left before its magnitude is computed. */
-static void consider(Propagation *p, int32_t j, double lo, double hi, SpSide side,
+/* A bound of x_j, now in x, that row `row` implies, `value`, computed by
+ * sp_implied_value from `used` and from terms whose magnitudes sum to `terms`:
+ * proposed if it is worth a plan (sp_judge_bound; process_row checked the row). */
+static void consider(Propagation *p, int32_t j, SpInterval x, SpSide side,
                      double value, double used, double terms, double a, int32_t row)
 {
-    const SpNumerics *nm = p->nm;
-    const double current = side == SP_UPPER ? hi : lo;
-    const double other = side == SP_UPPER ? lo : hi;
-    const bool near = usable(other, nm) && sp_eq(value, other, nm);
-    const bool crosses = side == SP_UPPER ? value < other : value > other;
-    const bool improves = side == SP_UPPER ? sp_improves_upper(value, current, nm)
-                                           : sp_improves_lower(value, current, nm);
-    /* A bound that the preset does not expose, or that gains too little, is still
-     * worth a plan when it closes the column. A value past the other bound comes
-     * from an activity that used that bound and meets the side within the row's
-     * tolerance (process_row checked it): the data contradict each other by no
-     * more than that. Within x_j's tolerance, x_j closes at `other` (the row
-     * relaxed by what it misses); beyond it, the excess is the row's tolerance
-     * divided by a small coefficient, which says nothing on x_j's scale. */
-    const bool exposes = !p->expose && !usable(current, nm);
-    if ((crosses || exposes || !improves) && !near) return;
-    if ((p->ws->col_tag[j] & SP_COL_IN_CONE) || sp_huge(value, nm)) return;
-    const double magnitude = fabs(used) + terms / fabs(a);
-    if (sp_residue(magnitude, nm) > sp_tolerance(value, value, nm)) return;
-    if (near && (crosses || sp_coincide(value, other, magnitude, nm)))
-    {
-        if (current != other) propose(p, j, side, other, row);
-        return;
-    }
-    if (exposes || !improves) return;
-    propose(p, j, side, value, row);
+    const SpBoundVerdict verdict =
+        sp_judge_bound(x, side, value, used, terms, a, p->expose, p->nm);
+    if (verdict == SP_BOUND_IDLE || (p->ws->col_tag[j] & SP_COL_IN_CONE)) return;
+    const double other = side == SP_UPPER ? x.lo : x.hi;
+    propose(p, j, side, verdict == SP_BOUND_CLOSES ? other : value, row);
 }
 
-/* Whether consider() could propose a bound of x_j, now in [lo, hi], on `side`: not
+/* Whether a bound of x_j, now in [lo, hi], could be worth a plan on `side`: not
  * when the preset exposes no new bound and neither bound of x_j enters
  * activities. */
 static bool could_bound(const Propagation *p, double lo, double hi, SpSide side)
@@ -363,8 +335,7 @@ static bool slices_allow(Propagation *p, const Line *row, const Extremes *e,
 {
     if (infinite == 1)
     {
-        const double a = row->vals[at];
-        const SpSide bound = (a > 0.0) == upper ? SP_UPPER : SP_LOWER;
+        const SpSide bound = sp_capped_bound(row->vals[at], upper);
         if (!could_bound(p, p->lo.data[at], p->hi.data[at], bound)) return false;
     }
     else if (e->cones == row->len)
@@ -391,20 +362,17 @@ static void derive(Propagation *p, int32_t id, const Line *row, const Extremes *
     for (int64_t k = first; k < last; ++k)
     {
         const double a = vals[k];
-        /* row_hi caps a x_k from above: an upper bound for a > 0. The activity used
-         * the opposite bound of x_k, which the slack of the side extends; with one
-         * infinite contribution, the activity is that of the other columns. The
-         * bound is computed from the side and the terms of the activity, divided by
-         * a, and from `used`. A value that does not tighten x_k proposes nothing,
-         * and most do not: they are left before consider(). A coordinate of a direct
-         * cone, whose bounds are infinite, takes no bound: consider() passes over
-         * it. */
-        const SpSide bound = (a > 0.0) == upper ? SP_UPPER : SP_LOWER;
-        const double lo = p->lo.data[k], hi = p->hi.data[k];
-        const double used = infinite > 0 ? 0.0 : bound == SP_UPPER ? lo : hi;
-        const double value = used + (side - activity) / a;
-        if (bound == SP_UPPER ? !(value < hi) : !(value > lo)) continue;
-        consider(p, cols[k], lo, hi, bound, value, used, terms, a, id);
+        /* row_hi caps a x_k from above: an upper bound for a > 0, for which the
+         * activity used the opposite bound of x_k. A value that does not tighten x_k
+         * proposes nothing, and most do not: they are left before consider(). A
+         * coordinate of a direct cone, whose bounds are infinite, takes no bound:
+         * consider() passes over it. */
+        const SpSide bound = sp_capped_bound(a, upper);
+        const SpInterval x = {p->lo.data[k], p->hi.data[k]};
+        const double used = infinite > 0 ? 0.0 : bound == SP_UPPER ? x.lo : x.hi;
+        const double value = sp_implied_value(a, side, activity, used);
+        if (bound == SP_UPPER ? !(value < x.hi) : !(value > x.lo)) continue;
+        consider(p, cols[k], x, bound, value, used, terms, a, id);
     }
 }
 
@@ -508,8 +476,8 @@ static int32_t proof_of(int32_t row)
 
 /* Proposes the wave's bounds and applies them to the overlay, as sp_bound will. A
  * bound is compared with the other bound of its column as it stood when its row was
- * read (consider); one proposed by another row of the same wave only closes the
- * column when the two cross, which sp_bound settles: within x_j's tolerance it
+ * read (sp_judge_bound); one proposed by another row of the same wave only closes
+ * the column when the two cross, which sp_bound settles: within x_j's tolerance it
  * closes x_j at the other bound, beyond it it proves infeasibility or refuses the
  * bound, and the waves stop. Bounds that merely come close meet again in the next
  * wave, through the row that derived the second one. */

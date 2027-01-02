@@ -115,7 +115,7 @@ bool sp_settled_side(const SpWorkspace *ws, int32_t i, int32_t j, double a,
         const int32_t locks = up ? ws->locks[j].up : ws->locks[j].down;
         *side = (up != 0) == (a > 0.0) ? SP_UPPER : SP_LOWER;
         /* the one lock of x_j that way is the row's when its side there is finite */
-        if (locks != 1 || (up ? ws->c[j] > 0.0 : ws->c[j] < 0.0) ||
+        if (locks != 1 || !sp_cost_allows(ws->c[j], up ? SP_UPPER : SP_LOWER) ||
             !sp_finite(*side == SP_UPPER ? ws->row_hi[i] : ws->row_lo[i]))
             continue;
         const double bound = up ? ws->col_hi[j] : ws->col_lo[j];

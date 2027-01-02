@@ -41,57 +41,21 @@ static bool is_equality(const SpWorkspace *ws, int32_t i)
 }
 
 /* What is left of equality row i once its singleton column x_j, with coefficient a,
- * is substituted: the sides b - a u_j and b - a l_j, and whether the activity of the
- * other columns implies each of them (an infinite side counts as implied). */
-typedef struct
+ * is substituted. */
+static SpRemainder remainder_of(const SpWorkspace *ws, int32_t i, int32_t j,
+                                double a)
 {
-    double lo, hi;
-    bool lower_implied, upper_implied;
-} Remainder;
-
-static Remainder remainder_of(const SpWorkspace *ws, int32_t i, int32_t j, double a)
-{
-    const double b = ws->row_lo[i], l = ws->col_lo[j], u = ws->col_hi[j];
-    const double at_lower = sp_finite(l) ? b - a * l : (a > 0.0 ? SP_INF : -SP_INF);
-    const double at_upper = sp_finite(u) ? b - a * u : (a > 0.0 ? -SP_INF : SP_INF);
-    Remainder r;
-    r.lo = a > 0.0 ? at_upper : at_lower;
-    r.hi = a > 0.0 ? at_lower : at_upper;
-    r.lower_implied = !sp_finite(r.lo) ||
-                      sp_ge(sp_ws_min_activity_without(ws, i, j, a), r.lo, &ws->nm);
-    r.upper_implied = !sp_finite(r.hi) ||
-                      sp_le(sp_ws_max_activity_without(ws, i, j, a), r.hi, &ws->nm);
-    return r;
+    const SpInterval x = {ws->col_lo[j], ws->col_hi[j]};
+    return sp_remainder(a, ws->row_lo[i], x, sp_ws_min_activity_without(ws, i, j, a),
+                        sp_ws_max_activity_without(ws, i, j, a), &ws->nm);
 }
 
-static int sides_left(const Remainder *r)
-{
-    return !r->lower_implied + !r->upper_implied;
-}
-
-/* A candidate's place in the choice: fewer sides left first, then a column outside
- * the quadratic terms, then the larger pivot, then the lower column. */
-typedef struct
-{
-    int left, quadratic;
-    double pivot;
-    int32_t j;
-} Rank;
-
-static bool before(Rank a, Rank b)
-{
-    if (a.left != b.left) return a.left < b.left;
-    if (a.quadratic != b.quadratic) return a.quadratic < b.quadratic;
-    if (a.pivot != b.pivot) return a.pivot > b.pivot;
-    return a.j < b.j;
-}
-
-/* The singleton column of equality row i to substitute, or -1: the first by Rank
- * among the substitutable ones whose pivot sp_substitute accepts, outside Q if
- * `outside_q`. A column with a bound whose pivot is below nm.pivot of the row is
- * elimination's, a bound row that waits (sp_clipped_singleton). */
+/* The singleton column of equality row i to substitute, or -1: the first by
+ * sp_offer_before among the substitutable ones whose pivot sp_substitute accepts,
+ * outside Q if `outside_q`. A column with a bound whose pivot is below nm.pivot of
+ * the row is elimination's, a bound row that waits (sp_clipped_singleton). */
 static int32_t choose(const SpWorkspace *ws, int32_t i, bool outside_q,
-                      Remainder *best)
+                      SpRemainder *best)
 {
     const int64_t len = sp_ws_row_len(ws, i);
     const int32_t *cols = sp_matrix_cols(&ws->A, i);
@@ -102,7 +66,7 @@ static int32_t choose(const SpWorkspace *ws, int32_t i, bool outside_q,
         largest = sp_max(largest, fabs(vals[p]));
         sum += fabs(vals[p]);
     }
-    Rank chosen = {3, 1, 0.0, -1};
+    SpOffer chosen = {3, 1, 0.0, -1};
     for (int64_t p = 0; p < len; ++p)
     {
         const int32_t j = cols[p];
@@ -111,14 +75,14 @@ static int32_t choose(const SpWorkspace *ws, int32_t i, bool outside_q,
             !sp_substitution_pivot(ws, j, vals[p], largest, sum - fabs(vals[p])) ||
             sp_clipped_singleton(ws, j, vals[p], largest))
             continue;
-        const Remainder r = remainder_of(ws, i, j, vals[p]);
-        const Rank rank = {sides_left(&r), sp_col_quadratic(ws->col_tag[j]),
-                           fabs(vals[p]), j};
-        if (chosen.j >= 0 && !before(rank, chosen)) continue;
-        chosen = rank;
+        const SpRemainder r = remainder_of(ws, i, j, vals[p]);
+        const SpOffer offer = {sp_sides_left(&r), sp_col_quadratic(ws->col_tag[j]),
+                               fabs(vals[p]), j};
+        if (chosen.col >= 0 && !sp_offer_before(&offer, &chosen)) continue;
+        chosen = offer;
         *best = r;
     }
-    return chosen.j;
+    return chosen.col;
 }
 
 /* Whether row i outlives the substitution of x_j (sp_substitute's SUB_KEPT). */
@@ -133,16 +97,16 @@ static bool row_stays(const SpWorkspace *ws, int32_t i, int32_t j)
 /* Substitutes x_j through row i and relaxes or drops what is left of the row as
  * far as the remainder r allows. */
 static void plan_substitution(const SpContext *ctx, int32_t i, int32_t j,
-                              const Remainder *r)
+                              const SpRemainder *r)
 {
     const bool stays = row_stays(ctx->ws, i, j);
     sp_plan_begin(ctx->plans);
     sp_plan_substitute(ctx->plans, j, i, 0);
     if (stays && r->lower_implied && r->upper_implied)
         sp_plan_drop_row(ctx->plans, i, SP_DROP_REDUNDANT, NULL);
-    else if (stays && sp_finite(r->lo) && r->lower_implied)
+    else if (stays && sp_finite(r->side.lo) && r->lower_implied)
         sp_plan_side(ctx->plans, i, SP_LOWER, -SP_INF, -1, 0.0);
-    else if (stays && sp_finite(r->hi) && r->upper_implied)
+    else if (stays && sp_finite(r->side.hi) && r->upper_implied)
         sp_plan_side(ctx->plans, i, SP_UPPER, SP_INF, -1, 0.0);
     sp_plan_end(ctx->plans);
 }
@@ -154,7 +118,7 @@ static void plan_row(const SpContext *ctx, int32_t i)
 {
     const SpWorkspace *ws = ctx->ws;
     if (!is_equality(ws, i) || sp_ws_row_len(ws, i) < 2) return;
-    Remainder r;
+    SpRemainder r;
     const int32_t j = choose(ws, i, false, &r);
     if (j < 0) return;
     plan_substitution(ctx, i, j, &r);

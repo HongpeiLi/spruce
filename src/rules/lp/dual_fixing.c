@@ -44,11 +44,10 @@ static void find(const SpContext *ctx)
         if (!sp_ws_col_live(ws, j) || !sp_col_linear(ws->col_tag[j]) ||
             sp_ws_col_len(ws, j) == 0)
             continue;
-        const double c = ws->c[j];
-        if (c >= 0.0 && ws->locks[j].down == 0)
-            propose(ctx, j, SP_LOWER);
-        else if (c <= 0.0 && ws->locks[j].up == 0)
-            propose(ctx, j, SP_UPPER);
+        const SpMove move =
+            sp_dual_move(ws->c[j], ws->locks[j].up, ws->locks[j].down);
+        if (move != SP_STAYS)
+            propose(ctx, j, move == SP_GOES_DOWN ? SP_LOWER : SP_UPPER);
     }
 }
 

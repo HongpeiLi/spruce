@@ -162,7 +162,7 @@ if(SPRUCE_BUILD_TESTING)
                affine_substitute cone_geometry certificates restrict_cone split_cone
                restrict_kernel psd_merges
                support free_stationarity substitute_write pool pool_matrix
-               pool_rules folding)
+               pool_rules folding verdicts)
     add_executable(spruce_test_${name} tests/test_${name}.c)
     target_link_libraries(spruce_test_${name} PRIVATE spruce_internal)
     if(NOT MSVC)

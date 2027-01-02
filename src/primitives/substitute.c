@@ -112,7 +112,8 @@ static SubRecord decode(const SpRecord *r)
  * that what remains of the row carries. */
 typedef struct
 {
-    double pivot, rhs, lower, upper;
+    double pivot, rhs;
+    SpInterval x;
     bool clipped; /* the record clips x_j (sp_clipped_singleton) */
 } Equation;
 
@@ -143,38 +144,19 @@ static bool pivot_ok(const SpWorkspace *ws, int32_t j, int32_t row, double a,
 
 /* x_j, with coefficient a, a singleton column of the inequality row: sets b to the
  * side of the row that some optimum reaches and leaves out the bounds of x_j that
- * the row implies; false if the cost of x_j settles no side. */
+ * the row implies; false if the cost of x_j settles no side (sp_met_side). */
 static bool inequality_side(const SpWorkspace *ws, int32_t j, int32_t row, double a,
                             Equation *eq)
 {
-    const double lo = ws->row_lo[row], hi = ws->row_hi[row], c = ws->c[j];
-    const double rest_min = sp_ws_min_activity_without(ws, row, j, a);
-    const double rest_max = sp_ws_max_activity_without(ws, row, j, a);
-    /* The bounds of x_j the row implies: a x_j >= lo - rest_max, a x_j <= hi -
-     * rest_min. */
-    double lower = -SP_INF, upper = SP_INF;
-    if (sp_finite(lo) && sp_finite(rest_max))
-        *(a > 0.0 ? &lower : &upper) = (lo - rest_max) / a;
-    if (sp_finite(hi) && sp_finite(rest_min))
-        *(a > 0.0 ? &upper : &lower) = (hi - rest_min) / a;
-    const bool lower_free =
-        !sp_finite(ws->col_lo[j]) || sp_ge(lower, ws->col_lo[j], &ws->nm);
-    const bool upper_free =
-        !sp_finite(ws->col_hi[j]) || sp_le(upper, ws->col_hi[j], &ws->nm);
-    /* a x_j falls toward the lower side as x_j falls (a > 0) or rises (a < 0); the
-     * row meets that side first when the bound of x_j that way gives way. The cost
-     * pushes a x_j down when c / a > 0, up when c / a < 0. */
-    const bool falls = sp_finite(lo) && (a > 0.0 ? lower_free : upper_free);
-    const bool rises = sp_finite(hi) && (a > 0.0 ? upper_free : lower_free);
-    const int push = c == 0.0 ? 0 : (c > 0.0) == (a > 0.0) ? -1 : 1;
-    if (falls && push <= 0)
-        eq->rhs = lo;
-    else if (rises && push >= 0)
-        eq->rhs = hi;
-    else
-        return false;
-    if (lower_free) eq->lower = -SP_INF;
-    if (upper_free) eq->upper = SP_INF;
+    const SpInterval x = {ws->col_lo[j], ws->col_hi[j]};
+    const SpInterval side = {ws->row_lo[row], ws->row_hi[row]};
+    const SpMetSide met =
+        sp_met_side(a, ws->c[j], x, side, sp_ws_min_activity_without(ws, row, j, a),
+                    sp_ws_max_activity_without(ws, row, j, a), &ws->nm);
+    if (!met.found) return false;
+    eq->rhs = met.side == SP_LOWER ? side.lo : side.hi;
+    if (met.lower_free) eq->x.lo = -SP_INF;
+    if (met.upper_free) eq->x.hi = SP_INF;
     return true;
 }
 
@@ -187,8 +169,8 @@ static SpStatus check(const SpWorkspace *ws, int32_t j, int32_t row, Equation *e
     const double a = sp_ws_coef(ws, row, j);
     if (a == 0.0 || !pivot_ok(ws, j, row, a, &eq->clipped)) return SP_REJECTED;
     eq->pivot = a;
-    eq->lower = ws->col_lo[j];
-    eq->upper = ws->col_hi[j];
+    eq->x.lo = ws->col_lo[j];
+    eq->x.hi = ws->col_hi[j];
     if (ws->row_tag[row] & SP_ROW_EQ)
     {
         eq->rhs = ws->row_lo[row];
@@ -206,20 +188,8 @@ bool sp_substitute_settles_side(const SpWorkspace *ws, int32_t j, int32_t row)
         (ws->row_tag[row] & SP_ROW_EQ) || sp_ws_col_len(ws, j) != 1)
         return false;
     const double a = sp_ws_coef(ws, row, j);
-    Equation eq = {a, 0.0, ws->col_lo[j], ws->col_hi[j], false};
+    Equation eq = {a, 0.0, {ws->col_lo[j], ws->col_hi[j]}, false};
     return a != 0.0 && inequality_side(ws, j, row, a, &eq);
-}
-
-/* The interval of s = b - a_j x_j over the bounds of x_j. */
-static void remaining_sides(double pivot, double rhs, double l, double u, double *lo,
-                            double *hi)
-{
-    const double at_lower =
-        sp_finite(l) ? rhs - pivot * l : (pivot > 0.0 ? SP_INF : -SP_INF);
-    const double at_upper =
-        sp_finite(u) ? rhs - pivot * u : (pivot > 0.0 ? -SP_INF : SP_INF);
-    *lo = pivot > 0.0 ? at_upper : at_lower;
-    *hi = pivot > 0.0 ? at_lower : at_upper;
 }
 
 static int32_t other_column(const SpWorkspace *ws, int32_t j, int32_t row)
@@ -231,7 +201,7 @@ static int32_t other_column(const SpWorkspace *ws, int32_t j, int32_t row)
 static int32_t mode_of(const SpWorkspace *ws, int32_t j, int32_t row,
                        const Equation *eq)
 {
-    if (!sp_finite(eq->lower) && !sp_finite(eq->upper)) return SUB_DROPPED;
+    if (!sp_finite(eq->x.lo) && !sp_finite(eq->x.hi)) return SUB_DROPPED;
     /* Members of cones keep free bounds; their row stays. */
     if (sp_ws_row_len(ws, row) == 2 &&
         !(ws->col_tag[other_column(ws, j, row)] & SP_COL_IN_CONE))
@@ -245,32 +215,31 @@ static bool swells(const SpWorkspace *ws, double bound, double moved)
     return sp_huge(moved, &ws->nm) && !sp_huge(bound, &ws->nm);
 }
 
-/* The bounds of x_k once a_k x_k = s = b - a_j x_j takes the interval [lo, hi] of s,
- * that of the bounds of x_j in eq. Bounds that cross within x_k's tolerance close
- * x_k (the row relaxed by what it misses). Further apart, they prove infeasibility
- * when a_k x_k cannot meet [lo, hi] within the row's tolerance; otherwise the excess
- * is that tolerance divided by a small a_k, which says nothing on x_k's scale, and
- * the substitution is refused. So it is when a small a_k turns a bound huge: x_j >=
- * 0 in x_j + 1e-12 x_k = 3 would become x_k <= 3e12, which outweighs everything else
- * in an interior-point solver's starting point and steps, while the row holds it at
- * the scale of x_j. Propagation makes no huge bound either. */
+/* The bounds of x_k once a_k x_k = b - a_j x_j lies in `rest`, what the bounds of
+ * x_j in eq leave. Bounds that cross within x_k's tolerance close x_k (the row
+ * relaxed by what it misses). Further apart, they prove infeasibility when a_k x_k
+ * cannot meet `rest` within the row's tolerance; otherwise the excess is that
+ * tolerance divided by a small a_k, which says nothing on x_k's scale, and the
+ * substitution is refused. So it is when a small a_k turns a bound huge: x_j >= 0 in
+ * x_j + 1e-12 x_k = 3 would become x_k <= 3e12, which outweighs everything else in
+ * an interior-point solver's starting point and steps, while the row holds it at the
+ * scale of x_j. Propagation makes no huge bound either. */
 static SpStatus moved_bounds(const SpWorkspace *ws, const Equation *eq, int32_t k,
-                             double ak, double lo, double hi, double *lower,
+                             double ak, SpInterval rest, double *lower,
                              double *upper)
 {
-    const double from_lo = ak > 0.0 ? lo / ak : hi / ak;
-    const double from_hi = ak > 0.0 ? hi / ak : lo / ak;
+    const SpInterval from = sp_divided(rest, ak);
     double l = ws->col_lo[k], u = ws->col_hi[k];
-    const bool raised = from_lo > l, lowered = from_hi < u;
-    if (raised) l = from_lo;
-    if (lowered) u = from_hi;
+    const bool raised = from.lo > l, lowered = from.hi < u;
+    if (raised) l = from.lo;
+    if (lowered) u = from.hi;
     if (l > u)
     {
         if (sp_gt(l, u, &ws->nm))
         {
             const double at_lo = ak * ws->col_lo[k], at_hi = ak * ws->col_hi[k];
-            return sp_le(sp_min(at_lo, at_hi), hi, &ws->nm) &&
-                           sp_le(lo, sp_max(at_lo, at_hi), &ws->nm)
+            return sp_le(sp_min(at_lo, at_hi), rest.hi, &ws->nm) &&
+                           sp_le(rest.lo, sp_max(at_lo, at_hi), &ws->nm)
                        ? SP_REJECTED
                        : SP_INFEASIBLE;
         }
@@ -281,8 +250,8 @@ static SpStatus moved_bounds(const SpWorkspace *ws, const Equation *eq, int32_t 
     }
     /* x_k falls as x_j rises when a_j and a_k have one sign. */
     const bool falls = (eq->pivot > 0.0) == (ak > 0.0);
-    if ((raised && swells(ws, falls ? eq->upper : eq->lower, l)) ||
-        (lowered && swells(ws, falls ? eq->lower : eq->upper, u)))
+    if ((raised && swells(ws, falls ? eq->x.hi : eq->x.lo, l)) ||
+        (lowered && swells(ws, falls ? eq->x.lo : eq->x.hi, u)))
         return SP_REJECTED;
     *lower = l;
     *upper = u;
@@ -469,8 +438,8 @@ static void rewrite_objective(SpWorkspace *ws, const SubRecord *s, bool counted)
 }
 
 /* Works from the record, whose arrays stay put while the matrices move, and from
- * what the precondition planned. [lo, hi] is the interval of s that the bounds of
- * x_j give; [lower, upper] the bounds of x_k for SUB_MOVED. The combinations take
+ * what the precondition planned. `rest` is the interval of s that the bounds of x_j
+ * give; [lower, upper] the bounds of x_k for SUB_MOVED. The combinations take
  * x_j out of the other rows, so that it is left in the row alone: a row that goes
  * takes x_j's entry with it, before x_k takes its new bounds in one pass over the
  * rows that remain. Combinations the precondition planned, in the order of the
@@ -479,7 +448,7 @@ static void rewrite_objective(SpWorkspace *ws, const SubRecord *s, bool counted)
  * (sp_ws_combine_next), each row's writes following its reads while they are at
  * hand. */
 static void apply(SpWorkspace *ws, const SubRecord *s, const Planned *planned,
-                  double lo, double hi, double lower, double upper)
+                  SpInterval rest, double lower, double upper)
 {
     rewrite_objective(ws, s, planned->quad);
     if (planned->rows)
@@ -519,7 +488,7 @@ static void apply(SpWorkspace *ws, const SubRecord *s, const Planned *planned,
     if (s->mode == SUB_KEPT)
     {
         sp_ws_remove_col(ws, s->j, SP_COL_SUBSTITUTED);
-        sp_ws_set_sides(ws, s->row, lo, hi);
+        sp_ws_set_sides(ws, s->row, rest.lo, rest.hi);
         return;
     }
     sp_ws_remove_row(ws, s->row);
@@ -576,14 +545,14 @@ static bool eliminable(const SpWorkspace *ws, int32_t j, int32_t row, Equation *
         if (fabs(eq->pivot) < ws->nm.pivot * fabs(a[p])) return false;
     bool lower, upper;
     sp_implied_sides(ws, j, &lower, &upper);
-    if (lower) eq->lower = -SP_INF;
-    if (upper) eq->upper = SP_INF;
+    if (lower) eq->x.lo = -SP_INF;
+    if (upper) eq->x.hi = SP_INF;
     return true;
 }
 
 /* Records the substitution that the precondition settled, then applies it. */
 static SpStatus commit(SpWorkspace *ws, int32_t j, int32_t row, const Equation *eq,
-                       const Planned *planned, int32_t mode, double lo, double hi,
+                       const Planned *planned, int32_t mode, SpInterval rest,
                        double lower, double upper)
 {
     if (ws->tape->failed) return SP_NO_MEMORY;
@@ -591,7 +560,7 @@ static SpStatus commit(SpWorkspace *ws, int32_t j, int32_t row, const Equation *
     if (ws->tape->failed) return SP_NO_MEMORY;
     const SpRecord last = sp_tape_record(ws->tape, ws->tape->count - 1);
     const SubRecord s = decode(&last);
-    apply(ws, &s, planned, lo, hi, lower, upper);
+    apply(ws, &s, planned, rest, lower, upper);
     return SP_OK;
 }
 
@@ -602,21 +571,21 @@ static SpStatus substitute(SpWorkspace *ws, int32_t j, int32_t row,
     SpStatus status = check(ws, j, row, &eq);
     if (status != SP_OK) return status;
     if (eliminate && !eliminable(ws, j, row, &eq)) return SP_REJECTED;
-    double lo, hi, lower = 0.0, upper = 0.0;
-    remaining_sides(eq.pivot, eq.rhs, eq.lower, eq.upper, &lo, &hi);
+    double lower = 0.0, upper = 0.0;
+    const SpInterval rest = sp_left_over(eq.pivot, eq.rhs, eq.x);
     const int32_t mode = mode_of(ws, j, row, &eq);
     if (mode == SUB_MOVED)
     {
         const int32_t k = other_column(ws, j, row);
         status =
-            moved_bounds(ws, &eq, k, sp_ws_coef(ws, row, k), lo, hi, &lower, &upper);
+            moved_bounds(ws, &eq, k, sp_ws_coef(ws, row, k), rest, &lower, &upper);
         if (status != SP_OK) return status;
     }
     Planned planned;
     if (!change_within(ws, j, row, mode, eq.pivot, fill_limit,
                        eliminate ? ws->nm.tiny : 0.0, &planned))
         return ws->failed ? SP_NO_MEMORY : SP_REJECTED;
-    return commit(ws, j, row, &eq, &planned, mode, lo, hi, lower, upper);
+    return commit(ws, j, row, &eq, &planned, mode, rest, lower, upper);
 }
 
 SpStatus sp_substitute(SpWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit)
@@ -634,8 +603,8 @@ SpStatus sp_eliminate(SpWorkspace *ws, int32_t j, int32_t row, int32_t fill_limi
 static bool leaves_nothing(const SpWorkspace *ws, int32_t j, int32_t row,
                            Equation *eq)
 {
-    return eliminable(ws, j, row, eq) && !sp_finite(eq->lower) &&
-           !sp_finite(eq->upper);
+    return eliminable(ws, j, row, eq) && !sp_finite(eq->x.lo) &&
+           !sp_finite(eq->x.hi);
 }
 
 bool sp_eliminate_admits(const SpWorkspace *ws, int32_t j, int32_t row)
@@ -652,7 +621,8 @@ SpStatus sp_eliminate_settled(SpWorkspace *ws, int32_t j, int32_t row)
     /* The block's precondition counted on the workspace before its first member
      * (eliminate_block.c): each member plans its own writes. */
     const Planned planned = {false, false, false};
-    return commit(ws, j, row, &eq, &planned, SUB_DROPPED, -SP_INF, SP_INF, 0.0, 0.0);
+    const SpInterval nothing = {-SP_INF, SP_INF};
+    return commit(ws, j, row, &eq, &planned, SUB_DROPPED, nothing, 0.0, 0.0);
 }
 
 /* ---- Inverse ------------------------------------------------------------ */

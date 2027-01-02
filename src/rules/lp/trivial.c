@@ -99,14 +99,13 @@ static void find_singleton_rows(const SpContext *ctx)
         if (!sp_ws_row_live(ws, i) || sp_ws_row_len(ws, i) != 1) continue;
         const int32_t j = sp_matrix_cols(&ws->A, i)[0];
         const double a = sp_matrix_vals(&ws->A, i)[0];
-        const double from_lo = ws->row_lo[i] / a, from_hi = ws->row_hi[i] / a;
-        const double lower = a > 0.0 ? from_lo : from_hi;
-        const double upper = a > 0.0 ? from_hi : from_lo;
+        const SpInterval side = {ws->row_lo[i], ws->row_hi[i]};
+        const SpInterval x = sp_divided(side, a);
         sp_plan_begin(ctx->plans);
-        if (sp_finite(lower) && lower > ws->col_lo[j])
-            sp_plan_bound(ctx->plans, j, SP_LOWER, lower, i);
-        if (sp_finite(upper) && upper < ws->col_hi[j])
-            sp_plan_bound(ctx->plans, j, SP_UPPER, upper, i);
+        if (sp_finite(x.lo) && x.lo > ws->col_lo[j])
+            sp_plan_bound(ctx->plans, j, SP_LOWER, x.lo, i);
+        if (sp_finite(x.hi) && x.hi < ws->col_hi[j])
+            sp_plan_bound(ctx->plans, j, SP_UPPER, x.hi, i);
         sp_plan_drop_row(ctx->plans, i, SP_DROP_REDUNDANT, NULL);
         sp_plan_end(ctx->plans);
     }

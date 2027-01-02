@@ -21,12 +21,7 @@
 #include "model.h"
 #include "numerics.h"
 #include "tags.h"
-
-typedef enum
-{
-    SP_LOWER = 0,
-    SP_UPPER = 1
-} SpSide;
+#include "verdicts.h"
 
 /* Extreme activities of a row over the current bounds. `min` and `max` hold the
  * finite parts; contributions from infinite or huge bounds are counted instead. */

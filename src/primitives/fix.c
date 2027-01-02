@@ -46,9 +46,10 @@ static SpStatus check_dual(const SpWorkspace *ws, int32_t j, double value)
     if (!sp_col_linear(ws->col_tag[j]) || !sp_finite(value) ||
         sp_huge(value, &ws->nm))
         return SP_REJECTED;
-    const double c = ws->c[j];
-    const bool down = value == ws->col_lo[j] && c >= 0.0 && ws->locks[j].down == 0;
-    const bool up = value == ws->col_hi[j] && c <= 0.0 && ws->locks[j].up == 0;
+    const bool down = value == ws->col_lo[j] && ws->locks[j].down == 0 &&
+                      sp_cost_allows(ws->c[j], SP_LOWER);
+    const bool up = value == ws->col_hi[j] && ws->locks[j].up == 0 &&
+                    sp_cost_allows(ws->c[j], SP_UPPER);
     return down || up ? SP_OK : SP_REJECTED;
 }
 
@@ -67,12 +68,7 @@ static SpStatus check_empty(const SpWorkspace *ws, int32_t j, double *value)
         *value = sp_min(sp_max(-c / q, lo), hi);
         return sp_finite(*value) ? SP_OK : SP_REJECTED;
     }
-    if (c > 0.0)
-        *value = lo;
-    else if (c < 0.0)
-        *value = hi;
-    else
-        *value = sp_finite(lo) ? lo : sp_finite(hi) ? hi : 0.0;
+    *value = sp_empty_value(c, lo, hi);
     return sp_finite(*value) ? SP_OK : SP_UNBOUNDED;
 }
 
