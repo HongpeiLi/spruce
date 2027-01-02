@@ -721,13 +721,20 @@ SpStatus sp_ws_emit_taking(SpWorkspace *ws, SpModel *out, int32_t **col_of,
 
 /* ---- Checking ----------------------------------------------------------- */
 
+/* The bound of the entries of row i of M in its activity holds, if known. */
+static bool top_holds(const SpActivity *act, const SpMatrix *M, int32_t i)
+{
+    return act->top == 0.0f || act->top >= sp_matrix_largest(M, i);
+}
+
 static bool activity_matches(const SpWorkspace *ws, int32_t i)
 {
     const SpActivity have = ws->act[i], exact = sp_activity_exact(ws, i);
     const double tol =
         ws->nm.activity_check * (1.0 + fabs(exact.min) + fabs(exact.max));
     return have.inf_min == exact.inf_min && have.inf_max == exact.inf_max &&
-           fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
+           fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol &&
+           top_holds(&have, &ws->A, i);
 }
 
 /* The cone entries of row i of A, or of G, are its count. */
@@ -761,7 +768,8 @@ static bool affine_activity_matches(const SpWorkspace *ws, int32_t r)
     const double tol =
         ws->nm.activity_check * (1.0 + fabs(exact.min) + fabs(exact.max));
     return have.inf_min == exact.inf_min && have.inf_max == exact.inf_max &&
-           fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol;
+           fabs(have.min - exact.min) <= tol && fabs(have.max - exact.max) <= tol &&
+           top_holds(&have, &ws->G, r);
 }
 
 /* A live row of G holds live columns only and its activity, a removed one nothing; a

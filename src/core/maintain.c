@@ -19,7 +19,7 @@
 
 SpActivity sp_line_activity(const SpWorkspace *ws, const SpMatrix *M, int32_t i)
 {
-    SpActivity act = {0.0, 0.0, 0, 0, 0};
+    SpActivity act = {0.0, 0.0, 0, 0, 0, 0.0f};
     SpAcc min = sp_acc(0.0), max = sp_acc(0.0);
     const int32_t *cols = sp_matrix_cols(M, i);
     const double *vals = sp_matrix_vals(M, i);
@@ -208,6 +208,7 @@ static void entry_changed(SpWorkspace *ws, int32_t i, int32_t col, double old,
     if (value != 0.0)
     {
         sp_activity_add(&ws->act[i], sp_contribution(value, lo, hi, tag), +1);
+        sp_activity_raise(&ws->act[i], value);
         sp_lock_update(&ws->locks[col], value, ws->row_tag[i], +1);
     }
     sp_cone_entry_add(ws, false, i, col, tag, (value != 0.0) - (old != 0.0));
@@ -253,6 +254,21 @@ static bool open_plan(SpWorkspace *ws, int32_t source, int32_t eliminate)
     return true;
 }
 
+bool sp_large_enough(const SpMatrix *M, int32_t i, SpActivity *act,
+                     const SpWritten *written, double tiny)
+{
+    double largest = written->largest;
+    if (!written->whole)
+    {
+        if (act->top > 0.0f && written->smallest >= tiny * sp_max(largest, act->top))
+            return true;
+        const double held = sp_matrix_largest(M, i);
+        act->top = sp_float_up(held);
+        largest = sp_max(largest, held);
+    }
+    return !(written->smallest < tiny * largest);
+}
+
 int64_t sp_ws_plan_rows(SpWorkspace *ws, int32_t source, int32_t eliminate,
                         double pivot, int64_t count, const int32_t *rows,
                         const double *a, int32_t except, double tiny)
@@ -262,7 +278,7 @@ int64_t sp_ws_plan_rows(SpWorkspace *ws, int32_t source, int32_t eliminate,
     for (int64_t p = 0; p < count && fill != INT64_MAX; ++p)
     {
         if (rows[p] == except) continue;
-        SpWritten written = {SP_INF, 0.0};
+        SpWritten written = {SP_INF, 0.0, false};
         int64_t change;
         if (sp_combination_plan(&ws->rows_plan, &ws->A, &ws->AT, rows[p],
                                 -a[p] / pivot, -1, &ws->nm,
@@ -271,7 +287,8 @@ int64_t sp_ws_plan_rows(SpWorkspace *ws, int32_t source, int32_t eliminate,
             ws->failed = SP_NO_MEMORY;
             fill = INT64_MAX;
         }
-        else if (written.smallest < tiny * written.largest)
+        else if (tiny > 0.0 && !sp_large_enough(&ws->A, rows[p], &ws->act[rows[p]],
+                                                &written, tiny))
             fill = INT64_MAX;
         else
             fill += change;

@@ -41,7 +41,10 @@ static void entry_changed(SpWorkspace *ws, int32_t t, int32_t col, double old,
     if (old != 0.0)
         sp_activity_add(&ws->g_act[t], sp_contribution(old, lo, hi, tag), -1);
     if (value != 0.0)
+    {
         sp_activity_add(&ws->g_act[t], sp_contribution(value, lo, hi, tag), +1);
+        sp_activity_raise(&ws->g_act[t], value);
+    }
     sp_cone_entry_add(ws, true, t, col, tag, (value != 0.0) - (old != 0.0));
     sp_affine_col_changed(ws, col);
 }
@@ -58,7 +61,7 @@ static int64_t plan_rows(SpWorkspace *ws, const SpSubstitution *u, double tiny)
     int64_t fill = 0;
     for (int64_t p = 0; p < u->ng && fill != INT64_MAX; ++p)
     {
-        SpWritten written = {SP_INF, 0.0};
+        SpWritten written = {SP_INF, 0.0, false};
         int64_t change;
         if (sp_combination_plan(plan, &ws->G, &ws->GT, u->row_g[p],
                                 -u->g[p] / u->pivot, -1, &ws->nm,
@@ -67,7 +70,9 @@ static int64_t plan_rows(SpWorkspace *ws, const SpSubstitution *u, double tiny)
             ws->failed = SP_NO_MEMORY;
             fill = INT64_MAX;
         }
-        else if (written.smallest < tiny * written.largest)
+        else if (tiny > 0.0 &&
+                 !sp_large_enough(&ws->G, u->row_g[p], &ws->g_act[u->row_g[p]],
+                                  &written, tiny))
             fill = INT64_MAX;
         else
             fill += change;

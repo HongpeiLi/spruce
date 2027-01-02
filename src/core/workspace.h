@@ -35,6 +35,7 @@ typedef struct
     double min, max;
     int32_t inf_min, inf_max;
     int32_t updates; /* incremental updates since the last exact computation */
+    float top;       /* no less than the row's largest |entry|; 0: not known */
 } SpActivity;
 
 /* Scratch of a walk of the update of Q (quadratic.c): per column of e its entry of

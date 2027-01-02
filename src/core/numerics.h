@@ -244,4 +244,10 @@ SP_HD static inline double sp_up(double x)
     return isfinite(x) ? x + fabs(x) * SP_WIDEN + DBL_MIN : x;
 }
 
+/* A magnitude in single precision, no less than it. */
+SP_HD static inline float sp_float_up(double x)
+{
+    return (float) (x * (1.0 + FLT_EPSILON) + FLT_MIN);
+}
+
 #endif

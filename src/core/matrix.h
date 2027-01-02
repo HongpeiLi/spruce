@@ -225,6 +225,9 @@ static inline void sp_matrix_gather(const SpMatrix *A, int32_t row, int32_t *map
     for (int64_t k = 0; k < sp_matrix_len(A, row); ++k) map[cols[k]] = -1;
 }
 
+/* The largest |entry| of row i, 0 when it is empty. */
+double sp_matrix_largest(const SpMatrix *A, int32_t i);
+
 /* Whether row i of A is `ratio` times row p, which is scattered into `map`: the
  * same columns, and every pair of coefficients passes sp_proportional. */
 bool sp_matrix_multiple_of_scattered(const SpMatrix *A, int32_t i, int32_t p,
@@ -265,11 +268,12 @@ typedef struct
 } SpSource;
 
 /* The magnitudes a combination leaves in its target: the smallest nonzero entry it
- * writes, and at least the largest entry of the target afterwards (the larger of
- * the largest it writes and the largest the target held). */
+ * writes, and the largest; `whole`: that is no less than the largest the target held
+ * either, which a plan reads only when it passes over the target. */
 typedef struct
 {
     double smallest, largest;
+    bool whole;
 } SpWritten;
 
 /* One change of an entry of the target: column `col` goes from `old` to `value`
@@ -333,9 +337,8 @@ void sp_combination_begin(SpCombinationPlan *plan, const SpSource *source,
  * (sp_matrix_find): `way` > 0 the pass, 0 the shorter lines, < 0 the pass when the
  * finds would scan more than twice the target (a read through the map costs more
  * than one of a scan, which also stops at the entry it finds). With `written`, also
- * the magnitudes the combination leaves, from the pass or from one more over the
- * target. M is only read; nothing changes M or T between the plan and the writes
- * but the writes. */
+ * the magnitudes the combination leaves. M is only read; nothing changes M or T
+ * between the plan and the writes but the writes. */
 SpStatus sp_combination_plan(SpCombinationPlan *plan, const SpMatrix *M,
                              const SpMatrix *T, int32_t target, double scale,
                              int way, const SpNumerics *nm, SpWritten *written,

@@ -73,6 +73,21 @@ static inline void sp_cone_entry_add(SpWorkspace *ws, bool affine, int32_t i,
     count->weighed += sign * sp_cone_weighs(&ws->cones, col);
 }
 
+/* The bound of the entries of an activity's row, if known, follows an entry a that
+ * joins. */
+static inline void sp_activity_raise(SpActivity *act, double a)
+{
+    if (act->top > 0.0f && fabs(a) > act->top) act->top = sp_float_up(fabs(a));
+}
+
+/* Whether the entries a combination writes in row i of M, whose activity is *act,
+ * are at least `tiny` times the largest the row then holds, those it held before
+ * included. Without a pass over the row, which is long then, act->top settles nearly
+ * every test; the row is read only when that is not known or the test fails, and
+ * act->top is that of its entries again. */
+bool sp_large_enough(const SpMatrix *M, int32_t i, SpActivity *act,
+                     const SpWritten *written, double tiny);
+
 /* Adds (sign = +1) or removes (sign = -1) one entry's contribution to an
  * activity. */
 static inline void sp_activity_add(SpActivity *act, SpContribution part,

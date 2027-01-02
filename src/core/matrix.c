@@ -681,6 +681,15 @@ int64_t sp_matrix_find(const SpMatrix *M, const SpMatrix *T, int32_t row,
     return -1;
 }
 
+double sp_matrix_largest(const SpMatrix *A, int32_t i)
+{
+    const double *vals = sp_matrix_vals(A, i);
+    double largest = 0.0;
+    for (int64_t k = 0; k < sp_matrix_len(A, i); ++k)
+        largest = sp_max(largest, fabs(vals[k]));
+    return largest;
+}
+
 bool sp_matrix_multiple_of_scattered(const SpMatrix *A, int32_t i, int32_t p,
                                      double ratio, const int32_t *map,
                                      const SpNumerics *nm)
@@ -866,6 +875,7 @@ SpStatus sp_combination_plan(SpCombinationPlan *plan, const SpMatrix *M,
     const bool pass = way > 0 || (way < 0 && pass_reads_less(plan, length));
     if (pass && !plan->scattered) scatter_source(plan);
     const int64_t zero_at = pass ? scan_target(plan, M, target, written) : -2;
+    if (written) written->whole = pass;
     const double *vals = M->val + M->span[target].start;
     SpPlannedRow *row = &plan->rows[plan->n_rows++];
     *row = (SpPlannedRow) {target, plan->n_edits, 0, length};
@@ -921,8 +931,6 @@ SpStatus sp_combination_plan(SpCombinationPlan *plan, const SpMatrix *M,
             --now;
         }
     }
-    for (int64_t k = 0; written && !pass && k < length; ++k)
-        written->largest = sp_max(written->largest, fabs(vals[k]));
     row->count = count;
     plan->n_edits += count;
     *fill = now - length;
