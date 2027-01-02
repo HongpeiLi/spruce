@@ -812,6 +812,46 @@ static int infeasible_transfer(void)
     return 0;
 }
 
+/* A bound does not move where it would turn huge: x0 >= 0 in x0 + 1e-12 x1 = 3
+ * would become x1 <= 3e12, and x0 <= 2 a lower bound of 1e12. At 1e-7 the bounds are
+ * 3e7 and 1e7 and move; so does a bound that is huge as it is, whatever it becomes,
+ * and a free x0 leaves with the row. */
+static int huge_transfer(void)
+{
+    static const struct
+    {
+        double a1, lower, upper;
+        bool moves;
+    } cases[] = {{1e-12, 0, INFINITY, false},
+                 {-1e-12, 0, INFINITY, false},
+                 {1e-12, -INFINITY, 2, false},
+                 {-1e-12, -INFINITY, 2, false},
+                 {1e-7, 0, 2, true},
+                 {-1e-7, 0, 2, true},
+                 {1, -INFINITY, 1e9, true},
+                 {1e-3, -1e9, INFINITY, true},
+                 {1e-12, 0, 1e9, false},
+                 {1e-12, -1e9, 1e9, true},
+                 {1e-12, -INFINITY, INFINITY, true}};
+    for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); ++k)
+    {
+        Fixture f;
+        const double A[] = {1, cases[k].a1}, rl[] = {3}, ru[] = {3}, c[] = {1, 0};
+        const double cl[] = {cases[k].lower, -INFINITY};
+        const double cu[] = {cases[k].upper, INFINITY};
+        test_problem(&f.t, 1, 2, A, rl, ru, cl, cu, c);
+        CHECK(open_fixture(&f) == 0);
+        const Snapshot before = snapshot(&f);
+        const SpStatus status = sp_substitute(f.ws, 0, 0, 0);
+        if (cases[k].moves)
+            CHECK(status == SP_OK && sp_ws_check(f.ws) && f.ws->live_rows == 0);
+        else
+            CHECK(status == SP_REJECTED && unchanged(&f, before));
+        close_fixture(&f);
+    }
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -839,5 +879,6 @@ int main(void)
     RUN(clipped_pivot, failures);
     RUN(objective_scale, failures);
     RUN(infeasible_transfer, failures);
+    RUN(huge_transfer, failures);
     return failures != 0;
 }

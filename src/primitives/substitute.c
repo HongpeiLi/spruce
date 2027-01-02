@@ -238,13 +238,24 @@ static int32_t mode_of(const SpWorkspace *ws, int32_t j, int32_t row,
     return SUB_KEPT;
 }
 
-/* The bounds of x_k once a_k x_k = s takes the interval [lo, hi] of s. Bounds that
- * cross within x_k's tolerance close x_k (the row relaxed by what it misses).
- * Further apart, they prove infeasibility when a_k x_k cannot meet [lo, hi] within
- * the row's tolerance; otherwise the excess is that tolerance divided by a small
- * a_k, which says nothing on x_k's scale, and the substitution is refused. */
-static SpStatus moved_bounds(const SpWorkspace *ws, int32_t k, double ak, double lo,
-                             double hi, double *lower, double *upper)
+/* Whether a bound that moves from x_j to x_k turns huge (nm.huge) on the way. */
+static bool swells(const SpWorkspace *ws, double bound, double moved)
+{
+    return sp_huge(moved, &ws->nm) && !sp_huge(bound, &ws->nm);
+}
+
+/* The bounds of x_k once a_k x_k = s = b - a_j x_j takes the interval [lo, hi] of s,
+ * that of the bounds of x_j in eq. Bounds that cross within x_k's tolerance close
+ * x_k (the row relaxed by what it misses). Further apart, they prove infeasibility
+ * when a_k x_k cannot meet [lo, hi] within the row's tolerance; otherwise the excess
+ * is that tolerance divided by a small a_k, which says nothing on x_k's scale, and
+ * the substitution is refused. So it is when a small a_k turns a bound huge: x_j >=
+ * 0 in x_j + 1e-12 x_k = 3 would become x_k <= 3e12, which outweighs everything else
+ * in an interior-point solver's starting point and steps, while the row holds it at
+ * the scale of x_j. Propagation makes no huge bound either. */
+static SpStatus moved_bounds(const SpWorkspace *ws, const Equation *eq, int32_t k,
+                             double ak, double lo, double hi, double *lower,
+                             double *upper)
 {
     const double from_lo = ak > 0.0 ? lo / ak : hi / ak;
     const double from_hi = ak > 0.0 ? hi / ak : lo / ak;
@@ -267,6 +278,11 @@ static SpStatus moved_bounds(const SpWorkspace *ws, int32_t k, double ak, double
         else
             u = l;
     }
+    /* x_k falls as x_j rises when a_j and a_k have one sign. */
+    const bool falls = (eq->pivot > 0.0) == (ak > 0.0);
+    if ((raised && swells(ws, falls ? eq->upper : eq->lower, l)) ||
+        (lowered && swells(ws, falls ? eq->lower : eq->upper, u)))
+        return SP_REJECTED;
     *lower = l;
     *upper = u;
     return SP_OK;
@@ -587,7 +603,8 @@ static SpStatus substitute(SpWorkspace *ws, int32_t j, int32_t row,
     if (mode == SUB_MOVED)
     {
         const int32_t k = other_column(ws, j, row);
-        status = moved_bounds(ws, k, sp_ws_coef(ws, row, k), lo, hi, &lower, &upper);
+        status =
+            moved_bounds(ws, &eq, k, sp_ws_coef(ws, row, k), lo, hi, &lower, &upper);
         if (status != SP_OK) return status;
     }
     Planned planned;
