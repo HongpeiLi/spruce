@@ -59,6 +59,11 @@ void sp_plan_side(SpPlans *plans, int32_t i, SpSide side, double value,
     add(plans, (SpStep) {SP_STEP_SIDE, i, (int32_t) side, proof, value, ratio, 0});
 }
 
+void sp_plan_settle(SpPlans *plans, int32_t i, int32_t j)
+{
+    add(plans, (SpStep){SP_STEP_SETTLE, i, j, 0, 0.0, 0.0, 0});
+}
+
 void sp_plan_drop_row(SpPlans *plans, int32_t i, SpDropReason why,
                       const SpCombination *proof)
 {
@@ -347,6 +352,8 @@ SpStatus sp_step_apply(SpWorkspace *ws, const SpPlans *plans, int64_t step)
                                     plans->payload_idx.data + s->data, s->x != 0.0);
         case SP_STEP_FOLD:
             return fold(ws, plans, s);
+        case SP_STEP_SETTLE:
+            return sp_settle(ws, s->a, s->b);
     }
     return SP_REJECTED;
 }

@@ -32,12 +32,13 @@ second-order cone and semidefinite programs are special cases.
 
 ## Features
 
-- **Reductions.** Fixed, empty and singleton rows and columns; doubleton equations; dual
-  fixing; bound propagation; redundant rows; parallel rows and columns; elimination of
-  variables through equality rows, with controlled fill, and of blocks of columns that
-  reduce the problem only together; Fourier–Motzkin projection; removal of linearly
-  dependent equality rows; folding of the rows, the columns and the cones that nothing
-  in the problem tells apart, which shrinks symmetric problems by orders of magnitude.
+- **Reductions.** Fixed, empty and singleton rows and columns; doubleton equations, and
+  doubleton inequalities that one of their columns makes equations; dual fixing; bound
+  propagation; redundant rows; parallel rows and columns; elimination of variables
+  through equality rows, with controlled fill, and of blocks of columns that reduce the
+  problem only together; Fourier–Motzkin projection; removal of linearly dependent
+  equality rows; folding of the rows, the columns and the cones that nothing in the
+  problem tells apart, which shrinks symmetric problems by orders of magnitude.
   For cones: restriction to the faces exposed by forcing rows, among them the faces Xu =
   0 of semidefinite cones that rows ⟨uuᵀ, X⟩ = 0 expose, which lower the order by one,
   and the merging of semidefinite indices i, j whose fixed entries hold the 2×2

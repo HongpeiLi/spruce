@@ -601,7 +601,8 @@ static SpruceOptions *dependent_alone(void)
                                          "rule_parallel_columns",
                                          "relax_bounds",
                                          "rule_projection",
-                                         "rule_elimination"};
+                                         "rule_elimination",
+                                         "rule_doubleton_inequalities"};
     SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
         if (spruce_options_set(o, others[k], 0.0) != SPRUCE_OK)

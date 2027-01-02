@@ -519,7 +519,8 @@ static int rule_screen(void)
 
 /* ---- The rule, through the public interface ----------------------------- */
 
-/* x2, free and of zero cost, links two inequality rows; no other rule removes it.
+/* x2, free and of zero cost, links two inequality rows; no other rule removes it but
+ * the one on doubleton inequalities, which is off.
  *   min -x0 + x1  s.t.  x0 - x2 <= 0,  x2 - x1 <= 0,  x0, x1 in [0, 10].
  * Projection leaves x0 - x1 <= 0, which the singleton columns finish; the optimum
  * is 0. Both presets, through the public interface. */
@@ -536,7 +537,9 @@ static int rule_through_api(void)
         SpruceOptions *o = spruce_options_create(preset ? SPRUCE_PRESET_FIRST_ORDER
                                                         : SPRUCE_PRESET_IPM);
         SprucePresolver *p = NULL;
-        CHECK(o && spruce_create(&t.p, o, &p) == SPRUCE_OK);
+        CHECK(o &&
+              spruce_options_set(o, "rule_doubleton_inequalities", 0) == SPRUCE_OK);
+        CHECK(spruce_create(&t.p, o, &p) == SPRUCE_OK);
         CHECK(spruce_presolve(p) == SPRUCE_OK);
         double steps = 0.0;
         /* The first-order preset exposes bounds on x2 and lets singleton columns

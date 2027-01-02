@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The elimination rules, singleton columns and doubleton equations, through the
+/* The elimination rules, singleton columns and doubleton rows, through the
  * public interface: the reduced problem is checked and solved by hand, and the
  * recovered point must satisfy the KKT or certificate conditions of the original
  * problem. The rules of other modules are switched off where they could change the
@@ -28,6 +28,7 @@ static SpruceOptions *elimination_alone(void)
                                          "rule_parallel_columns",
                                          "relax_bounds",
                                          "rule_singleton_inequalities",
+                                         "rule_doubleton_inequalities",
                                          "rule_projection"};
     SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
@@ -517,6 +518,168 @@ static int rule_cone_rows(void)
     return 0;
 }
 
+/* ---- Doubleton inequalities ---------------------------------------------- */
+
+/* Only the trivial rules, doubleton equations and doubleton inequalities. */
+static SprucePresolver *presolve_doubletons(const TestProblem *t)
+{
+    SpruceOptions *o = elimination_alone();
+    SprucePresolver *p = NULL;
+    if (!o || spruce_options_set(o, "rule_doubleton_inequalities", 1) != SPRUCE_OK ||
+        spruce_options_set(o, "rule_singleton_columns", 0) != SPRUCE_OK ||
+        spruce_options_set(o, "rule_folding", 0) != SPRUCE_OK ||
+        spruce_create(&t->p, o, &p) != SPRUCE_OK || spruce_presolve(p) != SPRUCE_OK)
+    {
+        spruce_free(p);
+        p = NULL;
+    }
+    spruce_options_free(o);
+    return p;
+}
+
+static double doubleton_steps(const SprucePresolver *p)
+{
+    double steps = -1.0;
+    return spruce_stat(p, "doubleton_inequalities.steps", &steps) == SPRUCE_OK
+               ? steps
+               : -1.0;
+}
+
+/* A chain x0 <= x1 <= x2, each at least one of the w:
+ *   min 1.5 x2 - w0 - w1 + w2  s.t.  w0 <= x0 <= x1 <= x2,  w1 <= x1,
+ *   w0 + w1 + w2 <= 5,  x >= 0,  w0, w1 in [0, 3],  w2 in [0, 1].
+ * Nothing but w0 stops x0 from falling, and nothing but x2 stops x1 from rising: x0
+ * = w0 and x2 = x1, which takes the cost. The optimum has w0 = w1 = x1 = 2.5. */
+static int rule_doubleton_inequalities(void)
+{
+    TestProblem t;
+    const double A[] = {-1, 0, 0, 1, 0,  0, 1, -1, 0, 0, 0, 0, 0, 1, -1,
+                        0,  0, 0, 0, -1, 0, 0, 1,  0, 0, 0, 0, 1, 1, 1};
+    const double rl[] = {-INFINITY, -INFINITY, -INFINITY, -INFINITY, -INFINITY};
+    const double ru[] = {0, 0, 0, 0, 5};
+    const double cl[] = {0, 0, 0, 0, 0, 0};
+    const double cu[] = {INFINITY, INFINITY, INFINITY, 3, 3, 1};
+    const double c[] = {0, 0, 1.5, -1, -1, 1};
+    test_problem(&t, 5, 6, A, rl, ru, cl, cu, c);
+    SprucePresolver *p = presolve_doubletons(&t);
+    CHECK(p && doubleton_steps(p) == 4.0); /* two rows settled, two columns gone */
+    const SpruceProblem *r = spruce_reduced(p);
+    CHECK(r->n == 4 && r->A.rows == 3 && r->A.nnz == 7 && r->c[0] == 1.5);
+    const double xr[] = {2.5, 2.5, 2.5, 0}, yr[] = {0.75, 0.75, 0.25};
+    const double zr[] = {0, 0, 0, -1.25};
+    double x[6], y[5], z[6];
+    CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+    CHECK(x[0] == 2.5 && x[2] == 2.5 && y[2] == 1.5);
+    spruce_free(p);
+    return 0;
+}
+
+/* The bound of the column that settles the row:
+ *   min c0 x0 + c1 x1 + x2 + x3  s.t.  a0 x0 - x1 <= s,  x0 + x2 + x3 >= 1,
+ *   x0 in [0, u0],  x1 in [0, 4],  x2, x3 in [0, 1],  c1 = -1/4.
+ * With u0 = 4, a0 = 1 and s = 0 the row implies it; x1 goes, and the normal of x0 at
+ * the bound the two share belongs to x1, or the multiplier of the row would be
+ * negative. With s = 2e-8 the row implies it only within tolerance, and x0 settles
+ * nothing; nor with u0 = 3, nor with a cost that holds x0 down, nor with a0 below
+ * nm.pivot of the row, by which the multiplier of the row would take what is left of
+ * the stationarity of x0 a thousand times over. */
+static int rule_doubleton_bounds(void)
+{
+    static const struct
+    {
+        double a0, s, u0, c0, steps;
+    } cases[] = {{1, 0, 4, 0, 2},           {1, 2e-8, 4, 0, 0},
+                 {1, 0, 3, 0, 0},           {1, 0, 4, 1, 0},
+                 {1e-2, 0, INFINITY, 0, 2}, {1e-3, 0, INFINITY, 0, 0}};
+    for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); ++k)
+    {
+        TestProblem t;
+        const double A[] = {cases[k].a0, -1, 0, 0, 1, 0, 1, 1};
+        const double rl[] = {-INFINITY, 1}, ru[] = {cases[k].s, INFINITY};
+        const double cl[] = {0, 0, 0, 0}, cu[] = {cases[k].u0, 4, 1, 1};
+        const double c[] = {cases[k].c0, -0.25, 1, 1};
+        test_problem(&t, 2, 4, A, rl, ru, cl, cu, c);
+        SprucePresolver *p = presolve_doubletons(&t);
+        CHECK(p && doubleton_steps(p) == cases[k].steps);
+        if (k == 0)
+        {
+            CHECK(spruce_reduced(p)->n == 3);
+            const double xr[] = {4, 0, 0}, yr[] = {0}, zr[] = {0.25, -1, -1};
+            double x[4], y[2], z[4];
+            CHECK(recover_api(p, &t, xr, yr, zr, x, y, z) < 1e-12);
+            CHECK(x[1] == 4.0 && y[0] == 0.0 && z[0] == 0.0 && z[1] == 0.25);
+        }
+        spruce_free(p);
+    }
+    return 0;
+}
+
+/* The chain min sum x_k  s.t.  -s <= x_k - x_{k+1} <= 0,  x >= 0, with s = 1e-8, as
+ * some models write equations. Each row implies x_k >= 0 but for s; if that were
+ * enough for x_k = x_{k+1} - s, the recovered x0 would lie below its bound by s a
+ * link. It is not: the chain goes from its other end, where x_{k+1} = x_k. */
+static int rule_doubleton_chain(void)
+{
+    TestProblem t;
+    double A[(T_MAX - 1) * T_MAX] = {0}, rl[T_MAX - 1], ru[T_MAX - 1];
+    double cl[T_MAX], cu[T_MAX], c[T_MAX], x[T_MAX];
+    for (int32_t k = 0; k < T_MAX; ++k) cl[k] = 0, cu[k] = INFINITY, c[k] = 1;
+    for (int32_t i = 0; i < T_MAX - 1; ++i)
+    {
+        A[i * T_MAX + i] = 1, A[i * T_MAX + i + 1] = -1;
+        rl[i] = -1e-8, ru[i] = 0;
+    }
+    test_problem(&t, T_MAX - 1, T_MAX, A, rl, ru, cl, cu, c);
+    SprucePresolver *p = presolve_doubletons(&t);
+    CHECK(p && spruce_reduced(p)->n == 0);
+    const double none[1] = {0};
+    const SpruceRequest request = {SPRUCE_PRIMAL, false, 1e-9};
+    const SprucePointView view = {none, NULL, NULL, NULL};
+    SprucePoint original = {x, NULL, NULL, NULL};
+    CHECK(spruce_recover(p, &request, &view, &original) == SPRUCE_OK);
+    for (int32_t k = 0; k < T_MAX; ++k) CHECK(x[k] == 0.0);
+    spruce_free(p);
+    return 0;
+}
+
+/* rule_certificates with x0 <= x1 in place of x0 = x1, and no cost on x0, which lets
+ * it rise to x1. */
+static int rule_doubleton_certificates(void)
+{
+    TestProblem t;
+    const double A[] = {1, -1, 0, 1, 0, 1, 0, 1, 1};
+    const double rl[] = {-INFINITY, 3, -INFINITY}, ru[] = {0, INFINITY, 1};
+    const double cl[] = {0, 0, 0}, cu[] = {10, 10, 10}, c[] = {0, 1, 1};
+    test_problem(&t, 3, 3, A, rl, ru, cl, cu, c);
+    SprucePresolver *p = presolve_doubletons(&t);
+    CHECK(p && spruce_reduced(p)->n == 2 && spruce_reduced(p)->A.rows == 2);
+    const double yr[] = {-1, 1}, zr[] = {0, 0};
+    const SprucePointView view = {NULL, yr, zr, NULL};
+    double x[3], y[3], z[3];
+    SprucePoint original = {x, y, z, NULL};
+    const SpruceRequest farkas = {SPRUCE_FARKAS, false, 1e-9};
+    CHECK(spruce_recover(p, &farkas, &view, &original) == SPRUCE_OK);
+    CHECK(test_farkas_residual(&t.p, y, z) < 1e-12 &&
+          test_support(&t.p, y, z) < -1.5 && y[0] == 1.0);
+    spruce_free(p);
+    const double A2[] = {1, -1, 0, 1, 0, -1};
+    const double rl2[] = {-INFINITY, 0}, ru2[] = {0, INFINITY};
+    const double cl2[] = {0, -INFINITY, 0}, cu2[] = {INFINITY, INFINITY, 1};
+    const double c2[] = {-1, 0, 0};
+    test_problem(&t, 2, 3, A2, rl2, ru2, cl2, cu2, c2);
+    p = presolve_doubletons(&t);
+    CHECK(p && spruce_reduced(p)->n == 2 && spruce_reduced(p)->A.rows == 1);
+    double slope = 0.0;
+    const double dr[] = {1, 0};
+    CHECK(test_ray(spruce_reduced(p), dr, &slope) == 0.0 && slope < 0.0);
+    const SprucePointView direction = {dr, NULL, NULL, NULL};
+    const SpruceRequest ray = {SPRUCE_RAY, false, 1e-9};
+    CHECK(spruce_recover(p, &ray, &direction, &original) == SPRUCE_OK);
+    CHECK(test_ray(&t.p, x, &slope) < 1e-12 && slope < -0.5 && x[1] == 1.0);
+    spruce_free(p);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -532,6 +695,10 @@ int main(void)
     RUN(rule_certificates, failures);
     RUN(rule_clipped_singleton, failures);
     RUN(rule_tied_pivots, failures);
+    RUN(rule_doubleton_inequalities, failures);
+    RUN(rule_doubleton_bounds, failures);
+    RUN(rule_doubleton_chain, failures);
+    RUN(rule_doubleton_certificates, failures);
     RUN(rule_cone_rows, failures);
     return failures != 0;
 }

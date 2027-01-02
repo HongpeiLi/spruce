@@ -596,10 +596,11 @@ static int groups_tolerance_chain(void)
 static SpruceOptions *parallel_only(void)
 {
     static const char *const others[] = {
-        "rule_dual_fixing",         "rule_singleton_columns",
-        "rule_doubleton_equations", "rule_propagation",
-        "rule_redundant_rows",      "relax_bounds",
-        "remove_dependent_rows",    "rule_projection"};
+        "rule_dual_fixing",           "rule_singleton_columns",
+        "rule_doubleton_equations",   "rule_propagation",
+        "rule_redundant_rows",        "relax_bounds",
+        "remove_dependent_rows",      "rule_projection",
+        "rule_doubleton_inequalities"};
     SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
         if (spruce_options_set(o, others[k], 0.0) != SPRUCE_OK)

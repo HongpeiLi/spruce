@@ -533,7 +533,7 @@ static const char *const others[] = {
     "rule_parallel_rows",       "rule_parallel_columns",
     "rule_elimination",         "rule_block_elimination",
     "rule_projection",          "relax_bounds",
-    "remove_dependent_rows"};
+    "remove_dependent_rows",    "rule_doubleton_inequalities"};
 
 /* A presolve with every option at its preset, but for `option` where one is named;
  * or with folding as the one rule. */

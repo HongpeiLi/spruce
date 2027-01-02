@@ -1340,6 +1340,7 @@ static int fill_through_schedule(void)
     static const char *const off[] = {"rule_singleton_columns",
                                       "rule_singleton_inequalities",
                                       "rule_doubleton_equations",
+                                      "rule_doubleton_inequalities",
                                       "rule_dual_fixing",
                                       "rule_propagation",
                                       "rule_redundant_rows",
@@ -1394,7 +1395,7 @@ static int fill_chain(void)
         "rule_propagation",         "rule_parallel_rows",
         "rule_parallel_columns",    "rule_block_elimination",
         "rule_projection",          "relax_bounds",
-        "remove_dependent_rows"};
+        "remove_dependent_rows",    "rule_doubleton_inequalities"};
     double A[10 * 6] = {0};
     A[0 * 6 + 0] = A[0 * 6 + 2] = A[0 * 6 + 3] = A[0 * 6 + 4] = 1;
     A[1 * 6 + 1] = 1, A[1 * 6 + 2] = 2, A[1 * 6 + 3] = 3, A[1 * 6 + 4] = 4;

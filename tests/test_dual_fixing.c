@@ -88,12 +88,17 @@ static double ray_violation(const SpruceProblem *p, const double *d, double *slo
  * problems these tests solve by hand. */
 static SpruceOptions *trivial_options(void)
 {
-    static const char *const others[] = {
-        "rule_singleton_columns", "rule_doubleton_equations",
-        "rule_propagation",       "rule_redundant_rows",
-        "rule_parallel_rows",     "rule_parallel_columns",
-        "relax_bounds",           "remove_dependent_rows",
-        "rule_projection",        "rule_folding"};
+    static const char *const others[] = {"rule_singleton_columns",
+                                         "rule_doubleton_equations",
+                                         "rule_doubleton_inequalities",
+                                         "rule_propagation",
+                                         "rule_redundant_rows",
+                                         "rule_parallel_rows",
+                                         "rule_parallel_columns",
+                                         "relax_bounds",
+                                         "remove_dependent_rows",
+                                         "rule_projection",
+                                         "rule_folding"};
     SpruceOptions *o = spruce_options_create(SPRUCE_PRESET_IPM);
     for (size_t k = 0; o && k < sizeof(others) / sizeof(others[0]); ++k)
         if (spruce_options_set(o, others[k], 0.0) != SPRUCE_OK)

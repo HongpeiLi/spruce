@@ -57,7 +57,7 @@ static const char *const rule_switches[] = {
     "rule_zero_affine",         "rule_cone_faces",
     "rule_psd_split",           "rule_kernel_faces",
     "remove_dependent_rows",    "relax_bounds",
-    "expose_new_bounds"};
+    "expose_new_bounds",        "rule_doubleton_inequalities"};
 
 static SprucePresolver *presolve_with(const SpruceProblem *problem,
                                       const char *rule_a, const char *rule_b)

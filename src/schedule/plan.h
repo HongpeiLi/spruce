@@ -35,7 +35,8 @@ typedef enum
     SP_STEP_RELAX_BOUNDS,
     SP_STEP_RESTRICT_KERNEL,
     SP_STEP_MERGE_INDICES,
-    SP_STEP_FOLD
+    SP_STEP_FOLD,
+    SP_STEP_SETTLE
 } SpStepKind;
 
 /* The arguments of one primitive call; see the sp_plan_* helpers for their meaning.
@@ -76,6 +77,8 @@ void sp_plan_bound(SpPlans *plans, int32_t j, SpSide side, double value,
                    int32_t proof);
 void sp_plan_side(SpPlans *plans, int32_t i, SpSide side, double value,
                   int32_t proof, double ratio);
+/* sp_settle: row i becomes an equation at the side to which x_j brings it. */
+void sp_plan_settle(SpPlans *plans, int32_t i, int32_t j);
 /* The rows and weights of `proof`, if any, are copied into the payload. */
 void sp_plan_drop_row(SpPlans *plans, int32_t i, SpDropReason why,
                       const SpCombination *proof);

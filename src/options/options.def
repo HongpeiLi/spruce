@@ -138,6 +138,8 @@ SP_OPTION(rule_singleton_rows, 1, 1, 0, 1, "turn rows with one entry into bounds
 SP_OPTION(rule_singleton_columns, 1, 1, 0, 1, "eliminate columns with one entry")
 SP_OPTION(rule_singleton_inequalities, 1, 1, 0, 1, "eliminate one-entry columns of inequalities by their cost")
 SP_OPTION(rule_doubleton_equations, 1, 1, 0, 1, "eliminate a column of two-entry equalities")
+SP_OPTION(rule_doubleton_inequalities, 1, 1, 0, 1,
+          "the same of two-entry inequalities that one of their columns makes an equality")
 SP_OPTION(rule_dual_fixing, 1, 1, 0, 1, "fix columns at the bound their cost prefers")
 SP_OPTION(rule_propagation, 1, 1, 0, 1, "tighten bounds from row activities")
 SP_OPTION(rule_redundant_rows, 1, 1, 0, 1, "drop rows and sides the bounds imply")

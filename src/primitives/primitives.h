@@ -81,6 +81,18 @@ SpStatus sp_relax_bounds(SpWorkspace *ws, int64_t count, const int32_t *cols);
 SpStatus sp_side(SpWorkspace *ws, int32_t i, SpSide side, double value,
                  int32_t proof, double ratio);
 
+/* Inequality row i becomes an equation at the side to which its linear column x_j
+ * brings it (sp_settled_side); the bound of x_j that way, if any, which the row
+ * implies, goes (side.c). */
+SpStatus sp_settle(SpWorkspace *ws, int32_t i, int32_t j);
+
+/* Whether some optimum has inequality row i at a side, *side, because of x_j, with
+ * coefficient a in it: nothing but the row stops x_j from moving there, its bound
+ * that way being infinite or implied by the row, up to rounding, and its cost does
+ * not oppose the move; and a is a sizable part of the row (nm.pivot). */
+bool sp_settled_side(const SpWorkspace *ws, int32_t i, int32_t j, double a,
+                     SpSide *side);
+
 typedef enum
 {
     SP_DROP_EMPTY,     /* the row has no entries and its sides contain zero */

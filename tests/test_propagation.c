@@ -91,6 +91,7 @@ static SpruceOptions *options_for(SprucePreset preset)
                             "rule_singleton_columns",
                             "rule_singleton_inequalities",
                             "rule_doubleton_equations",
+                            "rule_doubleton_inequalities",
                             "rule_parallel_rows",
                             "rule_parallel_columns",
                             "rule_projection"};

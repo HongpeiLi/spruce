@@ -84,6 +84,77 @@ SpStatus sp_side(SpWorkspace *ws, int32_t i, SpSide side, double value,
     return SP_OK;
 }
 
+/* ---- A row that a column settles ---------------------------------------- */
+
+/* settle(i, j): an inequality row becomes an equation (sp_settled_side).
+ *
+ * Nothing is left to recover. A point or a ray of the equation satisfies the
+ * inequality. The multiplier y_i has the sign of a normal to the side because of the
+ * stationarity of x_j, c_j + sum_r a_rj y_r + z_j = 0, in which every other term
+ * pushes x_j toward the side: its cost by assumption, its other rows since they stop
+ * it only the other way, and z_j since x_j has no bound that way any more. The same
+ * holds without the cost for a Farkas certificate. The record is that of a relaxed
+ * side, whose inverse does nothing.
+ *
+ * Two tests are stricter than elsewhere. What a reduced solution leaves of the
+ * stationarity of x_j enters y_i divided by a_ij, so a_ij must be a sizable part of
+ * the row, as a pivot must. And the row must imply the bound of x_j outright, up to
+ * rounding, not within tolerance: rows that settle one after another, along a chain
+ * x_1 <= x_2 + s <= ..., would each give way by s, and the recovered x_1 miss its
+ * bound by the sum. */
+
+bool sp_settled_side(const SpWorkspace *ws, int32_t i, int32_t j, double a,
+                     SpSide *side)
+{
+    if ((ws->row_tag[i] & SP_ROW_EQ) || !sp_col_linear(ws->col_tag[j])) return false;
+    const double *vals = sp_matrix_vals(&ws->A, i);
+    for (int64_t k = 0; k < sp_ws_row_len(ws, i); ++k)
+        if (fabs(a) < ws->nm.pivot * fabs(vals[k])) return false;
+    for (int up = 0; up < 2; ++up)
+    {
+        const int32_t locks = up ? ws->locks[j].up : ws->locks[j].down;
+        *side = (up != 0) == (a > 0.0) ? SP_UPPER : SP_LOWER;
+        /* the one lock of x_j that way is the row's when its side there is finite */
+        if (locks != 1 || (up ? ws->c[j] > 0.0 : ws->c[j] < 0.0) ||
+            !sp_finite(*side == SP_UPPER ? ws->row_hi[i] : ws->row_lo[i]))
+            continue;
+        const double bound = up ? ws->col_hi[j] : ws->col_lo[j];
+        const double implied =
+            sp_implied_bound(ws, i, j, a, up ? SP_UPPER : SP_LOWER);
+        if (!sp_finite(bound) || (up ? implied <= bound : implied >= bound) ||
+            sp_coincide(implied, bound, fabs(bound), &ws->nm))
+            return true;
+    }
+    return false;
+}
+
+SpStatus sp_settle(SpWorkspace *ws, int32_t i, int32_t j)
+{
+    SpSide side;
+    if (i < 0 || i >= ws->m || !sp_ws_row_live(ws, i) || j < 0 || j >= ws->n ||
+        !sp_ws_col_live(ws, j))
+        return SP_REJECTED;
+    const double a = sp_ws_coef(ws, i, j);
+    if (a == 0.0 || !sp_settled_side(ws, i, j, a, &side)) return SP_REJECTED;
+    const bool up = (side == SP_UPPER) == (a > 0.0);
+    if (sp_finite(up ? ws->col_hi[j] : ws->col_lo[j]))
+    {
+        const SpStatus status =
+            sp_bound(ws, j, up ? SP_UPPER : SP_LOWER, up ? SP_INF : -SP_INF, i);
+        if (status != SP_OK) return status;
+    }
+    const bool upper = side == SP_UPPER;
+    const double value = upper ? ws->row_hi[i] : ws->row_lo[i];
+    sp_tape_begin(ws->tape, SP_REC_SIDE);
+    sp_tape_push(ws->tape, i, value);
+    sp_tape_push(ws->tape, upper ? SP_LOWER : SP_UPPER,
+                 upper ? ws->row_lo[i] : ws->row_hi[i]);
+    sp_tape_push(ws->tape, -1, 0.0);
+    sp_tape_end(ws->tape);
+    sp_ws_set_sides(ws, i, value, value);
+    return SP_OK;
+}
+
 /* ---- Inverse ------------------------------------------------------------ */
 
 /* Row i is ratio * row p, so ratio * y_i on row p carries the same normal. */
