@@ -5,10 +5,11 @@
 
 /* Elimination (EXHAUSTIVE): proposes sp_eliminate for pairs of an equality row i
  * and a substitutable column x_j of it whose substitution does not grow nnz(A) +
- * nnz(Q) + nnz(G), counted entry by entry as the primitive counts it; the primitive
- * checks it all again at commit. When x_j is implied free the row goes; otherwise
- * the bounds its rows do not imply stay as the sides of what is left of the row, a
- * bound row. The rows of G that hold x_j receive the row as its other rows of A do.
+ * nnz(Q) + nnz(G), nor nnz(G) by itself, counted entry by entry as the primitive
+ * counts it; the primitive checks it all again at commit. When x_j is implied free
+ * the row goes; otherwise the bounds its rows do not imply stay as the sides of what
+ * is left of the row, a bound row. The rows of G that hold x_j receive the row as
+ * its other rows of A do.
  *
  * Candidates are the columns that changed and those of the rows that changed,
  * screened in index order: a column of two entries or more in an equality row of
@@ -1685,12 +1686,13 @@ static inline bool combination(const SpWorkspace *ws, const SpMatrix *M,
 /* The fill in A and G of eliminating x_j through row i, counted with counter c: the
  * change of nnz(A) + nnz(G) the combinations make, less the entries of Q_j, before
  * the credit of the row. INT64_MAX when a combination writes an entry below t->tiny
- * of its row's largest (combination). The meetings with the rows of A are gathered
- * through the rows or through the columns of row i, whichever reads less
- * (by_columns); those with the rows of G through the rows. A row read through the
- * rows goes to *work, as do the rows of x_j up to the one that writes a tiny entry,
- * however gathered: the work bounds what a count reads. c->pivot holds a_ij
- * afterwards, and c's maps are clear again. */
+ * of its row's largest (combination), or when the rows of G gain entries in all,
+ * which sp_eliminate refuses. The meetings with the rows of A are gathered through
+ * the rows or through the columns of row i, whichever reads less (by_columns);
+ * those with the rows of G through the rows. A row read through the rows goes to
+ * *work, as do the rows of x_j up to the one that writes a tiny entry, however
+ * gathered: the work bounds what a count reads. c->pivot holds a_ij afterwards, and
+ * c's maps are clear again. */
 static int64_t fill_of(Scan *s, Counter *c, int32_t i, int32_t j, Thresholds *t,
                        double *work)
 {
@@ -1716,6 +1718,7 @@ static int64_t fill_of(Scan *s, Counter *c, int32_t i, int32_t j, Thresholds *t,
                          &fill))
             fill = INT64_MAX;
     }
+    int64_t in_cones = 0; /* the change of nnz(G) */
     for (int64_t p = 0; p < sp_ws_col_affine_len(ws, j) && fill != INT64_MAX; ++p)
     {
         const int32_t *in_g = sp_matrix_cols(&ws->GT, j);
@@ -1723,9 +1726,10 @@ static int64_t fill_of(Scan *s, Counter *c, int32_t i, int32_t j, Thresholds *t,
         *work += (double) sp_ws_affine_len(ws, in_g[p]);
         const Meet m = meet_by_row(c, ws, &ws->G, in_g[p], j, -g[p] / pivot);
         if (!combination(ws, &ws->G, &ws->GT, in_g[p], i, j, &m, low, high, t,
-                         &fill))
+                         &in_cones))
             fill = INT64_MAX;
     }
+    if (fill != INT64_MAX) fill = in_cones > 0 ? INT64_MAX : fill + in_cones;
     if (gathered) unmeet(c, ws, j);
     unmark_row(c, ws, i);
     return fill;

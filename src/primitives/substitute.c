@@ -20,7 +20,8 @@
  * = b - a_j x_j, carries the finite bounds of x_j (the modes below), but those the
  * row implies for an inequality row, and those its rows imply for sp_eliminate. The
  * change of nnz(A) + nnz(upper triangle of Q) + nnz(G), counted exactly
- * (change_within), must stay within the fill limit; R does not count. */
+ * (change_within), must stay within the fill limit, and for sp_eliminate nnz(G) may
+ * not grow; R does not count. */
 
 #include "substitute.h"
 
@@ -310,9 +311,13 @@ typedef struct
  * combination is counted, and none may write an entry below `tiny` times the
  * largest entry of its row: a chain of eliminations would otherwise leave rows
  * whose small entries carry less than the tolerance of the row, from which the
- * rules that compare with tolerances draw wrong conclusions. A combination is
- * counted from its plan, which the commit then writes; counting writes only the
- * plans and the scratch. */
+ * rules that compare with tolerances draw wrong conclusions. Nor may the rows of G
+ * then gain entries in all, whatever A saves: an interior-point solver weighs the
+ * rows of each cone on scales that run apart as it converges, and a longer row
+ * carries them into the coordinates of other cones. Limit analysis problems, whose
+ * every column is a coordinate of a cone, lost the last steps of their solves to
+ * that, for a few percent of their rows. A combination is counted from its plan,
+ * which the commit then writes; counting writes only the plans and the scratch. */
 static bool change_within(SpWorkspace *ws, int32_t j, int32_t row, int32_t mode,
                           double pivot, int64_t limit, double tiny, Planned *planned)
 {
@@ -333,7 +338,7 @@ static bool change_within(SpWorkspace *ws, int32_t j, int32_t row, int32_t mode,
     if (in_g > 0)
     {
         const int64_t affine = sp_ws_affine_fill(ws, &u, tiny);
-        if (affine == INT64_MAX) return false;
+        if (affine == INT64_MAX || (tiny > 0.0 && affine > 0)) return false;
         budget -= affine;
         planned->affine = true;
     }

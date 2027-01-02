@@ -188,7 +188,7 @@ static inline bool combination(Scan *s, const SpMatrix *M, int32_t r, int32_t i,
 
 /* The change of nnz(A) + nnz(G) of eliminating x_j through row i: the row goes and
  * combines into the other rows of x_j and into its rows of G. False when a
- * combination writes a tiny entry. */
+ * combination writes a tiny entry, or when the rows of G gain entries. */
 static bool linear_change(Scan *s, int32_t i, int32_t j, double pivot, int64_t *fill)
 {
     const SpWorkspace *ws = s->ws;
@@ -202,15 +202,17 @@ static bool linear_change(Scan *s, int32_t i, int32_t j, double pivot, int64_t *
         if (!combination(s, &ws->A, rows[p], i, j, -a[p] / pivot, fill))
             return false;
     }
+    int64_t in_cones = 0; /* the change of nnz(G) */
     for (int64_t p = 0; p < sp_ws_col_affine_len(ws, j); ++p)
     {
         const int32_t *in_g = sp_matrix_cols(&ws->GT, j);
         const double *g = sp_matrix_vals(&ws->GT, j);
         s->work += (double) (sp_ws_row_len(ws, i) + sp_ws_affine_len(ws, in_g[p]));
-        if (!combination(s, &ws->G, in_g[p], i, j, -g[p] / pivot, fill))
+        if (!combination(s, &ws->G, in_g[p], i, j, -g[p] / pivot, &in_cones))
             return false;
     }
-    return true;
+    *fill += in_cones;
+    return in_cones <= 0;
 }
 
 static bool push_pair(Scan *s, Pair pair)

@@ -124,9 +124,9 @@ bool sp_substitute_settles_side(const SpWorkspace *ws, int32_t j, int32_t row);
  * nm.pivot of the largest entry of column j as well as of the row. The bounds of x_j
  * that its rows imply (sp_implied_sides) are left out: with none left the row goes,
  * otherwise it stays as a bound row. No combination, into a row of A or of G, may
- * write an entry below nm.tiny times the largest entry of its row. Rejected
- * otherwise, or beyond the fill limit (the kept row counted), with nothing
- * changed. */
+ * write an entry below nm.tiny times the largest entry of its row, and the rows of G
+ * may not gain entries in all. Rejected otherwise, or beyond the fill limit (the
+ * kept row counted), with nothing changed. */
 SpStatus sp_eliminate(SpWorkspace *ws, int32_t j, int32_t row, int32_t fill_limit);
 
 /* Eliminates `count` columns as one decision: cols[k] through the equality row

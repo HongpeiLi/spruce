@@ -85,8 +85,8 @@ static bool independent(SpWorkspace *ws, const Block *b)
 
 /* The change of nnz(A) + nnz(G): each member's row goes, and combines into the
  * other rows of its column and into its rows of G. False when a combination would
- * write an entry below nm.tiny times the largest of its row, which sp_eliminate
- * refuses. */
+ * write an entry below nm.tiny times the largest of its row, or when a member would
+ * add entries to the rows of G, which sp_eliminate refuses. */
 static bool linear_part(SpWorkspace *ws, const Block *b, int64_t *fill)
 {
     for (int32_t k = 0; k < b->count; ++k)
@@ -102,7 +102,7 @@ static bool linear_part(SpWorkspace *ws, const Block *b, int64_t *fill)
         if (sp_ws_col_affine_len(ws, j) == 0) continue;
         const SpSubstitution u = sp_live_substitution(ws, j, row, pivot);
         const int64_t affine = sp_ws_affine_fill(ws, &u, ws->nm.tiny);
-        if (affine == INT64_MAX) return false;
+        if (affine > 0) return false; /* INT64_MAX for a tiny entry */
         *fill += affine;
     }
     return true;

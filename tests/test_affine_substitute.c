@@ -446,36 +446,84 @@ static int growth_in_g(void)
     return 0;
 }
 
+/* x2 = -x1 - a x3 into the row g x1 + x2 + 1000 x4 of G, free columns; the other row
+ * of the cone is x0. */
+static void row_of_g(Conic *t, double a, double g)
+{
+    const double A[] = {0, 1, 1, a, 0}, rl[] = {0}, ru[] = {0}, c[5] = {0};
+    double cl[5], cu[5];
+    for (int32_t j = 0; j < 5; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
+    conic_linear(t, 1, 5, A, rl, ru, cl, cu, c);
+    const double G[] = {1, 0, 0, 0, 0, 0, g, 1, 0, 1000}, h[] = {0, 0};
+    const SpruceCone soc = conic_cone(SPRUCE_SOC, 2, 0, 0);
+    conic_affine(t, 2, G, h, 1, &soc);
+}
+
 /* sp_eliminate refuses to write into a row of G an entry below tiny times its
- * largest; sp_substitute, which has no such guard for rows of A either, takes it. */
+ * largest, 1e-4 beside 1000, and takes 1e-2; sp_substitute, which has no such guard
+ * for rows of A either, takes both. The row keeps its length: x3 joins it and x2
+ * leaves. */
 static int tiny_in_g(void)
 {
-    for (int eliminate = 0; eliminate <= 1; ++eliminate)
-    {
-        Fixture f;
-        const double A[] = {0, 1, 1, 1e-4, 0}, rl[] = {0}, ru[] = {0}, c[5] = {0};
-        double cl[5], cu[5];
-        for (int32_t j = 0; j < 5; ++j) cl[j] = -INFINITY, cu[j] = INFINITY;
-        conic_linear(&f.t, 1, 5, A, rl, ru, cl, cu, c);
-        const double G[] = {1, 0, 0, 0, 0, 0, 0, 1, 0, 1000}, h[] = {0, 0};
-        const SpruceCone soc = conic_cone(SPRUCE_SOC, 2, 0, 0);
-        conic_affine(&f.t, 2, G, h, 1, &soc);
-        CHECK(open_fixture(&f) == 0);
-        const Snapshot s = snapshot(&f);
-        if (eliminate)
-            CHECK(sp_eliminate(f.ws, 2, 0, 10) == SP_REJECTED && unchanged(&f, s));
-        else
-            CHECK(sp_substitute(f.ws, 2, 0, 10) == SP_OK && sp_ws_check(f.ws));
-        close_fixture(&f);
-    }
+    for (int tiny = 0; tiny <= 1; ++tiny)
+        for (int eliminate = 0; eliminate <= 1; ++eliminate)
+        {
+            Fixture f;
+            row_of_g(&f.t, tiny ? 1e-4 : 1e-2, 2);
+            CHECK(open_fixture(&f) == 0);
+            const Snapshot s = snapshot(&f);
+            const int64_t g = f.ws->G.nnz;
+            const SpStatus status = eliminate ? sp_eliminate(f.ws, 2, 0, 10)
+                                              : sp_substitute(f.ws, 2, 0, 10);
+            if (tiny && eliminate)
+                CHECK(status == SP_REJECTED && unchanged(&f, s));
+            else
+                CHECK(status == SP_OK && sp_ws_check(f.ws) && f.ws->G.nnz == g);
+            close_fixture(&f);
+        }
+    return 0;
+}
+
+/* sp_eliminate adds no entries to the rows of G, whatever its fill limit: with g = 0
+ * the row loses x2 and takes x1 and x3, one entry more, and it is refused; with g =
+ * 1 x1 cancels, one entry less. sp_substitute takes both. */
+static int eliminate_keeps_g(void)
+{
+    for (int g = 0; g <= 1; ++g)
+        for (int eliminate = 0; eliminate <= 1; ++eliminate)
+        {
+            Fixture f;
+            row_of_g(&f.t, 1, g);
+            CHECK(open_fixture(&f) == 0);
+            const Snapshot s = snapshot(&f);
+            const int64_t before = f.ws->G.nnz;
+            const SpStatus status = eliminate ? sp_eliminate(f.ws, 2, 0, 10)
+                                              : sp_substitute(f.ws, 2, 0, 10);
+            if (g == 0 && eliminate)
+                CHECK(status == SP_REJECTED && unchanged(&f, s));
+            else
+                CHECK(status == SP_OK && sp_ws_check(f.ws) &&
+                      f.ws->G.nnz == before + (g == 0 ? 1 : -1));
+            close_fixture(&f);
+        }
     return 0;
 }
 
 /* ---- eliminate_block over G --------------------------------------------- */
 
-/* x0 and x1 in Q, eliminated through x0 + x2 + x3 = 0 and x1 + x4 + x5 = 0; rows of
- * G x0 + x6 and x1 + x7, or, `shared`, one row x0 + x1. */
-static void block_model(Conic *t, bool shared)
+/* The rows of G of the pivot columns: x0 + 2 x2 + 2 x3 + x6 and x1 + 2 x4 + 2 x5 +
+ * x7, which shorten (APART); one row x0 + x1 and one of x7 (SHARED); x0 + x6 and x1
+ * + x7, which would grow (GROWING). */
+typedef enum
+{
+    APART,
+    SHARED,
+    GROWING
+} BlockRows;
+
+/* x0 and x1 in Q, eliminated through x0 + x2 + x3 = 0 and x1 + x4 + x5 = 0, with the
+ * rows of G of `kind` and the row x2. */
+static void block_model(Conic *t, BlockRows kind)
 {
     double A[2 * 8] = {0};
     A[0] = 1, A[2] = 1, A[3] = 1;
@@ -489,7 +537,8 @@ static void block_model(Conic *t, bool shared)
     conic_quadratic(t, Q);
     double G[3 * 8] = {0};
     G[0] = 1, G[6] = 1, G[8 + 1] = 1, G[8 + 7] = 1, G[16 + 2] = 1;
-    if (shared) G[6] = 0, G[1] = 1, G[8 + 1] = 0;
+    if (kind == SHARED) G[6] = 0, G[1] = 1, G[8 + 1] = 0;
+    if (kind == APART) G[2] = 2, G[3] = 2, G[8 + 4] = 2, G[8 + 5] = 2;
     const double h[] = {1, 0, 0};
     const SpruceCone soc = conic_cone(SPRUCE_SOC, 3, 0, 0);
     conic_affine(t, 3, G, h, 1, &soc);
@@ -498,35 +547,35 @@ static void block_model(Conic *t, bool shared)
 static int block_over_g(void)
 {
     const int32_t cols[] = {0, 1}, rows[] = {0, 1};
-    for (int shared = 0; shared <= 1; ++shared)
+    for (BlockRows kind = APART; kind <= GROWING; ++kind)
     {
         Fixture f;
-        block_model(&f.t, shared);
+        block_model(&f.t, kind);
         CHECK(open_fixture(&f) == 0);
         const Snapshot s = snapshot(&f);
         const int64_t g = f.ws->G.nnz;
         const SpStatus status = sp_eliminate_block(f.ws, 2, cols, rows, 100);
-        if (shared)
+        if (kind != APART)
             CHECK(status == SP_REJECTED && unchanged(&f, s));
         else
         {
-            /* Each row of G loses its pivot column and gains two. */
-            CHECK(status == SP_OK && sp_ws_check(f.ws) && f.ws->G.nnz == g + 2);
+            /* Each row of G loses its pivot column and holds the others. */
+            CHECK(status == SP_OK && sp_ws_check(f.ws) && f.ws->G.nnz == g - 2);
             CHECK(f.tape.count == 2 && f.ws->live_rows == 0);
             CHECK(sp_ws_col_affine_len(f.ws, 2) == 2 && f.ws->h[0] == 1.0);
         }
         close_fixture(&f);
     }
     /* A limit below the block's change refuses it, G counted: A loses 6, Q gains
-     * 4 (each member's e e' takes 3 entries and its diagonal goes) and G gains 2,
-     * no change; without G the block would shrink the problem by 2. */
+     * 4 (each member's e e' takes 3 entries and its diagonal goes) and G loses 2;
+     * without G the block would shrink the problem by 2, not 4. */
     Fixture f;
-    block_model(&f.t, false);
+    block_model(&f.t, APART);
     CHECK(open_fixture(&f) == 0);
     const Snapshot s = snapshot(&f);
-    CHECK(sp_eliminate_block(f.ws, 2, cols, rows, -1) == SP_REJECTED &&
+    CHECK(sp_eliminate_block(f.ws, 2, cols, rows, -5) == SP_REJECTED &&
           unchanged(&f, s));
-    CHECK(sp_eliminate_block(f.ws, 2, cols, rows, 0) == SP_OK);
+    CHECK(sp_eliminate_block(f.ws, 2, cols, rows, -4) == SP_OK);
     close_fixture(&f);
     return 0;
 }
@@ -541,6 +590,7 @@ int main(void)
     RUN(fill_counts_g, failures);
     RUN(growth_in_g, failures);
     RUN(tiny_in_g, failures);
+    RUN(eliminate_keeps_g, failures);
     RUN(block_over_g, failures);
     return failures != 0;
 }

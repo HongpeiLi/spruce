@@ -10,6 +10,7 @@
  * reduced problem; the test of a problem solved completely runs every rule. */
 
 #include "certificates.h"
+#include "conic_problem.h"
 #include "test.h"
 
 #include <spruce/spruce.h>
@@ -479,6 +480,43 @@ static int rule_tied_pivots(void)
     return 0;
 }
 
+/* Elimination adds no entries to the rows of cones. x0, free, is in the rows
+ * x0 + x1 + x2 = 1 and x0 + x3 + x4 = 2 and in one row of a second-order cone whose
+ * others are x1, ..., x4. Alone in its row of G, x0 would save one entry, three of A
+ * less one that joins A and one that joins G, and it stays; in the row
+ * x0 + x1 + 2 x2 + x3 it cancels x1 and goes through the first row. */
+static int rule_cone_rows(void)
+{
+    for (int cancels = 0; cancels <= 1; ++cancels)
+    {
+        Conic t;
+        const double A[] = {1, 1, 1, 0, 0, 1, 0, 0, 1, 1}, b[] = {1, 2};
+        conic_init(&t, 2, 5, A, b, b);
+        double G[5 * 5] = {0};
+        const double h[5] = {0};
+        for (int32_t j = 0; j < 5; ++j) G[6 * j] = 1;
+        if (cancels) G[1] = 1, G[2] = 2, G[3] = 1;
+        const SpruceCone soc = conic_cone(SPRUCE_SOC, 5, 0, 0);
+        conic_affine(&t, 5, G, h, 1, &soc);
+        SpruceOptions *o = elimination_alone();
+        CHECK(o && spruce_options_set(o, "rule_singleton_columns", 0) == SPRUCE_OK &&
+              spruce_options_set(o, "rule_folding", 0) == SPRUCE_OK);
+        SprucePresolver *p = NULL;
+        const SpruceStatus created = spruce_create(&t.p, o, &p);
+        spruce_options_free(o);
+        CHECK(created == SPRUCE_OK && spruce_presolve(p) == SPRUCE_OK);
+        double steps = -1.0, rejected = -1.0;
+        CHECK(spruce_stat(p, "elimination.steps", &steps) == SPRUCE_OK &&
+              spruce_stat(p, "elimination.rejected", &rejected) == SPRUCE_OK);
+        CHECK(steps == cancels && rejected == 0.0);
+        const SpruceProblem *r = spruce_reduced(p);
+        CHECK(r->n == 5 - cancels && r->A.rows == 2 - cancels);
+        CHECK(r->G.nnz == (cancels ? 6 : 5) && r->h[0] == cancels);
+        spruce_free(p);
+    }
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -494,5 +532,6 @@ int main(void)
     RUN(rule_certificates, failures);
     RUN(rule_clipped_singleton, failures);
     RUN(rule_tied_pivots, failures);
+    RUN(rule_cone_rows, failures);
     return failures != 0;
 }
