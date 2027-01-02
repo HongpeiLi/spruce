@@ -1,0 +1,64 @@
+# Copyright 2026 Hongpei Li
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["scikit-build-core>=1.0", "pybind11>=2.12"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "spruce-presolve"
+dynamic = ["version"]
+description = "Presolver for linear, quadratic and conic optimization problems"
+readme = "python/README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Hongpei Li" }]
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.21", "scipy>=1.9"]
+keywords = ["presolve", "linear programming", "quadratic programming", "conic optimization", "semidefinite programming"]
+classifiers = [
+  "Intended Audience :: Science/Research",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: C",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "clarabel>=0.9"]
+
+[project.urls]
+Repository = "https://github.com/HongpeiLi/spruce"
+
+[tool.scikit-build]
+cmake.source-dir = "python_bindings"
+cmake.build-type = "Release"
+wheel.packages = ["python/spruce_presolve"]
+wheel.install-dir = "spruce_presolve"
+# The source distribution holds these files and no others.
+sdist.inclusion-mode = "explicit"
+sdist.include = [
+  "/CMakeLists.txt",
+  "/LICENSE",
+  "/NOTICE",
+  "/pyproject.toml",
+  "/include/**/*.h",
+  "/src/**/*.c",
+  "/src/**/*.def",
+  "/src/**/*.h",
+  "/python/README.md",
+  "/python/**/*.py",
+  "/python_bindings/CMakeLists.txt",
+  "/python_bindings/*.cpp",
+]
+
+# The version is that of CMakeLists.txt.
+[[tool.dynamic-metadata]]
+field = "version"
+provider = "scikit_build_core.metadata.regex"
+input = "CMakeLists.txt"
+regex = 'project\(Spruce VERSION (?P<value>[0-9.]+)'
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]

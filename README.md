@@ -176,6 +176,59 @@ a vertex. A caller that needs a basic solution sets `rule_folding` to 0. Folding
 no convexity: a column of Q joins others only where its diagonal entry dominates its
 row.
 
+## Python
+
+The package is distributed as source code and compiled during installation, which
+requires a C and C++17 compiler. It runs on Python 3.9 or newer, with NumPy and SciPy.
+
+```sh
+pip install spruce-presolve
+```
+
+```python
+import numpy as np
+from scipy.optimize import Bounds, LinearConstraint, milp
+from spruce_presolve import Presolver, Problem
+
+# Two plants, with at most 20 and 30 units, supply three customers, who need 10, 15 and 20.
+problem = Problem(
+    c=[4, 6, 9, 5, 3, 8],
+    A=[[1, 1, 1, 0, 0, 0],
+       [0, 0, 0, 1, 1, 1],
+       [1, 0, 0, 1, 0, 0],
+       [0, 1, 0, 0, 1, 0],
+       [0, 0, 1, 0, 0, 1]],
+    row_lower=[-np.inf, -np.inf, 10, 15, 20],
+    row_upper=[20, 30, 10, 15, 20],
+    col_lower=np.zeros(6),
+)
+presolver = Presolver(problem, preset="IPM")
+reduced = presolver.reduced
+print(presolver.status, reduced.A.shape)
+
+# Pass the reduced problem to a solver, here HiGHS, and recover its solution.
+solution = milp(
+    reduced.c,
+    constraints=LinearConstraint(reduced.A, reduced.row_lower, reduced.row_upper),
+    bounds=Bounds(reduced.col_lower, reduced.col_upper),
+)
+point = presolver.recover("PRIMAL", solution.x, tolerance=1e-8)
+print(point.x)
+```
+
+This prints
+
+```text
+OK (1, 3)
+[10.  0.  5.  0. 15. 15.]
+```
+
+A `Problem` holds NumPy arrays, SciPy sparse matrices and lists of `Cone` under the
+names of the C interface; what is absent is `None`. Options are keyword arguments, as in
+`Presolver(problem, preset="FIRST_ORDER", time_limit=60)`. `recover` maps points of the
+kinds `"PRIMAL"`, `"PRIMAL_DUAL"`, `"FARKAS"` and `"RAY"`, and `evaluate` measures the
+residuals of a point on a problem.
+
 ## Options
 
 Options are set by name with `spruce_options_set` on top of a preset.
@@ -209,7 +262,8 @@ the few values that cannot be set are listed there too.
 ## Testing
 
 `ctest` runs the unit tests of the library: every rule, primitive and recovery, the
-certificates, the cone geometry, the thread pool, and the public API.
+certificates, the cone geometry, the thread pool, and the public API. `python -m pytest`
+runs those of the Python package, once `pip install ".[test]"` has installed it.
 
 ## Acknowledgements
 

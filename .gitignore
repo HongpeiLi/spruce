@@ -4,6 +4,7 @@
 # Builds
 /build/
 /build-*/
+/dist/
 compile_commands.json
 
 # Editors, the system and Python

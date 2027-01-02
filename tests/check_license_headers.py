@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SUFFIXES = {".c", ".h", ".cu", ".cuh", ".py", ".cmake", ".in", ".yml", ".md", ".txt"}
+SUFFIXES = {".c", ".h", ".cpp", ".cu", ".cuh", ".py", ".cmake", ".in", ".toml", ".yml", ".md",
+            ".txt"}
 REQUIRED = ("Copyright 2026 Hongpei Li", "SPDX-License-Identifier: Apache-2.0")
 
 
