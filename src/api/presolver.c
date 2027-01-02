@@ -3,23 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The public presolver: the input model, the tape and the reduced problem. The
- * workspace lives only during spruce_presolve; recovery needs the tape and the input
- * model alone. */
+/* The public presolver: the input model, the stage that reduced it (stage.h) and the
+ * reduced problem. The workspace lives only during spruce_presolve; recovery needs
+ * what the stage kept and the input model alone. */
 
 #include "core/clock.h"
 #include "core/model.h"
 #include "core/stack.h"
-#include "core/workspace.h"
 #include "options/options.h"
 #include "primitives/primitives.h"
-#include "primitives/tape.h"
 #include "recover/faces.h"
 #include "recover/free.h"
 #include "recover/recover.h"
 #include "schedule/schedule.h"
+#include "stage.h"
 
-#include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,27 +41,16 @@ struct SprucePresolver
      * threads asks for more than one. Decided once, from the input as given. */
     int32_t threads;
     SpModel original;
-    SpTape tape;
+    int32_t *direct_of; /* direct cone of the model -> of the input */
+    SpStage stage;
     SpScheduleStats stats;
-    int32_t rows; /* rows of the workspace: input rows, then generated ones */
     bool presolved, has_reduced;
     SpModel reduced;
     SpruceProblem reduced_view;
     SpruceCone *reduced_cones;
-    int32_t n_reduced, m_reduced, g_reduced;
     int64_t nnz_reduced;
     SpSizes reduced_sizes;
-    int32_t *col_of, *row_of; /* reduced index -> workspace index */
-    int32_t *row_origin;      /* reduced row -> input row, or -1 */
-    int32_t *affine_of;       /* reduced coordinate of G -> input coordinate */
-    int32_t *direct_of;       /* direct cone of the model -> of the input */
-    SpFaceList faces;         /* the proper faces on the tape */
-    int64_t records[SP_RECORD_KINDS]; /* on the tape, per kind */
-    /* R of the reduced problem and the final offsets h_R, which recovery takes w =
-     * D(Rx + h_R) from; kept apart from the reduced problem, which the caller may
-     * release. */
-    SpCsr factor;
-    double *offset;
+    int32_t *row_origin; /* reduced row -> input row, or -1 */
     /* What the correction of free stationarity reads of the reduced problem. A
      * request builds it from the reduced problem; spruce_release_reduced builds it
      * here before it frees its source (free_kept), so that a presolve whose caller
@@ -175,18 +162,10 @@ static void release_reduced(void *context)
 static void clear_results(SprucePresolver *p)
 {
     drop_reduced(p);
-    sp_tape_free(&p->tape);
+    sp_stage_free(&p->stage);
     sp_schedule_stats_free(&p->stats);
-    free(p->col_of);
-    free(p->row_of);
     free(p->row_origin);
-    free(p->affine_of);
-    p->col_of = p->row_of = p->row_origin = p->affine_of = NULL;
-    sp_faces_free(&p->faces);
-    memset(p->records, 0, sizeof(p->records));
-    sp_csr_destroy(&p->factor);
-    free(p->offset);
-    p->offset = NULL;
+    p->row_origin = NULL;
     sp_free_destroy(&p->free_system);
     p->free_kept = false;
     p->presolved = false;
@@ -200,18 +179,6 @@ static SpStatus check_intervals(const SpModel *model, const SpNumerics *nm)
     for (int32_t i = 0; i < model->m; ++i)
         if (sp_gt(model->row_lo[i], model->row_hi[i], nm)) return SP_INFEASIBLE;
     return SP_OK;
-}
-
-/* A copy of the reduced R and of the final offsets, for recovery. */
-static SpStatus keep_factor(SprucePresolver *p, const SpWorkspace *ws)
-{
-    const SpCsr *R = &p->reduced.R;
-    if (R->rows == 0) return SP_OK;
-    p->offset = malloc((size_t) R->rows * sizeof(double));
-    if (!p->offset) return SP_NO_MEMORY;
-    memcpy(p->offset, ws->h_R, (size_t) R->rows * sizeof(double));
-    return sp_csr_copy(&p->factor, R->rows, R->cols, R->row_start, R->col, R->val,
-                       ws->pool);
 }
 
 static void add_cones(SpSizes *s, const SpCone *cones, int32_t count, bool affine)
@@ -237,52 +204,6 @@ static SpSizes sizes_of(const SpModel *m)
     return s;
 }
 
-/* The proper faces on the tape, placed in the input's cones (SpFaceMap); the map is
- * built only when the tape holds a face. */
-static SpStatus keep_faces(SprucePresolver *p, const SpWorkspace *ws)
-{
-    const SpModel *m = &p->original;
-    if (m->n_cones + m->n_affine == 0 || !sp_tape_has_face(&p->tape)) return SP_OK;
-    SpFaceMap map;
-    SpStatus status = sp_face_map_create(&map, m, p->direct_of, &ws->cones);
-    if (status == SP_OK) status = sp_faces_collect(&p->tape, &map, &p->faces);
-    sp_face_map_free(&map);
-    return status;
-}
-
-/* The records on the tape per kind: counted in parts on a pool, the counts added. */
-typedef struct
-{
-    const SpTape *tape;
-    int64_t (*records)[SP_RECORD_KINDS]; /* per part */
-} Records;
-
-static void count_part(void *context, int64_t begin, int64_t end, int32_t part,
-                       int32_t worker)
-{
-    (void) worker;
-    const Records *c = context;
-    int64_t *records = c->records[part];
-    memset(records, 0, sizeof(c->records[part]));
-    for (int64_t r = begin; r < end; ++r)
-        if (c->tape->kind[r] < SP_RECORD_KINDS) ++records[c->tape->kind[r]];
-}
-
-static SpStatus count_records(SprucePresolver *p, SpPool *pool)
-{
-    memset(p->records, 0, sizeof(p->records));
-    SpRanges ranges;
-    sp_pool_ranges(pool, &ranges, p->tape.count, NULL, NULL, 0);
-    Records c = {&p->tape, malloc((size_t) ranges.parts * sizeof(*c.records))};
-    if (!c.records) return SP_NO_MEMORY;
-    sp_pool_for(pool, &ranges, count_part, &c);
-    for (int32_t k = 0; k < ranges.parts; ++k)
-        for (int kind = 0; kind < SP_RECORD_KINDS; ++kind)
-            p->records[kind] += c.records[k][kind];
-    free(c.records);
-    return SP_OK;
-}
-
 /* The input row of each reduced row, -1 for a generated one: in parts on a pool. */
 static void origin_part(void *context, int64_t begin, int64_t end, int32_t part,
                         int32_t worker)
@@ -291,7 +212,7 @@ static void origin_part(void *context, int64_t begin, int64_t end, int32_t part,
     (void) worker;
     SprucePresolver *p = context;
     for (int64_t r = begin; r < end; ++r)
-        p->row_origin[r] = p->row_of[r] < p->original.m ? p->row_of[r] : -1;
+        p->row_origin[r] = sp_stages_row(&p->stage, 1, (int32_t) r);
 }
 
 static void origins(SprucePresolver *p, SpPool *pool)
@@ -301,48 +222,20 @@ static void origins(SprucePresolver *p, SpPool *pool)
     sp_pool_for(pool, &ranges, origin_part, p);
 }
 
-static SpStatus keep_reduced(SprucePresolver *p, SpWorkspace *ws)
+/* The reduced problem that the stage left, as the caller sees it. */
+static SpStatus keep_reduced(SprucePresolver *p, SpPool *pool)
 {
-    SpStatus status = sp_ws_emit_taking(ws, &p->reduced, &p->col_of, &p->row_of);
-    if (status == SP_OK) status = sp_ws_affine_map(ws, &p->affine_of, &p->g_reduced);
-    if (status != SP_OK)
-    {
-        if (p->col_of) sp_model_free(&p->reduced);
-        return status;
-    }
     const int32_t cones = p->reduced.n_cones + p->reduced.n_affine;
     p->reduced_cones = malloc((size_t) (cones > 0 ? cones : 1) * sizeof(SpruceCone));
-    if (!p->reduced_cones)
+    p->row_origin =
+        malloc((size_t) (p->reduced.m > 0 ? p->reduced.m : 1) * sizeof(int32_t));
+    if (!p->reduced_cones || !p->row_origin)
     {
-        sp_model_free(&p->reduced);
+        drop_reduced(p);
         return SP_NO_MEMORY;
     }
     sp_model_view(&p->reduced, &p->reduced_view, p->reduced_cones);
-    p->row_origin =
-        malloc((size_t) (p->reduced.m > 0 ? p->reduced.m : 1) * sizeof(int32_t));
-    if (!p->row_origin)
-    {
-        free(p->reduced_cones);
-        p->reduced_cones = NULL;
-        sp_model_free(&p->reduced);
-        return SP_NO_MEMORY;
-    }
-    origins(p, ws->pool);
-    status = keep_factor(p, ws);
-    if (status == SP_OK) status = keep_faces(p, ws);
-    if (status == SP_OK) status = count_records(p, ws->pool);
-    if (status != SP_OK)
-    {
-        free(p->row_origin);
-        free(p->reduced_cones);
-        p->row_origin = NULL;
-        p->reduced_cones = NULL;
-        sp_model_free(&p->reduced);
-        return status;
-    }
-    p->rows = ws->m;
-    p->n_reduced = p->reduced.n;
-    p->m_reduced = p->reduced.m;
+    origins(p, pool);
     p->nnz_reduced = p->reduced.A.nnz;
     p->reduced_sizes = sizes_of(&p->reduced);
     p->has_reduced = true;
@@ -357,9 +250,9 @@ static void report(const SprucePresolver *p, SpStatus status)
         printf(
             "Spruce: %d rows, %d columns, %lld nonzeros -> %d, %d, %lld in %.3f s "
             "(%lld rounds, %lld records)\n",
-            in->m, in->n, (long long) in->A.nnz, p->m_reduced, p->n_reduced,
+            in->m, in->n, (long long) in->A.nnz, p->stage.m_left, p->stage.n_left,
             (long long) p->nnz_reduced, p->stats.seconds,
-            (long long) p->stats.rounds, (long long) p->tape.count);
+            (long long) p->stats.rounds, (long long) p->stage.tape.count);
     else
         printf("Spruce: %s\n", spruce_status_string(public_status(status)));
     for (int32_t r = 0; p->options.verbose >= 2 && r < p->stats.n_rules; ++r)
@@ -380,16 +273,11 @@ static SpruceStatus presolve(SprucePresolver *p)
     clear_results(p);
     const SpNumerics nm = sp_options_numerics(&p->options);
     SpStatus status = check_intervals(&p->original, &nm);
-    SpWorkspace *ws = NULL;
     SpPool *pool = status == SP_OK ? open_pool(p->threads) : NULL;
     if (status == SP_OK)
-        status = sp_ws_create_on(&ws, &p->original, &nm, &p->tape, pool);
-    if (status == SP_OK) status = sp_restrict_orthants(ws);
-    /* Debug builds check the invariants after the build, as after every commit. */
-    assert(status != SP_OK || sp_ws_check(ws));
-    if (status == SP_OK) status = sp_schedule(ws, &p->options, &p->stats);
-    if (status == SP_OK) status = keep_reduced(p, ws);
-    sp_ws_destroy(ws);
+        status = sp_stage_run(&p->stage, &p->original, p->direct_of, &p->options,
+                              pool, &p->stats, &p->reduced);
+    if (status == SP_OK) status = keep_reduced(p, pool);
     sp_pool_destroy(pool);
     p->presolved = status == SP_OK;
     report(p, status);
@@ -405,7 +293,7 @@ SpruceStatus spruce_reduced_indices(const SprucePresolver *p,
                                     const int32_t **columns, const int32_t **rows)
 {
     if (!p || !p->presolved || !columns || !rows) return SPRUCE_INVALID;
-    *columns = p->col_of;
+    *columns = p->stage.col_of;
     *rows = p->row_origin;
     return SPRUCE_OK;
 }
@@ -414,7 +302,7 @@ SpruceStatus spruce_reduced_affine_indices(const SprucePresolver *p,
                                            const int32_t **affine_rows)
 {
     if (!p || !p->presolved || !affine_rows) return SPRUCE_INVALID;
-    *affine_rows = p->affine_of;
+    *affine_rows = p->stage.affine_of;
     return SPRUCE_OK;
 }
 
@@ -422,8 +310,8 @@ SpruceStatus spruce_faces(const SprucePresolver *p, int32_t *count,
                           const SpruceFace **faces)
 {
     if (!p || !p->presolved || !count || !faces) return SPRUCE_INVALID;
-    *count = p->faces.count;
-    *faces = p->faces.faces;
+    *count = p->stage.faces.count;
+    *faces = p->stage.faces.faces;
     return SPRUCE_OK;
 }
 
@@ -450,19 +338,19 @@ static bool request_valid(const SprucePresolver *p, const SpruceRequest *request
         !(request->tolerance >= 0.0) || !isfinite(request->tolerance))
         return false;
     /* affine_z: in the reduced problem's coordinates of G, out in the input's */
-    const bool affine = (in->affine_z || p->g_reduced == 0) &&
+    const SpStage *s = &p->stage;
+    const bool affine = (in->affine_z || s->g_left == 0) &&
                         (out->affine_z || p->original.g_coords == 0);
     switch (request->kind)
     {
         case SPRUCE_PRIMAL:
         case SPRUCE_RAY:
-            return (in->x || p->n_reduced == 0) && out->x;
+            return (in->x || s->n_left == 0) && out->x;
         case SPRUCE_PRIMAL_DUAL:
-            return (in->x || p->n_reduced == 0) && (in->z || p->n_reduced == 0) &&
-                   (in->y || p->m_reduced == 0) && out->x && out->y && out->z &&
-                   affine;
+            return (in->x || s->n_left == 0) && (in->z || s->n_left == 0) &&
+                   (in->y || s->m_left == 0) && out->x && out->y && out->z && affine;
         case SPRUCE_FARKAS:
-            return (in->z || p->n_reduced == 0) && (in->y || p->m_reduced == 0) &&
+            return (in->z || s->n_left == 0) && (in->y || s->m_left == 0) &&
                    out->y && out->z && affine;
     }
     return false;
@@ -475,7 +363,7 @@ static SpruceStatus corrected_point(const SprucePresolver *p,
                                     const SprucePointView *in, double **y,
                                     double **z)
 {
-    const int32_t n = p->n_reduced, m = p->m_reduced;
+    const int32_t n = p->stage.n_left, m = p->stage.m_left;
     *y = malloc((size_t) (m > 0 ? m : 1) * sizeof(double));
     *z = malloc((size_t) (n > 0 ? n : 1) * sizeof(double));
     if (!*y || !*z) return SPRUCE_NO_MEMORY;
@@ -483,7 +371,7 @@ static SpruceStatus corrected_point(const SprucePresolver *p,
     if (n > 0) memcpy(*z, in->z, (size_t) n * sizeof(double));
     const SpNumerics nm = sp_options_numerics(&p->options);
     const SpStatus status =
-        sp_free_correct(system, &nm, &p->factor, p->original.D, in->x,
+        sp_free_correct(system, &nm, &p->stage.factor, p->original.D, in->x,
                         request->tolerance, *y, *z, request->free_report);
     return status == SP_OK ? SPRUCE_OK : SPRUCE_NO_MEMORY;
 }
@@ -509,88 +397,42 @@ static SpruceStatus recover(const SprucePresolver *p, const SpruceRequest *reque
         system = &built;
     }
     const bool correct = free_request && system->n_free > 0;
-    double *in_y = NULL, *in_z = NULL; /* the corrected reduced y and z */
     const int32_t n = p->original.n, m = p->original.m;
     const int32_t g = p->original.g_coords;
     const bool multipliers =
         request->kind == SPRUCE_PRIMAL_DUAL || request->kind == SPRUCE_FARKAS;
-    double *x = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
-    double *y = calloc((size_t) (p->rows > 0 ? p->rows : 1), sizeof(double));
-    double *z = calloc((size_t) (n > 0 ? n : 1), sizeof(double));
-    /* affine_z over every coordinate of G, replayed as y is */
-    double *affine_z =
-        multipliers && g > 0 ? calloc((size_t) g, sizeof(double)) : NULL;
-    const bool factor = request->kind == SPRUCE_PRIMAL_DUAL && p->factor.rows > 0;
-    double *w = factor ? malloc((size_t) p->factor.rows * sizeof(double)) : NULL;
     /* sp_return_z's: the derived z and the magnitudes of its terms */
     const bool returned = request->kind == SPRUCE_PRIMAL_DUAL;
     double *work =
         returned ? malloc((size_t) (n > 0 ? 2 * n : 1) * sizeof(double)) : NULL;
-    uint8_t *zero_on_face = NULL;
-    SpruceStatus status = SPRUCE_NO_MEMORY;
-    if (!x || !y || !z || (multipliers && g > 0 && !affine_z) || (factor && !w) ||
-        (returned && !work))
-        goto done;
-    if (factor) sp_factor_point(&p->factor, p->original.D, p->offset, in->x, w);
-    if (correct && (status = corrected_point(p, system, request, in, &in_y,
-                                             &in_z)) != SPRUCE_OK)
-        goto done;
-    /* the report's time is the request's: the build counts */
-    if (correct && request->free_report)
-        request->free_report->seconds += build_seconds;
-    const double *reduced_y = correct ? in_y : in->y;
-    const double *reduced_z = correct ? in_z : in->z;
-    for (int32_t k = 0; k < p->n_reduced; ++k)
+    double *in_y = NULL, *in_z = NULL; /* the corrected reduced y and z */
+    SprucePointView reduced = *in;
+    SpPoint point = {0};
+    SpruceStatus status = returned && !work ? SPRUCE_NO_MEMORY : SPRUCE_OK;
+    if (status == SPRUCE_OK && correct)
     {
-        if (in->x) x[p->col_of[k]] = in->x[k];
-        if (reduced_z) z[p->col_of[k]] = reduced_z[k];
+        status = corrected_point(p, system, request, in, &in_y, &in_z);
+        reduced.y = in_y;
+        reduced.z = in_z;
+        /* the report's time is the request's: the build counts */
+        if (status == SPRUCE_OK && request->free_report)
+            request->free_report->seconds += build_seconds;
     }
-    for (int32_t r = 0; reduced_y && r < p->m_reduced; ++r)
-        y[p->row_of[r]] = reduced_y[r];
-    for (int32_t r = 0; affine_z && r < p->g_reduced; ++r)
-        affine_z[p->affine_of[r]] = in->affine_z[r];
-    /* the columns zero on the faces whose normals are returned, for the repairs of
-     * kernel faces (restrict_kernel.c) */
-    if (multipliers && request->face_normals &&
-        p->records[SP_REC_RESTRICT_KERNEL] > 0 &&
-        !(zero_on_face = calloc((size_t) (n > 0 ? n : 1), 1)))
+    if (status == SPRUCE_OK)
+        status = sp_stages_recover(&p->stage, 1, request, &reduced, &point);
+    if (status == SPRUCE_OK && multipliers)
     {
-        status = SPRUCE_NO_MEMORY;
-        goto done;
+        sp_return_z(&p->original, request->kind, request->tolerance, point.x,
+                    point.y, point.affine_z, point.z, work);
+        memcpy(out->y, point.y, (size_t) m * sizeof(double));
+        memcpy(out->z, point.z, (size_t) n * sizeof(double));
+        if (g > 0)
+            memcpy(out->affine_z, point.affine_z, (size_t) g * sizeof(double));
     }
-    SpRecoverState state = {.kind = request->kind,
-                            .tolerance = request->tolerance,
-                            .x = x,
-                            .y = y,
-                            .z = z,
-                            .w = w,
-                            .affine_z = affine_z,
-                            .zero_on_face = zero_on_face};
-    const SpStatus replayed = sp_replay(&p->tape, &state, request->face_normals);
-    /* An inverse that could not meet the request at its tolerance (a repair that
-     * finds no multiplier) fails the recovery; a record that does not support it
-     * makes it unavailable. */
-    status = state.failed ? SPRUCE_NUMERICAL : SPRUCE_UNAVAILABLE;
-    if (state.failed || replayed != SP_OK) goto done;
-    if (multipliers)
-    {
-        sp_return_z(&p->original, request->kind, request->tolerance, x, y, affine_z,
-                    z, work);
-        memcpy(out->y, y, (size_t) m * sizeof(double));
-        memcpy(out->z, z, (size_t) n * sizeof(double));
-        if (g > 0) memcpy(out->affine_z, affine_z, (size_t) g * sizeof(double));
-    }
-    if (request->kind != SPRUCE_FARKAS)
-        memcpy(out->x, x, (size_t) n * sizeof(double));
-    status = SPRUCE_OK;
-done:
-    free(x);
-    free(y);
-    free(z);
-    free(affine_z);
-    free(w);
+    if (status == SPRUCE_OK && request->kind != SPRUCE_FARKAS)
+        memcpy(out->x, point.x, (size_t) n * sizeof(double));
+    sp_point_free(&point);
     free(work);
-    free(zero_on_face);
     free(in_y);
     free(in_z);
     sp_free_destroy(&built);
@@ -641,7 +483,7 @@ static bool primitive_stat(const SprucePresolver *p, const char *key, double *va
             strlen(name) != (size_t) (dot - key) ||
             strncmp(name, key, (size_t) (dot - key)) != 0)
             continue;
-        *value = (double) p->records[kind];
+        *value = (double) p->stage.records[kind];
         return true;
     }
     return false;
@@ -762,13 +604,13 @@ SpruceStatus spruce_stat(const SprucePresolver *p, const char *key, double *valu
         {"rows", p->original.m},
         {"columns", p->original.n},
         {"nonzeros", (double) p->original.A.nnz},
-        {"reduced_rows", p->m_reduced},
-        {"reduced_columns", p->n_reduced},
+        {"reduced_rows", p->stage.m_left},
+        {"reduced_columns", p->stage.n_left},
         {"reduced_nonzeros", (double) p->nnz_reduced},
         {"seconds", p->stats.seconds},
         {"rounds", (double) p->stats.rounds},
-        {"records", (double) p->tape.count},
-        {"faces", (double) p->faces.count},
+        {"records", (double) p->stage.tape.count},
+        {"faces", (double) p->stage.faces.count},
         {"support_tests", (double) p->stats.support.tests},
     };
     for (size_t k = 0; k < sizeof(plain) / sizeof(plain[0]); ++k)
