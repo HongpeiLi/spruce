@@ -36,6 +36,9 @@ typedef enum
     SP_REC_PROJECT,
     SP_REC_RESTRICT_KERNEL,
     SP_REC_FOLD,
+    SP_REC_FIX_MANY, /* records of many steps (items.h) */
+    SP_REC_BOUND_MANY,
+    SP_REC_SUBSTITUTE_MANY,
     SP_RECORD_KINDS
 } SpRecordKind;
 
@@ -47,6 +50,7 @@ typedef struct
     int32_t count;  /* numbered from 0, as records hold them in idx */
     int64_t start_capacity;
     int64_t size, entry_capacity;
+    bool named; /* the arrays are another's (sp_tape_name_rows) */
 } SpSnapshots;
 
 struct SpSnapshotCache;
@@ -87,11 +91,21 @@ void sp_tape_begin(SpTape *tape, SpRecordKind kind);
 void sp_tape_push(SpTape *tape, int32_t idx, double val);
 void sp_tape_end(SpTape *tape);
 
+/* Room for `len` entries more of the open record, at *idx and *val, for the caller
+ * to write; false when memory runs out, which fails the tape. */
+bool sp_tape_room(SpTape *tape, int64_t len, int32_t **idx, double **val);
+
 /* Appends a snapshot of the line with entries (idx[k], val[k]), k < len, and
  * returns its number; -1 when memory runs out, which fails the tape. A record may
  * be open meanwhile: snapshots have entries of their own. */
 int32_t sp_tape_snapshot(SpTape *tape, int64_t len, const int32_t *idx,
                          const double *val);
+
+/* The snapshots of a tape that has none become the rows of a matrix, packed, by
+ * their numbers: nothing is copied, the matrix outlives the tape, and no snapshot is
+ * appended. For a stage whose records name rows of its input. */
+void sp_tape_name_rows(SpTape *tape, int32_t rows, const int64_t *start,
+                       const int32_t *idx, const double *val);
 
 static inline SpRecord sp_tape_record(const SpTape *tape, int64_t r)
 {

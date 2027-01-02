@@ -24,7 +24,10 @@
  * q'x + r'w, w = D(Rx + h_R) (recover.h), and the term g'ẑ of G; a Farkas
  * certificate drops the gradient and keeps g'ẑ. */
 
+#include "items.h"
 #include "primitives.h"
+
+#include <stdlib.h>
 
 /* Bounds closed to a point up to rounding (sp_closed): bounds that agree only
  * within tolerance are not fixed, which would cut the problem. */
@@ -208,3 +211,68 @@ const SpRecordOps sp_fix_ops = {
     "fix",       SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
     undo_primal, undo_dual,
     undo_farkas, undo_ray};
+
+/* ---- Many at once ------------------------------------------------------- */
+
+/* Columns fixed together (items.h). Their entries are those of the input, and z of
+ * most is settled on the input once the point is back (recover.h): only a column of
+ * which an earlier record tightened a bound needs it before. Those are derived
+ * together, -(c_j + a_j'y), in one pass over the rows of the input; a row that went
+ * before the step still has no multiplier. */
+
+static void undo_many_primal(const SpRecord *r, SpRecoverState *s)
+{
+    for (int64_t at = 0; at < r->len; at += SP_FIX_ITEM)
+        s->x[r->idx[at]] = r->val[at];
+}
+
+static void undo_many_ray(const SpRecord *r, SpRecoverState *s)
+{
+    for (int64_t at = 0; at < r->len; at += SP_FIX_ITEM) s->x[r->idx[at]] = 0.0;
+}
+
+static void derive_many(const SpRecord *r, SpRecoverState *s, bool costs)
+{
+    bool any = false;
+    for (int64_t at = 0; at < r->len; at += SP_FIX_ITEM)
+    {
+        const bool asked = r->idx[at + 1] != 0;
+        s->z[r->idx[at]] = asked && costs ? -r->val[at + 1] : 0.0;
+        any = any || asked;
+    }
+    if (!any) return;
+    /* the items are in the order of their columns */
+    const int32_t last = r->idx[r->len - SP_FIX_ITEM];
+    uint8_t *asked = calloc((size_t) last + 1, 1);
+    if (!asked)
+    {
+        s->failed = true;
+        return;
+    }
+    for (int64_t at = 0; at < r->len; at += SP_FIX_ITEM)
+        asked[r->idx[at]] = r->idx[at + 1] != 0;
+    for (int32_t i = 0; i < r->snapshots->count; ++i)
+    {
+        if (s->y[i] == 0.0) continue;
+        const SpLine row = sp_record_line(r, i);
+        for (int64_t k = 0; k < row.len; ++k)
+            if (row.idx[k] <= last && asked[row.idx[k]])
+                s->z[row.idx[k]] -= row.val[k] * s->y[i];
+    }
+    free(asked);
+}
+
+static void undo_many_dual(const SpRecord *r, SpRecoverState *s)
+{
+    derive_many(r, s, true);
+}
+
+static void undo_many_farkas(const SpRecord *r, SpRecoverState *s)
+{
+    derive_many(r, s, false);
+}
+
+const SpRecordOps sp_fix_many_ops = {
+    "fix_many",       SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
+    undo_many_primal, undo_many_dual,
+    undo_many_farkas, undo_many_ray};

@@ -24,6 +24,7 @@
  * not grow; R does not count. */
 
 #include "substitute.h"
+#include "items.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -732,3 +733,49 @@ const SpRecordOps sp_substitute_ops = {
     "substitute", SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
     undo_primal,  undo_dual,
     undo_farkas,  undo_ray};
+
+/* ---- Many at once ------------------------------------------------------- */
+
+/* Columns of one row each, each row with one of them (items.h): the substitution
+ * above with g_j = c_j, no other row, and the multiplier y' that the row has when
+ * recovery reaches the step, zero if it went with the column or after it. The rows
+ * are those of the input. */
+
+static void undo_many(const SpRecord *r, SpRecoverState *s, bool costs)
+{
+    for (int64_t at = 0; at < r->len; at += SP_SUBSTITUTE_ITEM)
+    {
+        const double pivot = r->val[at], cost = costs ? r->val[at + 2] : 0.0;
+        double *y = &s->y[r->idx[at + 1]];
+        s->z[r->idx[at]] = -pivot * *y;
+        *y -= cost / pivot;
+    }
+}
+
+static void undo_many_primal(const SpRecord *r, SpRecoverState *s)
+{
+    for (int64_t at = 0; at < r->len; at += SP_SUBSTITUTE_ITEM)
+    {
+        /* x_j, as every column that went before, is still zero */
+        const SpLine row = sp_record_line(r, r->idx[at + 1]);
+        double sum = 0.0;
+        for (int64_t k = 0; k < row.len; ++k) sum += row.val[k] * s->x[row.idx[k]];
+        const double rhs = s->kind == SPRUCE_RAY ? 0.0 : r->val[at + 1];
+        s->x[r->idx[at]] = (rhs - sum) / r->val[at];
+    }
+}
+
+static void undo_many_dual(const SpRecord *r, SpRecoverState *s)
+{
+    undo_many(r, s, true);
+}
+
+static void undo_many_farkas(const SpRecord *r, SpRecoverState *s)
+{
+    undo_many(r, s, false);
+}
+
+const SpRecordOps sp_substitute_many_ops = {
+    "substitute_many", SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
+    undo_many_primal,  undo_many_dual,
+    undo_many_farkas,  undo_many_primal};

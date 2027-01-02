@@ -19,6 +19,7 @@
  * inverse moves it there (transfer). Propagation proves many bounds from one row,
  * and their records share its snapshot until the row changes. */
 
+#include "items.h"
 #include "primitives.h"
 
 #include <stdlib.h>
@@ -303,10 +304,19 @@ SpStatus sp_relax_bounds(SpWorkspace *ws, int64_t count, const int32_t *cols)
 
 /* ---- Inverse ------------------------------------------------------------ */
 
+/* A tightened bound of x_j: the proof's code, its coefficient a of x_j, and its
+ * entries. */
+typedef struct
+{
+    int32_t j, side, proof;
+    double value, previous, a;
+    SpLine row;
+} Tightened;
+
 /* Moves the normal of a tightened bound to its proof: a_pj * delta = z_j, the
  * proof's multiplier (y of a row of A, affine_z of a row of G) takes delta, and the
  * other columns of the row absorb -a_pk * delta, so stationarity is unchanged. The
- * snapshot holds x_j as well, whose normal then goes to zero exactly.
+ * row holds x_j as well, whose normal then goes to zero exactly.
  *
  * The cones stay dual feasible. Of a slice sigma of the proof row, the extent used
  * sigma where the bound came from the row's least activity (an upper side), which
@@ -315,28 +325,65 @@ SpStatus sp_relax_bounds(SpWorkspace *ws, int64_t count, const int32_t *cols)
  * at its lower side -h_r, where delta <= 0, and the move adds |delta| e_r, in K_k*,
  * to -affine_z_k. Where the bound is active the proof is tight and every slice of it
  * zero, so complementarity holds. */
-static void transfer(const SpRecord *r, SpRecoverState *s)
+static void transfer(const Tightened *t, SpRecoverState *s)
 {
-    const int32_t j = r->idx[0], side = r->idx[1], proof = r->idx[2];
-    const double value = r->val[0], previous = r->val[1], a = r->val[2];
-    const bool tighter = side == SP_UPPER ? value < previous : value > previous;
-    const double zj = s->z[j];
-    const bool active = side == SP_UPPER ? zj > 0.0 : zj < 0.0;
-    if (!tighter || !active || (proof < 0 && !s->affine_z)) return;
-    if (sp_finite(previous) &&
-        fabs(previous - value) <= s->tolerance * (1.0 + fabs(previous)))
+    const double zj = s->z[t->j];
+    const bool active = t->side == SP_UPPER ? zj > 0.0 : zj < 0.0;
+    if (!active || (t->proof < 0 && !s->affine_z)) return;
+    if (sp_finite(t->previous) &&
+        fabs(t->previous - t->value) <= s->tolerance * (1.0 + fabs(t->previous)))
         return; /* the previous bound holds the normal as well */
-    const double delta = zj / a;
-    if (proof >= 0)
-        s->y[proof] += delta;
+    const double delta = zj / t->a;
+    if (t->proof >= 0)
+        s->y[t->proof] += delta;
     else
-        s->affine_z[-2 - proof] += delta;
-    const SpLine row = sp_record_line(r, r->idx[3]);
-    for (int64_t k = 0; k < row.len; ++k) s->z[row.idx[k]] -= row.val[k] * delta;
-    s->z[j] = 0.0;
+        s->affine_z[-2 - t->proof] += delta;
+    for (int64_t k = 0; k < t->row.len; ++k)
+        s->z[t->row.idx[k]] -= t->row.val[k] * delta;
+    s->z[t->j] = 0.0;
+}
+
+static void undo(const SpRecord *r, SpRecoverState *s)
+{
+    const int32_t side = r->idx[1];
+    const double value = r->val[0], previous = r->val[1];
+    if (side == SP_UPPER ? value >= previous : value <= previous) return;
+    const Tightened t = {r->idx[0],
+                         side,
+                         r->idx[2],
+                         value,
+                         previous,
+                         r->val[2],
+                         sp_record_line(r, r->idx[3])};
+    transfer(&t, s);
 }
 
 const SpRecordOps sp_bound_ops = {
-    "bound",  SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
-    NULL,     transfer,
-    transfer, NULL};
+    "bound", SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
+    NULL,    undo,
+    undo,    NULL};
+
+/* Many tightened bounds (items.h), each proved by a row of the input. The normals
+ * the row's other columns absorb include those of columns that went before the step,
+ * which are set when recovery reaches them. */
+static void undo_many(const SpRecord *r, SpRecoverState *s)
+{
+    for (int64_t at = r->len - SP_BOUND_ITEM; at >= 0; at -= SP_BOUND_ITEM)
+    {
+        const int32_t *idx = r->idx + at;
+        const double *val = r->val + at;
+        const Tightened t = {idx[0],
+                             idx[1],
+                             idx[2],
+                             val[0],
+                             val[1],
+                             val[2],
+                             sp_record_line(r, idx[2])};
+        transfer(&t, s);
+    }
+}
+
+const SpRecordOps sp_bound_many_ops = {
+    "bound_many", SP_CAN_PRIMAL | SP_CAN_DUAL | SP_CAN_FARKAS | SP_CAN_RAY,
+    NULL,         undo_many,
+    undo_many,    NULL};

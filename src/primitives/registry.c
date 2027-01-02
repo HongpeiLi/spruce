@@ -7,7 +7,8 @@
 
 extern const SpRecordOps sp_fix_ops, sp_fix_at_infinity_ops, sp_bound_ops,
     sp_side_ops, sp_drop_row_ops, sp_substitute_ops, sp_merge_ops, sp_project_ops,
-    sp_restrict_cone_ops, sp_split_cone_ops, sp_restrict_kernel_ops, sp_fold_ops;
+    sp_restrict_cone_ops, sp_split_cone_ops, sp_restrict_kernel_ops, sp_fold_ops,
+    sp_fix_many_ops, sp_bound_many_ops, sp_substitute_many_ops;
 
 /* The operations of a kind out of range, which no record has: no capability, so a
  * recovery that met one would be refused rather than skip it. */
@@ -28,6 +29,9 @@ const SpRecordOps *sp_record_ops(SpRecordKind kind)
         [SP_REC_SPLIT_CONE] = &sp_split_cone_ops,
         [SP_REC_RESTRICT_KERNEL] = &sp_restrict_kernel_ops,
         [SP_REC_FOLD] = &sp_fold_ops,
+        [SP_REC_FIX_MANY] = &sp_fix_many_ops,
+        [SP_REC_BOUND_MANY] = &sp_bound_many_ops,
+        [SP_REC_SUBSTITUTE_MANY] = &sp_substitute_many_ops,
     };
     return (unsigned) kind < SP_RECORD_KINDS && table[kind] ? table[kind]
                                                             : &unsupported;

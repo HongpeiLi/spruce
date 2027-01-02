@@ -81,6 +81,20 @@ void sp_tape_push(SpTape *tape, int32_t idx, double val)
     tape->val[tape->size++] = val;
 }
 
+bool sp_tape_room(SpTape *tape, int64_t len, int32_t **idx, double **val)
+{
+    if (tape->failed || !reserve_entries(&tape->idx, &tape->val,
+                                         &tape->entry_capacity, tape->size + len))
+    {
+        tape->failed = true;
+        return false;
+    }
+    *idx = tape->idx + tape->size;
+    *val = tape->val + tape->size;
+    tape->size += len;
+    return true;
+}
+
 void sp_tape_end(SpTape *tape)
 {
     if (tape->failed || !tape->open) return;
@@ -92,7 +106,7 @@ int32_t sp_tape_snapshot(SpTape *tape, int64_t len, const int32_t *idx,
                          const double *val)
 {
     SpSnapshots *snapshots = &tape->snapshots;
-    if (snapshots->count == INT32_MAX ||
+    if (snapshots->count == INT32_MAX || snapshots->named ||
         !reserve_snapshots(snapshots, (int64_t) snapshots->count + 1) ||
         !reserve_entries(&snapshots->idx, &snapshots->val,
                          &snapshots->entry_capacity, snapshots->size + len))
@@ -112,15 +126,29 @@ int32_t sp_tape_snapshot(SpTape *tape, int64_t len, const int32_t *idx,
     return snapshots->count - 1;
 }
 
+void sp_tape_name_rows(SpTape *tape, int32_t rows, const int64_t *start,
+                       const int32_t *idx, const double *val)
+{
+    tape->snapshots = (SpSnapshots) {.start = (int64_t *) start,
+                                     .idx = (int32_t *) idx,
+                                     .val = (double *) val,
+                                     .count = rows,
+                                     .size = start[rows],
+                                     .named = true};
+}
+
 void sp_tape_free(SpTape *tape)
 {
     free(tape->kind);
     free(tape->start);
     free(tape->idx);
     free(tape->val);
-    free(tape->snapshots.start);
-    free(tape->snapshots.idx);
-    free(tape->snapshots.val);
+    if (!tape->snapshots.named)
+    {
+        free(tape->snapshots.start);
+        free(tape->snapshots.idx);
+        free(tape->snapshots.val);
+    }
     sp_snapshot_cache_free(tape->cache);
     memset(tape, 0, sizeof(*tape));
 }
