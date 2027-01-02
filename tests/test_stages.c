@@ -65,7 +65,7 @@ static SpStatus open_chain(Chain *c, const SpruceProblem *p,
     for (int s = 0; s < STAGES && status == SP_OK; ++s)
     {
         SpScheduleStats stats = {0};
-        status = sp_stage_run(&c->stage[s], &c->model[s], same, &options[s], NULL,
+        status = sp_stage_run(&c->stage[s], &c->model[s], same, &options[s], 0, NULL,
                               &stats, &c->model[s + 1]);
         sp_schedule_stats_free(&stats);
         if (status == SP_OK && s + 1 < STAGES && c->model[s + 1].n_affine > 0)
@@ -413,7 +413,7 @@ static int chain_of_one(void)
         SpScheduleStats stats = {0};
         SprucePresolver *p = NULL;
         CHECK(sp_model_copy(&input, &t.p) == SP_OK);
-        CHECK(sp_stage_run(&stage, &input, NULL, &options, NULL, &stats, &left) ==
+        CHECK(sp_stage_run(&stage, &input, NULL, &options, 0, NULL, &stats, &left) ==
               SP_OK);
         CHECK(spruce_create(&t.p, NULL, &p) == SPRUCE_OK &&
               spruce_presolve(p) == SPRUCE_OK);

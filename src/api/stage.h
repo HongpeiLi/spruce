@@ -41,13 +41,14 @@ typedef struct
 } SpStage;
 
 /* Builds the workspace on `input`, runs the schedule, and gives what is left in
- * *left. `direct_of` names the direct cones of the input for its faces (faces.h). On
+ * *left. `settled` are the rules that would find nothing in the input (schedule.h);
+ * `direct_of` names the direct cones of the input for its faces (faces.h). On
  * any status but SP_OK there is nothing in *left; the stage is freed like one that
  * ran. The input has the form sp_model_copy gives; what a stage left has it too,
  * unless it has affine cones, which the reduced problem holds in the public form. */
 SpStatus sp_stage_run(SpStage *stage, const SpModel *input, const int32_t *direct_of,
-                      const SpOptions *options, SpPool *pool, SpScheduleStats *stats,
-                      SpModel *left);
+                      const SpOptions *options, uint64_t settled, SpPool *pool,
+                      SpScheduleStats *stats, SpModel *left);
 
 void sp_stage_free(SpStage *stage);
 

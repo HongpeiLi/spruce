@@ -384,7 +384,21 @@ static void free_run(SpRun *run)
     sp_plans_free(&run->plans);
 }
 
-SpStatus sp_schedule(SpWorkspace *ws, const SpOptions *options,
+/* Subscribes the settled rules before any other runs. */
+static SpStatus open_settled(SpRun *run, uint64_t settled)
+{
+    for (int32_t r = 0; r < run->n_rules; ++r)
+    {
+        if (!(settled >> r & 1u) || run->owner[r] != r) continue;
+        assert(sp_rule_alters(run->rules[r]) == 0);
+        run->subscriber[r] =
+            sp_changes_subscribe(&run->ws->changes, sp_rule_watches(run->rules[r]));
+        if (run->subscriber[r] < 0) return SP_NO_MEMORY;
+    }
+    return SP_OK;
+}
+
+SpStatus sp_schedule(SpWorkspace *ws, const SpOptions *options, uint64_t settled,
                      SpScheduleStats *stats)
 {
     memset(stats, 0, sizeof(*stats));
@@ -418,7 +432,8 @@ SpStatus sp_schedule(SpWorkspace *ws, const SpOptions *options,
         for (int32_t o = 0; o < run.n_rules; ++o)
             if (run.rules[o] == owner) run.owner[r] = o;
     }
-    const SpStatus status = run_levels(&run);
+    SpStatus status = open_settled(&run, settled);
+    if (status == SP_OK) status = run_levels(&run);
     stats->seconds = sp_seconds() - started;
     stats->support = sp_support_stats(ws);
     free_run(&run);

@@ -95,8 +95,8 @@ static SpStatus leave(SpStage *stage, const SpModel *input, const int32_t *direc
 }
 
 SpStatus sp_stage_run(SpStage *stage, const SpModel *input, const int32_t *direct_of,
-                      const SpOptions *options, SpPool *pool, SpScheduleStats *stats,
-                      SpModel *left)
+                      const SpOptions *options, uint64_t settled, SpPool *pool,
+                      SpScheduleStats *stats, SpModel *left)
 {
     assert(input->n_affine == 0 || input->g_coord);
     const SpNumerics nm = sp_options_numerics(options);
@@ -109,7 +109,7 @@ SpStatus sp_stage_run(SpStage *stage, const SpModel *input, const int32_t *direc
     if (status == SP_OK) status = sp_restrict_orthants(ws);
     /* Debug builds check the invariants after the build, as after every commit. */
     assert(status != SP_OK || sp_ws_check(ws));
-    if (status == SP_OK) status = sp_schedule(ws, options, stats);
+    if (status == SP_OK) status = sp_schedule(ws, options, settled, stats);
     if (status == SP_OK) status = leave(stage, input, direct_of, ws, left);
     sp_ws_destroy(ws);
     return status;
@@ -221,7 +221,7 @@ SpruceStatus sp_stages_recover(const SpStage *stages, int32_t count,
         status = recover_stage(&stages[s], request, &at, &back);
         sp_point_free(out);
         *out = back;
-        at = (SprucePointView){back.x, back.y, back.z, back.affine_z};
+        at = (SprucePointView) {back.x, back.y, back.z, back.affine_z};
     }
     return status;
 }

@@ -28,9 +28,11 @@ typedef struct
     SpSupportStats support; /* the support cache's rows filled and slices tested */
 } SpScheduleStats;
 
-/* Runs the rules on the workspace. Returns SP_OK, SP_INFEASIBLE, SP_UNBOUNDED (an
- * improving ray), or SP_NO_MEMORY. */
-SpStatus sp_schedule(SpWorkspace *ws, const SpOptions *options,
+/* Runs the rules on the workspace. `settled`: a bit per rule of sp_rules, in that
+ * order, that would find nothing in the workspace as it is; such a rule has no first
+ * run, and is handed what changes from now on. Returns SP_OK, SP_INFEASIBLE,
+ * SP_UNBOUNDED (an improving ray), or SP_NO_MEMORY. */
+SpStatus sp_schedule(SpWorkspace *ws, const SpOptions *options, uint64_t settled,
                      SpScheduleStats *stats);
 
 void sp_schedule_stats_free(SpScheduleStats *stats);

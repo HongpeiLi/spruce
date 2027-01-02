@@ -275,7 +275,7 @@ static SpruceStatus presolve(SprucePresolver *p)
     SpStatus status = check_intervals(&p->original, &nm);
     SpPool *pool = status == SP_OK ? open_pool(p->threads) : NULL;
     if (status == SP_OK)
-        status = sp_stage_run(&p->stage, &p->original, p->direct_of, &p->options,
+        status = sp_stage_run(&p->stage, &p->original, p->direct_of, &p->options, 0,
                               pool, &p->stats, &p->reduced);
     if (status == SP_OK) status = keep_reduced(p, pool);
     sp_pool_destroy(pool);

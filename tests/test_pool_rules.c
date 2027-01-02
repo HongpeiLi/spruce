@@ -531,7 +531,7 @@ static int presolve_on(const Problem *t, SprucePreset preset, SpPool *pool,
     CHECK(sp_ws_create_on(&ws, &out->model, &nm, &out->tape, pool) == SP_OK);
     out->status = sp_restrict_orthants(ws);
     SpScheduleStats stats = {0};
-    if (out->status == SP_OK) out->status = sp_schedule(ws, &options, &stats);
+    if (out->status == SP_OK) out->status = sp_schedule(ws, &options, 0, &stats);
     if (out->status == SP_OK)
         CHECK(sp_ws_emit(ws, &out->reduced, &out->col_of, &out->row_of) == SP_OK);
     sp_schedule_stats_free(&stats);
